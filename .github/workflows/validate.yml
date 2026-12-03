@@ -50,7 +50,9 @@ jobs:
         run: tools/install-ci-dependencies.sh
 
       # Dependencies and build output from the last main run with this
-      # toolchain; PRs only read them. A miss builds from scratch as before.
+      # toolchain and lockfile; PRs only read them, and fall back to an older
+      # lockfile's entry. A miss builds from scratch as before. Main starts
+      # cold after a lockfile change, so superseded artifacts never pile up.
       - name: Restore the Rust build cache
         id: rust-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -60,9 +62,8 @@ jobs:
             /tmp/tilewright-renderer-cargo/registry/cache
             /tmp/tilewright-renderer-cargo/git/db
             /tmp/tilewright-renderer-target
-            !/tmp/tilewright-renderer-target/package
-          key: rust-${{ runner.os }}-${{ matrix.part }}-1.97.1-${{ hashFiles('Cargo.lock') }}
-          restore-keys: rust-${{ runner.os }}-${{ matrix.part }}-1.97.1-
+          key: rust-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-{0}-{1}-{2}-', runner.os, matrix.part, hashFiles('rust-toolchain.toml')) || '' }}
 
       - name: Fetch the complete locked cross-target graph
         run: cargo fetch --locked
@@ -89,7 +90,6 @@ jobs:
             /tmp/tilewright-renderer-cargo/registry/cache
             /tmp/tilewright-renderer-cargo/git/db
             /tmp/tilewright-renderer-target
-            !/tmp/tilewright-renderer-target/package
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   # The required check. It needs every job above and passes only when each
