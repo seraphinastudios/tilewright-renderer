@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+# Incremental artifacts only slow a fresh CI build and bloat the cache.
+env:
+  CARGO_INCREMENTAL: '0'
+
 concurrency:
   group: renderer-validation-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -45,6 +49,21 @@ jobs:
       - name: Install pinned validation dependencies
         run: tools/install-ci-dependencies.sh
 
+      # Dependencies and build output from the last main run with this
+      # toolchain; PRs only read them. A miss builds from scratch as before.
+      - name: Restore the Rust build cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/tilewright-renderer-cargo/registry/index
+            /tmp/tilewright-renderer-cargo/registry/cache
+            /tmp/tilewright-renderer-cargo/git/db
+            /tmp/tilewright-renderer-target
+            !/tmp/tilewright-renderer-target/package
+          key: rust-${{ runner.os }}-${{ matrix.part }}-1.97.1-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-${{ matrix.part }}-1.97.1-
+
       - name: Fetch the complete locked cross-target graph
         run: cargo fetch --locked
 
@@ -60,6 +79,18 @@ jobs:
         run: >-
           trivy fs --scanners vuln --severity HIGH,CRITICAL
           --exit-code 1 --ignore-unfixed .
+
+      - name: Save the Rust build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /tmp/tilewright-renderer-cargo/registry/index
+            /tmp/tilewright-renderer-cargo/registry/cache
+            /tmp/tilewright-renderer-cargo/git/db
+            /tmp/tilewright-renderer-target
+            !/tmp/tilewright-renderer-target/package
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   # The required check. It needs every job above and passes only when each
   # one succeeded: a failed, skipped or cancelled job fails it. Add every
