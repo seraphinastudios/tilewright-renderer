@@ -1,0 +1,212 @@
+name: Verify browser package release asset
+
+# Runs the download, verify and install recipe of docs/WEB.md ("Release
+# asset") against a published release, as a consumer would, with the
+# GitHub-hosted runner's preinstalled gh. Keep the steps and the recipe the
+# same: change both together.
+#
+# It runs in its own run after each successful release run on main, so the
+# release run, and the crate publisher's wait for it, keep their length. A
+# maintainer can dispatch it to check an existing release. A pull request that
+# changes it or the recipe runs it against the latest release, since a
+# workflow cannot be dispatched before it reaches main. It only reads.
+
+on:
+  workflow_run:
+    workflows: [Semantic Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Source release version X.Y.Z, for example 1.36.0
+        type: string
+        required: true
+      source-ref:
+        description: Branch ref the release was cut from (refs/heads/main or refs/heads/N.N.x)
+        type: string
+        required: true
+        default: refs/heads/main
+  pull_request:
+    paths:
+      - .github/workflows/verify-web-asset.yml
+      - docs/WEB.md
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Download, verify and install the browser package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # On workflow_run: only a successful release.yml run of this repository,
+    # started by a push or a dispatch.
+    if: >-
+      github.event_name != 'workflow_run' || (
+        github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.path == '.github/workflows/release.yml'
+        && github.event.workflow_run.head_repository.full_name == github.repository
+        && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.18.1
+          package-manager-cache: false
+      - name: Find the release to verify
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_SOURCE_REF: ${{ inputs.source-ref }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          repo=seraphinastudios/tilewright-renderer
+          case "${GITHUB_EVENT_NAME}" in
+            workflow_run)
+              # The release that run cut is tagged at the commit it ran on.
+              if ! [[ "${RUN_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::unexpected release run commit '${RUN_HEAD_SHA}'"
+                exit 1
+              fi
+              tags=$(git ls-remote --tags "https://github.com/${repo}.git" \
+                | awk -v sha="${RUN_HEAD_SHA}" '$1 == sha && $2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ { sub("refs/tags/", "", $2); print $2 }')
+              if [ -z "${tags}" ]; then
+                echo "::notice::Release run ${RUN_HEAD_SHA} cut no release; nothing to verify"
+                echo "verify=false" >> "${GITHUB_OUTPUT}"
+                exit 0
+              fi
+              if [ "$(wc -l <<< "${tags}")" -ne 1 ]; then
+                echo "::error::several release tags point at ${RUN_HEAD_SHA}: ${tags//$'\n'/ }"
+                exit 1
+              fi
+              VERSION=${tags#v}
+              SOURCE_REF=refs/heads/${RUN_HEAD_BRANCH}
+              ;;
+            pull_request)
+              # The latest release, which is cut from main.
+              latest=$(gh release view -R "${repo}" --json tagName --jq .tagName)
+              VERSION=${latest#v}
+              SOURCE_REF=refs/heads/main
+              ;;
+            *)
+              VERSION=${REQUESTED_VERSION}
+              SOURCE_REF=${REQUESTED_SOURCE_REF}
+              ;;
+          esac
+          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be X.Y.Z"
+            exit 1
+          fi
+          if ! [[ "${SOURCE_REF}" =~ ^refs/heads/(main|[0-9]+\.[0-9]+\.x)$ ]]; then
+            echo "::error::source-ref must be refs/heads/main or refs/heads/N.N.x"
+            exit 1
+          fi
+          echo "Verifying v${VERSION}, cut from ${SOURCE_REF}"
+          # The commit the release is tagged at; its attestation must name it.
+          if [ "${GITHUB_EVENT_NAME}" = workflow_run ]; then
+            SOURCE_DIGEST=${RUN_HEAD_SHA}
+          else
+            refs=$(git ls-remote --tags "https://github.com/${repo}.git" "refs/tags/v${VERSION}" "refs/tags/v${VERSION}^{}")
+            # An annotated tag's peeled entry names the commit; a lightweight tag names it directly.
+            SOURCE_DIGEST=$(awk -v tag="refs/tags/v${VERSION}" '$2 == tag "^{}" { peeled = $1 } $2 == tag { direct = $1 }
+              END { print (peeled != "" ? peeled : direct) }' <<< "${refs}")
+          fi
+          if ! [[ "${SOURCE_DIGEST}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::no commit found for tag v${VERSION}"
+            exit 1
+          fi
+          echo "Tagged commit ${SOURCE_DIGEST}"
+          # Every release carries the browser package: a missing one is a broken release.
+          tarball=seraphinastudios-tilewright-render-${VERSION}.tgz
+          assets=$(gh release view "v${VERSION}" -R "${repo}" --json assets --jq '.assets[].name')
+          if ! grep -Fxq "${tarball}" <<< "${assets}"; then
+            echo "::error::release v${VERSION} has no ${tarball}"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+          echo "SOURCE_REF=${SOURCE_REF}" >> "${GITHUB_ENV}"
+          echo "SOURCE_DIGEST=${SOURCE_DIGEST}" >> "${GITHUB_ENV}"
+          echo "verify=true" >> "${GITHUB_OUTPUT}"
+          gh --version
+          mkdir "${RUNNER_TEMP}/consumer"
+      - name: Download the tarball and SHA256SUMS
+        if: steps.release.outputs.verify == 'true'
+        working-directory: ${{ runner.temp }}/consumer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=${VERSION}
+          tarball=seraphinastudios-tilewright-render-${version}.tgz
+          gh release download "v${version}" -R seraphinastudios/tilewright-renderer \
+            --pattern "${tarball}" --pattern SHA256SUMS
+          ls -l
+      - name: Check the tarball's SHA-256
+        if: steps.release.outputs.verify == 'true'
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          set -euo pipefail
+          tarball=seraphinastudios-tilewright-render-${VERSION}.tgz
+          sha256sum --check --ignore-missing SHA256SUMS | tee "${RUNNER_TEMP}/sha256-check.txt"
+          # --ignore-missing passes over absent files; the tarball must be listed and checked.
+          if ! grep -Fxq "${tarball}: OK" "${RUNNER_TEMP}/sha256-check.txt"; then
+            echo "::error::SHA256SUMS does not list ${tarball}"
+            exit 1
+          fi
+      - name: Verify the tarball's build provenance attestation
+        if: steps.release.outputs.verify == 'true'
+        working-directory: ${{ runner.temp }}/consumer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tarball=seraphinastudios-tilewright-render-${VERSION}.tgz
+          gh attestation verify "${tarball}" -R seraphinastudios/tilewright-renderer \
+            --signer-workflow seraphinastudios/tilewright-renderer/.github/workflows/release.yml \
+            --source-ref "${SOURCE_REF}" \
+            --format json > "${RUNNER_TEMP}/attestation.json"
+          # gh prints nothing on success without a terminal: log what was verified.
+          jq -r '.[].verificationResult | [.statement.predicateType,
+              .signature.certificate.buildSignerURI, .signature.certificate.sourceRepositoryDigest,
+              .signature.certificate.runnerEnvironment, .signature.certificate.runInvocationURI] | @tsv' \
+            "${RUNNER_TEMP}/attestation.json"
+          # Every verified statement must come from release.yml on the release
+          # branch, on a GitHub-hosted runner, at the tagged commit.
+          signer="https://github.com/seraphinastudios/tilewright-renderer/.github/workflows/release.yml@${SOURCE_REF}"
+          if ! jq -e --arg signer "${signer}" --arg digest "${SOURCE_DIGEST}" '
+              length > 0 and all(.[].verificationResult;
+                .statement.predicateType == "https://slsa.dev/provenance/v1"
+                and .signature.certificate.buildSignerURI == $signer
+                and .signature.certificate.runnerEnvironment == "github-hosted"
+                and .signature.certificate.sourceRepositoryDigest == $digest)' \
+              "${RUNNER_TEMP}/attestation.json" > /dev/null; then
+            echo "::error::the attestation does not bind ${tarball} to ${signer} at ${SOURCE_DIGEST} on a GitHub-hosted runner"
+            exit 1
+          fi
+      - name: Install the tarball into an empty project
+        if: steps.release.outputs.verify == 'true'
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          set -euo pipefail
+          tarball=seraphinastudios-tilewright-render-${VERSION}.tgz
+          npm init --yes > /dev/null
+          npm install "./${tarball}"
+          installed=node_modules/@seraphinastudios/tilewright-render
+          test "$(jq -r '.dependencies["@seraphinastudios/tilewright-render"]' package.json)" = "file:${tarball}"
+          test "$(jq -r '.name' "${installed}/package.json")" = "@seraphinastudios/tilewright-render"
+          test "$(jq -r '.version' "${installed}/package.json")" = "${VERSION}"
+          for bundle in full webgpu; do
+            test -s "${installed}/wasm/${bundle}/tilewright_render_web_bg.wasm"
+          done
+          # The entry point resolves through the package's exports and loads.
+          node --input-type=module -e "
+            const m = await import('@seraphinastudios/tilewright-render');
+            if (typeof m.TilewrightRenderer?.create !== 'function') throw new Error('TilewrightRenderer.create missing');
+          "
+          echo "Installed @seraphinastudios/tilewright-render ${VERSION} from ${tarball}"
