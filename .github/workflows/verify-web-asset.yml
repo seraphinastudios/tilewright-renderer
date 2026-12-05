@@ -112,7 +112,12 @@ jobs:
           tarball=seraphinastudios-tilewright-render-${VERSION}.tgz
           gh attestation verify "${tarball}" -R seraphinastudios/tilewright-renderer \
             --signer-workflow seraphinastudios/tilewright-renderer/.github/workflows/release.yml \
-            --source-ref "${SOURCE_REF}"
+            --source-ref "${SOURCE_REF}" \
+            --format json > "${RUNNER_TEMP}/attestation.json"
+          # gh prints nothing on success without a terminal: log what was verified.
+          jq -r '.[].verificationResult | [.statement.predicateType,
+              .signature.certificate.buildSignerURI, .signature.certificate.sourceRepositoryDigest,
+              .signature.certificate.runInvocationURI] | @tsv' "${RUNNER_TEMP}/attestation.json"
       - name: Install the tarball into an empty project
         working-directory: ${{ runner.temp }}/consumer
         run: |
