@@ -171,3 +171,17 @@ jobs:
           EXPECTED_SOURCE_REVISION: ${{ needs.source-package.outputs.revision }}
           EXPECTED_SOURCE_VERSION: ${{ needs.source-package.outputs.version }}
         run: '"${RUNNER_TEMP}/semantic-release/node_modules/.bin/semantic-release"'
+
+  # Downloads, verifies and installs the published browser package exactly as
+  # docs/WEB.md tells a consumer to. It only reads: no write permission.
+  verify-web-asset:
+    name: Verify the published browser package as a consumer
+    needs: [source-package, release]
+    if: needs.source-package.outputs.release == 'true'
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/verify-web-asset.yml
+    with:
+      version: ${{ needs.source-package.outputs.version }}
+      source-ref: refs/heads/${{ github.ref_name }}

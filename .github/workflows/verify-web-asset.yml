@@ -1,0 +1,135 @@
+name: Verify browser package release asset
+
+# Runs the download, verify and install recipe of docs/WEB.md ("Release
+# asset") against a published release, as a consumer would, with the
+# GitHub-hosted runner's preinstalled gh. Keep the steps and the recipe the
+# same: change both together.
+#
+# release.yml calls it after each release. A maintainer can dispatch it to
+# check an existing release. A pull request that changes it or the recipe
+# runs it against the latest release, since a workflow cannot be dispatched
+# before it reaches main. It only reads.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Source release version X.Y.Z
+        type: string
+        required: true
+      source-ref:
+        description: Branch ref the release was cut from
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Source release version X.Y.Z, for example 1.36.0
+        type: string
+        required: true
+      source-ref:
+        description: Branch ref the release was cut from (refs/heads/main or refs/heads/N.N.x)
+        type: string
+        required: true
+        default: refs/heads/main
+  pull_request:
+    paths:
+      - .github/workflows/verify-web-asset.yml
+      - docs/WEB.md
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Download, verify and install the browser package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.18.1
+      - name: Check the requested release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          REQUESTED_SOURCE_REF: ${{ inputs.source-ref }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
+            # The latest release, which is cut from main.
+            latest=$(gh release view -R seraphinastudios/tilewright-renderer --json tagName --jq .tagName)
+            VERSION=${latest#v}
+            SOURCE_REF=refs/heads/main
+          else
+            VERSION=${REQUESTED_VERSION}
+            SOURCE_REF=${REQUESTED_SOURCE_REF}
+          fi
+          echo "Verifying v${VERSION}, cut from ${SOURCE_REF}"
+          if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be X.Y.Z, got '${VERSION}'"
+            exit 1
+          fi
+          if ! [[ "${SOURCE_REF}" =~ ^refs/heads/(main|[0-9]+\.[0-9]+\.x)$ ]]; then
+            echo "::error::source-ref must be refs/heads/main or refs/heads/N.N.x, got '${SOURCE_REF}'"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+          echo "SOURCE_REF=${SOURCE_REF}" >> "${GITHUB_ENV}"
+          gh --version
+          mkdir "${RUNNER_TEMP}/consumer"
+      - name: Download the tarball and SHA256SUMS
+        working-directory: ${{ runner.temp }}/consumer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=${VERSION}
+          tarball=seraphinastudios-tilewright-render-${version}.tgz
+          gh release download "v${version}" -R seraphinastudios/tilewright-renderer \
+            --pattern "${tarball}" --pattern SHA256SUMS
+          ls -l
+      - name: Check the tarball's SHA-256
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          set -euo pipefail
+          tarball=seraphinastudios-tilewright-render-${VERSION}.tgz
+          sha256sum --check --ignore-missing SHA256SUMS | tee "${RUNNER_TEMP}/sha256-check.txt"
+          # --ignore-missing passes over absent files; the tarball must be listed and checked.
+          if ! grep -Fxq "${tarball}: OK" "${RUNNER_TEMP}/sha256-check.txt"; then
+            echo "::error::SHA256SUMS does not list ${tarball}"
+            exit 1
+          fi
+      - name: Verify the tarball's build provenance attestation
+        working-directory: ${{ runner.temp }}/consumer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tarball=seraphinastudios-tilewright-render-${VERSION}.tgz
+          gh attestation verify "${tarball}" -R seraphinastudios/tilewright-renderer \
+            --signer-workflow seraphinastudios/tilewright-renderer/.github/workflows/release.yml \
+            --source-ref "${SOURCE_REF}"
+      - name: Install the tarball into an empty project
+        working-directory: ${{ runner.temp }}/consumer
+        run: |
+          set -euo pipefail
+          tarball=seraphinastudios-tilewright-render-${VERSION}.tgz
+          npm init --yes > /dev/null
+          npm install "./${tarball}"
+          installed=node_modules/@seraphinastudios/tilewright-render
+          test "$(jq -r '.dependencies["@seraphinastudios/tilewright-render"]' package.json)" = "file:${tarball}"
+          test "$(jq -r '.name' "${installed}/package.json")" = "@seraphinastudios/tilewright-render"
+          test "$(jq -r '.version' "${installed}/package.json")" = "${VERSION}"
+          for bundle in full webgpu; do
+            test -s "${installed}/wasm/${bundle}/tilewright_render_web_bg.wasm"
+          done
+          # The entry point resolves through the package's exports and loads.
+          node --input-type=module -e "
+            const m = await import('@seraphinastudios/tilewright-render');
+            if (typeof m.TilewrightRenderer?.create !== 'function') throw new Error('TilewrightRenderer.create missing');
+          "
+          echo "Installed @seraphinastudios/tilewright-render ${VERSION} from ${tarball}"
