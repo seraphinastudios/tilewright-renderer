@@ -5,22 +5,17 @@ name: Verify browser package release asset
 # GitHub-hosted runner's preinstalled gh. Keep the steps and the recipe the
 # same: change both together.
 #
-# release.yml calls it after each release. A maintainer can dispatch it to
-# check an existing release. A pull request that changes it or the recipe
-# runs it against the latest release, since a workflow cannot be dispatched
-# before it reaches main. It only reads.
+# It runs in its own run after each successful release run on main, so the
+# release run, and the crate publisher's wait for it, keep their length. A
+# maintainer can dispatch it to check an existing release. A pull request that
+# changes it or the recipe runs it against the latest release, since a
+# workflow cannot be dispatched before it reaches main. It only reads.
 
 on:
-  workflow_call:
-    inputs:
-      version:
-        description: Source release version X.Y.Z
-        type: string
-        required: true
-      source-ref:
-        description: Branch ref the release was cut from
-        type: string
-        required: true
+  workflow_run:
+    workflows: [Semantic Release]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
@@ -45,6 +40,7 @@ jobs:
     name: Download, verify and install the browser package
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     permissions:
       contents: read
       attestations: read
@@ -52,22 +48,49 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.18.1
-      - name: Check the requested release
+      - name: Find the release to verify
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_VERSION: ${{ inputs.version }}
           REQUESTED_SOURCE_REF: ${{ inputs.source-ref }}
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
-            # The latest release, which is cut from main.
-            latest=$(gh release view -R seraphinastudios/tilewright-renderer --json tagName --jq .tagName)
-            VERSION=${latest#v}
-            SOURCE_REF=refs/heads/main
-          else
-            VERSION=${REQUESTED_VERSION}
-            SOURCE_REF=${REQUESTED_SOURCE_REF}
-          fi
+          repo=seraphinastudios/tilewright-renderer
+          case "${GITHUB_EVENT_NAME}" in
+            workflow_run)
+              # The release that run cut is tagged at the commit it ran on.
+              if ! [[ "${RUN_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::unexpected release run commit '${RUN_HEAD_SHA}'"
+                exit 1
+              fi
+              tags=$(git ls-remote --tags "https://github.com/${repo}.git" \
+                | awk -v sha="${RUN_HEAD_SHA}" '$1 == sha && $2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ { sub("refs/tags/", "", $2); print $2 }')
+              if [ -z "${tags}" ]; then
+                echo "::notice::Release run ${RUN_HEAD_SHA} cut no release; nothing to verify"
+                echo "verify=false" >> "${GITHUB_OUTPUT}"
+                exit 0
+              fi
+              if [ "$(wc -l <<< "${tags}")" -ne 1 ]; then
+                echo "::error::several release tags point at ${RUN_HEAD_SHA}: ${tags//$'\n'/ }"
+                exit 1
+              fi
+              VERSION=${tags#v}
+              SOURCE_REF=refs/heads/${RUN_HEAD_BRANCH}
+              ;;
+            pull_request)
+              # The latest release, which is cut from main.
+              latest=$(gh release view -R "${repo}" --json tagName --jq .tagName)
+              VERSION=${latest#v}
+              SOURCE_REF=refs/heads/main
+              ;;
+            *)
+              VERSION=${REQUESTED_VERSION}
+              SOURCE_REF=${REQUESTED_SOURCE_REF}
+              ;;
+          esac
           echo "Verifying v${VERSION}, cut from ${SOURCE_REF}"
           if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::version must be X.Y.Z, got '${VERSION}'"
@@ -77,11 +100,24 @@ jobs:
             echo "::error::source-ref must be refs/heads/main or refs/heads/N.N.x, got '${SOURCE_REF}'"
             exit 1
           fi
+          tarball=seraphinastudios-tilewright-render-${VERSION}.tgz
+          assets=$(gh release view "v${VERSION}" -R "${repo}" --json assets --jq '.assets[].name')
+          if ! grep -Fxq "${tarball}" <<< "${assets}"; then
+            if [ "${GITHUB_EVENT_NAME}" = workflow_run ]; then
+              echo "::notice::Release v${VERSION} has no ${tarball}; nothing to verify"
+              echo "verify=false" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            echo "::error::release v${VERSION} has no ${tarball}"
+            exit 1
+          fi
           echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
           echo "SOURCE_REF=${SOURCE_REF}" >> "${GITHUB_ENV}"
+          echo "verify=true" >> "${GITHUB_OUTPUT}"
           gh --version
           mkdir "${RUNNER_TEMP}/consumer"
       - name: Download the tarball and SHA256SUMS
+        if: steps.release.outputs.verify == 'true'
         working-directory: ${{ runner.temp }}/consumer
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,6 +129,7 @@ jobs:
             --pattern "${tarball}" --pattern SHA256SUMS
           ls -l
       - name: Check the tarball's SHA-256
+        if: steps.release.outputs.verify == 'true'
         working-directory: ${{ runner.temp }}/consumer
         run: |
           set -euo pipefail
@@ -104,6 +141,7 @@ jobs:
             exit 1
           fi
       - name: Verify the tarball's build provenance attestation
+        if: steps.release.outputs.verify == 'true'
         working-directory: ${{ runner.temp }}/consumer
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,6 +157,7 @@ jobs:
               .signature.certificate.buildSignerURI, .signature.certificate.sourceRepositoryDigest,
               .signature.certificate.runInvocationURI] | @tsv' "${RUNNER_TEMP}/attestation.json"
       - name: Install the tarball into an empty project
+        if: steps.release.outputs.verify == 'true'
         working-directory: ${{ runner.temp }}/consumer
         run: |
           set -euo pipefail

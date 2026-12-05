@@ -111,9 +111,10 @@ from a maintenance branch `N.N.x` is attested from that branch: verify it with
 `gh attestation` needs a recent GitHub CLI; older distribution packages of
 `gh` lack the command.
 
-After each release, the release workflow runs this recipe against the
-published release in an empty project, with a GitHub-hosted runner's `gh`
-(`.github/workflows/verify-web-asset.yml`), and fails if any step fails. It
+CI runs this recipe against each release from `main` right after the release
+workflow finishes, in its own run (`.github/workflows/verify-web-asset.yml`),
+in an empty project with a GitHub-hosted runner's `gh`, and fails if any step
+fails. It
 also checks that the installed package has the release's version and that
 its entry point loads.
 
