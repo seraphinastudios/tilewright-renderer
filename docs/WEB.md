@@ -114,9 +114,9 @@ from a maintenance branch `N.N.x` is attested from that branch: verify it with
 CI runs this recipe against each release from `main` right after the release
 workflow finishes, in its own run (`.github/workflows/verify-web-asset.yml`),
 in an empty project with a GitHub-hosted runner's `gh`, and fails if any step
-fails. It
-also checks that the installed package has the release's version and that
-its entry point loads.
+fails. It also checks that the attestation names `release.yml` on the release
+branch, a GitHub-hosted runner and the tagged commit, that the installed
+package has the release's version and that its entry point loads.
 
 `npm install` records a `file:` dependency on the tarball; commit the
 tarball beside the lockfile, or depend on the release URL instead, which npm

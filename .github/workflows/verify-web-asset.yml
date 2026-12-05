@@ -40,7 +40,14 @@ jobs:
     name: Download, verify and install the browser package
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    # On workflow_run: only a successful release.yml run of this repository,
+    # started by a push or a dispatch.
+    if: >-
+      github.event_name != 'workflow_run' || (
+        github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.path == '.github/workflows/release.yml'
+        && github.event.workflow_run.head_repository.full_name == github.repository
+        && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
     permissions:
       contents: read
       attestations: read
@@ -48,6 +55,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.18.1
+          package-manager-cache: false
       - name: Find the release to verify
         id: release
         env:
@@ -91,28 +99,39 @@ jobs:
               SOURCE_REF=${REQUESTED_SOURCE_REF}
               ;;
           esac
-          echo "Verifying v${VERSION}, cut from ${SOURCE_REF}"
           if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::version must be X.Y.Z, got '${VERSION}'"
+            echo "::error::version must be X.Y.Z"
             exit 1
           fi
           if ! [[ "${SOURCE_REF}" =~ ^refs/heads/(main|[0-9]+\.[0-9]+\.x)$ ]]; then
-            echo "::error::source-ref must be refs/heads/main or refs/heads/N.N.x, got '${SOURCE_REF}'"
+            echo "::error::source-ref must be refs/heads/main or refs/heads/N.N.x"
             exit 1
           fi
+          echo "Verifying v${VERSION}, cut from ${SOURCE_REF}"
+          # The commit the release is tagged at; its attestation must name it.
+          if [ "${GITHUB_EVENT_NAME}" = workflow_run ]; then
+            SOURCE_DIGEST=${RUN_HEAD_SHA}
+          else
+            refs=$(git ls-remote --tags "https://github.com/${repo}.git" "refs/tags/v${VERSION}" "refs/tags/v${VERSION}^{}")
+            # An annotated tag's peeled entry names the commit; a lightweight tag names it directly.
+            SOURCE_DIGEST=$(awk -v tag="refs/tags/v${VERSION}" '$2 == tag "^{}" { peeled = $1 } $2 == tag { direct = $1 }
+              END { print (peeled != "" ? peeled : direct) }' <<< "${refs}")
+          fi
+          if ! [[ "${SOURCE_DIGEST}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::no commit found for tag v${VERSION}"
+            exit 1
+          fi
+          echo "Tagged commit ${SOURCE_DIGEST}"
+          # Every release carries the browser package: a missing one is a broken release.
           tarball=seraphinastudios-tilewright-render-${VERSION}.tgz
           assets=$(gh release view "v${VERSION}" -R "${repo}" --json assets --jq '.assets[].name')
           if ! grep -Fxq "${tarball}" <<< "${assets}"; then
-            if [ "${GITHUB_EVENT_NAME}" = workflow_run ]; then
-              echo "::notice::Release v${VERSION} has no ${tarball}; nothing to verify"
-              echo "verify=false" >> "${GITHUB_OUTPUT}"
-              exit 0
-            fi
             echo "::error::release v${VERSION} has no ${tarball}"
             exit 1
           fi
           echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
           echo "SOURCE_REF=${SOURCE_REF}" >> "${GITHUB_ENV}"
+          echo "SOURCE_DIGEST=${SOURCE_DIGEST}" >> "${GITHUB_ENV}"
           echo "verify=true" >> "${GITHUB_OUTPUT}"
           gh --version
           mkdir "${RUNNER_TEMP}/consumer"
@@ -155,7 +174,21 @@ jobs:
           # gh prints nothing on success without a terminal: log what was verified.
           jq -r '.[].verificationResult | [.statement.predicateType,
               .signature.certificate.buildSignerURI, .signature.certificate.sourceRepositoryDigest,
-              .signature.certificate.runInvocationURI] | @tsv' "${RUNNER_TEMP}/attestation.json"
+              .signature.certificate.runnerEnvironment, .signature.certificate.runInvocationURI] | @tsv' \
+            "${RUNNER_TEMP}/attestation.json"
+          # Every verified statement must come from release.yml on the release
+          # branch, on a GitHub-hosted runner, at the tagged commit.
+          signer="https://github.com/seraphinastudios/tilewright-renderer/.github/workflows/release.yml@${SOURCE_REF}"
+          if ! jq -e --arg signer "${signer}" --arg digest "${SOURCE_DIGEST}" '
+              length > 0 and all(.[].verificationResult;
+                .statement.predicateType == "https://slsa.dev/provenance/v1"
+                and .signature.certificate.buildSignerURI == $signer
+                and .signature.certificate.runnerEnvironment == "github-hosted"
+                and .signature.certificate.sourceRepositoryDigest == $digest)' \
+              "${RUNNER_TEMP}/attestation.json" > /dev/null; then
+            echo "::error::the attestation does not bind ${tarball} to ${signer} at ${SOURCE_DIGEST} on a GitHub-hosted runner"
+            exit 1
+          fi
       - name: Install the tarball into an empty project
         if: steps.release.outputs.verify == 'true'
         working-directory: ${{ runner.temp }}/consumer
