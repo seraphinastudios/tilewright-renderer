@@ -954,9 +954,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -1461,7 +1461,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "png",
  "rustix",
@@ -1480,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-api"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "tilewright-render-resources",
  "tilewright-scene",
@@ -1488,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-resources"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "sha2",
  "tilewright-scene",
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-sdl3"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "sdl3",
  "tilewright-render-api",
@@ -1506,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-testkit"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "sha2",
  "tilewright-render-api",
@@ -1518,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-ui"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "parley",
  "sha2",
@@ -1529,7 +1529,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-web"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "js-sys",
  "sha2",
@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-wgpu"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -1563,14 +1563,14 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-world"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "tilewright-scene",
 ]
 
 [[package]]
 name = "tilewright-scene"
-version = "0.7.3"
+version = "0.7.4"
 
 [[package]]
 name = "tinystr"
