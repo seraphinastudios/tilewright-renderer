@@ -833,6 +833,25 @@ other = "=0.1.0"
             self.assertIn('version = "0.2.0"', (root / 'Cargo.toml').read_text())
             self.assertEqual(run.call_count, 1)
 
+    def test_bump_restores_both_files_when_cargo_update_fails(self):
+        manifest = ('[workspace.package]\nversion = "0.1.0"\n\n[workspace.dependencies]\n'
+                    'example = { path = "crates/example", version = "=0.1.0" }\n')
+        deny = 'exceptions = [{ crate = "tilewright-render-ui@0.1.0", allow = ["OFL-1.1"] }]\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'Cargo.toml').write_text(manifest); (root / 'deny.toml').write_text(deny)
+            failure = subprocess.CalledProcessError(101, ['cargo'], stderr='error: offline resolution failed\n')
+            run = MagicMock(side_effect=failure)
+            stderr = io.StringIO()
+            with patch('sys.stderr', stderr), self.assertRaises(subprocess.CalledProcessError):
+                P.bump(CONFIG, '0.2.0', root, run)
+            self.assertEqual((root / 'Cargo.toml').read_text(), manifest)
+            self.assertEqual((root / 'deny.toml').read_text(), deny)
+            output = stderr.getvalue()
+            self.assertIn('cargo update --workspace --offline failed', output)
+            self.assertIn('error: offline resolution failed', output)
+            self.assertIn('One possible cause', output)
+
     def test_actions_source_ref_cannot_be_overridden_and_read_token_not_in_build(self):
         with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'GITHUB_REF': 'refs/heads/1.0.x',
                                     'TILEWRIGHT_RELEASE_BRANCH': 'main'}, clear=True), self.assertRaises(ValueError):
@@ -1766,6 +1785,42 @@ class PackageVerifierTests(unittest.TestCase):
                                         env={**os.environ, 'PATH': f'{root / "bin"}:{os.environ["PATH"]}'})
                 self.assertNotEqual(result.returncode, 0, result.stderr)
                 self.assertFalse((root / 'bin/cargo.log').exists())
+
+    def test_extracted_crates_are_tested_against_the_workspace_lockfile(self):
+        script = Path(__file__).resolve().parent / 'verify-packages.sh'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for directory in ('policy', 'tools', 'bin', 'packages'):
+                (root / directory).mkdir()
+            names = ['example', 'tilewright-render-ui']
+            (root / 'policy/crate-release.json').write_text(json.dumps({'crates': [{'name': n} for n in names]}))
+            (root / 'tools/check-font-crate.py').write_text('')
+            (root / 'Cargo.lock').write_text('# workspace lockfile\n')
+            for name in names:
+                contents = dict(files(), **{'Cargo.lock': b'# stale embedded lockfile\n'})
+                output = io.BytesIO()
+                with tarfile.open(fileobj=output, mode='w:gz') as stream:
+                    for key, data in contents.items():
+                        member = tarfile.TarInfo(f'{name}-0.1.0/{key}'); member.size = len(data)
+                        stream.addfile(member, io.BytesIO(data))
+                (root / f'packages/{name}-0.1.0.crate').write_bytes(output.getvalue())
+            log = root / 'cargo.log'
+            cargo = root / 'bin/cargo'
+            cargo.write_text('#!/usr/bin/env bash\n'
+                             'if [ "$1" = metadata ]; then echo \'{"packages":[{"version":"0.1.0"}]}\'; exit; fi\n'
+                             'while [ "$#" -gt 0 ]; do if [ "$1" = --manifest-path ]; then\n'
+                             '  printf "%s=%s" "$(basename "$(dirname "$2")")" "$(cat "$(dirname "$2")/Cargo.lock")" '
+                             f'>>{log}; echo >>{log}; fi; shift; done\n')
+            cargo.chmod(0o755)
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            result = subprocess.run(['bash', str(script), str(root / 'packages')], cwd=root, capture_output=True,
+                                    text=True, env={**os.environ, 'PATH': f'{root / "bin"}:{os.environ["PATH"]}'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(log.read_text().splitlines(),
+                             [f'{name}-0.1.0=# workspace lockfile' for name in names])
+            # The staged archives themselves are untouched.
+            with tarfile.open(root / 'packages/example-0.1.0.crate') as stream:
+                self.assertEqual(stream.extractfile('example-0.1.0/Cargo.lock').read(), b'# stale embedded lockfile\n')
 
 
 if __name__ == '__main__':

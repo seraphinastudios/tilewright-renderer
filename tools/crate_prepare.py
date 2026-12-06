@@ -75,7 +75,10 @@ def pending(config):
 
 
 def source_has_binary_target(path, root=ROOT):
-    """Fail closed like R.has_binary_target: a declared or conventional bin target counts."""
+    """Fail closed like R.has_binary_target: a declared or conventional bin target counts.
+
+    Examples are deliberately not counted; see R.has_binary_target.
+    """
     crate = root / path
     manifest = tomllib.loads((crate / 'Cargo.toml').read_text())
     return 'bin' in manifest or (crate / 'src/main.rs').exists() or (crate / 'src/bin').exists()
@@ -132,7 +135,8 @@ def bump(config, target, root=ROOT, run=subprocess.run):
     """Move the shared crate version: workspace version, exact internal requirements, lockfile, deny.toml."""
     R.require(R.VERSION.fullmatch(target), 'bump target must be MAJOR.MINOR.PATCH')
     manifest_path, deny_path = root / 'Cargo.toml', root / 'deny.toml'
-    manifest = manifest_path.read_text()
+    original_manifest, original_deny = manifest_path.read_text(), deny_path.read_text()
+    manifest = original_manifest
     current = tomllib.loads(manifest)['workspace']['package']['version']
     R.require(tuple(map(int, target.split('.'))) > tuple(map(int, current.split('.'))), 'bump must move the version forward')
     old = re.escape(current)
@@ -143,15 +147,21 @@ def bump(config, target, root=ROOT, run=subprocess.run):
     parsed = tomllib.loads(manifest)['workspace']
     R.require(parsed['package']['version'] == target and all(
         parsed['dependencies'][name]['version'] == '=' + target for name in names), 'bumped manifest check')
-    deny = replace_exact(deny_path.read_text(), rf'"tilewright-render-ui@{old}"', f'"tilewright-render-ui@{target}"', 1,
+    deny = replace_exact(original_deny, rf'"tilewright-render-ui@{old}"', f'"tilewright-render-ui@{target}"', 1,
                          'deny.toml licence exceptions')
     manifest_path.write_text(manifest)
     deny_path.write_text(deny)
     try:
-        run(['cargo', 'update', '--workspace', '--offline'], cwd=root, env=clean_environment(), check=True, timeout=300)
-    except subprocess.CalledProcessError:
-        print('Cargo.toml and deny.toml are bumped but Cargo.lock is not. Run `cargo fetch`, then '
-              '`cargo update --workspace --offline`.', file=sys.stderr)
+        run(['cargo', 'update', '--workspace', '--offline'], cwd=root, env=clean_environment(), check=True,
+            timeout=300, stderr=subprocess.PIPE, text=True)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+        # Leave nothing half-written: restore both files to their exact original contents.
+        manifest_path.write_text(original_manifest)
+        deny_path.write_text(original_deny)
+        detail = getattr(error, 'stderr', None) or ''
+        print(f'cargo update --workspace --offline failed; Cargo.toml and deny.toml are restored.\n{detail}'
+              'One possible cause is a dependency missing from the offline cache (try `cargo fetch`).',
+              file=sys.stderr)
         raise
     print(f'Bumped the renderer crates {current} -> {target}: Cargo.toml, Cargo.lock, deny.toml.')
 

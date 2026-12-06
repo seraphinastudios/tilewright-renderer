@@ -40,7 +40,8 @@ It moves, as one reviewed set:
   exception" and rejects the crate's OFL-1.1 licence.
 
 It refuses a version that does not move forward and stops before writing if any
-of these copies is missing. Nothing else names the crate version:
+of these copies is missing. If `cargo update` fails, it restores `Cargo.toml`
+and `deny.toml` and prints Cargo's error. Nothing else names the crate version:
 `policy/dependencies.json` grants the OFL-1.1 exception to the
 `tilewright-render-ui` workspace member at the workspace version
 (`"version": "workspace"`, which `tools/check-dependencies.sh` matches only for
@@ -62,7 +63,12 @@ dependency update with no manifest change, needs no crate version bump:
 - when preparation reuses a published coordinate, it compares the inventory and
   every file except `Cargo.lock` and `.cargo_vcs_info.json`. A crate with a
   declared `bin` target, `src/main.rs` or `src/bin/` keeps `Cargo.lock` in the
-  comparison;
+  comparison. Examples do not count, by design: `tilewright-render-testkit` and
+  `tilewright-render-wgpu` ship dev and performance examples, and
+  `cargo install CRATE --example NAME --locked` would read the packaged
+  lockfile, but counting them would bring back a bump of the whole family for
+  every lockfile change. The guard therefore does not cover every consumer of
+  the embedded lockfile;
 - `tools/verify-packages.sh` verifies each extracted crate against the
   workspace `Cargo.lock` of the revision being released, not the one embedded
   in the archive, because a reused archive can pin versions absent from the
