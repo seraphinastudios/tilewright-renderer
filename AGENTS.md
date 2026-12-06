@@ -89,7 +89,9 @@
 
 The eight public libraries are selected by `policy/crate-release.json`; the
 CLI is not a registry package. Run the packaged-content version gate and
-credential-free preparation before source-release publication. Trusted publishing
+credential-free preparation before source-release publication. A library's
+embedded `Cargo.lock` is not packaged content; bump the crate version with
+`python3 tools/crate_prepare.py bump --to X.Y.Z`. Trusted publishing
 uploads verified release archives without builds. The inert signer attests the
 manifest; publication requires the exact attested `release.yml` workflow
 attempt on `main`, completed with its prepare and attest jobs successful, and
