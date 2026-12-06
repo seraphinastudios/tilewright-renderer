@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,21 @@ def pending(config):
     return any((name, version) not in existing for name, version in versions(config).items())
 
 
+def source_has_binary_target(path, root=ROOT):
+    """Fail closed like R.has_binary_target: a declared or conventional bin target counts.
+
+    Examples are deliberately not counted; see R.has_binary_target.
+    """
+    crate = root / path
+    manifest = tomllib.loads((crate / 'Cargo.toml').read_text())
+    return 'bin' in manifest or (crate / 'src/main.rs').exists() or (crate / 'src/bin').exists()
+
+
+def suggested_version(version):
+    major, minor, patch = map(int, version.split('.'))
+    return f'{major}.{minor}.{patch + 1}'
+
+
 def check_version(config, base):
     R.require(R.SHA.fullmatch(base), 'base must be immutable revision')
     git('cat-file', '-e', base + '^{commit}')
@@ -96,10 +112,62 @@ def check_version(config, base):
             old_version = old_workspace['version']
         version = current_versions[row['name']]
         R.require(tuple(map(int, version.split('.'))) >= tuple(map(int, old_version.split('.'))), 'crate version moved backward')
+        # A library's embedded Cargo.lock is not release content (see stage_packages); a crate
+        # with a bin target keeps it, so a lockfile change then still needs a bump.
+        roots = {'Cargo.toml', 'rust-toolchain', 'rust-toolchain.toml'}
+        if source_has_binary_target(row['path']):
+            roots.add('Cargo.lock')
         package_changed = (row['path'] != prior['path'] or config['toolchain'] != previous['toolchain']
             or any(path.startswith((row['path'] + '/', prior['path'] + '/', '.cargo/')) for path in changed)
-            or bool(changed & {'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml'}))
-        R.require(not package_changed or version != old_version, 'package content changed without reviewed version bump')
+            or bool(changed & roots))
+        R.require(not package_changed or version != old_version,
+                  'package content changed without reviewed version bump; run '
+                  f'python3 tools/crate_prepare.py bump --to {suggested_version(version)} (or a minor bump for an API break)')
+
+
+def replace_exact(text, old, new, count, label):
+    result, found = re.subn(old, new, text)
+    R.require(found == count, f'bump expected {count} {label}, found {found}')
+    return result
+
+
+def bump(config, target, root=ROOT, run=subprocess.run):
+    """Move the shared crate version: workspace version, exact internal requirements, lockfile, deny.toml."""
+    R.require(R.VERSION.fullmatch(target), 'bump target must be MAJOR.MINOR.PATCH')
+    manifest_path, deny_path = root / 'Cargo.toml', root / 'deny.toml'
+    original_manifest, original_deny = manifest_path.read_text(), deny_path.read_text()
+    manifest = original_manifest
+    current = tomllib.loads(manifest)['workspace']['package']['version']
+    R.require(tuple(map(int, target.split('.'))) > tuple(map(int, current.split('.'))), 'bump must move the version forward')
+    old = re.escape(current)
+    manifest = replace_exact(manifest, rf'(?m)^version = "{old}"$', f'version = "{target}"', 1, 'workspace version')
+    names = [crate['name'] for crate in config['crates']]
+    manifest = replace_exact(manifest, rf'(?m)^((?:{"|".join(map(re.escape, names))}) = {{[^\n}}]*\bversion = ")={old}"',
+                             rf'\g<1>={target}"', len(names), 'internal requirements')
+    parsed = tomllib.loads(manifest)['workspace']
+    R.require(parsed['package']['version'] == target and all(
+        parsed['dependencies'][name]['version'] == '=' + target for name in names), 'bumped manifest check')
+    deny = replace_exact(original_deny, rf'"tilewright-render-ui@{old}"', f'"tilewright-render-ui@{target}"', 1,
+                         'deny.toml licence exceptions')
+    manifest_path.write_text(manifest)
+    deny_path.write_text(deny)
+    try:
+        updated = run(['cargo', 'update', '--workspace', '--offline'], cwd=root, env=clean_environment(), check=True,
+                      timeout=300, stderr=subprocess.PIPE, text=True)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
+        # Leave nothing half-written: restore both files to their exact original contents.
+        manifest_path.write_text(original_manifest)
+        deny_path.write_text(original_deny)
+        detail = getattr(error, 'stderr', None) or ''
+        print(f'cargo update --workspace --offline failed; Cargo.toml and deny.toml are restored.\n{detail}'
+              'One possible cause is a dependency missing from the offline cache (try `cargo fetch`).',
+              file=sys.stderr)
+        raise
+    # Pass Cargo's own report (the packages it moved, any warnings) through on success too.
+    report = getattr(updated, 'stderr', None)
+    if isinstance(report, str):
+        sys.stderr.write(report)
+    print(f'Bumped the renderer crates {current} -> {target}: Cargo.toml, Cargo.lock, deny.toml.')
 
 
 def write_exact(path, data):
@@ -197,9 +265,15 @@ def stage_packages(config, current, previous, revision, destination, dry_run=Fal
         candidate_row = package_row(crate, current[name], candidate)
         R.verify_archive(candidate_row, candidate, revision)
         original_row, original_bytes = originals[name]
-        R.require(candidate_row['inventory'] == original_row['inventory'] and
-                  candidate_row['content_sha256'] == original_row['content_sha256'],
+        # A library's embedded Cargo.lock is not release content: the reused archive keeps its
+        # own release's lockfile. Every other file, and the inventory, must still match exactly.
+        candidate_files = R.archive(candidate, name, current[name])
+        original_files = R.archive(original_bytes, name, current[name])
+        R.require(R.has_binary_target(candidate_files) == R.has_binary_target(original_files) and
+                  candidate_row['inventory'] == original_row['inventory'] and
+                  R.reuse_digest(candidate_files) == R.reuse_digest(original_files),
                   'owned crate version has changed package contents')
+        # Reuse means the exact original bytes, already verified against release, registry and provenance.
         rows[name], data[name] = original_row, original_bytes
     selected = [crate['name'] for crate in config['crates'] if crate['name'] not in originals]
     selected += list(source_packages)
@@ -280,8 +354,8 @@ def prepare(config, tag, output, archives=None, dry_run=False, source_packages=(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['check-version', 'prepare', 'pending'])
-    parser.add_argument('--base'); parser.add_argument('--source-tag')
+    parser.add_argument('operation', choices=['check-version', 'prepare', 'pending', 'bump'])
+    parser.add_argument('--base'); parser.add_argument('--source-tag'); parser.add_argument('--to')
     parser.add_argument('--output', type=Path); parser.add_argument('--archives', type=Path)
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--source-package', action='append', default=[])
@@ -289,6 +363,9 @@ def main():
     config = R.policy()
     if args.operation == 'check-version':
         check_version(config, args.base)
+    elif args.operation == 'bump':
+        R.require(args.to is not None, '--to X.Y.Z required')
+        bump(config, args.to)
     elif args.operation == 'pending':
         print(json.dumps({'pending': pending(config)}))
     else:

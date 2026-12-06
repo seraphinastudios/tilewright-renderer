@@ -21,7 +21,21 @@ run_check() {
     MOCK_CARGO_METADATA="$1" tools/check-dependencies.sh
 }
 
-updated="${repository}/tools/fixtures/dependency-metadata.json"
+# The fixture is a hand-written mock whose workspace members carry a
+# placeholder version. Give them the real workspace version so a crate version
+# bump never edits the fixture or this test.
+workspace_version=$(python3 -c 'import tomllib
+with open("Cargo.toml", "rb") as manifest:
+    print(tomllib.load(manifest)["workspace"]["package"]["version"])')
+updated="${temporary}/updated.json"
+jq --arg version "${workspace_version}" '
+  def member: test("^path\\+file:///renderer#[a-z0-9-]+@[^@]+$");
+  def at_version: sub("@[^@]+$"; "@" + $version);
+  walk(if type == "string" and member then at_version else . end)
+  | (.packages[] | select(.source == null) | .version) = $version
+' "${repository}/tools/fixtures/dependency-metadata.json" >"${updated}"
+test "$(jq -r '.packages[] | select(.name == "tilewright-render-ui") | .id' "${updated}")" \
+  = "path+file:///renderer#tilewright-render-ui@${workspace_version}"
 run_check "${updated}"
 
 build_dependency="${temporary}/build-dependency.json"
@@ -81,16 +95,22 @@ if run_check "${undeclared_direct}"; then
   exit 1
 fi
 
-# Font data is permitted for precisely the reviewed UI package/version.
+# Font data is permitted for precisely the UI workspace member at the
+# workspace version, never for a registry package of the same name.
 approved_font="${temporary}/approved-font.json"
 jq '(.packages[] | select(.name == "tilewright-render-ui") | .license) = "MIT AND OFL-1.1"' \
   "${updated}" >"${approved_font}"
 run_check "${approved_font}"
 
-for mutation in unrelated wrong-version forbidden-conjunct; do
+for mutation in unrelated wrong-version registry-copy forbidden-conjunct; do
   case "${mutation}" in
     unrelated) expression='(.packages[] | select(.name == "tilewright-render-ui") | .name) = "unrelated-font"' ;;
-    wrong-version) expression='(.packages[] | select(.name == "tilewright-render-ui") | .version) = "0.7.5"' ;;
+    wrong-version) expression='(.packages[] | select(.name == "tilewright-render-ui") | .version) = "0.0.0"' ;;
+    # A crates.io package of the same name and version beside the member.
+    registry-copy) expression='"registry+https://github.com/rust-lang/crates.io-index" as $registry
+      | (.packages[] | select(.name == "tilewright-render-ui")) as $ui
+      | .packages += [$ui | .source = $registry
+        | .id = ($registry + "#tilewright-render-ui@" + $ui.version)]' ;;
     forbidden-conjunct) expression='(.packages[] | select(.name == "tilewright-render-ui") | .license) = "MIT AND OFL-1.1 AND GPL-3.0-only"' ;;
   esac
   jq "${expression}" "${approved_font}" >"${temporary}/${mutation}.json"

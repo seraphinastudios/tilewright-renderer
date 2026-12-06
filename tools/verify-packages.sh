@@ -20,6 +20,12 @@ mapfile -t crates <<<"${crate_names}"
 
 for crate in "${crates[@]}"; do
   tar -xzf "${packages}/${crate}-${version}.crate" -C "${verification}"
+  # A reused published archive keeps the Cargo.lock of its own release, which
+  # can pin versions absent from this run's offline cache. A library's
+  # lockfile is not release content (docs/CRATE-RELEASE.md), so verify every
+  # extracted crate against this revision's workspace lockfile instead. Only
+  # the extracted copy changes; the staged archives stay byte-identical.
+  install -m 0644 Cargo.lock "${verification}/${crate}-${version}/Cargo.lock"
 done
 
 python3 tools/check-font-crate.py "${packages}/tilewright-render-ui-${version}.crate"
