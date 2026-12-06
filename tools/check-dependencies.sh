@@ -20,7 +20,9 @@ jq -e '
         type == "object"
         and keys == ["allowed_spdx", "name", "reason", "version"]
         and (.name | type == "string" and test("^[a-zA-Z0-9][a-zA-Z0-9_-]*$"))
-        and (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"))
+        and (.version | type == "string"
+          and (. == "workspace"
+            or test("^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$")))
         and (.reason | nonempty_string)
         and (.allowed_spdx | type == "array" and length > 0
           and all(.[]; nonempty_string) and length == (unique | length)))
@@ -128,7 +130,20 @@ jq -e --slurpfile policy policy/dependencies.json '
 
   . as $metadata
   | ($metadata.workspace_members | unique) as $workspace_members
-  | [
+  | [$metadata.packages[]
+      | select(.id as $id | $workspace_members | index($id)) | .version]
+    | unique as $workspace_versions
+  # "workspace" names the workspace member itself at the shared workspace
+  # version: a path package (source null), never a registry copy of the name.
+  | def exception_matches($package):
+      .name == $package.name
+      and if .version == "workspace"
+        then $package.source == null
+          and ($package.id as $id | $workspace_members | index($id)) != null
+          and $workspace_versions == [$package.version]
+        else .version == $package.version
+        end;
+  [
       $metadata.packages[]
       | select(.id as $id | $workspace_members | index($id))
       | .dependencies[]
@@ -140,8 +155,7 @@ jq -e --slurpfile policy policy/dependencies.json '
     and all($metadata.packages[];
       . as $package
       | ($policy[0].package_license_exceptions
-          | map(select(.name == $package.name and .version == $package.version)
-            | .allowed_spdx[]) ) as $package_allowed
+          | map(select(exception_matches($package)) | .allowed_spdx[]) ) as $package_allowed
       | (.license // "") as $expression
       | [$expression
           | scan("\\(|\\)|AND|OR|WITH|/|[A-Za-z0-9][A-Za-z0-9.+-]*")]
