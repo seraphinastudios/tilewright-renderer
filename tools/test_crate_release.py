@@ -160,11 +160,32 @@ class ArchiveTests(unittest.TestCase):
             R.archive(compressed, 'example', '0.1.0')
 
     def test_content_hash_ignores_only_revision_metadata(self):
+        # The manifest's content digest still covers the embedded lockfile (archive integrity).
         value = files(); original = R.content_digest(value)
         value['.cargo_vcs_info.json'] = b'different revision'
         self.assertEqual(R.content_digest(value), original)
         value['Cargo.lock'] += b'\n# dependency graph changed\n'
         self.assertNotEqual(R.content_digest(value), original)
+
+    def test_reuse_digest_ignores_a_library_lockfile_only(self):
+        value = files(); original = R.reuse_digest(value)
+        value['.cargo_vcs_info.json'] = b'different revision'
+        value['Cargo.lock'] += b'\n# dependency graph changed\n'
+        self.assertFalse(R.has_binary_target(value))
+        self.assertEqual(R.reuse_digest(value), original)
+        for key, data in (('src/lib.rs', b'changed'), ('new.txt', b'new')):
+            changed = dict(value); changed[key] = data
+            with self.subTest(key=key):
+                self.assertNotEqual(R.reuse_digest(changed), original)
+
+    def test_binary_target_keeps_lockfile_as_reuse_content(self):
+        for label, extra in (('declared', {'Cargo.toml': files()['Cargo.toml'] + b'[[bin]]\nname="tool"\npath="tool.rs"\n'}),
+                             ('main', {'src/main.rs': b'fn main() {}\n'}), ('bin-dir', {'src/bin/tool.rs': b'fn main() {}\n'})):
+            value = dict(files(), **extra)
+            changed = dict(value, **{'Cargo.lock': value['Cargo.lock'] + b'# changed\n'})
+            with self.subTest(label=label):
+                self.assertTrue(R.has_binary_target(value))
+                self.assertNotEqual(R.reuse_digest(changed), R.reuse_digest(value))
 
     def test_locked_git_dependency_rejected(self):
         entry, _ = row(); contents = files()
@@ -743,12 +764,74 @@ class BoundaryTests(unittest.TestCase):
                 return '[package]\nversion="0.1.0"\n'
             with self.subTest(change=change), patch.object(P, 'git', side_effect=git), \
                  patch.object(P.subprocess, 'run') as command, \
+                 patch.object(P, 'source_has_binary_target', return_value=False), \
                  patch.object(P, 'versions', return_value={'example': '0.1.0'}):
                 command.return_value.returncode = 0
-                with self.assertRaisesRegex(ValueError, 'without reviewed version bump'):
+                with self.assertRaisesRegex(ValueError, 'without reviewed version bump; run python3 '
+                                            'tools/crate_prepare.py bump --to 0.1.1'):
                     P.check_version(config, REVISION)
                 with patch.object(P, 'versions', return_value={'example': '0.1.1'}):
                     P.check_version(config, REVISION)
+
+    def test_version_gate_ignores_library_lockfile_but_not_binary_lockfile(self):
+        def git(*args):
+            if args[0] == 'diff': return 'Cargo.lock'
+            if args[0] == 'cat-file': return ''
+            if args[1].endswith(':policy/crate-release.json'): return json.dumps(CONFIG)
+            if args[1] == REVISION + ':Cargo.toml': return '[workspace.package]\nversion="0.1.0"\n'
+            return '[package]\nversion="0.1.0"\n'
+        with patch.object(P, 'git', side_effect=git), patch.object(P.subprocess, 'run') as command, \
+             patch.object(P, 'versions', return_value={'example': '0.1.0'}):
+            command.return_value.returncode = 0
+            with patch.object(P, 'source_has_binary_target', return_value=False):
+                P.check_version(CONFIG, REVISION)
+            with patch.object(P, 'source_has_binary_target', return_value=True), \
+                 self.assertRaisesRegex(ValueError, 'without reviewed version bump'):
+                P.check_version(CONFIG, REVISION)
+
+    def test_source_binary_target_detection_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); crate = root / 'crates/example'; (crate / 'src').mkdir(parents=True)
+            (crate / 'Cargo.toml').write_text('[package]\nname="example"\n')
+            self.assertFalse(P.source_has_binary_target('crates/example', root))
+            (crate / 'src/bin').mkdir()
+            self.assertTrue(P.source_has_binary_target('crates/example', root))
+            (crate / 'src/bin').rmdir(); (crate / 'src/main.rs').write_text('fn main() {}\n')
+            self.assertTrue(P.source_has_binary_target('crates/example', root))
+            (crate / 'src/main.rs').unlink()
+            (crate / 'Cargo.toml').write_text('[package]\nname="example"\nautobins=false\n[[bin]]\nname="t"\npath="t.rs"\n')
+            self.assertTrue(P.source_has_binary_target('crates/example', root))
+
+    def test_bump_moves_every_exact_copy_and_refuses_partial_edits(self):
+        manifest = '''[workspace]
+members = []
+
+[workspace.package]
+version = "0.1.0"
+
+[workspace.dependencies]
+example = { path = "crates/example", version = "=0.1.0" }
+other = "=0.1.0"
+'''
+        deny = 'exceptions = [{ crate = "tilewright-render-ui@0.1.0", allow = ["OFL-1.1"] }]\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'Cargo.toml').write_text(manifest); (root / 'deny.toml').write_text(deny)
+            run = MagicMock()
+            with redirect_stdout(io.StringIO()):
+                P.bump(CONFIG, '0.2.0', root, run)
+            self.assertEqual((root / 'Cargo.toml').read_text(), manifest.replace('version = "0.1.0"', 'version = "0.2.0"')
+                             .replace('version = "=0.1.0"', 'version = "=0.2.0"'))
+            self.assertIn('tilewright-render-ui@0.2.0', (root / 'deny.toml').read_text())
+            self.assertEqual(run.call_args.args[0], ['cargo', 'update', '--workspace', '--offline'])
+            for target in ('0.2.0', '0.1.9', '1.0', 'v0.3.0'):
+                with self.subTest(target=target), self.assertRaises(ValueError):
+                    P.bump(CONFIG, target, root, run)
+            (root / 'deny.toml').write_text('exceptions = []\n')
+            with self.assertRaisesRegex(ValueError, 'deny.toml'):
+                P.bump(CONFIG, '0.3.0', root, run)
+            self.assertIn('version = "0.2.0"', (root / 'Cargo.toml').read_text())
+            self.assertEqual(run.call_count, 1)
 
     def test_actions_source_ref_cannot_be_overridden_and_read_token_not_in_build(self):
         with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'GITHUB_REF': 'refs/heads/1.0.x',
@@ -1550,7 +1633,6 @@ class StablePackageTests(unittest.TestCase):
     def test_old_content_inventory_and_current_revision_cannot_change(self):
         _, old_bytes, lineage = self.old_fixture()
         mutations = {'code': ('src/lib.rs', b'changed'), 'added-file': ('new.txt', b'new'),
-                     'lock': ('Cargo.lock', files()['Cargo.lock'] + b'# changed\n'),
                      'metadata': ('Cargo.toml', files()['Cargo.toml'].replace(b'license="MIT"', b'license="Apache-2.0"')),
                      'revision': ('.cargo_vcs_info.json', b'{}')}
         for label, (key, value) in mutations.items():
@@ -1561,6 +1643,40 @@ class StablePackageTests(unittest.TestCase):
                  patch.object(P.subprocess, 'run', side_effect=self.commands({'example': make_archive(changed)}, [])):
                 with self.assertRaises(ValueError):
                     P.stage_packages(CONFIG, {'example': '0.1.0'}, {('example', '0.1.0'): lineage}, REVISION, Path(temporary))
+
+    def test_lockfile_only_change_reuses_exact_original_archive(self):
+        _, old_bytes, lineage = self.old_fixture()
+        changed = files(); changed['Cargo.lock'] += b'# newer workspace graph\n'
+        calls = []
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(R, 'asset_bytes', return_value=old_bytes), \
+             patch.object(R, 'registry_state', return_value='present'), \
+             patch.object(P.subprocess, 'run', side_effect=self.commands({'example': make_archive(changed)}, calls)):
+            rows, data = P.stage_packages(CONFIG, {'example': '0.1.0'}, {('example', '0.1.0'): lineage},
+                                          REVISION, Path(temporary))
+        self.assertEqual(rows['example'], lineage[2])
+        self.assertEqual(data, {'example': old_bytes})
+        self.assertEqual(calls[-1], {'example-0.1.0.crate': old_bytes})
+
+    def test_binary_target_lockfile_change_still_needs_a_bump(self):
+        bin_files = files(); bin_files['src/main.rs'] = b'fn main() {}\n'
+        old_files = dict(bin_files, **{'.cargo_vcs_info.json': R.canonical({'git': {'sha1': 'b' * 40}, 'path_in_vcs': 'crates/example'})})
+        old_bytes = make_archive(old_files)
+        entry = P.package_row(CONFIG['crates'][0], '0.1.0', old_bytes)
+        lineage = ({'id': 1}, {'revision': 'b' * 40}, entry, 'c' * 64)
+        for label, candidate in (('unchanged', bin_files),
+                                 ('lock', dict(bin_files, **{'Cargo.lock': bin_files['Cargo.lock'] + b'# changed\n'}))):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary, \
+                 patch.object(R, 'asset_bytes', return_value=old_bytes), \
+                 patch.object(R, 'registry_state', return_value='present'), \
+                 patch.object(P.subprocess, 'run', side_effect=self.commands({'example': make_archive(candidate)}, [])):
+                stage = lambda: P.stage_packages(CONFIG, {'example': '0.1.0'}, {('example', '0.1.0'): lineage},
+                                                 REVISION, Path(temporary))
+                if label == 'unchanged':
+                    self.assertEqual(stage()[1], {'example': old_bytes})
+                else:
+                    with self.assertRaisesRegex(ValueError, 'changed package contents'):
+                        stage()
 
     def test_unready_or_conflicting_original_blocks_before_any_cargo(self):
         _, old_bytes, lineage = self.old_fixture()

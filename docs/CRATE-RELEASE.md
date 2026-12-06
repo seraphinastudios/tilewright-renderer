@@ -18,29 +18,68 @@ independent of the semantic-release source tag. Change the workspace version and
 all exact internal dependency requirements together whenever packaged content
 changes after publication. Required validation compares packaged content with
 the accepted base and rejects changed content at an unchanged published version.
+A change to a crate's directory, the root `Cargo.toml`, `.cargo/`, the
+toolchain or the policy path counts as changed content for the crates it
+affects. A change to `Cargo.lock` alone does not: see [the embedded
+lockfile](#the-embedded-cargolock).
 
-A version bump changes these files together, as one reviewed set:
+Bump the version with one command:
+
+```sh
+python3 tools/crate_prepare.py bump --to X.Y.Z
+```
+
+It moves, as one reviewed set:
 
 - `Cargo.toml`: the workspace `version` and the eight exact
   `tilewright-*` internal dependency requirements;
 - `Cargo.lock`, refreshed with `cargo update --workspace --offline`;
-- `policy/dependencies.json`: the `tilewright-render-ui` OFL-1.1 exception's
-  `version`;
-- `tools/fixtures/dependency-metadata.json`: the `tilewright-render-ui` id,
-  version and resolve node;
-- `tools/test-check-dependencies.sh`: the `wrong-version` mutation, set to the
-  previous version;
-- `deny.toml`: the `tilewright-render-ui@VERSION` licence exception. Until it
-  moves, `cargo deny` fails with "unmatched license exception" and rejects the
-  crate's OFL-1.1 licence.
+- `deny.toml`: the `tilewright-render-ui@VERSION` licence exception. cargo-deny
+  keeps the exact version on purpose, so the exception never covers a registry
+  copy of the name. Until it moves, `cargo deny` fails with "unmatched license
+  exception" and rejects the crate's OFL-1.1 licence.
 
-`python3 tools/crate_prepare.py check-version --base <base commit>` confirms
-the bump.
+It refuses a version that does not move forward and stops before writing if any
+of these copies is missing. Nothing else names the crate version:
+`policy/dependencies.json` grants the OFL-1.1 exception to the
+`tilewright-render-ui` workspace member at the workspace version
+(`"version": "workspace"`, which `tools/check-dependencies.sh` matches only for
+a path package with no source), and `tools/test-check-dependencies.sh` injects
+the workspace version into its mock metadata. A failed `check-version` prints
+the bump command with the next patch version; use a minor bump for a public API
+break. `python3 tools/crate_prepare.py check-version --base <base commit>`
+confirms the bump.
+
+### The embedded Cargo.lock
+
+Since Cargo 1.84 every packaged library carries a `Cargo.lock`. Cargo ignores a
+dependency's lockfile, so for a library it is release evidence, not content.
+The owner decided on 2026-12-06 that a lockfile-only change, such as a
+dependency update with no manifest change, needs no crate version bump:
+
+- `check-version` ignores `Cargo.lock` unless a policy crate has a `bin`
+  target;
+- when preparation reuses a published coordinate, it compares the inventory and
+  every file except `Cargo.lock` and `.cargo_vcs_info.json`. A crate with a
+  declared `bin` target, `src/main.rs` or `src/bin/` keeps `Cargo.lock` in the
+  comparison;
+- `tools/verify-packages.sh` verifies each extracted crate against the
+  workspace `Cargo.lock` of the revision being released, not the one embedded
+  in the archive, because a reused archive can pin versions absent from the
+  offline cache.
+
+The trade-off: a reused archive keeps the `Cargo.lock` of the release that
+first published it, which can be older than `main`'s. cargo-deny, Trivy, Syft
+and `tools/check-dependencies.sh` still check the workspace lockfile on every
+pull request, on `main` and in each release, and the CLI and browser package
+build from it. Reused archives are never rebuilt or replaced, and the
+attestation is unchanged.
 
 For already published coordinates, preparation packages each candidate separately
 against the production registry twice. It compares the complete inventory and
-canonical contents, including `Cargo.lock`, with the original owning archive;
-only the candidate's VCS revision is excluded from that content comparison.
+canonical contents with the original owning archive; only the candidate's VCS
+revision and, for a library, its embedded `Cargo.lock` are excluded from that
+content comparison. Reuse always stages the original archive's exact bytes.
 The original archive must match its owning source provenance and the registry
 API, index and downloaded bytes before reuse. Missing, conflicting or unresolved
 registry state stops preparation.
@@ -50,7 +89,7 @@ twice-reproduced new packages. Only new coordinates enter Cargo's packaging
 overlay, so a source-only commit cannot replace published dependency checksums
 with checksums of regenerated archives. Existing coordinates remain owned by
 the original release and are omitted from the new manifest and assets. A genuine
-content or lockfile change at an existing version still requires a version bump.
+content change at an existing version still requires a version bump.
 Explicit `--source-package NAME` selections require `publish = false`; they join
 the new package graph for verification and remain source assets without registry
 ownership. Maintenance and offline validation continue to verify their complete

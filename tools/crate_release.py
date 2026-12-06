@@ -521,9 +521,26 @@ def archive(data, name, version):
     return files
 
 
-def content_digest(files):
+def content_digest(files, ignored=frozenset({'.cargo_vcs_info.json'})):
     return digest(canonical([[name, len(data), digest(data)] for name, data in sorted(files.items())
-                             if name != '.cargo_vcs_info.json']))
+                             if name not in ignored]))
+
+
+def has_binary_target(files):
+    """Fail closed: any declared or conventional bin target counts, even with autobins disabled."""
+    manifest = tomllib.loads(files['Cargo.toml'].decode())
+    return 'bin' in manifest or any(name == 'src/main.rs' or name.startswith('src/bin/') for name in files)
+
+
+def reuse_digest(files):
+    """Content that must match before a published archive is reused at an unchanged version.
+
+    Cargo ignores a library's embedded Cargo.lock when the crate is a dependency, so for a
+    library the lockfile is release evidence, not content. A crate with a bin target keeps it.
+    """
+    if has_binary_target(files):
+        return content_digest(files)
+    return content_digest(files, frozenset({'.cargo_vcs_info.json', 'Cargo.lock'}))
 
 
 def string(value, nullable=False):
