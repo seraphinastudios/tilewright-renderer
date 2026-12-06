@@ -152,8 +152,8 @@ def bump(config, target, root=ROOT, run=subprocess.run):
     manifest_path.write_text(manifest)
     deny_path.write_text(deny)
     try:
-        run(['cargo', 'update', '--workspace', '--offline'], cwd=root, env=clean_environment(), check=True,
-            timeout=300, stderr=subprocess.PIPE, text=True)
+        updated = run(['cargo', 'update', '--workspace', '--offline'], cwd=root, env=clean_environment(), check=True,
+                      timeout=300, stderr=subprocess.PIPE, text=True)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
         # Leave nothing half-written: restore both files to their exact original contents.
         manifest_path.write_text(original_manifest)
@@ -163,6 +163,10 @@ def bump(config, target, root=ROOT, run=subprocess.run):
               'One possible cause is a dependency missing from the offline cache (try `cargo fetch`).',
               file=sys.stderr)
         raise
+    # Pass Cargo's own report (the packages it moved, any warnings) through on success too.
+    report = getattr(updated, 'stderr', None)
+    if isinstance(report, str):
+        sys.stderr.write(report)
     print(f'Bumped the renderer crates {current} -> {target}: Cargo.toml, Cargo.lock, deny.toml.')
 
 
