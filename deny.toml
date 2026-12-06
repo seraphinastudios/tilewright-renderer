@@ -19,7 +19,7 @@ allow = ["Apache-2.0", "BSD-2-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 # version. cargo-deny 0.20.2 package specs use @ for an exact version; keep
 # it exact. `python3 tools/crate_prepare.py bump --to X.Y.Z` moves it with the
 # workspace crate version.
-exceptions = [{ crate = "tilewright-render-ui@0.7.5", allow = ["OFL-1.1"] }]
+exceptions = [{ crate = "tilewright-render-ui@0.8.0", allow = ["OFL-1.1"] }]
 
 [bans]
 multiple-versions = "allow"
