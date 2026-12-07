@@ -18,10 +18,11 @@ jobs:
   # The native half of the release revalidation, before source-package: no
   # release bytes, no credentials. It runs first rather than beside
   # source-package so that "Re-run failed jobs" after a failure here also
-  # reruns source-package in the same attempt, which crate publication needs. Pushes and dispatches on main run it on the
-  # studio's own runners, whose runner group admits only selected workflows on
-  # refs/heads/main, this one included; every other ref (maintenance branches,
-  # dispatches elsewhere) stays on GitHub-hosted runners. Setting the
+  # reruns source-package in the same attempt, which crate publication needs.
+  # Pushes and dispatches on main run it on the studio's own runners, whose
+  # runner group admits only selected workflows on refs/heads/main, this one
+  # included; every other ref (maintenance branches, dispatches elsewhere)
+  # stays on GitHub-hosted runners. Setting the
   # repository or organization variable STUDIO_RUNNERS to `off` sends new runs
   # back to GitHub-hosted runners, for example while those runners are down.
   # The jobs that build, attest and publish release bytes always run on
