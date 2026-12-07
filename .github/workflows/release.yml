@@ -15,8 +15,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The native half of the release revalidation: no release bytes, no
+  # credentials. On main it runs on the studio's own runners. Their runner
+  # group admits only this workflow on refs/heads/main, so every other ref
+  # (maintenance branches, dispatches elsewhere) stays on GitHub-hosted
+  # runners. The jobs that build, attest and publish release bytes always run
+  # on GitHub-hosted runners: crate publication verifies that.
+  revalidate-native:
+    name: Revalidate native release revision
+    runs-on: ${{ github.ref == 'refs/heads/main' && fromJSON('["Linux","X64","ci-build-public"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 50
+    env:
+      CARGO_HOME: /tmp/tilewright-renderer-cargo
+      CARGO_TARGET_DIR: /tmp/tilewright-renderer-target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.18.1
+      - name: Install pinned release dependencies
+        run: tools/install-ci-dependencies.sh
+      - name: Fetch the complete locked cross-target graph
+        run: cargo fetch --locked
+      - name: Revalidate exact release revision (native)
+        run: tools/validate.sh native
+
   source-package:
     name: Prepare renderer release without publication credentials
+    needs: revalidate-native
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     outputs:
@@ -38,8 +67,9 @@ jobs:
         run: tools/install-ci-dependencies.sh
       - name: Fetch the complete locked cross-target graph
         run: cargo fetch --locked
-      - name: Revalidate exact release revision
-        run: tools/validate.sh
+      # The native half ran in revalidate-native; this job needs it.
+      - name: Revalidate exact release revision (web package and release dry run)
+        run: tools/validate.sh web-and-release
       - name: Verify release branch policy
         run: node scripts/release/test-release-policy.cjs
       - name: Install pinned commit analysis without lifecycle scripts
