@@ -23,7 +23,7 @@ jobs:
   # on GitHub-hosted runners: crate publication verifies that.
   revalidate-native:
     name: Revalidate native release revision
-    runs-on: ${{ github.ref == 'refs/heads/main' && fromJSON('["Linux","X64","ci-build-public"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ github.ref == 'refs/heads/main' && contains(fromJSON('["push","workflow_dispatch"]'), github.event_name) && fromJSON('["Linux","X64","ci-build-public"]') || 'ubuntu-24.04' }}
     timeout-minutes: 50
     env:
       CARGO_HOME: /tmp/tilewright-renderer-cargo
