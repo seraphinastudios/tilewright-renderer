@@ -119,8 +119,21 @@ publisher checks release/tag/repository identity, verifies every asset and
 normalized dependency record, exchanges GitHub OIDC in `crates-io-release`, and
 uploads the stored archives directly to crates.io. It runs no Cargo build or
 package hook. Source and application builds run first in a separate read-only
-job without publication credentials; the source-release finalizer verifies the
-prepared revision, source version and checksums before creating a tag. Dependencies must become visible with matching
+job without publication credentials. The native half of the release
+revalidation (`tools/validate.sh native`) runs before it in its own job,
+`Revalidate native release revision`, which the preparing job needs. For
+pushes and dispatches on `main` that job runs on the studio's own runners. It
+produces no release bytes and holds no credentials, and those runners admit
+only selected workflows on `refs/heads/main`, this one included. The preparing
+and attesting jobs always run on GitHub-hosted runners; publication checks the
+attesting job's runner through its certificate. If the studio's runners are
+down, set the repository or organization variable `STUDIO_RUNNERS` to `off`,
+cancel the waiting run and dispatch the workflow again on `main`: the new run
+uses GitHub-hosted runners. After a native revalidation failure, "Re-run
+failed jobs" also reruns the preparing job, which never ran, in the same
+attempt.
+The source-release finalizer verifies the prepared revision, source version
+and checksums before creating a tag. Dependencies must become visible with matching
 checksums in the sparse index before dependent uploads proceed. Existing exact
 packages are idempotent; a conflicting checksum stops publication. Hourly
 reconciliation revisits eligible releases to recover interrupted dispatches or
