@@ -54,6 +54,16 @@ jobs:
       - name: Fetch the complete locked cross-target graph
         run: cargo fetch --locked
       - name: Revalidate exact release revision (native)
+        # Vulkan through lavapipe alone. These runners have no GPU, so lavapipe
+        # is the only usable driver anyway. With Ubuntu 26.04's Mesa 26.2 and
+        # every Mesa driver installed, the GPU tests that create devices in
+        # parallel crash (SIGSEGV) in most runs; lavapipe alone does not. The
+        # loader matches manifest file names, which differ between Ubuntu
+        # releases (lvp_icd.json, lvp_icd.x86_64.json). Revisit this if these
+        # runners gain a GPU, or once a fixed Mesa reaches them: until then
+        # the check runs on llvmpipe, and the probe output says so.
+        env:
+          VK_LOADER_DRIVERS_SELECT: '*lvp*'
         run: tools/validate.sh native
 
   source-package:
