@@ -1568,3 +1568,22 @@ fn top_down_order_ignores_ground_first() {
     view.heights = field([0, 0], 2, 2, &[Some(0), Some(0), Some(-8), Some(0)]);
     assert_eq!(painter_ids(&view), [4, 2, 1, 3]);
 }
+
+#[test]
+fn ground_first_reach_stays_bounded_at_tiny_zooms() {
+    // The snapping margin grows as the zoom shrinks; at the smallest zooms
+    // every object holds back its whole next diagonal instead of
+    // overflowing the column arithmetic.
+    let mut view = tall_on_a_square(HeightField::empty());
+    for zoom in [1e-3, 1e-12, f32::MIN_POSITIVE, 1e-45] {
+        view.camera.zoom = zoom;
+        compile(&view, SceneLimits::default()).unwrap();
+    }
+    // With the object sunk below the ground, it holds back all of its next
+    // diagonal; the order is decided before culling drops the quads.
+    view.objects[0].z = -1;
+    view.camera.zoom = 1e-12;
+    let first = super::Projector::new(&view, SceneLimits::default()).ground_first(&view);
+    // Objects: the tall one, then ground (0, 0), (1, 0), (0, 1), (1, 1).
+    assert_eq!(first, [false, true, false, false, true]);
+}

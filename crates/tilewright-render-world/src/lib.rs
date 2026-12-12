@@ -964,20 +964,26 @@ impl Projector {
             let centre = (front_x - front_y) as f64 * half + f64::from(object.offset_px[0]);
             let reach = span[0] / 2.0 + ground_reach + margin;
             // Ground tiles on diagonal `next` sit at columns of its parity.
-            #[allow(clippy::cast_possible_truncation)]
-            let low = ((centre - reach) / half).ceil() as i64;
-            #[allow(clippy::cast_possible_truncation)]
-            let high = ((centre + reach) / half).floor() as i64;
-            let low = low + (low - next).rem_euclid(2);
+            // The reach is counted in `f64` first, so a tiny zoom's margin
+            // cannot overflow the column arithmetic.
+            let (low, high) = (
+                ((centre - reach) / half).ceil(),
+                ((centre + reach) / half).floor(),
+            );
             if high < low {
                 continue;
             }
-            if (high - low) / 2 + 1 > MAXIMUM_MARKED_COLUMNS {
+            #[allow(clippy::cast_precision_loss)]
+            if (high - low) / 2.0 + 1.0 > MAXIMUM_MARKED_COLUMNS as f64 {
                 lower(diagonals.entry(next).or_insert(f64::INFINITY), base);
-            } else {
-                for column in (low..=high).step_by(2) {
-                    lower(columns.entry((next, column)).or_insert(f64::INFINITY), base);
-                }
+                continue;
+            }
+            // Both ends lie within a few tiles of a bounded tile coordinate.
+            #[allow(clippy::cast_possible_truncation)]
+            let (low, high) = (low as i64, high as i64);
+            let low = low + (low - next).rem_euclid(2);
+            for column in (low..=high).step_by(2) {
+                lower(columns.entry((next, column)).or_insert(f64::INFINITY), base);
             }
         }
         view.objects
