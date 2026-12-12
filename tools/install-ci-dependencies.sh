@@ -11,9 +11,11 @@ test -n "${GITHUB_PATH:-}"
 # 115 MB of this download and its slowest part whenever the mirror was slow.
 #
 # SDL's source build needs CMake, a C and C++ toolchain with make, and
-# pkg-config. GitHub-hosted images ship them, but the studio's own runners,
-# where release.yml revalidates main, do not ship all of them, so the build
-# tools are listed here too.
+# pkg-config, and xvfb-run needs xauth, which xvfb only recommends. The
+# studio's own runners, where release.yml revalidates main, do not ship all
+# of them, so they are listed here. GitHub-hosted images have the rest
+# already; apt adds the distribution's CMake beside the image's own
+# /usr/local/bin copy, which stays first on PATH.
 sudo apt-get update
 sudo apt-get install --no-install-recommends --yes \
   build-essential cmake \
@@ -22,7 +24,7 @@ sudo apt-get install --no-install-recommends --yes \
   libibus-1.0-dev libpipewire-0.3-dev libpulse-dev libsndio-dev libudev-dev \
   liburing-dev libvulkan-dev libwayland-dev libx11-dev libxcursor-dev \
   libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev libxrandr-dev \
-  libxss-dev libxtst-dev mesa-vulkan-drivers pkgconf ripgrep xvfb
+  libxss-dev libxtst-dev mesa-vulkan-drivers pkgconf ripgrep xauth xvfb
 
 install -d "${RUNNER_TEMP}/bin"
 rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt \
