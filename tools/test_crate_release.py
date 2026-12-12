@@ -64,11 +64,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         'README.md': b'Example.', 'src/lib.rs': b'pub fn example() {}\n'}
 
 
-def make_archive(members=None, special=None):
+def make_archive(members=None, special=None, prefix='example-0.1.0/'):
+    """A .crate-shaped tar.gz with the same bytes on every run.
+
+    tarfile's 'w:gz' stamps the current time into the gzip header, which would
+    change the archive's sha256 from run to run, so the header's mtime is fixed."""
     output = io.BytesIO()
-    with tarfile.open(fileobj=output, mode='w:gz') as stream:
+    with gzip.GzipFile(fileobj=output, mode='wb', mtime=0) as compressed, \
+         tarfile.open(fileobj=compressed, mode='w') as stream:
         for name, data in (files() if members is None else members).items():
-            member = tarfile.TarInfo('example-0.1.0/' + name)
+            member = tarfile.TarInfo(prefix + name)
             member.size = len(data)
             stream.addfile(member, io.BytesIO(data))
         if special:
@@ -727,7 +732,9 @@ class BoundaryTests(unittest.TestCase):
                     self.assertIn('no definite result', output)
                     self.assertIn('intent refs/tags/crate-upload-intent/example/0.1.0 stays reserved', output)
                     self.assertIn('Only after authoritative confirmation', output)
-                    self.assertNotIn('429', output)
+                    # Not the rate-limit refusal advice. Match its wording, not a bare '429':
+                    # this message prints the archive's hex sha256, which can contain '429'.
+                    self.assertNotIn('HTTP 429', output)
                 else:
                     self.assertNotIn('intent', output)
 
@@ -1583,12 +1590,7 @@ class StablePackageTests(unittest.TestCase):
         contents = {key: value.replace(b'example', name.encode()) for key, value in files().items()}
         if not publish:
             contents['Cargo.toml'] = contents['Cargo.toml'].replace(b'publish=["crates-io"]', b'publish=false')
-        output = io.BytesIO()
-        with tarfile.open(fileobj=output, mode='w:gz') as stream:
-            for key, data in contents.items():
-                member = tarfile.TarInfo(f'{name}-0.1.0/{key}'); member.size = len(data)
-                stream.addfile(member, io.BytesIO(data))
-        return output.getvalue()
+        return make_archive(contents, prefix=f'{name}-0.1.0/')
 
     def test_mixed_graph_is_partitioned_and_cli_stays_source_only(self):
         old, old_bytes, lineage = self.old_fixture()
