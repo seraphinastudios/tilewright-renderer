@@ -732,6 +732,7 @@ class BoundaryTests(unittest.TestCase):
                     self.assertIn('no definite result', output)
                     self.assertIn('intent refs/tags/crate-upload-intent/example/0.1.0 stays reserved', output)
                     self.assertIn('Only after authoritative confirmation', output)
+                    self.assertIn(f"appears with sha256 {entry['sha256']}", output)
                     # Not the rate-limit refusal advice. Match its wording, not a bare '429':
                     # this message prints the archive's hex sha256, which can contain '429'.
                     self.assertNotIn('HTTP 429', output)
