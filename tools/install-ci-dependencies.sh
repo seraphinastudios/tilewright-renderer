@@ -9,14 +9,20 @@ test -n "${GITHUB_PATH:-}"
 # and the only C build in the locked graph (`cc`, through SDL's source build)
 # is outside it, so the Rust target below is all it needs. MinGW was about
 # 115 MB of this download and its slowest part whenever the mirror was slow.
+#
+# SDL's source build needs CMake, a C and C++ toolchain with make, and
+# pkg-config. GitHub-hosted images ship them, but the studio's own runners,
+# where release.yml revalidates main, do not ship all of them, so the build
+# tools are listed here too.
 sudo apt-get update
 sudo apt-get install --no-install-recommends --yes \
+  build-essential cmake \
   libasound2-dev libdbus-1-dev libdecor-0-dev \
   libdrm-dev libegl1-mesa-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev \
   libibus-1.0-dev libpipewire-0.3-dev libpulse-dev libsndio-dev libudev-dev \
   liburing-dev libvulkan-dev libwayland-dev libx11-dev libxcursor-dev \
   libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev libxrandr-dev \
-  libxss-dev libxtst-dev mesa-vulkan-drivers ripgrep xvfb
+  libxss-dev libxtst-dev mesa-vulkan-drivers pkgconf ripgrep xvfb
 
 install -d "${RUNNER_TEMP}/bin"
 rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt \
