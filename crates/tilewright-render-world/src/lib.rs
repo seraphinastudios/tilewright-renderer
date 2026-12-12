@@ -9,7 +9,10 @@
 //! top-down), terrain stretching, draw order, animation frame selection and
 //! object effects, and produces textured quads for any renderer backend.
 
-use std::{collections::HashSet, fmt};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
 use tilewright_scene::{
     Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_SCENE_TEXTURES, Quad, ResourceId,
     Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
@@ -148,8 +151,13 @@ pub struct WorldObject {
     pub tint: [f32; 3],
     pub grayscale: f32,
     pub glow: Option<GlowEffect>,
-    /// Draw the object a second time after the next diagonal (isometric) or
-    /// row (top-down), so tall art is not cut by later neighbours.
+    /// Draw the object a second time after the standing art of the next
+    /// diagonal (isometric) or after the next row (top-down), so tall art
+    /// is not cut by later neighbours.
+    ///
+    /// Isometric views draw flat ground before the standing art behind it,
+    /// so there the repeat only matters for raised ground or standing art
+    /// on the next diagonal.
     ///
     /// Double draw is for opaque art. The repeat composites over the first
     /// copy, so [`compile`] rejects it together with `alpha < 1` or a glow.
@@ -338,7 +346,9 @@ pub struct WorldView {
     pub heights: HeightField,
     pub stretch: Stretch,
     /// Render-layer ranks below this are ground layers. Top-down projection
-    /// draws them before every other layer.
+    /// draws them before every other layer. Isometric projection orders by
+    /// anchor instead: ground-anchored art that does not rise above the
+    /// standing art behind it draws before that art.
     pub ground_layer_ranks: u16,
     pub objects: Vec<WorldObject>,
 }
@@ -399,18 +409,20 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
     validate(view, limits)?;
     let projector = Projector::new(view, limits);
     check_emission(view, &projector, limits)?;
+    let ground_first = projector.ground_first(view);
     let mut entries: Vec<Entry<'_>> = Vec::with_capacity(draws);
     for (index, object) in view.objects.iter().enumerate() {
         let sequence = u32::try_from(index).map_err(|_| Error::InvalidValue)?;
+        let first = ground_first.get(index).copied().unwrap_or(false);
         entries.push(Entry {
-            key: projector.order_key(object, false, view.ground_layer_ranks),
+            key: projector.order_key(object, false, view.ground_layer_ranks, first),
             object,
             sequence,
             repeat: false,
         });
         if object.double_draw {
             entries.push(Entry {
-                key: projector.order_key(object, true, view.ground_layer_ranks),
+                key: projector.order_key(object, true, view.ground_layer_ranks, first),
                 object,
                 sequence,
                 repeat: true,
@@ -524,6 +536,9 @@ struct Entry<'a> {
 struct OrderKey {
     group: u8,
     primary: i64,
+    /// Within an isometric diagonal slot: ground that draws first (0), the
+    /// standing art of the diagonal before (1), then other ground (2).
+    phase: u8,
     rank: u32,
     sub_layer: i16,
     row: i64,
@@ -813,7 +828,22 @@ impl Projector {
         )
     }
 
-    fn order_key(&self, object: &WorldObject, repeat: bool, ground_ranks: u16) -> OrderKey {
+    /// The painter-order key of one draw.
+    ///
+    /// Isometric scenes walk diagonal slots. Slot `k` draws, in order: the
+    /// ground of diagonal `k` that goes first (see [`Self::ground_first`]),
+    /// the standing art whose front tile is on diagonal `k - 1`, then the
+    /// rest of the ground of diagonal `k`. Standing art therefore draws over
+    /// flat ground on the next diagonal, which its lower corners overlap,
+    /// and under ground there that rises above its base. A double-draw
+    /// repeat draws at the end of the standing art of the next diagonal.
+    fn order_key(
+        &self,
+        object: &WorldObject,
+        repeat: bool,
+        ground_ranks: u16,
+        ground_first: bool,
+    ) -> OrderKey {
         let front_x = object.tile[0] + i64::from(object.footprint[0]) - 1;
         let front_y = object.tile[1] + i64::from(object.footprint[1]) - 1;
         let bump = i64::from(repeat);
@@ -823,17 +853,28 @@ impl Projector {
             u32::from(object.layer_rank)
         };
         match self.projection {
-            Projection::Isometric { .. } => OrderKey {
-                group: 1,
-                primary: front_x + front_y + bump,
-                rank,
-                sub_layer: object.sub_layer,
-                row: 0,
-                column: front_x,
-            },
+            Projection::Isometric { .. } => {
+                let diagonal = front_x + front_y;
+                let (primary, phase) = match (object.anchor, repeat) {
+                    (_, true) => (diagonal + 2, 1),
+                    (Anchor::Standing, false) => (diagonal + 1, 1),
+                    (Anchor::Ground, false) if ground_first => (diagonal, 0),
+                    (Anchor::Ground, false) => (diagonal, 2),
+                };
+                OrderKey {
+                    group: 1,
+                    primary,
+                    phase,
+                    rank,
+                    sub_layer: object.sub_layer,
+                    row: 0,
+                    column: front_x,
+                }
+            }
             Projection::TopDown { .. } if object.layer_rank < ground_ranks && !repeat => OrderKey {
                 group: 0,
                 primary: i64::from(object.layer_rank),
+                phase: 0,
                 rank: 0,
                 sub_layer: object.sub_layer,
                 row: object.tile[1],
@@ -842,12 +883,119 @@ impl Projector {
             Projection::TopDown { .. } => OrderKey {
                 group: 1,
                 primary: front_y + bump,
+                phase: 0,
                 rank,
                 sub_layer: object.sub_layer,
                 row: 0,
                 column: front_x,
             },
         }
+    }
+
+    /// Which objects are isometric ground that draws before the standing
+    /// art of the diagonal behind it; every entry is `false` in top-down.
+    ///
+    /// Ground on diagonal `k` goes first unless some standing object whose
+    /// front tile is on diagonal `k - 1`, and whose art can overlap the
+    /// ground's art horizontally on screen, stands lower than the ground's
+    /// highest corner (both in screen pixels of lift). Screen x does not
+    /// depend on heights, so the overlap test uses each object's widest
+    /// frame, scale, rotation, glow and offset, widened by two screen pixels
+    /// for snapping. It is conservative: a pair it cannot rule out counts as
+    /// overlapping, and ground then keeps its 0.8 place.
+    ///
+    /// Each standing object marks the ground columns of the next diagonal it
+    /// can reach, at most [`MAXIMUM_MARKED_COLUMNS`]; one that reaches more
+    /// marks the whole diagonal instead. The cost is linear in the object
+    /// count, and only lookups touch the maps, so the result does not depend
+    /// on their iteration order.
+    fn ground_first(&self, view: &WorldView) -> Vec<bool> {
+        let Projection::Isometric { tile_width, .. } = self.projection else {
+            return Vec::new();
+        };
+        let half = f64::from(tile_width) / 2.0;
+        let ppu = f64::from(self.stretch.pixels_per_unit);
+        let widest = |object: &WorldObject| {
+            object
+                .animation
+                .frames
+                .iter()
+                .fold((0_u32, 0_u32), |(width, height), frame| {
+                    (width.max(frame.width), height.max(frame.height))
+                })
+        };
+        // Bent ground maps its art onto a diamond one art pixel larger than
+        // its cell, so it can reach this much further than flat ground.
+        let bent = half / (half - SEAM_BLEED_PX);
+        let ground_reach = view
+            .objects
+            .iter()
+            .filter(|object| object.anchor == Anchor::Ground)
+            .map(|object| f64::from(widest(object).0) / 2.0 * bent)
+            .fold(None, |reach: Option<f64>, value| {
+                Some(reach.map_or(value, |reach| reach.max(value)))
+            });
+        let Some(ground_reach) = ground_reach else {
+            return vec![false; view.objects.len()];
+        };
+        let margin = 2.0 / self.zoom;
+        // The lowest standing base, in pixels of lift, per ground tile
+        // column of the next diagonal, and per whole diagonal.
+        let mut columns: HashMap<(i64, i64), f64> = HashMap::new();
+        let mut diagonals: HashMap<i64, f64> = HashMap::new();
+        let lower = |slot: &mut f64, base: f64| *slot = slot.min(base);
+        for object in &view.objects {
+            if object.anchor != Anchor::Standing {
+                continue;
+            }
+            let front_x = object.tile[0] + i64::from(object.footprint[0]) - 1;
+            let front_y = object.tile[1] + i64::from(object.footprint[1]) - 1;
+            let next = front_x + front_y + 1;
+            let base = (f64::from(Self::tile_height(view, object)) + f64::from(object.z)) * ppu;
+            let (width, height) = widest(object);
+            let radius = object.glow.map_or(0.0, |glow| f64::from(glow.radius_px));
+            let [scale_x, scale_y] = object.scale.map(f64::from);
+            let span = rotated_span(
+                (f64::from(width) + 2.0 * radius) * scale_x,
+                (f64::from(height) + 2.0 * radius) * scale_y,
+                f64::from(object.rotation_degrees).to_radians(),
+            );
+            #[allow(clippy::cast_precision_loss)]
+            let centre = (front_x - front_y) as f64 * half + f64::from(object.offset_px[0]);
+            let reach = span[0] / 2.0 + ground_reach + margin;
+            // Ground tiles on diagonal `next` sit at columns of its parity.
+            #[allow(clippy::cast_possible_truncation)]
+            let low = ((centre - reach) / half).ceil() as i64;
+            #[allow(clippy::cast_possible_truncation)]
+            let high = ((centre + reach) / half).floor() as i64;
+            let low = low + (low - next).rem_euclid(2);
+            if high < low {
+                continue;
+            }
+            if (high - low) / 2 + 1 > MAXIMUM_MARKED_COLUMNS {
+                lower(diagonals.entry(next).or_insert(f64::INFINITY), base);
+            } else {
+                for column in (low..=high).step_by(2) {
+                    lower(columns.entry((next, column)).or_insert(f64::INFINITY), base);
+                }
+            }
+        }
+        view.objects
+            .iter()
+            .map(|object| {
+                if object.anchor != Anchor::Ground {
+                    return false;
+                }
+                let [x, y] = object.tile;
+                let top = self
+                    .ground_corners(view, object)
+                    .iter()
+                    .fold(f64::NEG_INFINITY, |top, corner| top.max(*corner))
+                    * ppu;
+                let below = |base: Option<&f64>| base.is_none_or(|base| top <= *base);
+                below(columns.get(&(x + y, x - y))) && below(diagonals.get(&(x + y)))
+            })
+            .collect()
     }
 
     fn tile_height(view: &WorldView, object: &WorldObject) -> i32 {
@@ -1301,6 +1449,11 @@ const GROUND_UV_MARGIN: f64 = 1.0 / 65_536.0;
 /// margin keeps it inside both, so the ground still covers it.
 /// A power of two, so the move is exact in `f64`.
 const GROUND_TIE_OFFSET_PX: f64 = 1.0 / 128.0;
+
+/// Most ground tiles of the next diagonal one standing object marks when
+/// deciding which isometric ground draws first; wider art marks the whole
+/// diagonal.
+const MAXIMUM_MARKED_COLUMNS: i64 = 16;
 
 /// Rows and columns of the mesh a bent isometric tile becomes.
 const MESH_STEPS: u16 = 4;

@@ -7,6 +7,8 @@ mod atlas;
 mod corpus;
 mod crowd;
 #[cfg(test)]
+mod ground_first;
+#[cfg(test)]
 mod seams;
 mod ui;
 mod world;
