@@ -112,10 +112,16 @@ knows nothing about any game or content format.
   uses only each object's widest frame, scale, rotation, glow and offset,
   widened by two screen pixels for snapping; when it cannot rule a pair out,
   the ground stays in part 3. Each standing object marks at most 16 ground
-  tiles of the next diagonal, and wider art holds back that whole diagonal,
-  so the work is one pass over the objects. Flat ground therefore never cuts
-  standing art, which draws once, so translucent and glowing tall art looks
-  right. Heights, cliffs and ramps that rise above an object's base in front
+  tiles of the next diagonal, and wider art holds back that whole diagonal;
+  only tiles that hold ground are kept, so the work is one pass over the
+  objects. Columns are clamped to where ground can lie before any integer
+  arithmetic, so no offset or zoom can overflow it. A double-drawn object's
+  repeat draws in the slot two diagonals past its own, so a standing one also
+  holds back the ground there that rises above its base, and a ground one holds
+  back all the ground there it can reach, as 0.8 drew it. Flat ground
+  therefore no longer cuts standing art where its foot meets the next
+  diagonal, and the art draws once, so translucent and glowing tall art
+  looks right there. Heights, cliffs and ramps that rise above an object's base in front
   of it still hide it as before. Other pairs keep their 0.8 relative order,
   except that ground of one diagonal can split between parts 1 and 3, and
   isometric ground now draws before the standing art of its own diagonal
@@ -123,9 +129,12 @@ knows nothing about any game or content format.
   the clock.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
-  `ground_layer_ranks` still applies only to top-down. Art that hangs below its foot (a downward offset) and ground
-  art taller than its diamond can still overlap ground or art two diagonals
-  away, and are cut as before.
+  `ground_layer_ranks` still applies only to top-down. Some art still reaches
+  ground two or more diagonals ahead, which draws after it and cuts it as
+  before: art that hangs below its foot (a downward offset), a glow halo,
+  whose padding extends below the foot, and rotated art, whose corners can
+  swing below it. Ground art taller than its diamond can likewise overlap
+  art behind it.
 
   Double-drawn objects repeat after the standing art of the next diagonal
   (isometric) or after the next row (top-down) so tall art is not cut by

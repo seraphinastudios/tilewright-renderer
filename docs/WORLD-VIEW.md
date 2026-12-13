@@ -156,16 +156,21 @@ What this changes for consumers:
   frames, and different semantic, depth and coverage planes, wherever
   standing art met flat ground on the next diagonal. Picking there now
   selects the standing art, as drawn.
-- Translucent and glowing tall art now shows whole over flat ground and
-  blends once. Opaque tall art no longer needs `double_draw` for flat ground;
+- Translucent and glowing tall art now draws over flat ground on the next
+  diagonal and blends once. Glow halos and rotated or downward-offset art can
+  still reach ground two diagonals ahead and be cut there, as before. Opaque tall art no longer needs `double_draw` for flat ground;
   the flag still works as before and only matters for raised ground or
   standing art on the next diagonal. Its repeat now draws after the standing
-  art of the next diagonal, which also puts it after the flat ground two
-  diagonals ahead.
+  art of the next diagonal, after the flat ground two diagonals ahead that
+  does not rise above the object's base, and before the rest of that
+  diagonal's ground. A double-drawn ground object's repeat still draws before
+  the ground it can reach two diagonals ahead.
 - Ground-anchored objects in isometric views draw before the standing art of
   their own diagonal whatever their layer ranks, and ground tiles of one
   diagonal can change order with each other where some rise above nearby
-  standing art and others do not. Where such neighbours' bent meshes
-  overlap by their seam bleed, a few pixels can change owner.
-See [architecture](ARCHITECTURE.md#world-compiler) for how projection,
-stretching, draw order, and effects are applied.
+  standing art and others do not. That split overrides layer rank within
+  the diagonal. Where such neighbours' bent meshes overlap by their seam
+  bleed, a few pixels can change owner, and ground art wider than its
+  diamond can change owner over everything it overlaps. Because the split
+  depends on which standing art is near, those owners can also flip as
+  standing art moves past.
