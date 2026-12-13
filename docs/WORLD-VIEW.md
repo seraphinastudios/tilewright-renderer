@@ -158,13 +158,16 @@ What this changes for consumers:
   selects the standing art, as drawn.
 - Translucent and glowing tall art now draws over flat ground on the next
   diagonal and blends once. Glow halos and rotated or downward-offset art can
-  still reach ground two diagonals ahead and be cut there, as before. Opaque tall art no longer needs `double_draw` for flat ground;
-  the flag still works as before and only matters for raised ground or
-  standing art on the next diagonal. Its repeat now draws after the standing
-  art of the next diagonal, after the flat ground two diagonals ahead that
-  does not rise above the object's base, and before the rest of that
+  still reach ground two diagonals ahead and be cut there, as before.
+- Opaque tall art no longer needs `double_draw` for flat ground; the flag
+  still works as before and only matters for raised ground or standing art
+  on the next diagonal. Its repeat now draws after the standing art of the
+  next diagonal, can draw after the flat ground two diagonals ahead that
+  does not rise above the object's base, and draws before the rest of that
   diagonal's ground. A double-drawn ground object's repeat still draws before
-  the ground it can reach two diagonals ahead.
+  the ground it can reach two diagonals ahead, so near such a tile, standing
+  art on the next diagonal is cut by flat ground two diagonals ahead, as in
+  0.8.
 - Ground-anchored objects in isometric views draw before the standing art of
   their own diagonal whatever their layer ranks, and ground tiles of one
   diagonal can change order with each other where some rise above nearby

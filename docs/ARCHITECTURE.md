@@ -107,26 +107,33 @@ knows nothing about any game or content format.
   two diagonals ahead starts below the art's foot. Ground on diagonal k goes
   in part 1 unless a standing object on diagonal k − 1 whose art can overlap
   it horizontally stands lower, in screen pixels of lift, than the ground's
-  highest corner. An object's base is its tile's height plus its `z`; ground
-  corners are taken after stretching. Screen x does not depend on heights, so the overlap test
-  uses only each object's widest frame, scale, rotation, glow and offset,
-  widened by two screen pixels for snapping; when it cannot rule a pair out,
-  the ground stays in part 3. Each standing object marks at most 16 ground
-  tiles of the next diagonal, and wider art holds back that whole diagonal;
-  only tiles that hold ground are kept, so the work is one pass over the
-  objects. Columns are clamped to where ground can lie before any integer
-  arithmetic, so no offset or zoom can overflow it. A double-drawn object's
-  repeat draws in the slot two diagonals past its own, so a standing one also
-  holds back the ground there that rises above its base, and a ground one holds
-  back all the ground there it can reach, as 0.8 drew it. Flat ground
-  therefore no longer cuts standing art where its foot meets the next
-  diagonal, and the art draws once, so translucent and glowing tall art
-  looks right there. Heights, cliffs and ramps that rise above an object's base in front
-  of it still hide it as before. Other pairs keep their 0.8 relative order,
-  except that ground of one diagonal can split between parts 1 and 3, and
-  isometric ground now draws before the standing art of its own diagonal
-  whatever their ranks. The order does not depend on the camera centre or
-  the clock.
+  highest corner. An object's base is its tile's height plus its `z`;
+  ground corners are taken after stretching. Screen x does not depend on
+  heights, so the overlap test uses only each object's widest frame, scale,
+  rotation, glow and offset, widened by two screen pixels for snapping; when
+  it cannot rule a pair out, the ground stays in part 3.
+
+  A double-drawn object's repeat draws in the slot two diagonals past its
+  own, so a standing one also holds back the ground there that rises above
+  its base, and a ground one holds back all the ground there it can reach,
+  as 0.8 drew it. Each object marks at most 16 ground tiles per diagonal it
+  holds back, and wider art holds back that whole diagonal. The marks are
+  sorted vectors of the keys ground occupies, built with one sort, so with
+  n objects and g ground objects the work is O(g log g + n log g) whatever
+  the coordinates. A column range that lies wholly outside where ground can
+  lie is skipped before any integer arithmetic, so no offset or zoom can
+  overflow it.
+
+  Flat ground therefore no longer cuts standing art where its foot meets the
+  next diagonal, and the art draws once, so translucent and glowing tall art
+  looks right there. Heights, cliffs and ramps that rise above an object's
+  base in front of it still hide it as before. Other pairs keep their 0.8
+  relative order, with three exceptions: ground of one diagonal can split
+  between parts 1 and 3; isometric ground now draws before the standing art
+  of its own diagonal whatever their ranks; and a double-draw repeat now
+  draws after the part-1 ground two diagonals ahead, where 0.8 drew it
+  before all of that diagonal. The order does not depend on the camera
+  centre or the clock.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches
