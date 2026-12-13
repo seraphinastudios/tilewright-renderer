@@ -1676,3 +1676,128 @@ fn huge_offsets_cannot_overflow_the_ground_first_columns() {
         }
     }
 }
+
+/// Which of [object, (1, 0), (2, -1), (-1, 2)] go first, with the object
+/// on (0, 0) sunk below the flat ground so any tile it reaches is held
+/// back. (2, -1) and (-1, 2) are on diagonal 1 at columns 3 and -3, 72 px
+/// either side of the object's foot.
+fn reached(object: WorldObject, zoom: f32, heights: HeightField) -> Vec<bool> {
+    let mut view = ground_first_view(
+        vec![
+            object,
+            ground(1, [1, 0]),
+            ground(2, [2, -1]),
+            ground(3, [-1, 2]),
+        ],
+        heights,
+    );
+    view.camera.zoom = zoom;
+    super::Projector::new(&view, SceneLimits::default()).ground_first(&view)
+}
+
+fn sunk(width: u32, height: u32) -> WorldObject {
+    let mut object = WorldObject::new(
+        SemanticId(10),
+        [0, 0],
+        3,
+        Anchor::Standing,
+        texture(2, width, height),
+    );
+    object.z = -1;
+    object
+}
+
+// Ground art 48 px wide reaches 24 × 24 / 23 px from its centre when bent,
+// and the margin is 2 / zoom px, so art reaches column 3 once its own half
+// width passes 72 − 25.04 − 2 / zoom px.
+
+#[test]
+fn the_x_offset_moves_what_art_reaches() {
+    assert_eq!(
+        reached(sunk(20, 40), 1.0, HeightField::empty())[1..],
+        [false, true, true]
+    );
+    let mut right = sunk(20, 40);
+    right.offset_px = [40.0, 0.0];
+    assert_eq!(
+        reached(right, 1.0, HeightField::empty())[1..],
+        [false, false, true]
+    );
+    let mut left = sunk(20, 40);
+    left.offset_px = [-40.0, 0.0];
+    // Shifted left, it no longer reaches (1, 0) either.
+    assert_eq!(
+        reached(left, 1.0, HeightField::empty())[1..],
+        [true, true, false]
+    );
+}
+
+#[test]
+fn scale_widens_what_art_reaches() {
+    let mut scaled = sunk(20, 40);
+    scaled.scale = [5.0, 1.0];
+    assert_eq!(
+        reached(scaled, 1.0, HeightField::empty())[1..],
+        [false, false, false]
+    );
+}
+
+#[test]
+fn rotation_widens_what_art_reaches() {
+    assert_eq!(
+        reached(sunk(80, 80), 1.0, HeightField::empty())[1..],
+        [false, true, true]
+    );
+    let mut rotated = sunk(80, 80);
+    rotated.rotation_degrees = 45.0;
+    assert_eq!(
+        reached(rotated, 1.0, HeightField::empty())[1..],
+        [false, false, false]
+    );
+}
+
+#[test]
+fn glow_widens_what_art_reaches() {
+    let mut glowing = sunk(80, 80);
+    glowing.glow = Some(GlowEffect {
+        color: [1.0; 4],
+        radius_px: 5.0,
+        pulse_millis: 0,
+    });
+    assert_eq!(
+        reached(glowing, 1.0, HeightField::empty())[1..],
+        [false, false, false]
+    );
+}
+
+#[test]
+fn bent_ground_reaches_past_its_cell() {
+    // Tile (2, -1) is raised and bent by its flat neighbours, and the
+    // object stands at height 0. Art 90 px wide reaches it only through the
+    // bent mesh's extra reach: 45 + 25.04 + 2 ≥ 72 > 45 + 24 + 2.
+    let mut heights = vec![Some(0); 9];
+    heights[4] = Some(8);
+    let mut object = sunk(90, 40);
+    object.z = 0;
+    let first = reached(object, 1.0, field([1, -2], 3, 3, &heights));
+    assert!(!first[2], "the bent raised tile is held back");
+    // Art 88 px wide does not reach it.
+    let mut object = sunk(88, 40);
+    object.z = 0;
+    let first = reached(object, 1.0, field([1, -2], 3, 3, &heights));
+    assert!(first[2]);
+}
+
+#[test]
+fn the_snapping_margin_widens_reach_at_fractional_zoom() {
+    // At zoom 1.5 the margin is 4/3 px: 46 + 25.04 + 1.33 ≥ 72, while
+    // 45 + 25.04 + 1.33 < 72.
+    assert_eq!(
+        reached(sunk(92, 40), 1.5, HeightField::empty())[1..],
+        [false, false, false]
+    );
+    assert_eq!(
+        reached(sunk(90, 40), 1.5, HeightField::empty())[1..],
+        [false, true, true]
+    );
+}
