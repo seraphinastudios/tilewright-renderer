@@ -904,26 +904,23 @@ impl Projector {
     /// for snapping. It is conservative: a pair it cannot rule out counts as
     /// overlapping, and ground then keeps its 0.8 place.
     ///
-    /// Each standing object marks the ground columns of the next diagonal it
-    /// can reach, at most [`MAXIMUM_MARKED_COLUMNS`]; one that reaches more
-    /// marks the whole diagonal instead. The cost is linear in the object
-    /// count, and only lookups touch the maps, so the result does not depend
-    /// on their iteration order.
+    /// A double-draw repeat draws in the slot of diagonal `k + 2`, so a
+    /// double-drawn standing object also holds back the ground it can reach
+    /// there that rises above its base, and a double-drawn ground object
+    /// holds back all the ground it can reach there, as 0.8 drew it.
+    ///
+    /// Each object marks the ground columns it can reach, at most
+    /// [`MAXIMUM_MARKED_COLUMNS`] per diagonal; one that reaches more marks
+    /// the whole diagonal instead. Columns are clamped to where ground tiles
+    /// can lie before any integer arithmetic. The cost is linear in the
+    /// object count, and only lookups touch the maps, so the result does
+    /// not depend on their layout.
     fn ground_first(&self, view: &WorldView) -> Vec<bool> {
         let Projection::Isometric { tile_width, .. } = self.projection else {
             return Vec::new();
         };
         let half = f64::from(tile_width) / 2.0;
         let ppu = f64::from(self.stretch.pixels_per_unit);
-        let widest = |object: &WorldObject| {
-            object
-                .animation
-                .frames
-                .iter()
-                .fold((0_u32, 0_u32), |(width, height), frame| {
-                    (width.max(frame.width), height.max(frame.height))
-                })
-        };
         // Bent ground maps its art onto a diamond one art pixel larger than
         // its cell, so it can reach this much further than flat ground.
         let bent = half / (half - SEAM_BLEED_PX);
@@ -939,51 +936,66 @@ impl Projector {
             return vec![false; view.objects.len()];
         };
         let margin = 2.0 / self.zoom;
-        // The lowest standing base, in pixels of lift, per ground tile
-        // column of the next diagonal, and per whole diagonal.
-        let mut columns: HashMap<(i64, i64), f64> = HashMap::new();
-        let mut diagonals: HashMap<i64, f64> = HashMap::new();
-        let lower = |slot: &mut f64, base: f64| *slot = slot.min(base);
+        // The lowest base, in pixels of lift, that holds back each ground
+        // tile (by diagonal and column) and each diagonal holding ground.
+        // The maps hold only keys that ground occupies, made before any
+        // object marks them, and are only looked up afterwards, so their
+        // fixed hasher cannot change the result.
+        let grounds = view
+            .objects
+            .iter()
+            .filter(|object| object.anchor == Anchor::Ground)
+            .count();
+        let mut columns: HashMap<(i64, i64), f64, Fixed> =
+            HashMap::with_capacity_and_hasher(grounds, Fixed::default());
+        let mut diagonals: HashMap<i64, f64, Fixed> =
+            HashMap::with_capacity_and_hasher(grounds, Fixed::default());
         for object in &view.objects {
-            if object.anchor != Anchor::Standing {
-                continue;
+            if object.anchor == Anchor::Ground {
+                let [x, y] = object.tile;
+                columns.insert((x + y, x - y), f64::INFINITY);
+                diagonals.insert(x + y, f64::INFINITY);
             }
-            let front_x = object.tile[0] + i64::from(object.footprint[0]) - 1;
-            let front_y = object.tile[1] + i64::from(object.footprint[1]) - 1;
-            let next = front_x + front_y + 1;
-            let base = (f64::from(Self::tile_height(view, object)) + f64::from(object.z)) * ppu;
-            let (width, height) = widest(object);
-            let radius = object.glow.map_or(0.0, |glow| f64::from(glow.radius_px));
-            let [scale_x, scale_y] = object.scale.map(f64::from);
-            let span = rotated_span(
-                (f64::from(width) + 2.0 * radius) * scale_x,
-                (f64::from(height) + 2.0 * radius) * scale_y,
-                f64::from(object.rotation_degrees).to_radians(),
-            );
-            #[allow(clippy::cast_precision_loss)]
-            let centre = (front_x - front_y) as f64 * half + f64::from(object.offset_px[0]);
-            let reach = span[0] / 2.0 + ground_reach + margin;
-            // Ground tiles on diagonal `next` sit at columns of its parity.
-            // The reach is counted in `f64` first, so a tiny zoom's margin
-            // cannot overflow the column arithmetic.
+        }
+        let lower = |slot: Option<&mut f64>, base: f64| {
+            if let Some(slot) = slot {
+                *slot = slot.min(base);
+            }
+        };
+        // Ground tiles lie within this many half tiles of column 0.
+        #[allow(clippy::cast_precision_loss)]
+        let bound = (2 * MAXIMUM_TILE_COORDINATE + 2) as f64;
+        for object in &view.objects {
+            let Some((targets, base, centre, reach)) = holds_back(view, object, half, ppu, bent)
+            else {
+                continue;
+            };
+            let reach = reach + ground_reach + margin;
+            // Columns are counted in `f64` and clamped to where ground can
+            // lie, so no offset or zoom can overflow the column arithmetic.
             let (low, high) = (
                 ((centre - reach) / half).ceil(),
                 ((centre + reach) / half).floor(),
             );
-            if high < low {
+            if high < low || high < -bound || low > bound {
                 continue;
             }
+            let (low, high) = (low.max(-bound), high.min(bound));
             #[allow(clippy::cast_precision_loss)]
-            if (high - low) / 2.0 + 1.0 > MAXIMUM_MARKED_COLUMNS as f64 {
-                lower(diagonals.entry(next).or_insert(f64::INFINITY), base);
-                continue;
-            }
-            // Both ends lie within a few tiles of a bounded tile coordinate.
+            let wide = (high - low) / 2.0 + 1.0 > MAXIMUM_MARKED_COLUMNS as f64;
             #[allow(clippy::cast_possible_truncation)]
             let (low, high) = (low as i64, high as i64);
-            let low = low + (low - next).rem_euclid(2);
-            for column in (low..=high).step_by(2) {
-                lower(columns.entry((next, column)).or_insert(f64::INFINITY), base);
+            for target in targets {
+                if wide {
+                    lower(diagonals.get_mut(&target), base);
+                    continue;
+                }
+                // Ground tiles on diagonal `target` sit at columns of its
+                // parity.
+                let low = low + (low - target).rem_euclid(2);
+                for column in (low..=high).step_by(2) {
+                    lower(columns.get_mut(&(target, column)), base);
+                }
             }
         }
         view.objects
@@ -1455,6 +1467,98 @@ const GROUND_UV_MARGIN: f64 = 1.0 / 65_536.0;
 /// margin keeps it inside both, so the ground still covers it.
 /// A power of two, so the move is exact in `f64`.
 const GROUND_TIE_OFFSET_PX: f64 = 1.0 / 128.0;
+
+/// The widest and tallest frame of an object's animation.
+fn widest(object: &WorldObject) -> (u32, u32) {
+    object
+        .animation
+        .frames
+        .iter()
+        .fold((0_u32, 0_u32), |(width, height), frame| {
+            (width.max(frame.width), height.max(frame.height))
+        })
+}
+
+/// For [`Projector::ground_first`]: the diagonals whose ground an object's
+/// draws precede, the base in pixels of lift that ground must not rise
+/// above to draw first, and the centre and half width in art pixels of
+/// what the object can cover on screen. `None` for ground that is not
+/// double-drawn.
+fn holds_back(
+    view: &WorldView,
+    object: &WorldObject,
+    half: f64,
+    ppu: f64,
+    bent: f64,
+) -> Option<(std::ops::RangeInclusive<i64>, f64, f64, f64)> {
+    let front_x = object.tile[0] + i64::from(object.footprint[0]) - 1;
+    let front_y = object.tile[1] + i64::from(object.footprint[1]) - 1;
+    let diagonal = front_x + front_y;
+    #[allow(clippy::cast_precision_loss)]
+    let column = (front_x - front_y) as f64 * half;
+    // Which diagonals the object's draws precede, and the base
+    // their ground must not rise above to draw before them.
+    match object.anchor {
+        Anchor::Standing => {
+            let (width, height) = widest(object);
+            let radius = object.glow.map_or(0.0, |glow| f64::from(glow.radius_px));
+            let [scale_x, scale_y] = object.scale.map(f64::from);
+            let span = rotated_span(
+                (f64::from(width) + 2.0 * radius) * scale_x,
+                (f64::from(height) + 2.0 * radius) * scale_y,
+                f64::from(object.rotation_degrees).to_radians(),
+            );
+            let base =
+                (f64::from(Projector::tile_height(view, object)) + f64::from(object.z)) * ppu;
+            // The first draw precedes diagonal + 1; a repeat also
+            // precedes the ground of diagonal + 2.
+            Some((
+                diagonal + 1..=diagonal + 1 + i64::from(object.double_draw),
+                base,
+                column + f64::from(object.offset_px[0]),
+                span[0] / 2.0,
+            ))
+        }
+        // A ground repeat precedes the ground of diagonal + 2 it
+        // can reach, as in 0.8, whatever that ground's height.
+        Anchor::Ground if object.double_draw => Some((
+            diagonal + 2..=diagonal + 2,
+            f64::NEG_INFINITY,
+            column,
+            f64::from(widest(object).0) / 2.0 * bent,
+        )),
+        Anchor::Ground => None,
+    }
+}
+
+/// A fixed, cheap hasher for the ground-first maps, which are only looked
+/// up, so their layout never affects the result.
+#[derive(Clone, Copy, Default)]
+struct FixedHasher(u64);
+
+impl std::hash::Hasher for FixedHasher {
+    fn finish(&self) -> u64 {
+        // Fold the high bits down so table indices see all of them.
+        self.0 ^ (self.0 >> 29)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u64(u64::from(*byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[allow(clippy::cast_sign_loss)]
+    fn write_i64(&mut self, value: i64) {
+        self.write_u64(value as u64);
+    }
+}
+
+type Fixed = std::hash::BuildHasherDefault<FixedHasher>;
 
 /// Most ground tiles of the next diagonal one standing object marks when
 /// deciding which isometric ground draws first; wider art marks the whole

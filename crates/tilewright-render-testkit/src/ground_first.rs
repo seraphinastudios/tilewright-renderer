@@ -224,3 +224,46 @@ fn translucent_tall_art_composites_once_over_the_next_diagonal() {
         assert_eq!(frame.semantic_ids[index], STANDING);
     }
 }
+
+#[test]
+fn a_double_draw_repeat_stays_under_raised_ground_in_colour_and_picking() {
+    let (provider, ground, _) = provider();
+    let (bytes, digest) = texture_envelope(20, 80, &vec![[200, 60, 40, 255]; 20 * 80]);
+    provider.insert(ResourceId(3), 1, bytes).unwrap();
+    let slim = TextureRef {
+        id: ResourceId(3),
+        revision: 1,
+        digest,
+        width: 20,
+        height: 80,
+    };
+    let mut standing = WorldObject::new(SemanticId(STANDING), [0, 0], 3, Anchor::Standing, slim);
+    standing.double_draw = true;
+    // Tile (1, 1), two diagonals ahead, rises 16 px over the object's foot.
+    let heights = HeightField {
+        origin: [0, 0],
+        width: 2,
+        height: 2,
+        heights: vec![Some(0), Some(0), Some(0), Some(16)],
+    };
+    let view = view(Some(standing), heights, ground);
+    let bare = render(&view_like(&view, ground), &provider);
+    let frame = render(&view, &provider);
+    let mut covered = 0;
+    for index in standing_pixels(&view) {
+        let colour = &frame.rgba8[index * 4..index * 4 + 4];
+        if bare.semantic_ids[index] == 4 {
+            covered += 1;
+            assert_eq!(frame.semantic_ids[index], 4, "pixel {index}");
+            assert_eq!(
+                colour,
+                &bare.rgba8[index * 4..index * 4 + 4],
+                "pixel {index}"
+            );
+        } else {
+            assert_eq!(frame.semantic_ids[index], STANDING, "pixel {index}");
+            assert_eq!(colour, [200, 60, 40, 255], "pixel {index}");
+        }
+    }
+    assert!(covered > 20, "the raised tile overlaps the object");
+}

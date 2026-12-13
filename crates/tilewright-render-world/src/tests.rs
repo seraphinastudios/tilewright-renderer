@@ -1587,3 +1587,92 @@ fn ground_first_reach_stays_bounded_at_tiny_zooms() {
     // Objects: the tall one, then ground (0, 0), (1, 0), (0, 1), (1, 1).
     assert_eq!(first, [false, true, false, false, true]);
 }
+
+#[test]
+fn double_draw_repeats_stay_under_raised_ground_two_diagonals_ahead() {
+    // The repeat draws in the slot of diagonal 2, so raised ground there
+    // must still follow it, or the unpickable repeat would paint over
+    // ground that picking reports.
+    let mut object = WorldObject::new(
+        SemanticId(1),
+        [0, 0],
+        3,
+        Anchor::Standing,
+        texture(2, 20, 80),
+    );
+    object.double_draw = true;
+    let mut view = ground_first_view(
+        vec![
+            object,
+            ground(2, [1, 0]),
+            ground(3, [0, 1]),
+            ground(4, [1, 1]),
+        ],
+        field([0, 0], 2, 2, &[Some(0), Some(0), Some(0), Some(16)]),
+    );
+    view.stretch.enabled = false;
+    let scene = compile(&view, SceneLimits::default()).unwrap();
+    let order: Vec<(u32, bool)> = scene
+        .quads()
+        .iter()
+        .map(|quad| (quad.semantic_id.0, quad.pickable))
+        .collect();
+    assert_eq!(
+        order,
+        [(3, true), (2, true), (1, true), (1, false), (4, true)]
+    );
+    // Flat ground on diagonal 2 still draws first.
+    view.heights = HeightField::empty();
+    assert_eq!(painter_ids(&view), [3, 2, 1, 4, 1]);
+}
+
+#[test]
+fn double_drawn_ground_repeats_before_the_ground_it_reaches() {
+    // Ground (0, 0) repeats in the slot of diagonal 2. The ground there it
+    // can reach, (1, 1) and (2, 0), follows the repeat as in 0.8; (3, -1)
+    // is out of reach and draws first.
+    let mut repeated = ground(1, [0, 0]);
+    repeated.double_draw = true;
+    let view = ground_first_view(
+        vec![
+            repeated,
+            ground(4, [1, 1]),
+            ground(5, [2, 0]),
+            ground(6, [3, -1]),
+        ],
+        HeightField::empty(),
+    );
+    let scene = compile(&view, SceneLimits::default()).unwrap();
+    let order: Vec<(u32, bool)> = scene
+        .quads()
+        .iter()
+        .map(|quad| (quad.semantic_id.0, quad.pickable))
+        .collect();
+    assert_eq!(
+        order,
+        [(1, true), (6, true), (1, false), (4, true), (5, true)]
+    );
+}
+
+#[test]
+fn huge_offsets_cannot_overflow_the_ground_first_columns() {
+    // Objects on both diagonal parities with offsets far beyond any tile,
+    // and with ranges that straddle the edge of where ground can lie.
+    #[allow(clippy::cast_precision_loss)]
+    let bound = 2.0 * super::MAXIMUM_TILE_COORDINATE as f32;
+    for tile in [[0, 1], [-3, -3], [super::MAXIMUM_TILE_COORDINATE, 0]] {
+        for offset in [1e38, -1e38, f32::MAX, -f32::MAX, 1e15, -1e15, bound * 24.0] {
+            let mut object = tall(10, tile);
+            object.offset_px = [offset, 0.0];
+            object.double_draw = true;
+            let view = ground_first_view(
+                vec![object, ground(1, [1, 1]), ground(2, [-2, -2])],
+                HeightField::empty(),
+            );
+            let first = super::Projector::new(&view, SceneLimits::default()).ground_first(&view);
+            assert_eq!(first.len(), 3);
+            // Emission may reject the view; ordering must not panic first.
+            let _ = compile(&view, SceneLimits::default());
+        }
+    }
+}
