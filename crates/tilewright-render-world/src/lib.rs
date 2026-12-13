@@ -9,10 +9,7 @@
 //! top-down), terrain stretching, draw order, animation frame selection and
 //! object effects, and produces textured quads for any renderer backend.
 
-use std::{
-    collections::{HashMap, HashSet},
-    fmt,
-};
+use std::{collections::HashSet, fmt};
 use tilewright_scene::{
     Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_SCENE_TEXTURES, Quad, ResourceId,
     Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
@@ -910,11 +907,13 @@ impl Projector {
     /// holds back all the ground it can reach there, as 0.8 drew it.
     ///
     /// Each object marks the ground columns it can reach, at most
-    /// [`MAXIMUM_MARKED_COLUMNS`] per diagonal; one that reaches more marks
-    /// the whole diagonal instead. Columns are clamped to where ground tiles
-    /// can lie before any integer arithmetic. The cost is linear in the
-    /// object count, and only lookups touch the maps, so the result does
-    /// not depend on their layout.
+    /// [`MAXIMUM_MARKED_COLUMNS`] per diagonal it holds back; one that
+    /// reaches more marks that whole diagonal instead. A range that lies
+    /// wholly outside where ground tiles can lie is skipped before any
+    /// integer arithmetic. The marks are sorted vectors of the keys ground
+    /// occupies, so with `n` objects and `g` ground objects the cost is
+    /// O(n log g) after one O(g log g) sort, whatever the coordinates, and
+    /// the result has no hash or seed in it.
     fn ground_first(&self, view: &WorldView) -> Vec<bool> {
         let Projection::Isometric { tile_width, .. } = self.projection else {
             return Vec::new();
@@ -938,30 +937,10 @@ impl Projector {
         let margin = 2.0 / self.zoom;
         // The lowest base, in pixels of lift, that holds back each ground
         // tile (by diagonal and column) and each diagonal holding ground.
-        // The maps hold only keys that ground occupies, made before any
-        // object marks them, and are only looked up afterwards, so their
-        // fixed hasher cannot change the result.
-        let grounds = view
-            .objects
-            .iter()
-            .filter(|object| object.anchor == Anchor::Ground)
-            .count();
-        let mut columns: HashMap<(i64, i64), f64, Fixed> =
-            HashMap::with_capacity_and_hasher(grounds, Fixed::default());
-        let mut diagonals: HashMap<i64, f64, Fixed> =
-            HashMap::with_capacity_and_hasher(grounds, Fixed::default());
-        for object in &view.objects {
-            if object.anchor == Anchor::Ground {
-                let [x, y] = object.tile;
-                columns.insert((x + y, x - y), f64::INFINITY);
-                diagonals.insert(x + y, f64::INFINITY);
-            }
-        }
-        let lower = |slot: Option<&mut f64>, base: f64| {
-            if let Some(slot) = slot {
-                *slot = slot.min(base);
-            }
-        };
+        // They are sorted once and hold only keys that ground occupies, so
+        // every mark is a binary search and every read a direct index: no
+        // hashing, and no input can make them slow.
+        let mut marks = GroundMarks::new(&view.objects);
         // Ground tiles lie within this many half tiles of column 0.
         #[allow(clippy::cast_precision_loss)]
         let bound = (2 * MAXIMUM_TILE_COORDINATE + 2) as f64;
@@ -971,8 +950,10 @@ impl Projector {
                 continue;
             };
             let reach = reach + ground_reach + margin;
-            // Columns are counted in `f64` and clamped to where ground can
-            // lie, so no offset or zoom can overflow the column arithmetic.
+            // Columns are counted in `f64`. Skipping a range that lies
+            // wholly outside where ground can lie is what keeps a huge offset
+            // or tiny zoom from overflowing the integer casts below; the
+            // clamp after it only guards them defensively.
             let (low, high) = (
                 ((centre - reach) / half).ceil(),
                 ((centre + reach) / half).floor(),
@@ -987,31 +968,25 @@ impl Projector {
             let (low, high) = (low as i64, high as i64);
             for target in targets {
                 if wide {
-                    lower(diagonals.get_mut(&target), base);
+                    marks.lower_diagonal(target, base);
                     continue;
                 }
-                // Ground tiles on diagonal `target` sit at columns of its
-                // parity.
-                let low = low + (low - target).rem_euclid(2);
-                for column in (low..=high).step_by(2) {
-                    lower(columns.get_mut(&(target, column)), base);
-                }
+                marks.lower_columns(target, low..=high, base);
             }
         }
         view.objects
             .iter()
-            .map(|object| {
-                if object.anchor != Anchor::Ground {
+            .enumerate()
+            .map(|(index, object)| {
+                let Some(base) = marks.base(index) else {
                     return false;
-                }
-                let [x, y] = object.tile;
+                };
                 let top = self
                     .ground_corners(view, object)
                     .iter()
                     .fold(f64::NEG_INFINITY, |top, corner| top.max(*corner))
                     * ppu;
-                let below = |base: Option<&f64>| base.is_none_or(|base| top <= *base);
-                below(columns.get(&(x + y, x - y))) && below(diagonals.get(&(x + y)))
+                top <= base
             })
             .collect()
     }
@@ -1531,37 +1506,89 @@ fn holds_back(
     }
 }
 
-/// A fixed, cheap hasher for the ground-first maps, which are only looked
-/// up, so their layout never affects the result.
-#[derive(Clone, Copy, Default)]
-struct FixedHasher(u64);
+/// The lowest base, in pixels of lift, marked on each ground tile key
+/// (diagonal, column) and on each diagonal holding ground, for
+/// [`Projector::ground_first`]. The keys are sorted once, so marking is a
+/// binary search and reading an object's base an index, whatever the keys.
+struct GroundMarks {
+    /// Unique (diagonal, column) keys in order, and their bases.
+    columns: Vec<((i64, i64), f64)>,
+    /// Unique diagonals in order, and their bases.
+    diagonals: Vec<(i64, f64)>,
+    /// Per object, its column and diagonal slots if it is ground.
+    slots: Vec<Option<(u32, u32)>>,
+}
 
-impl std::hash::Hasher for FixedHasher {
-    fn finish(&self) -> u64 {
-        // Fold the high bits down so table indices see all of them.
-        self.0 ^ (self.0 >> 29)
+impl GroundMarks {
+    fn new(objects: &[WorldObject]) -> Self {
+        let mut keys: Vec<((i64, i64), u32)> = objects
+            .iter()
+            .enumerate()
+            .filter(|(_, object)| object.anchor == Anchor::Ground)
+            .filter_map(|(index, object)| {
+                let [x, y] = object.tile;
+                Some(((x + y, x - y), u32::try_from(index).ok()?))
+            })
+            .collect();
+        keys.sort_unstable();
+        let mut marks = Self {
+            columns: Vec::new(),
+            diagonals: Vec::new(),
+            slots: vec![None; objects.len()],
+        };
+        for (key, index) in keys {
+            if marks.columns.last().is_none_or(|last| last.0 != key) {
+                marks.columns.push((key, f64::INFINITY));
+            }
+            if marks.diagonals.last().is_none_or(|last| last.0 != key.0) {
+                marks.diagonals.push((key.0, f64::INFINITY));
+            }
+            // Slots count fewer entries than objects, which fit `u32`.
+            #[allow(clippy::cast_possible_truncation)]
+            let slot = (
+                marks.columns.len() as u32 - 1,
+                marks.diagonals.len() as u32 - 1,
+            );
+            marks.slots[index as usize] = Some(slot);
+        }
+        marks
     }
 
-    fn write(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.write_u64(u64::from(*byte));
+    /// Lowers the ground tiles of `diagonal` in `columns` to at most `base`.
+    fn lower_columns(&mut self, diagonal: i64, columns: std::ops::RangeInclusive<i64>, base: f64) {
+        let (low, high) = ((diagonal, *columns.start()), (diagonal, *columns.end()));
+        let start = self.columns.partition_point(|mark| mark.0 < low);
+        for mark in &mut self.columns[start..] {
+            if mark.0 > high {
+                break;
+            }
+            mark.1 = mark.1.min(base);
         }
     }
 
-    fn write_u64(&mut self, value: u64) {
-        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    /// Lowers the whole of `diagonal` to at most `base`.
+    fn lower_diagonal(&mut self, diagonal: i64, base: f64) {
+        if let Ok(slot) = self
+            .diagonals
+            .binary_search_by_key(&diagonal, |mark| mark.0)
+        {
+            self.diagonals[slot].1 = self.diagonals[slot].1.min(base);
+        }
     }
 
-    #[allow(clippy::cast_sign_loss)]
-    fn write_i64(&mut self, value: i64) {
-        self.write_u64(value as u64);
+    /// The lowest base that holds back object `index`, if it is ground.
+    fn base(&self, index: usize) -> Option<f64> {
+        let (column, diagonal) = self.slots.get(index).copied().flatten()?;
+        Some(
+            self.columns[column as usize]
+                .1
+                .min(self.diagonals[diagonal as usize].1),
+        )
     }
 }
 
-type Fixed = std::hash::BuildHasherDefault<FixedHasher>;
-
-/// Most ground tiles of the next diagonal one standing object marks when
-/// deciding which isometric ground draws first; wider art marks the whole
+/// Most ground tiles one object marks on each diagonal it holds back when
+/// deciding which isometric ground draws first; wider art marks that whole
 /// diagonal.
 const MAXIMUM_MARKED_COLUMNS: i64 = 16;
 

@@ -1801,3 +1801,30 @@ fn the_snapping_margin_widens_reach_at_fractional_zoom() {
         [false, true, true]
     );
 }
+
+#[test]
+fn wide_double_drawn_art_holds_back_raised_ground_two_diagonals_ahead() {
+    // Art 800 px wide reaches more tiles than the bound marks, so it holds
+    // back whole diagonals; its repeat's diagonal 2 holds back raised (1, 1)
+    // while flat (1, 0) and (0, 1) on diagonal 1 still draw first.
+    let mut object = WorldObject::new(
+        SemanticId(1),
+        [0, 0],
+        3,
+        Anchor::Standing,
+        texture(2, 800, 80),
+    );
+    object.double_draw = true;
+    let mut view = ground_first_view(
+        vec![
+            object,
+            ground(2, [1, 0]),
+            ground(3, [0, 1]),
+            ground(4, [1, 1]),
+        ],
+        field([0, 0], 2, 2, &[Some(0), Some(0), Some(0), Some(16)]),
+    );
+    view.stretch.enabled = false;
+    let first = super::Projector::new(&view, SceneLimits::default()).ground_first(&view);
+    assert_eq!(first, [false, true, true, false]);
+}
