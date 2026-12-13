@@ -94,13 +94,66 @@ knows nothing about any game or content format.
 - **Standing art** sits with its bottom centre on the front of its footprint,
   raised by the tile height and the object's `z`. Multi-tile footprints order
   by their front tile.
-- **Draw order.** Isometric scenes order by diagonal (x + y), then layer rank,
-  sub-layer, and column. Top-down scenes draw ground ranks first, then order
-  by row. Double-drawn objects repeat after the next diagonal or row so tall art
-  is not cut by later neighbours; the repeat is not pickable. Double draw is
+- **Draw order.** Top-down scenes draw ground ranks first, then order by
+  row. Isometric scenes walk the diagonals (x + y of an object's front tile)
+  in slots. Slot k draws, each part by layer rank, sub-layer and column:
+  1. the ground of diagonal k that does not rise above the standing art
+     behind it (below);
+  2. the standing art of diagonal k − 1;
+  3. the rest of the ground of diagonal k.
+
+  Standing art is anchored at the front corner of its tile, so its lower
+  corners overlap the ground of the next diagonal and nothing further: ground
+  two diagonals ahead starts below the art's foot. Ground on diagonal k goes
+  in part 1 unless a standing object on diagonal k − 1 whose art can overlap
+  it horizontally stands lower, in screen pixels of lift, than the ground's
+  highest corner. An object's base is its tile's height plus its `z`;
+  ground corners are taken after stretching. Screen x does not depend on
+  heights, so the overlap test uses only each object's widest frame, scale,
+  rotation, glow and offset, widened by two screen pixels for snapping; when
+  it cannot rule a pair out, the ground stays in part 3.
+
+  A double-drawn object's repeat draws in the slot two diagonals past its
+  own, so a standing one also holds back the ground there that rises above
+  its base, and a ground one holds back all the ground there it can reach,
+  as 0.8 drew it. Each object marks at most 16 ground tiles per diagonal it
+  holds back, and wider art holds back that whole diagonal. The marks are
+  sorted vectors of the keys ground occupies, built with one sort, so with
+  n objects and g ground objects the work is O(g log g + n log g) whatever
+  the coordinates. A column range that lies wholly outside where ground can
+  lie is skipped before any integer arithmetic, so no offset or zoom can
+  overflow it.
+
+  Flat ground therefore no longer cuts standing art where its foot meets the
+  next diagonal, and the art draws once, so translucent and glowing tall art
+  looks right there. Heights, cliffs and ramps that rise above an object's
+  base in front of it still hide it as before. Other pairs keep their 0.8
+  relative order, with three exceptions: ground of one diagonal can split
+  between parts 1 and 3; isometric ground now draws before the standing art
+  of its own diagonal whatever their ranks; and a double-draw repeat now
+  draws after the part-1 ground two diagonals ahead, where 0.8 drew it
+  before all of that diagonal. The order does not depend on the camera
+  centre or the clock.
+
+  Isometric ground here means ground-anchored art, whatever its layer rank;
+  `ground_layer_ranks` still applies only to top-down. Some art still reaches
+  ground two or more diagonals ahead, which draws after it and cuts it as
+  before: art that hangs below its foot (a downward offset), a glow halo,
+  whose padding extends below the foot, and rotated art, whose corners can
+  swing below it. Ground art taller than its diamond can likewise overlap
+  art behind it.
+
+  Double-drawn objects repeat after the standing art of the next diagonal
+  (isometric) or after the next row (top-down) so tall art is not cut by
+  later neighbours; the repeat is not pickable. Double draw is
   for opaque art: the repeat composites over the first copy, so it is
   rejected together with alpha below 1 or a glow, and translucent texels
-  inside double-drawn art still composite twice by design.
+  inside double-drawn art still composite twice by design. Since 0.9 it is
+  rarely needed in isometric views: it only lets tall art draw over raised
+  ground or standing art on the next diagonal.
+
+  Semantic, depth and coverage planes are written in this painter order, so a
+  click where tall art used to be cut by flat ground now picks the art.
 - **Effects.** Offset, scale, rotation, alpha, tint, greyscale, a pulsing glow,
   and clocked animation frames are compiled into the quad fields.
 - **Pixel grid.** Flat ground (top-down tiles and flat isometric tiles)

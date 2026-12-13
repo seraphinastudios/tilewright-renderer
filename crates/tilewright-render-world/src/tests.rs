@@ -46,6 +46,26 @@ fn ground(id: u32, tile: [i64; 2]) -> WorldObject {
     WorldObject::new(SemanticId(id), tile, 1, Anchor::Ground, texture(1, 48, 23))
 }
 
+fn field(origin: [i64; 2], width: u32, height: u32, heights: &[Option<i32>]) -> HeightField {
+    HeightField {
+        origin,
+        width,
+        height,
+        heights: heights.to_vec(),
+    }
+}
+
+/// Semantic IDs in painter order, one per object (its last quad).
+fn painter_ids(view: &WorldView) -> Vec<u32> {
+    let mut order: Vec<u32> = Vec::new();
+    for quad in compile(view, SceneLimits::default()).unwrap().quads() {
+        if order.last() != Some(&quad.semantic_id.0) {
+            order.push(quad.semantic_id.0);
+        }
+    }
+    order
+}
+
 fn quads_of(view: &WorldView, id: u32) -> Vec<Quad> {
     compile(view, SceneLimits::default())
         .unwrap()
@@ -340,17 +360,30 @@ fn double_draw_repeats_after_the_next_diagonal_without_picking() {
     );
     tall.double_draw = true;
     let objects = vec![tall, ground(2, [1, 0])];
-    let scene = compile(
-        &iso_view(objects, HeightField::empty()),
-        SceneLimits::default(),
-    )
-    .unwrap();
-    let order: Vec<(u32, bool)> = scene
-        .quads()
-        .iter()
-        .map(|quad| (quad.semantic_id.0, quad.pickable))
-        .collect();
-    assert_eq!(order, [(1, true), (2, true), (1, false)]);
+    let picks = |heights: HeightField| -> Vec<(u32, bool)> {
+        let mut picks: Vec<(u32, bool)> =
+            compile(&iso_view(objects.clone(), heights), SceneLimits::default())
+                .unwrap()
+                .quads()
+                .iter()
+                .map(|quad| (quad.semantic_id.0, quad.pickable))
+                .collect();
+        // A bent tile is one mesh of quads.
+        picks.dedup();
+        picks
+    };
+    // Flat ground on the next diagonal draws first, so only the repeat
+    // follows it.
+    assert_eq!(
+        picks(HeightField::empty()),
+        [(2, true), (1, true), (1, false)]
+    );
+    // Ground raised in front covers the first copy, and the repeat draws
+    // over it as before.
+    assert_eq!(
+        picks(field([0, 0], 2, 1, &[Some(0), Some(16)])),
+        [(1, true), (2, true), (1, false)]
+    );
 }
 
 #[test]
@@ -1269,4 +1302,529 @@ fn ground_tie_offset_and_margin_keep_their_reviewed_values() {
     // changing either needs new tie cameras there, not just a new value.
     assert_eq!(super::GROUND_TIE_OFFSET_PX, 1.0 / 128.0);
     assert_eq!(super::GROUND_UV_MARGIN, 1.0 / 65_536.0);
+}
+
+/// A larger isometric view centred near the origin, so no test tile is
+/// culled.
+fn ground_first_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
+    let mut view = iso_view(objects, heights);
+    view.camera.width = 320;
+    view.camera.height = 240;
+    view.camera.center = [1.0, 1.0];
+    view
+}
+
+fn tall(id: u32, tile: [i64; 2]) -> WorldObject {
+    WorldObject::new(
+        SemanticId(id),
+        tile,
+        3,
+        Anchor::Standing,
+        texture(2, 40, 90),
+    )
+}
+
+/// Ground on tiles (0, 0) to (1, 1) as IDs 1 to 4, and a tall object on
+/// (0, 0) as ID 10.
+fn tall_on_a_square(heights: HeightField) -> WorldView {
+    let objects = vec![
+        tall(10, [0, 0]),
+        ground(1, [0, 0]),
+        ground(2, [1, 0]),
+        ground(3, [0, 1]),
+        ground(4, [1, 1]),
+    ];
+    ground_first_view(objects, heights)
+}
+
+#[test]
+fn tall_art_draws_over_flat_ground_on_the_next_diagonal() {
+    // Ground on diagonal 1 draws before the tall object on diagonal 0;
+    // ground on diagonal 2 still draws after it.
+    let view = tall_on_a_square(HeightField::empty());
+    assert_eq!(painter_ids(&view), [1, 3, 2, 10, 4]);
+    // A raised object stands over flat ground the same way.
+    let raised = tall_on_a_square(field([0, 0], 2, 2, &[Some(8), Some(8), Some(8), Some(8)]));
+    assert_eq!(painter_ids(&raised), [1, 3, 2, 10, 4]);
+}
+
+#[test]
+fn ground_raised_in_front_still_hides_the_art_behind() {
+    // Without stretching, tile (1, 0) is a flat raised tile.
+    let mut view = tall_on_a_square(field([0, 0], 2, 2, &[Some(0), Some(16), Some(0), Some(0)]));
+    view.stretch.enabled = false;
+    assert_eq!(painter_ids(&view), [1, 3, 10, 2, 4]);
+    // Ground exactly at the object's base does not rise in front of it.
+    view.objects[0].z = 16;
+    assert_eq!(painter_ids(&view), [1, 3, 2, 10, 4]);
+    // With no lift per height unit, nothing rises on screen.
+    view.objects[0].z = 0;
+    view.stretch.pixels_per_unit = 0.0;
+    assert_eq!(painter_ids(&view), [1, 3, 2, 10, 4]);
+}
+
+#[test]
+fn ramps_and_cliffs_in_front_keep_hiding_what_they_rise_over() {
+    // A ramp: with mean corners, tile (1, 0) rises away from the object and
+    // the corner the object stands on rises too, so both tiles of the next
+    // diagonal climb above its base.
+    let heights = field([0, 0], 2, 2, &[Some(0), Some(8), Some(0), Some(0)]);
+    let ramp = tall_on_a_square(heights.clone());
+    assert_eq!(painter_ids(&ramp), [1, 10, 3, 2, 4]);
+    // A cliff: beyond the threshold tile (1, 0) keeps a hard edge, so tile
+    // (0, 1) stays flat at the object's base and draws first.
+    let mut cliff = tall_on_a_square(field([0, 0], 2, 2, &[Some(0), Some(24), Some(0), Some(0)]));
+    cliff.stretch.cliff_threshold = Some(8);
+    assert_eq!(painter_ids(&cliff), [1, 3, 10, 2, 4]);
+    // Standing on top of the cliff, art draws over the lower ground in
+    // front of it.
+    cliff.objects[0].tile = [1, 0];
+    cliff.objects.push(ground(5, [2, 0]));
+    cliff.heights = field(
+        [0, 0],
+        3,
+        2,
+        &[Some(0), Some(24), Some(0), Some(0), Some(0), Some(0)],
+    );
+    assert_eq!(painter_ids(&cliff), [1, 3, 2, 4, 5, 10]);
+}
+
+#[test]
+fn translucent_and_glowing_tall_art_draws_once_over_flat_ground() {
+    let mut view = tall_on_a_square(HeightField::empty());
+    view.objects[0].alpha = 0.5;
+    view.objects[0].glow = Some(GlowEffect {
+        color: [1.0, 0.5, 0.0, 1.0],
+        radius_px: 4.0,
+        pulse_millis: 0,
+    });
+    let scene = compile(&view, SceneLimits::default()).unwrap();
+    let parts: Vec<(u32, u16)> = scene
+        .quads()
+        .iter()
+        .map(|quad| (quad.semantic_id.0, quad.part))
+        .collect();
+    assert_eq!(
+        parts,
+        [(1, 0), (3, 0), (2, 0), (10, 1), (10, 2), (4, 0)],
+        "halo and art each draw once, after the ground they stand in front of"
+    );
+}
+
+#[test]
+fn wide_footprints_draw_over_flat_ground_along_their_front() {
+    // A 2 × 2 object 96 px wide fronts on tile (1, 1), diagonal 2. Ground
+    // IDs are 100 × diagonal + x.
+    let mut wide = WorldObject::new(
+        SemanticId(1),
+        [0, 0],
+        3,
+        Anchor::Standing,
+        texture(2, 96, 120),
+    );
+    wide.footprint = [2, 2];
+    let mut objects = vec![wide];
+    for diagonal in 0..=4_i64 {
+        for x in 0..=diagonal {
+            let id = u32::try_from(100 * diagonal + x).unwrap() + 100;
+            objects.push(ground(id, [x, diagonal - x]));
+        }
+    }
+    let mut view = ground_first_view(objects, HeightField::empty());
+    let order = painter_ids(&view);
+    let wide_at = order.iter().position(|id| *id == 1).unwrap();
+    // Every ground tile of diagonals 0 to 3 draws first: on diagonal 3 the
+    // art reaches all four tiles. Diagonal 4 follows.
+    assert!(order[..wide_at].iter().all(|id| *id < 500));
+    assert_eq!(order[..wide_at].len(), 10);
+    assert!(order[wide_at + 1..].iter().all(|id| *id >= 500));
+    // Raising one tile of diagonal 3 sends only that tile after the object.
+    view.heights = field([0, 0], 4, 1, &[Some(0), Some(0), Some(0), Some(16)]);
+    view.stretch.enabled = false;
+    let order = painter_ids(&view);
+    let wide_at = order.iter().position(|id| *id == 1).unwrap();
+    assert_eq!(
+        order[wide_at + 1],
+        403,
+        "raised tile (3, 0) still covers the object"
+    );
+    assert_eq!(order[..wide_at].len(), 9);
+}
+
+#[test]
+fn only_standing_art_the_ground_can_overlap_holds_it_back() {
+    // Two objects on diagonal 0 far apart along it: a low one at (4, -4)
+    // and a raised one at (0, 0) whose next-diagonal ground is level with
+    // its base. The low one does not reach the raised one's neighbours.
+    let mut objects = vec![
+        tall(10, [0, 0]),
+        tall(11, [4, -4]),
+        ground(1, [1, 0]),
+        ground(2, [0, 1]),
+        ground(3, [5, -4]),
+    ];
+    objects[0].z = 0;
+    let mut view = ground_first_view(objects, HeightField::empty());
+    view.camera.width = 640;
+    view.camera.center = [2.0, -1.0];
+    view.stretch.enabled = false;
+    view.heights = field(
+        [0, -4],
+        6,
+        6,
+        &(0..36)
+            .map(|index| {
+                let (x, y) = (index % 6, index / 6 - 4);
+                Some(if (x, y) == (4, -4) || (x, y) == (5, -4) {
+                    0
+                } else {
+                    8
+                })
+            })
+            .collect::<Vec<_>>(),
+    );
+    // Tile (0, 0) and its neighbours stand at 8, (4, -4) and (5, -4) at 0.
+    assert_eq!(painter_ids(&view), [2, 1, 3, 10, 11]);
+}
+
+#[test]
+fn art_too_wide_to_mark_tiles_holds_back_its_whole_next_diagonal() {
+    // Object 10 sinks 1 unit below the flat ground. Ground 1 is far along
+    // diagonal 1, beyond the reach of any art here; ground 2 is beside the
+    // object.
+    let view = |width: u32| {
+        let mut object = WorldObject::new(
+            SemanticId(10),
+            [0, 0],
+            3,
+            Anchor::Standing,
+            texture(2, width, 40),
+        );
+        object.z = -1;
+        let mut view = ground_first_view(
+            vec![object, ground(1, [30, -29]), ground(2, [1, 0])],
+            HeightField::empty(),
+        );
+        view.camera.width = 4_000;
+        view
+    };
+    // Narrow art holds back only the ground it can reach.
+    assert_eq!(painter_ids(&view(40)), [1, 10, 2]);
+    // Art reaching more tiles than the bound marks holds back the whole
+    // diagonal.
+    assert_eq!(painter_ids(&view(2_000)), [10, 2, 1]);
+}
+
+#[test]
+fn ground_first_ordering_is_deterministic() {
+    // Many standing objects and ground tiles on hilly terrain: every
+    // compile, each with freshly seeded maps, gives the same scene.
+    let mut objects = Vec::new();
+    let mut heights = Vec::new();
+    for y in 0..8_i64 {
+        for x in 0..8_i64 {
+            heights.push(Some(i32::try_from((x * 3 + y * 5) % 4).unwrap() * 4));
+            objects.push(ground(u32::try_from(1 + y * 8 + x).unwrap(), [x, y]));
+            if (x + y) % 3 == 0 {
+                let mut object = tall(u32::try_from(100 + y * 8 + x).unwrap(), [x, y]);
+                object.z = i32::try_from(x % 3).unwrap();
+                objects.push(object);
+            }
+        }
+    }
+    let view = ground_first_view(objects, field([0, 0], 8, 8, &heights));
+    let first = compile(&view, SceneLimits::default()).unwrap();
+    for _ in 0..16 {
+        assert_eq!(compile(&view, SceneLimits::default()).unwrap(), first);
+    }
+    // The object order of the input does not change which ground goes
+    // first, only how exact ties fall.
+    let mut reversed = view.clone();
+    reversed.objects.reverse();
+    assert_eq!(painter_ids(&reversed), painter_ids(&view));
+}
+
+#[test]
+fn top_down_order_ignores_ground_first() {
+    // Tall art on row 0 over ground ranks and over a ground-anchored
+    // object above the ground ranks: top-down keeps ground ranks first and
+    // orders everything else by row, whatever the heights.
+    let mut view = iso_view(Vec::new(), field([0, 0], 2, 2, &[Some(0); 4]));
+    view.camera.projection = Projection::TopDown { tile_size: 32 };
+    view.camera.center = [1.0, 1.0];
+    view.objects = vec![
+        WorldObject::new(
+            SemanticId(1),
+            [0, 0],
+            3,
+            Anchor::Standing,
+            texture(2, 32, 80),
+        ),
+        WorldObject::new(SemanticId(2), [0, 1], 0, Anchor::Ground, texture(1, 32, 32)),
+        WorldObject::new(SemanticId(3), [0, 1], 2, Anchor::Ground, texture(1, 32, 32)),
+        WorldObject::new(SemanticId(4), [0, 0], 0, Anchor::Ground, texture(1, 32, 32)),
+    ];
+    assert_eq!(painter_ids(&view), [4, 2, 1, 3]);
+    view.heights = field([0, 0], 2, 2, &[Some(0), Some(0), Some(-8), Some(0)]);
+    assert_eq!(painter_ids(&view), [4, 2, 1, 3]);
+}
+
+#[test]
+fn ground_first_reach_stays_bounded_at_tiny_zooms() {
+    // The snapping margin grows as the zoom shrinks; at the smallest zooms
+    // every object holds back its whole next diagonal instead of
+    // overflowing the column arithmetic.
+    let mut view = tall_on_a_square(HeightField::empty());
+    for zoom in [1e-3, 1e-12, f32::MIN_POSITIVE, 1e-45] {
+        view.camera.zoom = zoom;
+        compile(&view, SceneLimits::default()).unwrap();
+    }
+    // With the object sunk below the ground, it holds back all of its next
+    // diagonal; the order is decided before culling drops the quads.
+    view.objects[0].z = -1;
+    view.camera.zoom = 1e-12;
+    let first = super::Projector::new(&view, SceneLimits::default()).ground_first(&view);
+    // Objects: the tall one, then ground (0, 0), (1, 0), (0, 1), (1, 1).
+    assert_eq!(first, [false, true, false, false, true]);
+}
+
+#[test]
+fn double_draw_repeats_stay_under_raised_ground_two_diagonals_ahead() {
+    // The repeat draws in the slot of diagonal 2, so raised ground there
+    // must still follow it, or the unpickable repeat would paint over
+    // ground that picking reports.
+    let mut object = WorldObject::new(
+        SemanticId(1),
+        [0, 0],
+        3,
+        Anchor::Standing,
+        texture(2, 20, 80),
+    );
+    object.double_draw = true;
+    let mut view = ground_first_view(
+        vec![
+            object,
+            ground(2, [1, 0]),
+            ground(3, [0, 1]),
+            ground(4, [1, 1]),
+        ],
+        field([0, 0], 2, 2, &[Some(0), Some(0), Some(0), Some(16)]),
+    );
+    view.stretch.enabled = false;
+    let scene = compile(&view, SceneLimits::default()).unwrap();
+    let order: Vec<(u32, bool)> = scene
+        .quads()
+        .iter()
+        .map(|quad| (quad.semantic_id.0, quad.pickable))
+        .collect();
+    assert_eq!(
+        order,
+        [(3, true), (2, true), (1, true), (1, false), (4, true)]
+    );
+    // Flat ground on diagonal 2 still draws first.
+    view.heights = HeightField::empty();
+    assert_eq!(painter_ids(&view), [3, 2, 1, 4, 1]);
+}
+
+#[test]
+fn double_drawn_ground_repeats_before_the_ground_it_reaches() {
+    // Ground (0, 0) repeats in the slot of diagonal 2. The ground there it
+    // can reach, (1, 1) and (2, 0), follows the repeat as in 0.8; (3, -1)
+    // is out of reach and draws first.
+    let mut repeated = ground(1, [0, 0]);
+    repeated.double_draw = true;
+    let view = ground_first_view(
+        vec![
+            repeated,
+            ground(4, [1, 1]),
+            ground(5, [2, 0]),
+            ground(6, [3, -1]),
+        ],
+        HeightField::empty(),
+    );
+    let scene = compile(&view, SceneLimits::default()).unwrap();
+    let order: Vec<(u32, bool)> = scene
+        .quads()
+        .iter()
+        .map(|quad| (quad.semantic_id.0, quad.pickable))
+        .collect();
+    assert_eq!(
+        order,
+        [(1, true), (6, true), (1, false), (4, true), (5, true)]
+    );
+}
+
+#[test]
+fn huge_offsets_cannot_overflow_the_ground_first_columns() {
+    // Objects on both diagonal parities with offsets far beyond any tile,
+    // and with ranges that straddle the edge of where ground can lie.
+    #[allow(clippy::cast_precision_loss)]
+    let bound = 2.0 * super::MAXIMUM_TILE_COORDINATE as f32;
+    for tile in [[0, 1], [-3, -3], [super::MAXIMUM_TILE_COORDINATE, 0]] {
+        for offset in [1e38, -1e38, f32::MAX, -f32::MAX, 1e15, -1e15, bound * 24.0] {
+            let mut object = tall(10, tile);
+            object.offset_px = [offset, 0.0];
+            object.double_draw = true;
+            let view = ground_first_view(
+                vec![object, ground(1, [1, 1]), ground(2, [-2, -2])],
+                HeightField::empty(),
+            );
+            let first = super::Projector::new(&view, SceneLimits::default()).ground_first(&view);
+            assert_eq!(first.len(), 3);
+            // Emission may reject the view; ordering must not panic first.
+            let _ = compile(&view, SceneLimits::default());
+        }
+    }
+}
+
+/// Which of [object, (1, 0), (2, -1), (-1, 2)] go first, with the object
+/// on (0, 0) sunk below the flat ground so any tile it reaches is held
+/// back. (2, -1) and (-1, 2) are on diagonal 1 at columns 3 and -3, 72 px
+/// either side of the object's foot.
+fn reached(object: WorldObject, zoom: f32, heights: HeightField) -> Vec<bool> {
+    let mut view = ground_first_view(
+        vec![
+            object,
+            ground(1, [1, 0]),
+            ground(2, [2, -1]),
+            ground(3, [-1, 2]),
+        ],
+        heights,
+    );
+    view.camera.zoom = zoom;
+    super::Projector::new(&view, SceneLimits::default()).ground_first(&view)
+}
+
+fn sunk(width: u32, height: u32) -> WorldObject {
+    let mut object = WorldObject::new(
+        SemanticId(10),
+        [0, 0],
+        3,
+        Anchor::Standing,
+        texture(2, width, height),
+    );
+    object.z = -1;
+    object
+}
+
+// Ground art 48 px wide reaches 24 × 24 / 23 px from its centre when bent,
+// and the margin is 2 / zoom px, so art reaches column 3 once its own half
+// width passes 72 − 25.04 − 2 / zoom px.
+
+#[test]
+fn the_x_offset_moves_what_art_reaches() {
+    assert_eq!(
+        reached(sunk(20, 40), 1.0, HeightField::empty())[1..],
+        [false, true, true]
+    );
+    let mut right = sunk(20, 40);
+    right.offset_px = [40.0, 0.0];
+    assert_eq!(
+        reached(right, 1.0, HeightField::empty())[1..],
+        [false, false, true]
+    );
+    let mut left = sunk(20, 40);
+    left.offset_px = [-40.0, 0.0];
+    // Shifted left, it no longer reaches (1, 0) either.
+    assert_eq!(
+        reached(left, 1.0, HeightField::empty())[1..],
+        [true, true, false]
+    );
+}
+
+#[test]
+fn scale_widens_what_art_reaches() {
+    let mut scaled = sunk(20, 40);
+    scaled.scale = [5.0, 1.0];
+    assert_eq!(
+        reached(scaled, 1.0, HeightField::empty())[1..],
+        [false, false, false]
+    );
+}
+
+#[test]
+fn rotation_widens_what_art_reaches() {
+    assert_eq!(
+        reached(sunk(80, 80), 1.0, HeightField::empty())[1..],
+        [false, true, true]
+    );
+    let mut rotated = sunk(80, 80);
+    rotated.rotation_degrees = 45.0;
+    assert_eq!(
+        reached(rotated, 1.0, HeightField::empty())[1..],
+        [false, false, false]
+    );
+}
+
+#[test]
+fn glow_widens_what_art_reaches() {
+    let mut glowing = sunk(80, 80);
+    glowing.glow = Some(GlowEffect {
+        color: [1.0; 4],
+        radius_px: 5.0,
+        pulse_millis: 0,
+    });
+    assert_eq!(
+        reached(glowing, 1.0, HeightField::empty())[1..],
+        [false, false, false]
+    );
+}
+
+#[test]
+fn bent_ground_reaches_past_its_cell() {
+    // Tile (2, -1) is raised and bent by its flat neighbours, and the
+    // object stands at height 0. Art 90 px wide reaches it only through the
+    // bent mesh's extra reach: 45 + 25.04 + 2 ≥ 72 > 45 + 24 + 2.
+    let mut heights = vec![Some(0); 9];
+    heights[4] = Some(8);
+    let mut object = sunk(90, 40);
+    object.z = 0;
+    let first = reached(object, 1.0, field([1, -2], 3, 3, &heights));
+    assert!(!first[2], "the bent raised tile is held back");
+    // Art 88 px wide does not reach it.
+    let mut object = sunk(88, 40);
+    object.z = 0;
+    let first = reached(object, 1.0, field([1, -2], 3, 3, &heights));
+    assert!(first[2]);
+}
+
+#[test]
+fn the_snapping_margin_widens_reach_at_fractional_zoom() {
+    // At zoom 1.5 the margin is 4/3 px: 46 + 25.04 + 1.33 ≥ 72, while
+    // 45 + 25.04 + 1.33 < 72.
+    assert_eq!(
+        reached(sunk(92, 40), 1.5, HeightField::empty())[1..],
+        [false, false, false]
+    );
+    assert_eq!(
+        reached(sunk(90, 40), 1.5, HeightField::empty())[1..],
+        [false, true, true]
+    );
+}
+
+#[test]
+fn wide_double_drawn_art_holds_back_raised_ground_two_diagonals_ahead() {
+    // Art 800 px wide reaches more tiles than the bound marks, so it holds
+    // back whole diagonals; its repeat's diagonal 2 holds back raised (1, 1)
+    // while flat (1, 0) and (0, 1) on diagonal 1 still draw first.
+    let mut object = WorldObject::new(
+        SemanticId(1),
+        [0, 0],
+        3,
+        Anchor::Standing,
+        texture(2, 800, 80),
+    );
+    object.double_draw = true;
+    let mut view = ground_first_view(
+        vec![
+            object,
+            ground(2, [1, 0]),
+            ground(3, [0, 1]),
+            ground(4, [1, 1]),
+        ],
+        field([0, 0], 2, 2, &[Some(0), Some(0), Some(0), Some(16)]),
+    );
+    view.stretch.enabled = false;
+    let first = super::Projector::new(&view, SceneLimits::default()).ground_first(&view);
+    assert_eq!(first, [false, true, true, false]);
 }

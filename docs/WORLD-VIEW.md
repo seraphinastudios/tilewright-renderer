@@ -53,7 +53,8 @@ The output path must not exist; the write is atomic and never overwrites.
   a tile whose height is `null`. A glow radius is at most the width and height
   of every frame of its object. `double_draw` is for opaque art: it is
   rejected together with an `alpha` below 1 or a `glow`, and translucent
-  texels inside double-drawn art still composite twice by design.
+  texels inside double-drawn art still composite twice by design. Isometric
+  views rarely need it since 0.9 (see [isometric draw order](#isometric-draw-order)).
   Every quad an object produces, after zoom, scale, rotation, glow padding and
   terrain bending, spans at most 8,191 px on each axis.
 
@@ -121,5 +122,58 @@ The output path must not exist; the write is atomic and never overwrites.
 ```
 
 The comments above are for this document only; view files are strict JSON.
-See [architecture](ARCHITECTURE.md#world-compiler) for how projection,
-stretching, draw order, and effects are applied.
+
+## Isometric draw order
+
+Since 0.9, isometric views draw flat ground before the standing art behind
+it, so tall or wide art is no longer cut where its lower corners overlap the
+ground of the next diagonal. The diagonal of an object is x + y of its front
+tile. Slot k draws the ground of diagonal k that does not rise above the
+standing art behind it, then the standing art of diagonal k − 1, then the
+rest of the ground of diagonal k. See
+[architecture](ARCHITECTURE.md#world-compiler) for the exact rule and its
+cost. Top-down views are unchanged.
+
+A worked example: ground on tiles (0, 0), (1, 0), (0, 1) and (1, 1), and a
+tree 40 × 90 px standing on (0, 0), in 48 × 24 tiles. The tree's foot is the
+front corner of (0, 0), so its lower corners lie over the top halves of
+(1, 0) and (0, 1), on diagonal 1.
+
+| Heights of (0, 0), (1, 0), (0, 1), (1, 1) | Order | What shows |
+|---|---|---|
+| all 0 | (0, 0), (0, 1), (1, 0), tree, (1, 1) | the whole tree |
+| all 8 | the same | the whole tree |
+| 0, 16, 0, 0, no stretching | (0, 0), (0, 1), tree, (1, 0), (1, 1) | (1, 0) rises 16 above the tree's foot and hides its lower right |
+| 0, 16, 0, 0, tree `z` 16 | as with all 0 | (1, 0) is level with the floating tree's foot |
+| 0, 8, 0, 0, mean stretching | (0, 0), tree, (0, 1), (1, 0), (1, 1) | a ramp: the corner both tiles share with the tree rises to 2, so both hide its lower corners |
+
+0.8 drew (0, 0), tree, (0, 1), (1, 0), (1, 1) in every case, cutting both
+lower corners of the tree even on flat ground.
+
+What this changes for consumers:
+
+- Every consumer of `tilewright-render-world` sees different isometric
+  frames, and different semantic, depth and coverage planes, wherever
+  standing art met flat ground on the next diagonal. Picking there now
+  selects the standing art, as drawn.
+- Translucent and glowing tall art now draws over flat ground on the next
+  diagonal and blends once. Glow halos and rotated or downward-offset art can
+  still reach ground two diagonals ahead and be cut there, as before.
+- Opaque tall art no longer needs `double_draw` for flat ground; the flag
+  still works as before and only matters for raised ground or standing art
+  on the next diagonal. Its repeat now draws after the standing art of the
+  next diagonal, can draw after the flat ground two diagonals ahead that
+  does not rise above the object's base, and draws before the rest of that
+  diagonal's ground. A double-drawn ground object's repeat still draws before
+  the ground it can reach two diagonals ahead, so near such a tile, standing
+  art on the next diagonal is cut by flat ground two diagonals ahead, as in
+  0.8.
+- Ground-anchored objects in isometric views draw before the standing art of
+  their own diagonal whatever their layer ranks, and ground tiles of one
+  diagonal can change order with each other where some rise above nearby
+  standing art and others do not. That split overrides layer rank within
+  the diagonal. Where such neighbours' bent meshes overlap by their seam
+  bleed, a few pixels can change owner, and ground art wider than its
+  diamond can change owner over everything it overlaps. Because the split
+  depends on which standing art is near, those owners can also flip as
+  standing art moves past.
