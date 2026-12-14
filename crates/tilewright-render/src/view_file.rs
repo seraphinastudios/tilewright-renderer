@@ -13,10 +13,10 @@ use tilewright_render_resources::{
 };
 use tilewright_render_testkit::FakeResourceProvider;
 use tilewright_render_world::{
-    Anchor, Animation, Camera, CornerRule, GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES,
-    Projection, Stretch, TextureRef, WorldObject, WorldView,
+    Anchor, Animation, AnimationFrame, AnimationMode, Camera, CornerRule, GlowEffect, HeightField,
+    MAXIMUM_ANIMATION_FRAMES, Projection, Stretch, TextureRef, WorldObject, WorldView,
 };
-use tilewright_scene::{Digest256, ResourceId, Sampling, SemanticId};
+use tilewright_scene::{Digest256, ResourceId, Sampling, SemanticId, TextureRect};
 
 /// Largest accepted view file.
 const MAXIMUM_VIEW_BYTES: u64 = 64 * 1024 * 1024;
@@ -829,7 +829,7 @@ pub(crate) fn load_within(
             let animation_object = as_object(value, &context)?;
             reject_unknown(
                 animation_object,
-                &["frames", "frame_millis", "phase_millis"],
+                &["frames", "frame_millis", "phase_millis", "mode"],
                 &context,
             )?;
             let frames = field(animation_object, "frames", &context)?
@@ -846,13 +846,53 @@ pub(crate) fn load_within(
                     "{context}: a view's animations list at most {MAXIMUM_FRAME_REFERENCES} frames together"
                 ));
             }
+            // Frames without their own "millis" last "frame_millis".
+            let frame_millis: u32 = optional(animation_object, "frame_millis")
+                .map_or(Ok(0), |value| bounded(value, &context))?;
+            let frame = |value: &Value| -> Result<AnimationFrame> {
+                if !value.is_object() {
+                    return Ok(AnimationFrame::whole(
+                        texture(value, &context)?,
+                        frame_millis,
+                    ));
+                }
+                let frame_object = as_object(value, &context)?;
+                reject_unknown(frame_object, &["texture", "rect", "millis"], &context)?;
+                let rect = optional(frame_object, "rect")
+                    .map(|value| -> Result<TextureRect> {
+                        let [x, y, width, height] = integers::<4>(value, &context)?;
+                        let side = |value: i64| {
+                            u32::try_from(value)
+                                .map_err(|_| format!("{context}: rect out of range"))
+                        };
+                        Ok(TextureRect {
+                            x: side(x)?,
+                            y: side(y)?,
+                            width: side(width)?,
+                            height: side(height)?,
+                        })
+                    })
+                    .transpose()?;
+                Ok(AnimationFrame {
+                    texture: texture(field(frame_object, "texture", &context)?, &context)?,
+                    rect,
+                    millis: optional(frame_object, "millis")
+                        .map_or(Ok(frame_millis), |value| bounded(value, &context))?,
+                })
+            };
+            let mode = match optional(animation_object, "mode").map(Value::as_str) {
+                None | Some(Some("loop")) => AnimationMode::Loop,
+                Some(Some("ping_pong")) => AnimationMode::PingPong,
+                Some(Some("once")) => AnimationMode::Once,
+                Some(_) => {
+                    return Err(format!(
+                        "{context}: mode must be \"loop\", \"ping_pong\" or \"once\""
+                    ));
+                }
+            };
             Animation {
-                frames: frames
-                    .iter()
-                    .map(|frame| texture(frame, &context))
-                    .collect::<Result<Vec<_>>>()?,
-                frame_millis: optional(animation_object, "frame_millis")
-                    .map_or(Ok(0), |value| bounded(value, &context))?,
+                frames: frames.iter().map(frame).collect::<Result<Vec<_>>>()?,
+                mode,
                 phase_millis: optional(animation_object, "phase_millis")
                     .map_or(Ok(0), |value| bounded(value, &context))?,
             }

@@ -12,7 +12,7 @@
 use std::{collections::HashSet, fmt};
 use tilewright_scene::{
     Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_SCENE_TEXTURES, Quad, ResourceId,
-    Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
+    Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport,
 };
 
 /// Most frames one animation may list.
@@ -77,36 +77,172 @@ pub enum Anchor {
     Standing,
 }
 
+/// Longest pass through an animation's frames, in milliseconds: the sum of
+/// its frame durations (about 49.7 days).
+pub const MAXIMUM_ANIMATION_PERIOD_MILLIS: u64 = u32::MAX as u64;
+
+/// One frame of an [`Animation`]: a texture, or one rectangle of it such as
+/// a sprite-sheet or atlas frame, shown for `millis` milliseconds.
+///
+/// The frame's size is the rectangle's when it has one, and the texture's
+/// otherwise; anchoring, scale, glow and picking all use that size. A
+/// rectangle must be nonempty and lie inside the texture.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct AnimationFrame {
+    pub texture: TextureRef,
+    /// The part of the texture the frame shows; `None` shows all of it.
+    pub rect: Option<TextureRect>,
+    /// How long the frame shows. Frames of a multi-frame animation last at
+    /// least 1 ms each, unless every frame lasts 0 ms, which shows the first
+    /// frame only.
+    pub millis: u32,
+}
+
+impl AnimationFrame {
+    /// A frame showing the whole texture.
+    #[must_use]
+    pub const fn whole(texture: TextureRef, millis: u32) -> Self {
+        Self {
+            texture,
+            rect: None,
+            millis,
+        }
+    }
+
+    /// A frame showing one rectangle of the texture.
+    #[must_use]
+    pub const fn part(texture: TextureRef, rect: TextureRect, millis: u32) -> Self {
+        Self {
+            texture,
+            rect: Some(rect),
+            millis,
+        }
+    }
+
+    /// The frame's width and height in texels.
+    #[must_use]
+    pub const fn size(&self) -> (u32, u32) {
+        match self.rect {
+            Some(rect) => (rect.width, rect.height),
+            None => (self.texture.width, self.texture.height),
+        }
+    }
+}
+
+/// How an animation runs through its frames as the clock advances.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum AnimationMode {
+    /// First to last, then from the first again.
+    #[default]
+    Loop,
+    /// First to last and back again, without showing either end frame twice
+    /// in a row: frames 0, 1, 2, 1, 0, 1, … for three frames.
+    PingPong,
+    /// First to last once, from clock 0, then the last frame for good. The
+    /// object's phase is ignored, so every such object starts together.
+    Once,
+}
+
 /// Animation frames chosen by the view clock.
+///
+/// The animation's time is the view clock plus `phase_millis` (except in
+/// [`AnimationMode::Once`], which ignores the phase). Frame `i` shows from
+/// the sum of the durations before it until that sum plus its own duration,
+/// so every backend shows the same frame at the same clock. A pass through
+/// the frames lasts at most [`MAXIMUM_ANIMATION_PERIOD_MILLIS`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Animation {
-    pub frames: Vec<TextureRef>,
-    /// Milliseconds per frame; 0 shows the first frame only.
-    pub frame_millis: u32,
+    pub frames: Vec<AnimationFrame>,
+    pub mode: AnimationMode,
     pub phase_millis: u32,
 }
 
 impl Animation {
+    /// One whole texture that never changes.
     #[must_use]
     pub fn still(texture: TextureRef) -> Self {
         Self {
-            frames: vec![texture],
-            frame_millis: 0,
+            frames: vec![AnimationFrame::whole(texture, 0)],
+            mode: AnimationMode::Loop,
             phase_millis: 0,
         }
     }
 
-    fn frame(&self, clock_millis: u64) -> TextureRef {
-        let count = self.frames.len() as u64;
-        let index = if self.frame_millis == 0 || count <= 1 {
-            0
-        } else {
-            // Widened so a clock near `u64::MAX` keeps its phase.
-            (u128::from(clock_millis) + u128::from(self.phase_millis))
-                / u128::from(self.frame_millis)
-                % u128::from(count)
-        };
-        self.frames[usize::try_from(index).unwrap_or(0)]
+    /// A loop of whole textures, each shown for `frame_millis`; 0 shows the
+    /// first texture only. This is the 0.9 animation.
+    #[must_use]
+    pub fn uniform(
+        textures: impl IntoIterator<Item = TextureRef>,
+        frame_millis: u32,
+        phase_millis: u32,
+    ) -> Self {
+        Self {
+            frames: textures
+                .into_iter()
+                .map(|texture| AnimationFrame::whole(texture, frame_millis))
+                .collect(),
+            mode: AnimationMode::Loop,
+            phase_millis,
+        }
+    }
+
+    /// A loop of rectangles of one texture, such as frames of a
+    /// [`tilewright_scene::SpriteSheet`], each shown for `frame_millis`.
+    #[must_use]
+    pub fn sheet(
+        texture: TextureRef,
+        rects: impl IntoIterator<Item = TextureRect>,
+        frame_millis: u32,
+        phase_millis: u32,
+    ) -> Self {
+        Self {
+            frames: rects
+                .into_iter()
+                .map(|rect| AnimationFrame::part(texture, rect, frame_millis))
+                .collect(),
+            mode: AnimationMode::Loop,
+            phase_millis,
+        }
+    }
+
+    /// The frame shown at `clock_millis`, given `ends`, the running sums of
+    /// the frame durations (`ends[i]` is the sum up to and including frame
+    /// `i`). It is one binary search: O(log n) for n frames.
+    ///
+    /// The view is validated first, so there is at least one frame, the
+    /// sums fit [`MAXIMUM_ANIMATION_PERIOD_MILLIS`], and no frame of a
+    /// multi-frame animation with a nonzero total lasts 0 ms.
+    fn index(&self, ends: &[u64], clock_millis: u64) -> usize {
+        let count = ends.len();
+        let total = ends.last().copied().unwrap_or(0);
+        if count <= 1 || total == 0 {
+            return 0;
+        }
+        // The frame whose span holds animation time `time` (< total).
+        let forward = |time: u64| ends.partition_point(|end| *end <= time);
+        // Widened so a clock near `u64::MAX` keeps its phase.
+        let shifted = u128::from(clock_millis) + u128::from(self.phase_millis);
+        #[allow(clippy::cast_possible_truncation)]
+        match self.mode {
+            AnimationMode::Loop => forward((shifted % u128::from(total)) as u64),
+            AnimationMode::Once if clock_millis >= total => count - 1,
+            AnimationMode::Once => forward(clock_millis),
+            AnimationMode::PingPong => {
+                // Forward through every frame, then back through the inner
+                // ones (none with two frames), so the end frames show once
+                // per turn.
+                let inner_end = ends[count - 2];
+                let period = total + (inner_end - ends[0]);
+                let time = (shifted % u128::from(period)) as u64;
+                if time < total {
+                    forward(time)
+                } else {
+                    // Time on the way back, mirrored onto the way forward:
+                    // the last millisecond of the inner frames first.
+                    forward(inner_end - 1 - (time - total))
+                }
+            }
+        }
     }
 }
 
@@ -116,7 +252,7 @@ pub struct GlowEffect {
     /// Halo colour; alpha is the peak strength.
     pub color: [f32; 4],
     /// Radius in art pixels, at most the width and height of every
-    /// animation frame.
+    /// animation frame (its rectangle's, for a sheet frame).
     pub radius_px: f32,
     /// Pulse period in milliseconds; 0 is steady.
     pub pulse_millis: u32,
@@ -385,11 +521,20 @@ impl std::error::Error for Error {}
 /// [`SceneLimits::maximum_quads`]. An animation lists at most
 /// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
 /// [`SceneLimits::maximum_quads`] together, naming at most
-/// [`MAXIMUM_SCENE_TEXTURES`] distinct textures across every frame.
+/// [`MAXIMUM_SCENE_TEXTURES`] distinct textures across every frame; frames
+/// that are rectangles of one texture name it once. A frame rectangle that
+/// is empty or leaves its texture, frame durations summing past
+/// [`MAXIMUM_ANIMATION_PERIOD_MILLIS`], or a 0 ms frame in a multi-frame
+/// animation whose durations are not all 0 is an invalid view.
+///
+/// Each object's frame is one binary search over its frames' running
+/// durations, which one buffer reused for every object holds, so choosing
+/// frames adds O(n) work for n frames, as validating them already costs,
+/// and O(log n) per choice, with no allocation per object.
 pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Error> {
     // Bound ordering and frame work by the scene budget before allocating or
     // traversing anything.
-    let (draws, _) = view
+    let (draws, frame_count) = view
         .objects
         .iter()
         .try_fold((0_usize, 0_usize), |(draws, frames), object| {
@@ -433,6 +578,9 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
             .then(left.repeat.cmp(&right.repeat))
     });
     let mut quads = Vec::new();
+    // Running sums of one animation's frame durations, reused by every
+    // object, so choosing a frame allocates nothing once it has grown.
+    let mut ends: Vec<u64> = Vec::with_capacity(frame_count.min(MAXIMUM_ANIMATION_FRAMES));
     // Raster work is charged for every object as if it were in view, for its
     // costliest frame, so panning or the clock cannot push a view over the
     // scene's sample budget.
@@ -440,7 +588,12 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
     for (order, entry) in entries.iter().enumerate() {
         let painter_order = u32::try_from(order).map_err(|_| Error::InvalidValue)?;
         let animation = &entry.object.animation;
-        let shown = animation.frame(view.clock_millis);
+        ends.clear();
+        ends.extend(animation.frames.iter().scan(0_u64, |sum, frame| {
+            *sum += u64::from(frame.millis);
+            Some(*sum)
+        }));
+        let shown = animation.frames[animation.index(&ends, view.clock_millis)];
         let mut costliest = projector.emit(
             view,
             entry.object,
@@ -452,9 +605,9 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
         if !entry.repeat {
             // Frames of other sizes give other quads at another clock, so
             // check those quads too, without drawing them.
-            let mut sizes = HashSet::from([(shown.width, shown.height)]);
+            let mut sizes = HashSet::from([shown.size()]);
             for frame in &animation.frames {
-                if sizes.insert((frame.width, frame.height)) {
+                if sizes.insert(frame.size()) {
                     let samples =
                         projector.emit(view, entry.object, *frame, painter_order, false, None)?;
                     costliest = costliest.max(samples);
@@ -508,13 +661,15 @@ fn check_emission(
         .ok_or(Error::Scene(tilewright_scene::Error::LimitExceeded))?;
     // Every texture any frame may show counts, so which ones survive culling
     // or the clock cannot change whether the scene fits every renderer.
+    // A sheet is one texture however many of its rectangles are frames.
     let mut textures = HashSet::new();
     for frame in view
         .objects
         .iter()
         .flat_map(|object| &object.animation.frames)
     {
-        textures.insert((frame.id, frame.revision, frame.digest));
+        let texture = frame.texture;
+        textures.insert((texture.id, texture.revision, texture.digest));
         if textures.len() > MAXIMUM_SCENE_TEXTURES {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
@@ -558,17 +713,35 @@ fn unit(values: &[f32]) -> bool {
 /// `f64`.
 pub const MAXIMUM_TILE_COORDINATE: i64 = 1 << 40;
 
+/// Whether an animation's frames are valid: at least one; full resource
+/// identities within the scene's dimension limit; rectangles nonempty and
+/// inside their texture; durations summing within the period bound; and,
+/// when a multi-frame animation moves at all, some time for every frame.
+fn frames_ok(frames: &[AnimationFrame], limits: SceneLimits) -> bool {
+    let texture_ok = |frame: &AnimationFrame| {
+        let texture = &frame.texture;
+        texture.id.0 != 0
+            && texture.revision != 0
+            && texture.digest.0.iter().any(|byte| *byte != 0)
+            && (1..=limits.maximum_dimension).contains(&texture.width)
+            && (1..=limits.maximum_dimension).contains(&texture.height)
+            && frame
+                .rect
+                .is_none_or(|rect| rect.fits(texture.width, texture.height))
+    };
+    // At most `MAXIMUM_ANIMATION_FRAMES` durations of `u32`, so `u64` holds
+    // the sum.
+    let total: u64 = frames.iter().map(|frame| u64::from(frame.millis)).sum();
+    !frames.is_empty()
+        && frames.iter().all(texture_ok)
+        && total <= MAXIMUM_ANIMATION_PERIOD_MILLIS
+        && (frames.len() == 1 || total == 0 || frames.iter().all(|frame| frame.millis > 0))
+}
+
 #[allow(clippy::float_cmp)]
 fn validate(view: &WorldView, limits: SceneLimits) -> Result<(), Error> {
     let camera = &view.camera;
     let isometric = matches!(camera.projection, Projection::Isometric { .. });
-    let texture_ok = |frame: &TextureRef| {
-        frame.id.0 != 0
-            && frame.revision != 0
-            && frame.digest.0.iter().any(|byte| *byte != 0)
-            && (1..=limits.maximum_dimension).contains(&frame.width)
-            && (1..=limits.maximum_dimension).contains(&frame.height)
-    };
     let heights = &view.heights;
     let cells = u64::from(heights.width) * u64::from(heights.height);
     if !usize::try_from(cells).is_ok_and(|cells| cells == heights.heights.len()) {
@@ -626,8 +799,7 @@ fn validate(view: &WorldView, limits: SceneLimits) -> Result<(), Error> {
                 && object.tile.iter().all(|value| coordinate(*value))
                 && object.footprint[0] >= 1
                 && object.footprint[1] >= 1
-                && !frames.is_empty()
-                && frames.iter().all(texture_ok)
+                && frames_ok(frames, limits)
                 && finite(&object.offset_px)
                 && object
                     .scale
@@ -641,7 +813,8 @@ fn validate(view: &WorldView, limits: SceneLimits) -> Result<(), Error> {
                         && glow.radius_px.is_finite()
                         && glow.radius_px >= 0.0
                         && frames.iter().all(|frame| {
-                            f64::from(glow.radius_px) <= f64::from(frame.width.min(frame.height))
+                            let (width, height) = frame.size();
+                            f64::from(glow.radius_px) <= f64::from(width.min(height))
                         })
                 })
                 && ground_ok(object)
@@ -1060,12 +1233,13 @@ impl Projector {
         &self,
         view: &WorldView,
         object: &WorldObject,
-        texture: TextureRef,
+        frame: AnimationFrame,
         painter_order: u32,
         repeat: bool,
         mut quads: Option<&mut Vec<Quad>>,
     ) -> Result<u64, Error> {
         let part_base: u16 = if repeat { 0x8000 } else { 0 };
+        let texture = frame.texture;
         let tile_height = Self::tile_height(view, object);
         let base = Quad {
             semantic_id: object.semantic_id,
@@ -1073,7 +1247,7 @@ impl Projector {
             resource_id: texture.id,
             resource_revision: texture.revision,
             resource_digest: texture.digest,
-            frame: None,
+            frame: frame.rect,
             positions: [[0.0; 2]; 4],
             uvs: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
             depth: 0,
@@ -1085,8 +1259,11 @@ impl Projector {
             sampling: self.sampling,
             layer: Layer::World,
         };
-        let art_w = f64::from(texture.width);
-        let art_h = f64::from(texture.height);
+        // A sheet frame is art of its rectangle's size; texture
+        // coordinates are relative to the rectangle.
+        let (frame_w, frame_h) = frame.size();
+        let art_w = f64::from(frame_w);
+        let art_h = f64::from(frame_h);
         // Every quad is checked before culling, so whether a view compiles
         // never depends on what is in view. `span` is the quad's size from
         // its local geometry, independent of where it lies; spans over the
@@ -1450,7 +1627,8 @@ fn widest(object: &WorldObject) -> (u32, u32) {
         .frames
         .iter()
         .fold((0_u32, 0_u32), |(width, height), frame| {
-            (width.max(frame.width), height.max(frame.height))
+            let (frame_w, frame_h) = frame.size();
+            (width.max(frame_w), height.max(frame_h))
         })
 }
 
