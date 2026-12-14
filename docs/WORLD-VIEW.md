@@ -228,8 +228,8 @@ Rust API (`tilewright-render-world` 0.10):
     timed redraw wakes at the earliest of this and those, never later.
   - `period_millis()` is T for a loop or once and one whole turn for a
     ping-pong, or `None` when the frame never changes.
-  - `validate(&limits)` runs the checks `compile` makes on an animation and
-    returns an `AnimationError` naming the problem: no frames, too many, a
+  - `validate(limits)`, which takes `SceneLimits` by value as `compile`
+    does, runs the checks `compile` makes on an animation and returns an `AnimationError` naming the problem: no frames, too many, a
     bad texture identity, a rect empty or outside its texture (with the
     frame index), a 0 ms frame among timed ones (with the frame index), or a
     period past the bound. A consumer can lint with it before compiling.
@@ -238,7 +238,6 @@ Rust API (`tilewright-render-world` 0.10):
     raster-sample limits for each frame size, and, across the view, the
     frame and texture budgets, so a view can fail to compile even when
     every animation validates.
-  - `validate` takes `SceneLimits` by value, as `compile` does.
 - Still and uniform animations compile to byte-identical scenes, so their
   frames and picking planes do not change. Only frames with a `rect` set
   `Quad.frame`.
