@@ -51,7 +51,13 @@ The output path must not exist; the write is atomic and never overwrites.
   Ground objects take no `offset`, `z`, `scale`, `rotation` or `glow`,
   isometric ground keeps the 1 × 1 footprint, and no ground footprint covers
   a tile whose height is `null`. A glow radius is at most the width and height
-  of every frame of its object. `double_draw` is for opaque art: it is
+  of every frame of its object. A frame `rect` is nonempty and lies inside its
+  texture, an animation's frame durations sum to at most 4,294,967,295 ms, and
+  in an animation of several frames either every frame lasts at least 1 ms or
+  every frame lasts 0 ms (see [animation](#animation)). These animation
+  checks fail while the view loads, naming the object, the frame and the
+  reason, for example `objects[2].animation.frames[1]: lasts 0 ms while other
+  frames last longer; give "millis" or "frame_millis"`. `double_draw` is for opaque art: it is
   rejected together with an `alpha` below 1 or a `glow`, and translucent
   texels inside double-drawn art still composite twice by design. Isometric
   views rarely need it since 0.9 (see [isometric draw order](#isometric-draw-order)).
@@ -104,6 +110,7 @@ The output path must not exist; the write is atomic and never overwrites.
     {
       "id": 2, "tile": [5, 5], "rank": 3, "anchor": "standing",
       "animation": {"frames": [1, 2], "frame_millis": 200, "phase_millis": 0},
+                                      // or frames from a sheet; see "Animation"
       "footprint": [2, 1],            // default [1, 1]
       "sub_layer": 0,
       "offset": [0.0, -4.0],          // art pixels
@@ -122,6 +129,123 @@ The output path must not exist; the write is atomic and never overwrites.
 ```
 
 The comments above are for this document only; view files are strict JSON.
+
+## Animation
+
+An object's `animation` lists its frames in order. Each frame is either a
+texture ID, which shows the whole texture, or an object:
+
+```jsonc
+{"texture": 4, "rect": [32, 0, 16, 24], "millis": 120}
+```
+
+- `rect` is `[x, y, width, height]` in texels: one frame of a sprite sheet or
+  atlas. Without it the frame shows the whole texture. The rectangle must be
+  nonempty and lie inside the texture. The frame then is art of the
+  rectangle's size: standing art puts the rectangle's bottom centre on the
+  front of its footprint, ground maps the rectangle onto its tile, and scale,
+  the glow radius limit and picking all use the rectangle, never the rest of
+  the sheet. Frames from one sheet count as one texture.
+- `millis` is how long the frame shows. A frame without it lasts the
+  animation's `frame_millis` (default 0).
+- `mode` is `"loop"` (the default), `"ping_pong"` or `"once"`.
+- `phase_millis` (default 0) is added to the view's `clock_millis`, so objects
+  sharing an animation need not move in step. `"once"` ignores it.
+
+Frame i shows from the sum of the durations before it until that sum plus
+its own duration. With total duration T:
+
+- **loop** shows the frame at (clock + phase) mod T.
+- **ping_pong** runs forward through every frame, then back through the inner
+  frames only, so neither end frame shows twice in a row: frames 0, 1, 2, 1,
+  0, 1, … for three frames, and 0, 1, 0, 1, … for two. One turn lasts T plus
+  the inner frames' durations.
+- **once** runs from clock 0, not from the phase, and shows the last frame
+  from clock T on for good. Every such object therefore starts together, and
+  a consumer replays it by moving the clock back to 0.
+
+An animation whose frames all last 0 ms shows its first frame in every
+mode, as `"frame_millis": 0` always did. Otherwise every frame of a
+multi-frame animation lasts at least 1 ms. The durations sum to at most
+4,294,967,295 ms (about 49.7 days). The clock is a full 64-bit value and the
+arithmetic is exact at every clock, so a given clock shows the same frame on
+every backend and in the CPU reference.
+
+A worked example. A 64 × 32 sheet holds four 16 × 32 frames of a lantern in a
+row; texture 4 is that sheet:
+
+```json
+"animation": {
+  "mode": "ping_pong",
+  "phase_millis": 50,
+  "frames": [
+    {"texture": 4, "rect": [0, 0, 16, 32], "millis": 300},
+    {"texture": 4, "rect": [16, 0, 16, 32], "millis": 100},
+    {"texture": 4, "rect": [32, 0, 16, 32], "millis": 100},
+    {"texture": 4, "rect": [48, 0, 16, 32], "millis": 500}
+  ]
+}
+```
+
+T is 1,000 ms and one turn 1,200 ms: forward 0–300 frame 0, 300–400 frame 1,
+400–500 frame 2, 500–1,000 frame 3, then back 1,000–1,100 frame 2 and
+1,100–1,200 frame 1. At clock 0 the time is 50, so frame 0 shows; at clock
+1,000 it is 1,050, frame 2; at clock 1,150 it is 0 again, frame 0. With
+`"mode": "once"` the phase is ignored: clock 0 shows frame 0, clock 450
+frame 2, and every clock from 1,000 on frame 3. The lantern always draws
+16 × 32 px at zoom 1, standing on its tile like a 16 × 32 image would.
+
+### Migrating from 0.9
+
+The 0.9 file form, `{"frames": [1, 2], "frame_millis": 200}`, loads
+unchanged and draws the same frames; a uniform animation now only fails
+where its frame count times `frame_millis` passes the period bound. In the
+Rust API (`tilewright-render-world` 0.10):
+
+- `Animation` holds `frames: Vec<AnimationFrame>`, `mode: AnimationMode` and
+  `phase_millis`. `frame_millis` is gone; each `AnimationFrame` has a
+  `texture`, an optional `rect` and its own `millis`.
+- `Animation::still(texture)` is unchanged. Replace
+  `Animation { frames, frame_millis, phase_millis }` with
+  `Animation::uniform(frames, frame_millis, phase_millis)`, which builds the
+  same loop of whole textures. `Animation::sheet(texture, rects,
+  frame_millis, phase_millis)` builds a one-rate loop of sheet rectangles, for
+  example from `SpriteSheet::frame`. Set `mode` with
+  `Animation { mode: AnimationMode::PingPong, ..Animation::sheet(…) }`.
+- Code that read `animation.frames[i]` as a `TextureRef` reads
+  `animation.frames[i].texture`; a frame's drawn size is
+  `AnimationFrame::size()`.
+- Consumers that step, scrub or redraw on a timer ask the animation itself
+  rather than repeating the arithmetic:
+  - `frame_index_at(clock)` is the index of the frame `compile` draws at that
+    clock; both go through one function.
+  - `next_change_after(clock)` is the first later clock at which that frame
+    changes, taking the phase and the ping-pong turn into account. It is
+    `None` for a still, for frames that all last 0 ms, for a once animation
+    on its last frame, and when the change would fall past `u64::MAX`. A
+    single step can jump to it. It covers frame choice only: a glow pulse
+    and any other clock-driven effect change on their own schedule, so a
+    timed redraw wakes at the earliest of this and those, never later.
+  - `period_millis()` is T for a loop or once and one whole turn for a
+    ping-pong, or `None` when the frame never changes.
+  - `validate(limits)`, which takes `SceneLimits` by value as `compile`
+    does, runs the checks `compile` makes on an animation and returns an `AnimationError` naming the problem: no frames, too many, a
+    bad texture identity, a rect empty or outside its texture (with the
+    frame index), a 0 ms frame among timed ones (with the frame index), or a
+    period past the bound. A consumer can lint with it before compiling.
+    It covers the animation on its own: `compile` still checks, per object,
+    the glow radius against the smallest side of every frame, the span and
+    raster-sample limits for each frame size, and, across the view, the
+    frame and texture budgets, so a view can fail to compile even when
+    every animation validates.
+- Still and uniform animations compile to byte-identical scenes, so their
+  frames and picking planes do not change. Only frames with a `rect` set
+  `Quad.frame`.
+- A consumer that builds only `Animation::still`, as the editor's preview
+  does with 0.9, needs no change beyond pinning every renderer crate to
+  `=0.10.0`; consumers that only pin the renderer crates, such as the shared
+  UI crates, bump their pins with it. Sheets, per-frame durations and modes are
+  then available to it without a further renderer release.
 
 ## Isometric draw order
 

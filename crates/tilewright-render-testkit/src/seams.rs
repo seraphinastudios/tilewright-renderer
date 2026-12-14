@@ -198,11 +198,11 @@ fn ground_under_a_pixel_samples_the_world_selected_texel() {
                 pixels[y * 2 + x] = [170, 140, 90, 255];
                 let (bytes, digest) = crate::texture_envelope(2, 2, &pixels);
                 let object = &mut view.objects[0];
-                object.animation.frames[0].digest = digest;
+                object.animation.frames[0].texture.digest = digest;
                 let id = object.semantic_id.0;
                 let provider = std::sync::Arc::new(crate::FakeResourceProvider::default());
                 provider
-                    .insert(object.animation.frames[0].id, 1, bytes)
+                    .insert(object.animation.frames[0].texture.id, 1, bytes)
                     .unwrap();
                 let scene = compile(&view, SceneLimits::default()).unwrap();
                 let frame = ReferenceRenderer::new(offscreen_target(1, 1))
@@ -428,7 +428,7 @@ fn top_down_footprints_tile_without_gaps_or_overlaps() {
     // the next two, cover each tile exactly once.
     sweep_over(TOP_DOWN, some_zooms(), &SIZES, &CENTRES, |camera| {
         let mut view = ground_grid_view(camera, GroundArt::Full).unwrap();
-        let texture = view.objects[0].animation.frames[0];
+        let texture = view.objects[0].animation.frames[0].texture;
         let tiles: Vec<[i64; 2]> = view.objects.iter().map(|object| object.tile).collect();
         view.objects = tiles
             .iter()

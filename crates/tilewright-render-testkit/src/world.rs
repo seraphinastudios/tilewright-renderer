@@ -273,11 +273,7 @@ pub fn top_down_world_scene(
         Anchor::Standing,
         world_texture(PILLAR),
     );
-    walker.animation = Animation {
-        frames: vec![world_texture(PILLAR), world_texture(ORB)],
-        frame_millis: 200,
-        phase_millis: 0,
-    };
+    walker.animation = Animation::uniform([world_texture(PILLAR), world_texture(ORB)], 200, 0);
     let mut lamp = WorldObject::new(
         SemanticId(next + 1),
         [4, 3],

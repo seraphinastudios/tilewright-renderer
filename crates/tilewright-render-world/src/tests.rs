@@ -4,10 +4,12 @@
 #![allow(clippy::float_cmp)]
 
 use super::{
-    Anchor, Animation, Camera, CornerRule, Error, GlowEffect, HeightField, Projection, Stretch,
-    TextureRef, WorldObject, WorldView, compile,
+    Anchor, Animation, AnimationFrame, AnimationMode, Camera, CornerRule, Error, GlowEffect,
+    HeightField, Projection, Stretch, TextureRef, WorldObject, WorldView, compile,
 };
-use tilewright_scene::{Digest256, Quad, ResourceId, Sampling, SceneLimits, SemanticId};
+use tilewright_scene::{
+    Digest256, Quad, ResourceId, Sampling, SceneLimits, SemanticId, TextureRect,
+};
 
 fn texture(id: u64, width: u32, height: u32) -> TextureRef {
     TextureRef {
@@ -329,15 +331,15 @@ fn animation_frames_follow_the_clock() {
         Anchor::Standing,
         texture(20, 16, 16),
     );
-    object.animation = Animation {
-        frames: vec![
+    object.animation = Animation::uniform(
+        [
             texture(20, 16, 16),
             texture(21, 16, 16),
             texture(22, 16, 16),
         ],
-        frame_millis: 100,
-        phase_millis: 50,
-    };
+        100,
+        50,
+    );
     let mut view = iso_view(vec![object], HeightField::empty());
     for (clock, expected) in [(0, 20), (49, 20), (50, 21), (200, 22), (250, 20)] {
         view.clock_millis = clock;
@@ -536,11 +538,7 @@ fn every_animation_frame_is_validated() {
     for frame in frames {
         let mut object = WorldObject::new(SemanticId(1), [0, 0], 3, Anchor::Standing, valid);
         // The clock selects only the first frame; the second is never drawn.
-        object.animation = Animation {
-            frames: vec![valid, frame],
-            frame_millis: 100,
-            phase_millis: 0,
-        };
+        object.animation = Animation::uniform([valid, frame], 100, 0);
         assert_eq!(
             compile(
                 &iso_view(vec![object], HeightField::empty()),
@@ -624,7 +622,10 @@ fn glow_radius_stays_within_every_frame() {
             Anchor::Standing,
             texture(3, 20, 10),
         );
-        object.animation.frames.extend_from_slice(frames);
+        object
+            .animation
+            .frames
+            .extend(frames.iter().map(|frame| AnimationFrame::whole(*frame, 0)));
         object.glow = Some(GlowEffect {
             color: [1.0; 4],
             radius_px,
@@ -746,11 +747,8 @@ fn quad_spans_are_validated_before_culling() {
         assert_eq!(compile(&view, limits), Err(Error::InvalidValue), "{tile:?}");
         // So does a frame the clock does not select yet.
         view.objects = vec![art(tile, 31)];
-        view.objects[0].animation = Animation {
-            frames: vec![texture(2, 31, 31), texture(3, 32, 32)],
-            frame_millis: 100,
-            phase_millis: 0,
-        };
+        view.objects[0].animation =
+            Animation::uniform([texture(2, 31, 31), texture(3, 32, 32)], 100, 0);
         assert_eq!(compile(&view, limits), Err(Error::InvalidValue), "{tile:?}");
     }
 }
@@ -891,7 +889,7 @@ fn animation_frames_are_bounded_before_traversal() {
             Anchor::Standing,
             texture(2, 16, 16),
         );
-        object.animation.frames = vec![texture(2, 16, 16); frames];
+        object.animation.frames = vec![AnimationFrame::whole(texture(2, 16, 16), 0); frames];
         object
     };
     let limit = Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
@@ -987,11 +985,7 @@ fn animation_phase_holds_across_the_whole_clock() {
         Anchor::Standing,
         texture(20, 16, 16),
     );
-    object.animation = Animation {
-        frames: vec![texture(20, 16, 16), texture(21, 16, 16)],
-        frame_millis: 3,
-        phase_millis: 1,
-    };
+    object.animation = Animation::uniform([texture(20, 16, 16), texture(21, 16, 16)], 3, 1);
     let mut view = iso_view(vec![object], HeightField::empty());
     // (2⁶⁴ − 1 + 1) / 3 is odd, so the second frame shows; a wrapped sum
     // would give 0 and the first.
@@ -1010,7 +1004,9 @@ fn texture_identities_are_bounded_across_every_frame() {
             Anchor::Standing,
             texture(1, 16, 16),
         );
-        object.animation.frames = (1..=count).map(|id| texture(id, 16, 16)).collect();
+        object.animation.frames = (1..=count)
+            .map(|id| AnimationFrame::whole(texture(id, 16, 16), 0))
+            .collect();
         object.animation.frames.truncate(1_024);
         object
     };
@@ -1020,7 +1016,7 @@ fn texture_identities_are_bounded_across_every_frame() {
                 let mut object = named(1_024);
                 object.semantic_id = SemanticId(u32::try_from(index).unwrap() + 1);
                 for (offset, frame) in object.animation.frames.iter_mut().enumerate() {
-                    frame.id = ResourceId(index * 1_024 + offset as u64 + 1);
+                    frame.texture.id = ResourceId(index * 1_024 + offset as u64 + 1);
                 }
                 object
                     .animation
@@ -1071,11 +1067,7 @@ fn raster_work_is_charged_before_culling() {
         );
         // A frame the clock does not select yet counts at its own size.
         let mut animated = art(1, tile, 10);
-        animated.animation = Animation {
-            frames: vec![texture(2, 10, 10), texture(3, 40, 40)],
-            frame_millis: 100,
-            phase_millis: 0,
-        };
+        animated.animation = Animation::uniform([texture(2, 10, 10), texture(3, 40, 40)], 100, 0);
         assert_eq!(
             compile(&iso_view(vec![animated], HeightField::empty()), limits),
             Err(Error::Scene(tilewright_scene::Error::LimitExceeded)),
@@ -1827,4 +1819,774 @@ fn wide_double_drawn_art_holds_back_raised_ground_two_diagonals_ahead() {
     view.stretch.enabled = false;
     let first = super::Projector::new(&view, SceneLimits::default()).ground_first(&view);
     assert_eq!(first, [false, true, true, false]);
+}
+
+fn texels(x: u32, y: u32, width: u32, height: u32) -> TextureRect {
+    TextureRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// The texture ID each animation frame shows over `clocks`, for frames
+/// whose textures are IDs 1, 2, 3, ….
+fn shown(animation: &Animation, clocks: impl IntoIterator<Item = u64>) -> Vec<u64> {
+    let mut object = WorldObject::new(
+        SemanticId(1),
+        [0, 0],
+        3,
+        Anchor::Standing,
+        texture(1, 16, 16),
+    );
+    object.animation = animation.clone();
+    let mut view = iso_view(vec![object], HeightField::empty());
+    clocks
+        .into_iter()
+        .map(|clock| {
+            view.clock_millis = clock;
+            quads_of(&view, 1)[0].resource_id.0
+        })
+        .collect()
+}
+
+/// Frames with textures 1, 2, 3, … lasting `millis` each.
+fn timed(millis: &[u32], mode: AnimationMode, phase_millis: u32) -> Animation {
+    Animation {
+        frames: (1..)
+            .zip(millis)
+            .map(|(id, millis)| AnimationFrame::whole(texture(id, 16, 16), *millis))
+            .collect(),
+        mode,
+        phase_millis,
+    }
+}
+
+#[test]
+fn a_sheet_frame_draws_its_rectangle_at_the_rectangle_size() {
+    let sheet = texture(9, 64, 64);
+    let cell = texels(16, 32, 16, 24);
+    let mut framed = WorldObject::new(SemanticId(1), [0, 0], 3, Anchor::Standing, sheet);
+    framed.animation = Animation::sheet(sheet, [cell], 0, 0);
+    framed.offset_px = [2.0, -3.0];
+    framed.scale = [2.0, 1.0];
+    let quad = quads_of(&iso_view(vec![framed.clone()], HeightField::empty()), 1)[0];
+    assert_eq!(quad.frame, Some(cell));
+    assert_eq!(quad.resource_id, ResourceId(9));
+    assert_eq!(quad.uvs, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    // It sits exactly where a whole texture of the rectangle's size would.
+    let mut whole = framed.clone();
+    whole.animation = Animation::still(texture(9, 16, 24));
+    let reference = quads_of(&iso_view(vec![whole], HeightField::empty()), 1)[0];
+    assert_eq!(quad.positions, reference.positions);
+    assert_eq!(reference.frame, None);
+    let rect = quad.aligned_rect().unwrap();
+    assert_eq!(
+        (rect.right - rect.left, rect.bottom - rect.top),
+        (32.0, 24.0)
+    );
+    // So does ground: a top-down tile maps its rectangle onto the tile.
+    let mut ground = WorldObject::new(SemanticId(2), [0, 0], 0, Anchor::Ground, sheet);
+    ground.animation = Animation::sheet(sheet, [texels(0, 48, 16, 16)], 0, 0);
+    let mut view = iso_view(vec![ground], HeightField::empty());
+    view.camera.projection = Projection::TopDown { tile_size: 16 };
+    let quad = quads_of(&view, 2)[0];
+    assert_eq!(quad.frame, Some(texels(0, 48, 16, 16)));
+}
+
+#[test]
+fn sheet_frames_of_other_sizes_follow_the_clock() {
+    let sheet = texture(9, 64, 64);
+    let mut object = WorldObject::new(SemanticId(1), [0, 0], 3, Anchor::Standing, sheet);
+    object.animation =
+        Animation::sheet(sheet, [texels(0, 0, 16, 16), texels(16, 0, 8, 32)], 100, 0);
+    let mut view = iso_view(vec![object], HeightField::empty());
+    let size = |view: &WorldView| {
+        let quad = quads_of(view, 1)[0];
+        let rect = quad.aligned_rect().unwrap();
+        (quad.frame, rect.right - rect.left, rect.bottom - rect.top)
+    };
+    assert_eq!(size(&view), (Some(texels(0, 0, 16, 16)), 16.0, 16.0));
+    view.clock_millis = 100;
+    assert_eq!(size(&view), (Some(texels(16, 0, 8, 32)), 8.0, 32.0));
+}
+
+#[test]
+fn frame_rectangles_are_nonempty_and_inside_their_texture() {
+    let sheet = texture(9, 64, 32);
+    let compiles = |cell: TextureRect| {
+        let mut object = WorldObject::new(SemanticId(1), [0, 0], 3, Anchor::Standing, sheet);
+        // The clock selects only the first frame; the second is checked too.
+        object.animation = Animation::sheet(sheet, [texels(0, 0, 16, 16), cell], 100, 0);
+        compile(
+            &iso_view(vec![object], HeightField::empty()),
+            SceneLimits::default(),
+        )
+    };
+    for valid in [
+        texels(0, 0, 64, 32),
+        texels(63, 31, 1, 1),
+        texels(48, 16, 16, 16),
+    ] {
+        assert!(compiles(valid).is_ok(), "{valid:?}");
+    }
+    for invalid in [
+        texels(0, 0, 0, 16),
+        texels(0, 0, 16, 0),
+        texels(49, 0, 16, 16),
+        texels(0, 17, 16, 16),
+        texels(64, 0, 1, 1),
+        texels(u32::MAX, 0, 2, 2),
+        texels(0, u32::MAX, 1, 1),
+        texels(0, 0, u32::MAX, 1),
+    ] {
+        assert_eq!(compiles(invalid), Err(Error::InvalidValue), "{invalid:?}");
+    }
+}
+
+#[test]
+fn glow_radius_and_sample_budget_use_the_frame_rectangle() {
+    let sheet = texture(9, 64, 64);
+    let glowing = |cell: TextureRect, radius_px: f32| {
+        let mut object = WorldObject::new(SemanticId(1), [0, 0], 3, Anchor::Standing, sheet);
+        object.animation = Animation::sheet(sheet, [cell], 0, 0);
+        object.glow = Some(GlowEffect {
+            color: [1.0; 4],
+            radius_px,
+            pulse_millis: 0,
+        });
+        compile(
+            &iso_view(vec![object], HeightField::empty()),
+            SceneLimits::default(),
+        )
+    };
+    assert!(glowing(texels(0, 0, 8, 12), 8.0).is_ok());
+    assert_eq!(glowing(texels(0, 0, 8, 12), 9.0), Err(Error::InvalidValue));
+    // A frame the clock does not select is charged at its rectangle's size.
+    let limits = SceneLimits {
+        maximum_raster_samples: 17 * 17,
+        ..SceneLimits::default()
+    };
+    let mut object = WorldObject::new(SemanticId(1), [0, 0], 3, Anchor::Standing, sheet);
+    object.animation = Animation::sheet(sheet, [texels(0, 0, 16, 16)], 100, 0);
+    let view = |object: &WorldObject| iso_view(vec![object.clone()], HeightField::empty());
+    assert!(compile(&view(&object), limits).is_ok());
+    object.animation =
+        Animation::sheet(sheet, [texels(0, 0, 16, 16), texels(0, 0, 16, 17)], 100, 0);
+    assert_eq!(
+        compile(&view(&object), limits),
+        Err(Error::Scene(tilewright_scene::Error::LimitExceeded))
+    );
+}
+
+#[test]
+fn a_sheet_counts_as_one_texture_however_many_frames_it_gives() {
+    let sheet = texture(9, 64, 64);
+    // More frames than the scene may name textures, all from one sheet.
+    let objects = (0..5_u32)
+        .map(|index| {
+            let mut object = WorldObject::new(
+                SemanticId(index + 1),
+                [i64::from(index), 0],
+                3,
+                Anchor::Standing,
+                sheet,
+            );
+            object.animation = Animation::sheet(
+                sheet,
+                (0..1_024).map(|frame| texels(frame % 64, frame / 64 % 64, 1, 1)),
+                10,
+                0,
+            );
+            object
+        })
+        .collect();
+    assert!(
+        compile(
+            &iso_view(objects, HeightField::empty()),
+            SceneLimits::default()
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn per_frame_durations_switch_frames_at_their_boundaries() {
+    let animation = timed(&[100, 1, 250], AnimationMode::Loop, 0);
+    assert_eq!(
+        shown(&animation, [0, 99, 100, 101, 350, 351, 451, 452, 702]),
+        [1, 1, 2, 3, 3, 1, 2, 3, 1]
+    );
+    // The phase shifts the clock.
+    let shifted = timed(&[100, 1, 250], AnimationMode::Loop, 100);
+    assert_eq!(shown(&shifted, [0, 1, 250, 251]), [2, 3, 3, 1]);
+    // A uniform loop is the 0.9 animation.
+    let uniform = Animation::uniform(
+        [texture(1, 16, 16), texture(2, 16, 16), texture(3, 16, 16)],
+        100,
+        50,
+    );
+    assert_eq!(
+        uniform,
+        Animation {
+            phase_millis: 50,
+            ..timed(&[100, 100, 100], AnimationMode::Loop, 0)
+        }
+    );
+    assert_eq!(shown(&uniform, [0, 49, 50, 200, 250]), [1, 1, 2, 3, 1]);
+}
+
+#[test]
+fn ping_pong_turns_without_repeating_its_end_frames() {
+    let clocks = |step: u64, count: u64| (0..count).map(move |index| index * step);
+    let three = timed(&[10, 10, 10], AnimationMode::PingPong, 0);
+    assert_eq!(shown(&three, clocks(10, 9)), [1, 2, 3, 2, 1, 2, 3, 2, 1]);
+    let four = timed(&[5, 20, 30, 10], AnimationMode::PingPong, 0);
+    // Forward 0..65, back through 2 (30 ms) and 1 (20 ms), then 0 again at 115.
+    assert_eq!(
+        shown(
+            &four,
+            [
+                0, 4, 5, 24, 25, 54, 55, 64, 65, 94, 95, 114, 115, 120, 179, 180
+            ]
+        ),
+        [1, 1, 2, 2, 3, 3, 4, 4, 3, 3, 2, 2, 1, 2, 4, 3]
+    );
+    let two = timed(&[10, 30], AnimationMode::PingPong, 0);
+    assert_eq!(shown(&two, [0, 10, 39, 40, 50, 80]), [1, 2, 2, 1, 2, 1]);
+    let one = timed(&[10], AnimationMode::PingPong, 0);
+    assert_eq!(shown(&one, [0, 15]), [1, 1]);
+    // The phase shifts the clock as in a loop.
+    let shifted = timed(&[10, 10, 10], AnimationMode::PingPong, 30);
+    assert_eq!(shown(&shifted, [0, 10, 20]), [2, 1, 2]);
+}
+
+#[test]
+fn once_holds_its_last_frame_and_ignores_the_phase() {
+    let once = timed(&[100, 50, 25], AnimationMode::Once, 0);
+    let clocks = [0, 99, 100, 149, 150, 174, 175, 10_000, u64::MAX];
+    let expected = [1, 1, 2, 2, 3, 3, 3, 3, 3];
+    assert_eq!(shown(&once, clocks), expected);
+    for phase in [1, 75, 100, 174, u32::MAX] {
+        let phased = timed(&[100, 50, 25], AnimationMode::Once, phase);
+        assert_eq!(shown(&phased, clocks), expected, "phase {phase}");
+    }
+}
+
+#[test]
+fn animations_whose_frames_all_last_zero_show_the_first() {
+    for mode in [
+        AnimationMode::Loop,
+        AnimationMode::PingPong,
+        AnimationMode::Once,
+    ] {
+        let paused = timed(&[0, 0, 0], mode, 7);
+        assert_eq!(shown(&paused, [0, 1, 1_000, u64::MAX]), [1, 1, 1, 1]);
+    }
+}
+
+#[test]
+fn frame_timing_is_validated() {
+    let compiles = |animation: Animation| {
+        let mut object = WorldObject::new(
+            SemanticId(1),
+            [0, 0],
+            3,
+            Anchor::Standing,
+            texture(1, 16, 16),
+        );
+        object.animation = animation;
+        compile(
+            &iso_view(vec![object], HeightField::empty()),
+            SceneLimits::default(),
+        )
+    };
+    for mode in [
+        AnimationMode::Loop,
+        AnimationMode::PingPong,
+        AnimationMode::Once,
+    ] {
+        // A frame with no time in an animation that moves is refused.
+        for millis in [[0, 10, 10], [10, 0, 10], [10, 10, 0]] {
+            assert_eq!(
+                compiles(timed(&millis, mode, 0)),
+                Err(Error::InvalidValue),
+                "{mode:?} {millis:?}"
+            );
+        }
+        // A single frame may last anything.
+        assert!(compiles(timed(&[0], mode, 0)).is_ok());
+        assert!(compiles(timed(&[u32::MAX], mode, 0)).is_ok());
+        // A pass lasts at most the period bound.
+        assert!(compiles(timed(&[u32::MAX - 1, 1], mode, 0)).is_ok());
+        assert_eq!(
+            compiles(timed(&[u32::MAX, 1], mode, 0)),
+            Err(Error::InvalidValue),
+            "{mode:?}"
+        );
+    }
+    assert_eq!(super::MAXIMUM_ANIMATION_PERIOD_MILLIS, u64::from(u32::MAX));
+}
+
+/// The frame a naive, fully expanded timeline shows at `clock`.
+fn expanded(millis: &[u32], mode: AnimationMode, phase: u32, clock: u64) -> u64 {
+    let mut timeline: Vec<u64> = Vec::new();
+    let mut order: Vec<usize> = (0..millis.len()).collect();
+    if mode == AnimationMode::PingPong && millis.len() > 2 {
+        order.extend((1..millis.len() - 1).rev());
+    }
+    for index in order {
+        timeline.extend(std::iter::repeat_n(
+            index as u64 + 1,
+            millis[index] as usize,
+        ));
+    }
+    let length = timeline.len() as u128;
+    match mode {
+        AnimationMode::Once => timeline
+            .get(usize::try_from(clock).unwrap_or(usize::MAX))
+            .copied()
+            .unwrap_or(millis.len() as u64),
+        _ => timeline[((u128::from(clock) + u128::from(phase)) % length) as usize],
+    }
+}
+
+#[test]
+fn frame_choice_matches_an_expanded_timeline() {
+    // A small deterministic generator, so the cases are the same every run.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound
+    };
+    for case in 0..60 {
+        let count = 1 + usize::try_from(next(6)).unwrap();
+        let millis: Vec<u32> = (0..count)
+            .map(|_| 1 + u32::try_from(next(40)).unwrap())
+            .collect();
+        let mode = [
+            AnimationMode::Loop,
+            AnimationMode::PingPong,
+            AnimationMode::Once,
+        ][case % 3];
+        let phase = u32::try_from(next(500)).unwrap();
+        let animation = timed(&millis, mode, phase);
+        let mut clocks: Vec<u64> = (0..120).map(|step| step * 3 + next(3)).collect();
+        clocks.extend([u64::MAX - next(1_000), u64::MAX]);
+        let expected: Vec<u64> = clocks
+            .iter()
+            .map(|clock| expanded(&millis, mode, phase, *clock))
+            .collect();
+        assert_eq!(
+            shown(&animation, clocks.clone()),
+            expected,
+            "{mode:?} {millis:?} phase {phase}"
+        );
+        check_queries(&animation, &millis, mode, phase, &clocks);
+    }
+}
+
+/// Checks the public queries against [`expanded`]: `frame_index_at` gives the
+/// same frame, `next_change_after` the first later clock whose frame
+/// differs (or none before `u64::MAX`, or ever for a held once), and
+/// `period_millis` the expanded timeline's length.
+fn check_queries(
+    animation: &Animation,
+    millis: &[u32],
+    mode: AnimationMode,
+    phase: u32,
+    clocks: &[u64],
+) {
+    let total: u64 = millis.iter().map(|value| u64::from(*value)).sum();
+    let inner: u64 = if millis.len() > 2 {
+        millis[1..millis.len() - 1]
+            .iter()
+            .map(|value| u64::from(*value))
+            .sum()
+    } else {
+        0
+    };
+    let period = match mode {
+        _ if millis.len() <= 1 => None,
+        AnimationMode::PingPong => Some(total + inner),
+        _ => Some(total),
+    };
+    assert_eq!(animation.period_millis(), period, "{mode:?} {millis:?}");
+    let frame = |clock| expanded(millis, mode, phase, clock);
+    for &clock in clocks {
+        let shown = frame(clock);
+        assert_eq!(
+            animation.frame_index_at(clock) as u64 + 1,
+            shown,
+            "{mode:?} {millis:?} phase {phase} clock {clock}"
+        );
+        // Every frame lasts at most 40 ms, so a change comes within 41 ms
+        // unless the frame is held for good.
+        let mut expected = None;
+        let mut next = clock;
+        for _ in 0..=41 {
+            let Some(later) = next.checked_add(1) else {
+                break;
+            };
+            next = later;
+            if frame(next) != shown {
+                expected = Some(next);
+                break;
+            }
+        }
+        assert_eq!(
+            animation.next_change_after(clock),
+            expected,
+            "{mode:?} {millis:?} phase {phase} clock {clock}"
+        );
+    }
+}
+
+#[test]
+fn frame_queries_follow_the_turn_and_saturate() {
+    let turn = timed(&[10, 20, 30], AnimationMode::PingPong, 0);
+    assert_eq!(turn.period_millis(), Some(80));
+    // 0 1 2 then back through 1, and 0 again at the turn's end.
+    let changes: Vec<Option<u64>> = [0, 9, 10, 29, 30, 59, 60, 79, 80]
+        .into_iter()
+        .map(|clock| turn.next_change_after(clock))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            Some(10),
+            Some(10),
+            Some(30),
+            Some(30),
+            Some(60),
+            Some(60),
+            Some(80),
+            Some(80),
+            Some(90)
+        ]
+    );
+    assert_eq!(
+        [60, 79, 80].map(|clock| turn.frame_index_at(clock)),
+        [1, 1, 0]
+    );
+    // Phase shifts the changes with the clock.
+    let phased = timed(&[10, 20, 30], AnimationMode::Loop, 5);
+    assert_eq!(phased.next_change_after(0), Some(5));
+    // A change past u64::MAX is none.
+    let looped = timed(&[2, 3], AnimationMode::Loop, 0);
+    assert_eq!(looped.next_change_after(u64::MAX), None);
+    let at = looped.next_change_after(u64::MAX - 5).unwrap();
+    assert_ne!(
+        looped.frame_index_at(at),
+        looped.frame_index_at(u64::MAX - 5)
+    );
+    // Once changes until its last frame, then never.
+    let once = timed(&[10, 20], AnimationMode::Once, 99);
+    assert_eq!(once.period_millis(), Some(30));
+    assert_eq!(once.next_change_after(0), Some(10));
+    assert_eq!(once.next_change_after(10), None);
+    assert_eq!(once.next_change_after(u64::MAX), None);
+    // Stills and paused animations never change.
+    for animation in [
+        Animation::still(texture(1, 16, 16)),
+        timed(&[0, 0], AnimationMode::Loop, 3),
+        timed(&[25], AnimationMode::PingPong, 3),
+    ] {
+        assert_eq!(animation.period_millis(), None);
+        assert_eq!(animation.next_change_after(7), None);
+        assert_eq!(animation.frame_index_at(7), 0);
+    }
+}
+
+#[test]
+fn frame_index_at_is_the_compiled_choice() {
+    let sheet = texture(9, 64, 64);
+    for mode in [
+        AnimationMode::Loop,
+        AnimationMode::PingPong,
+        AnimationMode::Once,
+    ] {
+        let animation = Animation {
+            mode,
+            phase_millis: 17,
+            frames: [5, 40, 1, 9]
+                .into_iter()
+                .zip(0..)
+                .map(|(millis, index)| {
+                    AnimationFrame::part(sheet, texels(index * 16, 0, 16, 16), millis)
+                })
+                .collect(),
+        };
+        let mut object = WorldObject::new(SemanticId(1), [0, 0], 3, Anchor::Standing, sheet);
+        object.animation = animation.clone();
+        let mut view = iso_view(vec![object], HeightField::empty());
+        for clock in (0..200).chain([u64::MAX - 3, u64::MAX]) {
+            view.clock_millis = clock;
+            let drawn = quads_of(&view, 1)[0].frame.unwrap().x / 16;
+            assert_eq!(
+                animation.frame_index_at(clock),
+                drawn as usize,
+                "{mode:?} clock {clock}"
+            );
+        }
+    }
+}
+
+#[test]
+fn animation_validation_names_the_problem() {
+    use super::AnimationError;
+    let limits = SceneLimits::default();
+    let sheet = texture(9, 64, 32);
+    let check = |frames: Vec<AnimationFrame>| {
+        Animation {
+            frames,
+            mode: AnimationMode::Loop,
+            phase_millis: 0,
+        }
+        .validate(limits)
+    };
+    let part = |rect, millis| AnimationFrame::part(sheet, rect, millis);
+    assert_eq!(check(vec![part(texels(0, 0, 64, 32), 10)]), Ok(()));
+    assert_eq!(check(Vec::new()), Err(AnimationError::NoFrames));
+    assert_eq!(
+        check(vec![part(texels(0, 0, 1, 1), 1); 1_025]),
+        Err(AnimationError::TooManyFrames)
+    );
+    assert_eq!(
+        check(vec![
+            part(texels(0, 0, 1, 1), 1),
+            AnimationFrame::whole(texture(0, 4, 4), 1)
+        ]),
+        Err(AnimationError::InvalidTexture { frame: 1 })
+    );
+    for rect in [texels(0, 0, 0, 1), texels(60, 0, 5, 1), texels(0, 32, 1, 1)] {
+        assert_eq!(
+            check(vec![part(texels(0, 0, 1, 1), 1), part(rect, 1)]),
+            Err(AnimationError::RectOutsideTexture { frame: 1 }),
+            "{rect:?}"
+        );
+    }
+    assert_eq!(
+        check(vec![
+            part(texels(0, 0, 1, 1), 10),
+            part(texels(0, 0, 1, 1), 0)
+        ]),
+        Err(AnimationError::ZeroDuration { frame: 1 })
+    );
+    assert_eq!(
+        check(vec![
+            part(texels(0, 0, 1, 1), u32::MAX),
+            part(texels(0, 0, 1, 1), 1)
+        ]),
+        Err(AnimationError::PeriodTooLong)
+    );
+    assert_eq!(
+        AnimationError::ZeroDuration { frame: 3 }.to_string(),
+        "frames[3]: lasts 0 ms while other frames last longer"
+    );
+}
+
+#[test]
+fn isometric_ground_from_a_sheet_frame_matches_a_texture_of_its_size() {
+    let sheet = texture(9, 64, 64);
+    let ground = |animation: Animation| {
+        let mut object = WorldObject::new(SemanticId(1), [1, 1], 0, Anchor::Ground, sheet);
+        object.animation = animation;
+        object
+    };
+    let framed = ground(Animation::sheet(sheet, [texels(16, 8, 32, 24)], 0, 0));
+    let whole = ground(Animation::still(texture(9, 32, 24)));
+    let raised = HeightField {
+        origin: [0, 0],
+        width: 3,
+        height: 3,
+        heights: vec![
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(6),
+            Some(0),
+            Some(3),
+            Some(9),
+        ],
+    };
+    for heights in [HeightField::empty(), raised] {
+        let bent = !heights.heights.is_empty();
+        let framed = quads_of(&iso_view(vec![framed.clone()], heights.clone()), 1);
+        let whole = quads_of(&iso_view(vec![whole.clone()], heights), 1);
+        assert_eq!(framed.len(), if bent { 16 } else { 1 });
+        assert_eq!(framed.len(), whole.len());
+        for (framed, whole) in framed.iter().zip(&whole) {
+            assert_eq!(framed.positions, whole.positions, "bent {bent}");
+            assert_eq!(framed.uvs, whole.uvs, "bent {bent}");
+            assert_eq!(framed.part, whole.part);
+            assert_eq!(framed.frame, Some(texels(16, 8, 32, 24)));
+        }
+    }
+}
+
+#[test]
+fn ground_first_measures_a_sheet_frame_by_its_rectangle() {
+    // Ground raised above a standing object's base on the next diagonal,
+    // five tiles' width to its side: narrow art cannot reach it, so the
+    // ground draws first; art 400 px wide can, so it holds the ground back.
+    let ground = WorldObject::new(
+        SemanticId(1),
+        [3, -2],
+        1,
+        Anchor::Ground,
+        texture(2, 48, 23),
+    );
+    let heights = HeightField {
+        origin: [3, -2],
+        width: 1,
+        height: 1,
+        heights: vec![Some(16)],
+    };
+    let wide = texture(9, 400, 60);
+    let first = |animation: Animation| {
+        let mut standing = WorldObject::new(SemanticId(2), [0, 0], 3, Anchor::Standing, wide);
+        standing.animation = animation;
+        let mut view = iso_view(vec![ground.clone(), standing], heights.clone());
+        view.stretch.enabled = false;
+        view.camera.width = 640;
+        view.camera.height = 320;
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        let order = |id| {
+            scene
+                .quads()
+                .iter()
+                .find(|quad| quad.semantic_id == SemanticId(id))
+                .unwrap()
+                .painter_order
+        };
+        order(1) < order(2)
+    };
+    assert!(first(Animation::still(texture(9, 20, 60))));
+    assert!(first(Animation::sheet(wide, [texels(0, 0, 20, 60)], 0, 0)));
+    assert!(!first(Animation::still(wide)));
+}
+
+#[test]
+fn a_glow_on_a_sheet_frame_pads_by_the_rectangle() {
+    let sheet = texture(9, 64, 64);
+    let mut object = WorldObject::new(SemanticId(1), [0, 0], 3, Anchor::Standing, sheet);
+    object.animation = Animation::sheet(sheet, [texels(16, 16, 16, 16)], 0, 0);
+    object.glow = Some(GlowEffect {
+        color: [1.0; 4],
+        radius_px: 4.0,
+        pulse_millis: 0,
+    });
+    let quads = quads_of(&iso_view(vec![object], HeightField::empty()), 1);
+    let halo = quads.iter().find(|quad| quad.glow.is_some()).unwrap();
+    assert_eq!(halo.glow.unwrap().radius_uv, [0.25, 0.25]);
+    assert_eq!(
+        halo.uvs,
+        [[-0.25, -0.25], [1.25, -0.25], [1.25, 1.25], [-0.25, 1.25]]
+    );
+    assert_eq!(halo.frame, Some(texels(16, 16, 16, 16)));
+    let art = quads.iter().find(|quad| quad.glow.is_none()).unwrap();
+    let (halo, art) = (halo.aligned_rect().unwrap(), art.aligned_rect().unwrap());
+    assert_eq!((halo.right - halo.left, art.right - art.left), (24.0, 16.0));
+}
+
+#[test]
+fn large_clocks_keep_their_place_in_every_mode() {
+    // 2⁶⁴ − 1 + 3 = 2⁶⁴ + 2; 2⁶⁴ mod 7 = 2, so time is 4 of 7: frame 3.
+    let looped = timed(&[2, 2, 3], AnimationMode::Loop, 3);
+    assert_eq!(shown(&looped, [u64::MAX]), [3]);
+    // Ping-pong period 2 + 2 + 3 + 2 = 9; 2⁶⁴ mod 9 = 7, plus 2 is 0: frame 1.
+    let turned = timed(&[2, 2, 3], AnimationMode::PingPong, 3);
+    assert_eq!(shown(&turned, [u64::MAX]), [1]);
+    let once = timed(&[2, 2, 3], AnimationMode::Once, 3);
+    assert_eq!(shown(&once, [u64::MAX]), [3]);
+    // The longest pass still loops exactly.
+    let long = timed(&[u32::MAX - 1, 1], AnimationMode::PingPong, u32::MAX);
+    assert_eq!(shown(&long, [0, 1]), [expanded_long(0), expanded_long(1)]);
+    assert_eq!(shown(&long, [u64::MAX]), [expanded_long(u64::MAX)]);
+}
+
+/// [`large_clocks_keep_their_place_in_every_mode`]'s long ping-pong, which
+/// has two frames, so it loops with period 2³² − 1.
+fn expanded_long(clock: u64) -> u64 {
+    let time = (u128::from(clock) + u128::from(u32::MAX)) % u128::from(u32::MAX);
+    if time < u128::from(u32::MAX - 1) {
+        1
+    } else {
+        2
+    }
+}
+
+#[test]
+fn frame_choice_is_part_of_the_compiled_scene() {
+    // The frame is chosen while compiling, from the clock alone, so every
+    // backend draws the scene's choice: two compiles of one view give
+    // identical quads and the scene carries the clock.
+    let sheet = texture(9, 64, 64);
+    let mut object = WorldObject::new(SemanticId(1), [0, 0], 3, Anchor::Standing, sheet);
+    object.animation = Animation {
+        mode: AnimationMode::PingPong,
+        ..Animation::sheet(
+            sheet,
+            (0..4).map(|index| texels(index * 16, 0, 16, 16)),
+            40,
+            13,
+        )
+    };
+    let mut view = iso_view(vec![object], HeightField::empty());
+    for clock in [0, 39, 40, 1_000, u64::MAX] {
+        view.clock_millis = clock;
+        let first = compile(&view, SceneLimits::default()).unwrap();
+        let second = compile(&view.clone(), SceneLimits::default()).unwrap();
+        assert_eq!(first.quads(), second.quads(), "clock {clock}");
+        assert_eq!(first.clock_millis(), clock);
+    }
+}
+
+#[test]
+fn the_documented_lantern_example_holds() {
+    // docs/WORLD-VIEW.md#animation: a 64 × 32 sheet of four 16 × 32 frames.
+    let sheet = texture(4, 64, 32);
+    let lantern = |mode, phase_millis| Animation {
+        frames: [300, 100, 100, 500]
+            .into_iter()
+            .zip(0..)
+            .map(|(millis, index)| {
+                AnimationFrame::part(sheet, texels(index * 16, 0, 16, 32), millis)
+            })
+            .collect(),
+        mode,
+        phase_millis,
+    };
+    let mut object = WorldObject::new(SemanticId(1), [0, 0], 3, Anchor::Standing, sheet);
+    let mut frames = |animation: Animation, clocks: &[u64]| -> Vec<u32> {
+        object.animation = animation;
+        let mut view = iso_view(vec![object.clone()], HeightField::empty());
+        clocks
+            .iter()
+            .map(|clock| {
+                view.clock_millis = *clock;
+                let quad = quads_of(&view, 1)[0];
+                let rect = quad.aligned_rect().unwrap();
+                assert_eq!(
+                    (rect.right - rect.left, rect.bottom - rect.top),
+                    (16.0, 32.0)
+                );
+                quad.frame.unwrap().x / 16
+            })
+            .collect()
+    };
+    assert_eq!(
+        frames(lantern(AnimationMode::PingPong, 50), &[0, 1_000, 1_150]),
+        [0, 2, 0]
+    );
+    assert_eq!(
+        frames(lantern(AnimationMode::Once, 50), &[0, 450, 1_000, 99_999]),
+        [0, 2, 3, 3]
+    );
 }

@@ -13,10 +13,11 @@ use tilewright_render_resources::{
 };
 use tilewright_render_testkit::FakeResourceProvider;
 use tilewright_render_world::{
-    Anchor, Animation, Camera, CornerRule, GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES,
-    Projection, Stretch, TextureRef, WorldObject, WorldView,
+    Anchor, Animation, AnimationError, AnimationFrame, AnimationMode, Camera, CornerRule,
+    GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES, Projection, Stretch, TextureRef,
+    WorldObject, WorldView,
 };
-use tilewright_scene::{Digest256, ResourceId, Sampling, SemanticId};
+use tilewright_scene::{Digest256, ResourceId, Sampling, SceneLimits, SemanticId, TextureRect};
 
 /// Largest accepted view file.
 const MAXIMUM_VIEW_BYTES: u64 = 64 * 1024 * 1024;
@@ -829,7 +830,7 @@ pub(crate) fn load_within(
             let animation_object = as_object(value, &context)?;
             reject_unknown(
                 animation_object,
-                &["frames", "frame_millis", "phase_millis"],
+                &["frames", "frame_millis", "phase_millis", "mode"],
                 &context,
             )?;
             let frames = field(animation_object, "frames", &context)?
@@ -846,19 +847,111 @@ pub(crate) fn load_within(
                     "{context}: a view's animations list at most {MAXIMUM_FRAME_REFERENCES} frames together"
                 ));
             }
+            // Frames without their own "millis" last "frame_millis".
+            let frame_millis: u32 = optional(animation_object, "frame_millis")
+                .map_or(Ok(0), |value| bounded(value, &context))?;
+            // Every error while parsing a frame names it.
+            let frame = |(position, value): (usize, &Value)| -> Result<AnimationFrame> {
+                let context = format!("{context}.animation.frames[{position}]");
+                if !value.is_object() {
+                    return Ok(AnimationFrame::whole(
+                        texture(value, &context)?,
+                        frame_millis,
+                    ));
+                }
+                let frame_object = as_object(value, &context)?;
+                reject_unknown(frame_object, &["texture", "rect", "millis"], &context)?;
+                let rect = optional(frame_object, "rect")
+                    .map(|value| -> Result<TextureRect> {
+                        let [x, y, width, height] = integers::<4>(value, &context)?;
+                        let side = |value: i64| {
+                            u32::try_from(value)
+                                .map_err(|_| format!("{context}: rect out of range"))
+                        };
+                        Ok(TextureRect {
+                            x: side(x)?,
+                            y: side(y)?,
+                            width: side(width)?,
+                            height: side(height)?,
+                        })
+                    })
+                    .transpose()?;
+                Ok(AnimationFrame {
+                    texture: texture(field(frame_object, "texture", &context)?, &context)?,
+                    rect,
+                    millis: optional(frame_object, "millis")
+                        .map_or(Ok(frame_millis), |value| bounded(value, &context))?,
+                })
+            };
+            let mode = match optional(animation_object, "mode").map(Value::as_str) {
+                None | Some(Some("loop")) => AnimationMode::Loop,
+                Some(Some("ping_pong")) => AnimationMode::PingPong,
+                Some(Some("once")) => AnimationMode::Once,
+                Some(_) => {
+                    return Err(format!(
+                        "{context}: mode must be \"loop\", \"ping_pong\" or \"once\""
+                    ));
+                }
+            };
             Animation {
                 frames: frames
                     .iter()
-                    .map(|frame| texture(frame, &context))
+                    .enumerate()
+                    .map(frame)
                     .collect::<Result<Vec<_>>>()?,
-                frame_millis: optional(animation_object, "frame_millis")
-                    .map_or(Ok(0), |value| bounded(value, &context))?,
+                mode,
                 phase_millis: optional(animation_object, "phase_millis")
                     .map_or(Ok(0), |value| bounded(value, &context))?,
             }
         } else {
-            Animation::still(texture(field(object, "texture", &context)?, &context)?)
+            Animation::still(texture(
+                field(object, "texture", &context)?,
+                &format!("{context}.texture"),
+            )?)
         };
+        // Frame rectangles and timing fail here, naming the frame (or the
+        // still's texture), rather than as an invalid view when it compiles.
+        let limits = SceneLimits::default();
+        animation.validate(limits).map_err(|error| {
+            let size = |frame: usize| {
+                let texture = animation.frames[frame].texture;
+                (texture.width, texture.height)
+            };
+            let (frame, reason) = match error {
+                AnimationError::RectOutsideTexture { frame } => {
+                    let (width, height) = size(frame);
+                    (
+                        Some(frame),
+                        format!(
+                            "rect is empty or does not lie inside its texture ({width} × {height} px)"
+                        ),
+                    )
+                }
+                AnimationError::ZeroDuration { frame } => (
+                    Some(frame),
+                    "lasts 0 ms while other frames last longer; give \"millis\" or \"frame_millis\""
+                        .to_owned(),
+                ),
+                AnimationError::InvalidTexture { frame } => {
+                    let (width, height) = size(frame);
+                    (
+                        Some(frame),
+                        format!(
+                            "invalid texture identity or size ({width} × {height} px, at most {})",
+                            limits.maximum_dimension
+                        ),
+                    )
+                }
+                other => (None, other.to_string()),
+            };
+            match frame {
+                _ if optional(object, "animation").is_none() => {
+                    format!("{context}.texture: {reason}")
+                }
+                Some(frame) => format!("{context}.animation.frames[{frame}]: {reason}"),
+                None => format!("{context}.animation: {reason}"),
+            }
+        })?;
         let anchor = match field(object, "anchor", &context)?.as_str() {
             Some("ground") => Anchor::Ground,
             Some("standing") => Anchor::Standing,

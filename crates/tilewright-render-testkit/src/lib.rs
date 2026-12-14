@@ -10,6 +10,8 @@ mod crowd;
 mod ground_first;
 #[cfg(test)]
 mod seams;
+#[cfg(test)]
+mod sheet_frames;
 mod ui;
 mod world;
 pub use atlas::{

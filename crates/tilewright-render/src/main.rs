@@ -659,6 +659,113 @@ mod tests {
     }
 
     #[test]
+    fn animations_take_frame_rectangles_durations_and_modes() {
+        use tilewright_render_world::AnimationMode;
+        let directory = tempfile::tempdir().unwrap();
+        let view = write_view(directory.path(), None);
+        let text = fs::read_to_string(&view).unwrap();
+        let animated = |animation: &str| {
+            let changed = text.replace("\"texture\": 7}", &format!("\"animation\": {animation}}}"));
+            assert_ne!(changed, text);
+            fs::write(&view, changed).unwrap();
+            view_file::load(&view).map(|loaded| loaded.view.objects[0].animation.clone())
+        };
+        let animation = animated(
+            r#"{"frames": [7, {"texture": 7, "rect": [1, 2, 3, 2], "millis": 40}],
+                "frame_millis": 25, "phase_millis": 5, "mode": "ping_pong"}"#,
+        )
+        .unwrap();
+        assert_eq!(animation.mode, AnimationMode::PingPong);
+        assert_eq!(animation.phase_millis, 5);
+        assert_eq!(
+            (animation.frames[0].rect, animation.frames[0].millis),
+            (None, 25)
+        );
+        let rect = animation.frames[1].rect.unwrap();
+        assert_eq!(
+            (
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                animation.frames[1].millis
+            ),
+            (1, 2, 3, 2, 40)
+        );
+        // The 0.9 form still loads: whole textures at one rate, looping.
+        let uniform = animated(r#"{"frames": [7, 7], "frame_millis": 200}"#).unwrap();
+        assert_eq!(uniform.mode, AnimationMode::Loop);
+        assert!(uniform.frames.iter().all(|frame| frame.millis == 200));
+        let once = animated(r#"{"frames": [7], "mode": "once"}"#).unwrap();
+        assert_eq!(once.mode, AnimationMode::Once);
+        for (animation, expected) in [
+            (r#"{"frames": [7], "mode": "bounce"}"#, "mode must be"),
+            (
+                r#"{"frames": [7, {"texture": 7, "rect": [0, 0, -1, 1]}]}"#,
+                "objects[0].animation.frames[1]: rect out of range",
+            ),
+            (
+                r#"{"frames": [{"texture": 7, "rect": [0, 0, 1]}]}"#,
+                "objects[0].animation.frames[0]",
+            ),
+            (
+                r#"{"frames": [7, 7, {"texture": 7, "size": 1}]}"#,
+                "objects[0].animation.frames[2]: unknown key \"size\"",
+            ),
+            (
+                r#"{"frames": [7, 9]}"#,
+                "objects[0].animation.frames[1]: unknown texture 9",
+            ),
+            (
+                r#"{"frames": [7, {"texture": 9}]}"#,
+                "objects[0].animation.frames[1]: unknown texture 9",
+            ),
+            (
+                r#"{"frames": [7, {"texture": 7, "millis": -1}]}"#,
+                "objects[0].animation.frames[1]",
+            ),
+            (
+                r#"{"frames": [7, {"texture": 7, "millis": 4294967296}]}"#,
+                "objects[0].animation.frames[1]",
+            ),
+            (
+                r#"{"frames": [{"rect": [0, 0, 1, 1]}]}"#,
+                "missing \"texture\"",
+            ),
+        ] {
+            let error = animated(animation).err().unwrap();
+            assert!(error.contains(expected), "{animation}: {error}");
+        }
+        // Rectangles and timing are checked while loading, naming the frame.
+        for (animation, expected) in [
+            (
+                r#"{"frames": [7, {"texture": 7, "rect": [2, 2, 3, 1]}]}"#,
+                "objects[0].animation.frames[1]: rect is empty or does not lie inside its texture (4 × 4 px)",
+            ),
+            (
+                r#"{"frames": [{"texture": 7, "millis": 10}, 7]}"#,
+                "objects[0].animation.frames[1]: lasts 0 ms while other frames last longer; give \"millis\" or \"frame_millis\"",
+            ),
+            (
+                r#"{"frames": [7, 7], "frame_millis": 4294967295}"#,
+                "objects[0].animation: frame durations sum past 4294967295 ms",
+            ),
+            (r#"{"frames": []}"#, "objects[0].animation: lists no frames"),
+        ] {
+            let error = animated(animation).err().unwrap();
+            assert_eq!(error, expected, "{animation}");
+        }
+        // A still names its texture.
+        fs::write(&view, text.replace("\"texture\": 7}", "\"texture\": 9}")).unwrap();
+        let error = view_file::load(&view).err().unwrap();
+        assert_eq!(error, "objects[0].texture: unknown texture 9");
+        // A rectangle inside it draws.
+        animated(r#"{"frames": [{"texture": 7, "rect": [1, 1, 2, 2]}]}"#).unwrap();
+        let output = directory.path().join("frame.png");
+        render_world(&view, &output, true).unwrap();
+    }
+
+    #[test]
     fn texture_paths_are_bounded_before_splitting() {
         let directory = tempfile::tempdir().unwrap();
         let view = write_view(directory.path(), None);
@@ -750,7 +857,10 @@ mod tests {
         let loaded = view_file::load(&view).unwrap();
         assert_eq!(loaded.view.revision, maximum);
         assert_eq!(loaded.view.clock_millis, maximum);
-        assert_eq!(loaded.view.objects[0].animation.frames[0].id.0, maximum);
+        assert_eq!(
+            loaded.view.objects[0].animation.frames[0].texture.id.0,
+            maximum
+        );
         // Signed fields still take negative values, and ranges still apply.
         let text = fs::read_to_string(&view).unwrap();
         fs::write(&view, text.replace("\"tile\": [0, 0]", "\"tile\": [-3, 0]")).unwrap();
