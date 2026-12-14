@@ -205,28 +205,148 @@ impl Animation {
         }
     }
 
-    /// The frame shown at `clock_millis`, given `ends`, the running sums of
-    /// the frame durations (`ends[i]` is the sum up to and including frame
-    /// `i`). It is one binary search: O(log n) for n frames.
+    /// The index of the frame [`compile`] shows at `clock_millis`.
     ///
-    /// The view is validated first, so there is at least one frame, the
-    /// sums fit [`MAXIMUM_ANIMATION_PERIOD_MILLIS`], and no frame of a
-    /// multi-frame animation with a nonzero total lasts 0 ms.
-    fn index(&self, ends: &[u64], clock_millis: u64) -> usize {
+    /// For a valid animation (see [`Self::validate`]) this is the frame
+    /// drawn; for any other it is still an index below the frame count, or
+    /// 0 with no frames. It costs O(n) for n frames and allocates their
+    /// running sums; [`compile`] shares the same choice without allocating
+    /// per object.
+    #[must_use]
+    pub fn frame_at(&self, clock_millis: u64) -> usize {
+        self.locate(&self.ends(), clock_millis).0
+    }
+
+    /// The first clock after `clock_millis` at which [`Self::frame_at`]
+    /// changes, for driving a timed redraw or single-stepping.
+    ///
+    /// `None` when the frame never changes again: a still or single frame,
+    /// frames that all last 0 ms, a [`AnimationMode::Once`] animation on
+    /// its last frame, or a change that would fall past `u64::MAX`.
+    #[must_use]
+    pub fn next_change_after(&self, clock_millis: u64) -> Option<u64> {
+        let (_, remaining) = self.locate(&self.ends(), clock_millis);
+        clock_millis.checked_add(remaining?)
+    }
+
+    /// How long the animation's clock-to-frame mapping takes to repeat: the
+    /// total duration T for [`AnimationMode::Loop`], T plus the inner
+    /// frames' durations for a [`AnimationMode::PingPong`] turn, and T, after
+    /// which it holds its last frame, for [`AnimationMode::Once`]. `None`
+    /// when the frame never changes: one frame, or frames that all last 0 ms.
+    #[must_use]
+    pub fn period_millis(&self) -> Option<u64> {
+        let ends = self.ends();
         let count = ends.len();
         let total = ends.last().copied().unwrap_or(0);
         if count <= 1 || total == 0 {
-            return 0;
+            return None;
         }
-        // The frame whose span holds animation time `time` (< total).
-        let forward = |time: u64| ends.partition_point(|end| *end <= time);
+        Some(match self.mode {
+            AnimationMode::PingPong => total + (ends[count - 2] - ends[0]),
+            AnimationMode::Loop | AnimationMode::Once => total,
+        })
+    }
+
+    /// Checks the animation as [`compile`] does, with the scene's
+    /// dimension limit, and says what is wrong.
+    ///
+    /// # Errors
+    /// Returns the first problem found, checking in turn the frame count,
+    /// each frame's texture and rectangle, the period bound, and then 0 ms
+    /// frames among timed ones.
+    pub fn validate(&self, limits: &SceneLimits) -> Result<(), AnimationError> {
+        let frames = &self.frames;
+        if frames.is_empty() {
+            return Err(AnimationError::NoFrames);
+        }
+        if frames.len() > MAXIMUM_ANIMATION_FRAMES {
+            return Err(AnimationError::TooManyFrames);
+        }
+        for (index, frame) in frames.iter().enumerate() {
+            let texture = &frame.texture;
+            let identity = texture.id.0 != 0
+                && texture.revision != 0
+                && texture.digest.0.iter().any(|byte| *byte != 0)
+                && (1..=limits.maximum_dimension).contains(&texture.width)
+                && (1..=limits.maximum_dimension).contains(&texture.height);
+            if !identity {
+                return Err(AnimationError::InvalidTexture { frame: index });
+            }
+            if !frame
+                .rect
+                .is_none_or(|rect| rect.fits(texture.width, texture.height))
+            {
+                return Err(AnimationError::RectOutsideTexture { frame: index });
+            }
+        }
+        // At most `MAXIMUM_ANIMATION_FRAMES` durations of `u32`, so `u64`
+        // holds the sum.
+        let total: u64 = frames.iter().map(|frame| u64::from(frame.millis)).sum();
+        if total > MAXIMUM_ANIMATION_PERIOD_MILLIS {
+            return Err(AnimationError::PeriodTooLong);
+        }
+        if frames.len() > 1
+            && total > 0
+            && let Some(index) = frames.iter().position(|frame| frame.millis == 0)
+        {
+            return Err(AnimationError::ZeroDuration { frame: index });
+        }
+        Ok(())
+    }
+
+    /// The running sums of the frame durations.
+    fn ends(&self) -> Vec<u64> {
+        let mut ends = Vec::with_capacity(self.frames.len());
+        self.ends_into(&mut ends);
+        ends
+    }
+
+    /// Replaces `ends` with the running sums of the frame durations:
+    /// `ends[i]` is the sum up to and including frame `i`, saturating.
+    fn ends_into(&self, ends: &mut Vec<u64>) {
+        ends.clear();
+        ends.extend(self.frames.iter().scan(0_u64, |sum, frame| {
+            *sum = sum.saturating_add(u64::from(frame.millis));
+            Some(*sum)
+        }));
+    }
+
+    /// The frame shown at `clock_millis`, given `ends` from
+    /// [`Self::ends_into`], and how many milliseconds later the choice
+    /// changes (`None`: never). It is one binary search: O(log n) for n
+    /// frames. Every public query and [`compile`] go through it.
+    ///
+    /// Valid animations have at least one frame, sums within
+    /// [`MAXIMUM_ANIMATION_PERIOD_MILLIS`] and, when they move, at least
+    /// 1 ms per frame. Other inputs still give an index below the frame
+    /// count: the sums never decrease, so no subtraction underflows.
+    fn locate(&self, ends: &[u64], clock_millis: u64) -> (usize, Option<u64>) {
+        let count = ends.len();
+        let total = ends.last().copied().unwrap_or(0);
+        if count <= 1 || total == 0 {
+            return (0, None);
+        }
+        // The frame whose span holds animation time `time` (< total), and
+        // the time left until its span ends.
+        let forward = |time: u64| {
+            let index = ends.partition_point(|end| *end <= time);
+            (index, ends[index] - time)
+        };
         // Widened so a clock near `u64::MAX` keeps its phase.
         let shifted = u128::from(clock_millis) + u128::from(self.phase_millis);
         #[allow(clippy::cast_possible_truncation)]
         match self.mode {
-            AnimationMode::Loop => forward((shifted % u128::from(total)) as u64),
-            AnimationMode::Once if clock_millis >= total => count - 1,
-            AnimationMode::Once => forward(clock_millis),
+            AnimationMode::Loop => {
+                let (index, left) = forward((shifted % u128::from(total)) as u64);
+                (index, Some(left))
+            }
+            AnimationMode::Once if clock_millis >= total => (count - 1, None),
+            AnimationMode::Once => {
+                let (index, left) = forward(clock_millis);
+                // The last frame holds once reached.
+                (index, (index + 1 < count).then_some(left))
+            }
             AnimationMode::PingPong => {
                 // Forward through every frame, then back through the inner
                 // ones (none with two frames), so the end frames show once
@@ -235,16 +355,73 @@ impl Animation {
                 let period = total + (inner_end - ends[0]);
                 let time = (shifted % u128::from(period)) as u64;
                 if time < total {
-                    forward(time)
+                    let (index, left) = forward(time);
+                    (index, Some(left))
                 } else {
                     // Time on the way back, mirrored onto the way forward:
-                    // the last millisecond of the inner frames first.
-                    forward(inner_end - 1 - (time - total))
+                    // the last millisecond of the inner frames first. The
+                    // frame is left once the mirror passes its start.
+                    let mirrored = inner_end - 1 - (time - total);
+                    let (index, _) = forward(mirrored);
+                    let start = ends[index - 1];
+                    (index, Some(mirrored - start + 1))
                 }
             }
         }
     }
 }
+
+/// Why [`Animation::validate`] refuses an animation. Frame indices count
+/// from 0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum AnimationError {
+    /// The animation lists no frames.
+    NoFrames,
+    /// It lists more than [`MAXIMUM_ANIMATION_FRAMES`] frames.
+    TooManyFrames,
+    /// A frame's texture has a zero ID, revision or digest, or a side
+    /// outside 1 to the scene's dimension limit.
+    InvalidTexture { frame: usize },
+    /// A frame's rectangle is empty or does not lie inside its texture.
+    RectOutsideTexture { frame: usize },
+    /// A frame lasts 0 ms while other frames last longer.
+    ZeroDuration { frame: usize },
+    /// The frame durations sum past [`MAXIMUM_ANIMATION_PERIOD_MILLIS`].
+    PeriodTooLong,
+}
+
+impl fmt::Display for AnimationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoFrames => write!(formatter, "lists no frames"),
+            Self::TooManyFrames => write!(
+                formatter,
+                "lists more than {MAXIMUM_ANIMATION_FRAMES} frames"
+            ),
+            Self::InvalidTexture { frame } => {
+                write!(
+                    formatter,
+                    "frames[{frame}]: invalid texture identity or size"
+                )
+            }
+            Self::RectOutsideTexture { frame } => write!(
+                formatter,
+                "frames[{frame}]: rect is empty or does not lie inside its texture"
+            ),
+            Self::ZeroDuration { frame } => write!(
+                formatter,
+                "frames[{frame}]: lasts 0 ms while other frames last longer"
+            ),
+            Self::PeriodTooLong => write!(
+                formatter,
+                "frame durations sum past {MAXIMUM_ANIMATION_PERIOD_MILLIS} ms"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AnimationError {}
 
 /// A coloured halo around an object's silhouette.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -588,12 +765,8 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
     for (order, entry) in entries.iter().enumerate() {
         let painter_order = u32::try_from(order).map_err(|_| Error::InvalidValue)?;
         let animation = &entry.object.animation;
-        ends.clear();
-        ends.extend(animation.frames.iter().scan(0_u64, |sum, frame| {
-            *sum += u64::from(frame.millis);
-            Some(*sum)
-        }));
-        let shown = animation.frames[animation.index(&ends, view.clock_millis)];
+        animation.ends_into(&mut ends);
+        let shown = animation.frames[animation.locate(&ends, view.clock_millis).0];
         let mut costliest = projector.emit(
             view,
             entry.object,
@@ -713,31 +886,6 @@ fn unit(values: &[f32]) -> bool {
 /// `f64`.
 pub const MAXIMUM_TILE_COORDINATE: i64 = 1 << 40;
 
-/// Whether an animation's frames are valid: at least one; full resource
-/// identities within the scene's dimension limit; rectangles nonempty and
-/// inside their texture; durations summing within the period bound; and,
-/// when a multi-frame animation moves at all, some time for every frame.
-fn frames_ok(frames: &[AnimationFrame], limits: SceneLimits) -> bool {
-    let texture_ok = |frame: &AnimationFrame| {
-        let texture = &frame.texture;
-        texture.id.0 != 0
-            && texture.revision != 0
-            && texture.digest.0.iter().any(|byte| *byte != 0)
-            && (1..=limits.maximum_dimension).contains(&texture.width)
-            && (1..=limits.maximum_dimension).contains(&texture.height)
-            && frame
-                .rect
-                .is_none_or(|rect| rect.fits(texture.width, texture.height))
-    };
-    // At most `MAXIMUM_ANIMATION_FRAMES` durations of `u32`, so `u64` holds
-    // the sum.
-    let total: u64 = frames.iter().map(|frame| u64::from(frame.millis)).sum();
-    !frames.is_empty()
-        && frames.iter().all(texture_ok)
-        && total <= MAXIMUM_ANIMATION_PERIOD_MILLIS
-        && (frames.len() == 1 || total == 0 || frames.iter().all(|frame| frame.millis > 0))
-}
-
 #[allow(clippy::float_cmp)]
 fn validate(view: &WorldView, limits: SceneLimits) -> Result<(), Error> {
     let camera = &view.camera;
@@ -799,7 +947,7 @@ fn validate(view: &WorldView, limits: SceneLimits) -> Result<(), Error> {
                 && object.tile.iter().all(|value| coordinate(*value))
                 && object.footprint[0] >= 1
                 && object.footprint[1] >= 1
-                && frames_ok(frames, limits)
+                && object.animation.validate(&limits).is_ok()
                 && finite(&object.offset_px)
                 && object
                     .scale

@@ -720,13 +720,28 @@ mod tests {
             let error = animated(animation).err().unwrap();
             assert!(error.contains(expected), "{animation}: {error}");
         }
-        // A rectangle outside its texture loads but does not compile.
-        animated(r#"{"frames": [{"texture": 7, "rect": [2, 2, 3, 1]}]}"#).unwrap();
-        let output = directory.path().join("frame.png");
-        let error = render_world(&view, &output, true).unwrap_err();
-        assert!(error.contains("invalid world view"), "{error}");
+        // Rectangles and timing are checked while loading, naming the frame.
+        for (animation, expected) in [
+            (
+                r#"{"frames": [7, {"texture": 7, "rect": [2, 2, 3, 1]}]}"#,
+                "objects[0].animation.frames[1]: rect is empty or does not lie inside its texture (4 × 4 px)",
+            ),
+            (
+                r#"{"frames": [{"texture": 7, "millis": 10}, 7]}"#,
+                "objects[0].animation.frames[1]: lasts 0 ms while other frames last longer; give \"millis\" or \"frame_millis\"",
+            ),
+            (
+                r#"{"frames": [7, 7], "frame_millis": 4294967295}"#,
+                "objects[0].animation: frame durations sum past 4294967295 ms",
+            ),
+            (r#"{"frames": []}"#, "objects[0].animation: lists no frames"),
+        ] {
+            let error = animated(animation).err().unwrap();
+            assert_eq!(error, expected, "{animation}");
+        }
         // A rectangle inside it draws.
         animated(r#"{"frames": [{"texture": 7, "rect": [1, 1, 2, 2]}]}"#).unwrap();
+        let output = directory.path().join("frame.png");
         render_world(&view, &output, true).unwrap();
     }
 

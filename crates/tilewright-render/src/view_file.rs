@@ -13,10 +13,11 @@ use tilewright_render_resources::{
 };
 use tilewright_render_testkit::FakeResourceProvider;
 use tilewright_render_world::{
-    Anchor, Animation, AnimationFrame, AnimationMode, Camera, CornerRule, GlowEffect, HeightField,
-    MAXIMUM_ANIMATION_FRAMES, Projection, Stretch, TextureRef, WorldObject, WorldView,
+    Anchor, Animation, AnimationError, AnimationFrame, AnimationMode, Camera, CornerRule,
+    GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES, Projection, Stretch, TextureRef,
+    WorldObject, WorldView,
 };
-use tilewright_scene::{Digest256, ResourceId, Sampling, SemanticId, TextureRect};
+use tilewright_scene::{Digest256, ResourceId, Sampling, SceneLimits, SemanticId, TextureRect};
 
 /// Largest accepted view file.
 const MAXIMUM_VIEW_BYTES: u64 = 64 * 1024 * 1024;
@@ -899,6 +900,24 @@ pub(crate) fn load_within(
         } else {
             Animation::still(texture(field(object, "texture", &context)?, &context)?)
         };
+        // Frame rectangles and timing fail here, naming the frame, rather
+        // than as an invalid view when it compiles.
+        animation
+            .validate(&SceneLimits::default())
+            .map_err(|error| match error {
+                AnimationError::RectOutsideTexture { frame } => {
+                    let texture = animation.frames[frame].texture;
+                    format!(
+                        "{context}.animation.{error} ({} × {} px)",
+                        texture.width, texture.height
+                    )
+                }
+                AnimationError::ZeroDuration { .. } => {
+                    format!("{context}.animation.{error}; give \"millis\" or \"frame_millis\"")
+                }
+                AnimationError::InvalidTexture { .. } => format!("{context}.animation.{error}"),
+                _ => format!("{context}.animation: {error}"),
+            })?;
         let anchor = match field(object, "anchor", &context)?.as_str() {
             Some("ground") => Anchor::Ground,
             Some("standing") => Anchor::Standing,
