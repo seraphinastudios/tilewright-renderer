@@ -850,7 +850,9 @@ pub(crate) fn load_within(
             // Frames without their own "millis" last "frame_millis".
             let frame_millis: u32 = optional(animation_object, "frame_millis")
                 .map_or(Ok(0), |value| bounded(value, &context))?;
-            let frame = |value: &Value| -> Result<AnimationFrame> {
+            // Every error while parsing a frame names it.
+            let frame = |(position, value): (usize, &Value)| -> Result<AnimationFrame> {
+                let context = format!("{context}.animation.frames[{position}]");
                 if !value.is_object() {
                     return Ok(AnimationFrame::whole(
                         texture(value, &context)?,
@@ -892,32 +894,64 @@ pub(crate) fn load_within(
                 }
             };
             Animation {
-                frames: frames.iter().map(frame).collect::<Result<Vec<_>>>()?,
+                frames: frames
+                    .iter()
+                    .enumerate()
+                    .map(frame)
+                    .collect::<Result<Vec<_>>>()?,
                 mode,
                 phase_millis: optional(animation_object, "phase_millis")
                     .map_or(Ok(0), |value| bounded(value, &context))?,
             }
         } else {
-            Animation::still(texture(field(object, "texture", &context)?, &context)?)
+            Animation::still(texture(
+                field(object, "texture", &context)?,
+                &format!("{context}.texture"),
+            )?)
         };
-        // Frame rectangles and timing fail here, naming the frame, rather
-        // than as an invalid view when it compiles.
-        animation
-            .validate(&SceneLimits::default())
-            .map_err(|error| match error {
+        // Frame rectangles and timing fail here, naming the frame (or the
+        // still's texture), rather than as an invalid view when it compiles.
+        let limits = SceneLimits::default();
+        animation.validate(limits).map_err(|error| {
+            let size = |frame: usize| {
+                let texture = animation.frames[frame].texture;
+                (texture.width, texture.height)
+            };
+            let (frame, reason) = match error {
                 AnimationError::RectOutsideTexture { frame } => {
-                    let texture = animation.frames[frame].texture;
-                    format!(
-                        "{context}.animation.{error} ({} × {} px)",
-                        texture.width, texture.height
+                    let (width, height) = size(frame);
+                    (
+                        Some(frame),
+                        format!(
+                            "rect is empty or does not lie inside its texture ({width} × {height} px)"
+                        ),
                     )
                 }
-                AnimationError::ZeroDuration { .. } => {
-                    format!("{context}.animation.{error}; give \"millis\" or \"frame_millis\"")
+                AnimationError::ZeroDuration { frame } => (
+                    Some(frame),
+                    "lasts 0 ms while other frames last longer; give \"millis\" or \"frame_millis\""
+                        .to_owned(),
+                ),
+                AnimationError::InvalidTexture { frame } => {
+                    let (width, height) = size(frame);
+                    (
+                        Some(frame),
+                        format!(
+                            "invalid texture identity or size ({width} × {height} px, at most {})",
+                            limits.maximum_dimension
+                        ),
+                    )
                 }
-                AnimationError::InvalidTexture { .. } => format!("{context}.animation.{error}"),
-                _ => format!("{context}.animation: {error}"),
-            })?;
+                other => (None, other.to_string()),
+            };
+            match frame {
+                _ if optional(object, "animation").is_none() => {
+                    format!("{context}.texture: {reason}")
+                }
+                Some(frame) => format!("{context}.animation.frames[{frame}]: {reason}"),
+                None => format!("{context}.animation: {reason}"),
+            }
+        })?;
         let anchor = match field(object, "anchor", &context)?.as_str() {
             Some("ground") => Anchor::Ground,
             Some("standing") => Anchor::Standing,

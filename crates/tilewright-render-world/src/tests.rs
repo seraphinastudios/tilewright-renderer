@@ -2189,7 +2189,7 @@ fn frame_choice_matches_an_expanded_timeline() {
     }
 }
 
-/// Checks the public queries against [`expanded`]: `frame_at` gives the
+/// Checks the public queries against [`expanded`]: `frame_index_at` gives the
 /// same frame, `next_change_after` the first later clock whose frame
 /// differs (or none before `u64::MAX`, or ever for a held once), and
 /// `period_millis` the expanded timeline's length.
@@ -2219,7 +2219,7 @@ fn check_queries(
     for &clock in clocks {
         let shown = frame(clock);
         assert_eq!(
-            animation.frame_at(clock) as u64 + 1,
+            animation.frame_index_at(clock) as u64 + 1,
             shown,
             "{mode:?} {millis:?} phase {phase} clock {clock}"
         );
@@ -2268,7 +2268,10 @@ fn frame_queries_follow_the_turn_and_saturate() {
             Some(90)
         ]
     );
-    assert_eq!([60, 79, 80].map(|clock| turn.frame_at(clock)), [1, 1, 0]);
+    assert_eq!(
+        [60, 79, 80].map(|clock| turn.frame_index_at(clock)),
+        [1, 1, 0]
+    );
     // Phase shifts the changes with the clock.
     let phased = timed(&[10, 20, 30], AnimationMode::Loop, 5);
     assert_eq!(phased.next_change_after(0), Some(5));
@@ -2276,7 +2279,10 @@ fn frame_queries_follow_the_turn_and_saturate() {
     let looped = timed(&[2, 3], AnimationMode::Loop, 0);
     assert_eq!(looped.next_change_after(u64::MAX), None);
     let at = looped.next_change_after(u64::MAX - 5).unwrap();
-    assert_ne!(looped.frame_at(at), looped.frame_at(u64::MAX - 5));
+    assert_ne!(
+        looped.frame_index_at(at),
+        looped.frame_index_at(u64::MAX - 5)
+    );
     // Once changes until its last frame, then never.
     let once = timed(&[10, 20], AnimationMode::Once, 99);
     assert_eq!(once.period_millis(), Some(30));
@@ -2291,12 +2297,12 @@ fn frame_queries_follow_the_turn_and_saturate() {
     ] {
         assert_eq!(animation.period_millis(), None);
         assert_eq!(animation.next_change_after(7), None);
-        assert_eq!(animation.frame_at(7), 0);
+        assert_eq!(animation.frame_index_at(7), 0);
     }
 }
 
 #[test]
-fn frame_at_is_the_compiled_choice() {
+fn frame_index_at_is_the_compiled_choice() {
     let sheet = texture(9, 64, 64);
     for mode in [
         AnimationMode::Loop,
@@ -2321,7 +2327,7 @@ fn frame_at_is_the_compiled_choice() {
             view.clock_millis = clock;
             let drawn = quads_of(&view, 1)[0].frame.unwrap().x / 16;
             assert_eq!(
-                animation.frame_at(clock),
+                animation.frame_index_at(clock),
                 drawn as usize,
                 "{mode:?} clock {clock}"
             );
@@ -2340,7 +2346,7 @@ fn animation_validation_names_the_problem() {
             mode: AnimationMode::Loop,
             phase_millis: 0,
         }
-        .validate(&limits)
+        .validate(limits)
     };
     let part = |rect, millis| AnimationFrame::part(sheet, rect, millis);
     assert_eq!(check(vec![part(texels(0, 0, 64, 32), 10)]), Ok(()));

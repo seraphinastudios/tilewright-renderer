@@ -701,16 +701,32 @@ mod tests {
         for (animation, expected) in [
             (r#"{"frames": [7], "mode": "bounce"}"#, "mode must be"),
             (
-                r#"{"frames": [{"texture": 7, "rect": [0, 0, -1, 1]}]}"#,
-                "rect out of range",
+                r#"{"frames": [7, {"texture": 7, "rect": [0, 0, -1, 1]}]}"#,
+                "objects[0].animation.frames[1]: rect out of range",
             ),
             (
                 r#"{"frames": [{"texture": 7, "rect": [0, 0, 1]}]}"#,
-                "objects[0]",
+                "objects[0].animation.frames[0]",
             ),
             (
-                r#"{"frames": [{"texture": 7, "size": 1}]}"#,
-                "unknown key \"size\"",
+                r#"{"frames": [7, 7, {"texture": 7, "size": 1}]}"#,
+                "objects[0].animation.frames[2]: unknown key \"size\"",
+            ),
+            (
+                r#"{"frames": [7, 9]}"#,
+                "objects[0].animation.frames[1]: unknown texture 9",
+            ),
+            (
+                r#"{"frames": [7, {"texture": 9}]}"#,
+                "objects[0].animation.frames[1]: unknown texture 9",
+            ),
+            (
+                r#"{"frames": [7, {"texture": 7, "millis": -1}]}"#,
+                "objects[0].animation.frames[1]",
+            ),
+            (
+                r#"{"frames": [7, {"texture": 7, "millis": 4294967296}]}"#,
+                "objects[0].animation.frames[1]",
             ),
             (
                 r#"{"frames": [{"rect": [0, 0, 1, 1]}]}"#,
@@ -739,6 +755,10 @@ mod tests {
             let error = animated(animation).err().unwrap();
             assert_eq!(error, expected, "{animation}");
         }
+        // A still names its texture.
+        fs::write(&view, text.replace("\"texture\": 7}", "\"texture\": 9}")).unwrap();
+        let error = view_file::load(&view).err().unwrap();
+        assert_eq!(error, "objects[0].texture: unknown texture 9");
         // A rectangle inside it draws.
         animated(r#"{"frames": [{"texture": 7, "rect": [1, 1, 2, 2]}]}"#).unwrap();
         let output = directory.path().join("frame.png");

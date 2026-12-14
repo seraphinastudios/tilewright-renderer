@@ -217,13 +217,15 @@ Rust API (`tilewright-render-world` 0.10):
   `AnimationFrame::size()`.
 - Consumers that step, scrub or redraw on a timer ask the animation itself
   rather than repeating the arithmetic:
-  - `frame_at(clock)` is the index of the frame `compile` draws at that
+  - `frame_index_at(clock)` is the index of the frame `compile` draws at that
     clock; both go through one function.
   - `next_change_after(clock)` is the first later clock at which that frame
     changes, taking the phase and the ping-pong turn into account. It is
     `None` for a still, for frames that all last 0 ms, for a once animation
     on its last frame, and when the change would fall past `u64::MAX`. A
-    timed redraw can sleep until it, and a single step can jump to it.
+    single step can jump to it. It covers frame choice only: a glow pulse
+    and any other clock-driven effect change on their own schedule, so a
+    timed redraw wakes at the earliest of this and those, never later.
   - `period_millis()` is T for a loop or once and one whole turn for a
     ping-pong, or `None` when the frame never changes.
   - `validate(&limits)` runs the checks `compile` makes on an animation and
@@ -231,6 +233,12 @@ Rust API (`tilewright-render-world` 0.10):
     bad texture identity, a rect empty or outside its texture (with the
     frame index), a 0 ms frame among timed ones (with the frame index), or a
     period past the bound. A consumer can lint with it before compiling.
+    It covers the animation on its own: `compile` still checks, per object,
+    the glow radius against the smallest side of every frame, the span and
+    raster-sample limits for each frame size, and, across the view, the
+    frame and texture budgets, so a view can fail to compile even when
+    every animation validates.
+  - `validate` takes `SceneLimits` by value, as `compile` does.
 - Still and uniform animations compile to byte-identical scenes, so their
   frames and picking planes do not change. Only frames with a `rect` set
   `Quad.frame`.

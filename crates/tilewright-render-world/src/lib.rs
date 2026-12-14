@@ -213,16 +213,21 @@ impl Animation {
     /// running sums; [`compile`] shares the same choice without allocating
     /// per object.
     #[must_use]
-    pub fn frame_at(&self, clock_millis: u64) -> usize {
+    pub fn frame_index_at(&self, clock_millis: u64) -> usize {
         self.locate(&self.ends(), clock_millis).0
     }
 
-    /// The first clock after `clock_millis` at which [`Self::frame_at`]
+    /// The first clock after `clock_millis` at which [`Self::frame_index_at`]
     /// changes, for driving a timed redraw or single-stepping.
     ///
     /// `None` when the frame never changes again: a still or single frame,
     /// frames that all last 0 ms, a [`AnimationMode::Once`] animation on
     /// its last frame, or a change that would fall past `u64::MAX`.
+    ///
+    /// This covers frame choice only. A [`GlowEffect`] pulse, and any other
+    /// effect the view clock drives, changes on its own schedule, so a
+    /// redraw timer must also wake for those and never sleep past them on
+    /// this value alone.
     #[must_use]
     pub fn next_change_after(&self, clock_millis: u64) -> Option<u64> {
         let (_, remaining) = self.locate(&self.ends(), clock_millis);
@@ -248,14 +253,21 @@ impl Animation {
         })
     }
 
-    /// Checks the animation as [`compile`] does, with the scene's
-    /// dimension limit, and says what is wrong.
+    /// Checks the animation on its own as [`compile`] does, with the
+    /// scene's dimension limit, and says what is wrong.
+    ///
+    /// Passing is necessary but not sufficient for a view to compile.
+    /// [`compile`] also makes object-level checks that depend on the
+    /// frames: a glow radius at most the smallest side of every frame, the
+    /// span and raster-sample limits for each frame size with the object's
+    /// zoom, scale, rotation and glow, and the frame and texture budgets
+    /// across the whole view.
     ///
     /// # Errors
     /// Returns the first problem found, checking in turn the frame count,
     /// each frame's texture and rectangle, the period bound, and then 0 ms
     /// frames among timed ones.
-    pub fn validate(&self, limits: &SceneLimits) -> Result<(), AnimationError> {
+    pub fn validate(&self, limits: SceneLimits) -> Result<(), AnimationError> {
         let frames = &self.frames;
         if frames.is_empty() {
             return Err(AnimationError::NoFrames);
@@ -947,7 +959,7 @@ fn validate(view: &WorldView, limits: SceneLimits) -> Result<(), Error> {
                 && object.tile.iter().all(|value| coordinate(*value))
                 && object.footprint[0] >= 1
                 && object.footprint[1] >= 1
-                && object.animation.validate(&limits).is_ok()
+                && object.animation.validate(limits).is_ok()
                 && finite(&object.offset_px)
                 && object
                     .scale

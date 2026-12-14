@@ -173,7 +173,7 @@ knows nothing about any game or content format.
   buffer reused for every object, then binary-searches it: O(n) for n frames,
   which validating them already costs, and O(log n) for the choice, with no
   allocation per object or frame. Uniform loops of whole textures compile to
-  exactly the scenes 0.9 produced. `Animation::frame_at`,
+  exactly the scenes 0.9 produced. `Animation::frame_index_at`,
   `next_change_after`, `period_millis` and `validate` expose the same choice
   and checks to consumers. See
   [world-view files](WORLD-VIEW.md#animation) for a worked example.
