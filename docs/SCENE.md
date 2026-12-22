@@ -14,6 +14,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 3 | Optional texture frames: a quad can draw one rectangle of an atlas or sprite sheet. |
 | 4 | An optional light field, which quads can take their light from. |
 | 5 | Spots: quads that draw a soft round spot instead of their texture. |
+| 6 | Optional bloom around the bright parts of the world. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -21,7 +22,8 @@ digests of every version 2 scenario are unchanged. Rust callers that build
 `Quad` or `Sprite` literals add `frame: None` to keep the old behaviour.
 Version 4 is a superset of version 3 in the same way: literals add
 `light: None`, and a scene without a light field renders as before. So is
-version 5, with `spot: false`.
+version 5, with `spot: false`, and version 6: a scene has no bloom unless
+`SceneBundle::with_bloom` gives it one.
 
 ## Quads
 
@@ -73,6 +75,25 @@ outside it and one on a glow quad.
 A field holds at most 2,097,152 samples and 2,048 along a side, so it fits a
 WebGL2 texture. Its samples are whole numbers and both renderers blend them
 with the same arithmetic, so no backend's texture filtering is involved.
+
+## Bloom
+
+A scene can carry a `Bloom`: a blurred copy of its bright parts, screened over
+its world and effect layers. Interface quads draw over it, unchanged. It never
+changes alpha or the picking planes.
+
+- `threshold` is how bright a pixel's strongest channel must be to spread. What
+  lies above it spreads, in the pixel's own colour.
+- `strength` is how much of the blurred copy shows, up to 2.
+- `radius` is how far light spreads, up to `MAXIMUM_BLOOM_RADIUS` pixels.
+
+The blur conserves light: a small lamp has a faint halo, a large window a strong
+one. The bright parts are averaged over blocks of 4 × 4 pixels and blurred
+there, in whole numbers, so every renderer computes the same bloom from the same
+picture. Renderers may differ by one step in the picture, and bloom adds at most
+its strength, rounded up, to that: two steps in all for a strength of up to 1. It
+reads at most 15 texels a pixel, whatever its values, and is not counted in
+`maximum_raster_samples`.
 
 ## Texture frames
 

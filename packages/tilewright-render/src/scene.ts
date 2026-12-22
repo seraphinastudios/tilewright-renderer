@@ -84,11 +84,23 @@ export interface SpriteInput extends Omit<QuadInput, 'positions' | 'uvs' | 'glow
   readonly height: number;
 }
 
+/** Lets the bright parts of a picture spread over what is around them. */
+export interface BloomInput {
+  /** How bright a pixel must be to spread, 0 to 1; 0.7 by default. */
+  readonly threshold?: number;
+  /** How much of the spread light shows, 0 to 2; 0.6 by default. */
+  readonly strength?: number;
+  /** How far light spreads, 0 to 128 pixels; 24 by default. */
+  readonly radius?: number;
+}
+
 export interface SceneOptions {
   /** Viewport size in pixels; it must match the renderer's canvas. */
   readonly width: number;
   readonly height: number;
   readonly clearColor?: Color;
+  /** Bloom under the interface layer; none by default. */
+  readonly bloom?: BloomInput | null;
   /** Logical scale in thousandths, 1–8,000. */
   readonly scaleMilli?: number;
   /** Positive scene revision. */
@@ -216,6 +228,18 @@ function writeCorners(floats: Float32Array, offset: number, value: unknown, name
   }
 }
 
+/** A bloom's values, with defaults filled in; the renderer checks their range. */
+export function bloomValues(bloom: BloomInput): Required<BloomInput> {
+  if (typeof bloom !== 'object' || bloom === null) {
+    throw new TilewrightError('invalid-argument', 'bloom must be an object');
+  }
+  const { threshold = 0.7, strength = 0.6, radius = 24 } = bloom;
+  if (![threshold, strength, radius].every((value) => typeof value === 'number')) {
+    throw new TilewrightError('invalid-argument', 'bloom must hold numbers');
+  }
+  return { threshold, strength, radius };
+}
+
 /** Builds one scene as packed quad records. */
 export class SceneBuilder {
   #words: Uint32Array;
@@ -243,6 +267,7 @@ export class SceneBuilder {
       height: integer(options.height, 'height', 1, U32_MAX),
       // A copy, so later changes to the caller's array have no effect.
       clearColor: colorChannels(options.clearColor ?? [0, 0, 0, 1], 'clearColor'),
+      bloom: options.bloom ? Object.freeze(bloomValues(options.bloom)) : null,
       scaleMilli: integer(options.scaleMilli ?? 1_000, 'scaleMilli', 1, U32_MAX),
       revision: integer(options.revision ?? 1, 'revision', 1, SAFE_MAX),
       clockMillis: integer(options.clockMillis ?? 0, 'clockMillis', 0, SAFE_MAX),

@@ -25,9 +25,9 @@ pub use crowd::{
 };
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
 pub use world::{
-    GroundArt, contact_world_scene, ground_grid_provider, ground_grid_scene, ground_grid_view,
-    iso_world_scene, levels_world_scene, lit_world_scene, sky_world_scene, storeys_world_scene,
-    terrain_world_scene, top_down_world_scene, world_provider, world_texture,
+    GroundArt, bloom_world_scene, contact_world_scene, ground_grid_provider, ground_grid_scene,
+    ground_grid_view, iso_world_scene, levels_world_scene, lit_world_scene, sky_world_scene,
+    storeys_world_scene, terrain_world_scene, top_down_world_scene, world_provider, world_texture,
 };
 
 use sha2::{Digest, Sha256};
@@ -41,8 +41,9 @@ use tilewright_render_api::{
 };
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_SCENE_TEXTURES, ResourceBlob,
-    ResourceProvider, ResourceRequest, Rgba8Image, add_working_set_bytes, for_each_quad_pixel,
-    glow_rgba8, light_quad_rgba8, quad_frame, quad_texel_rgba8, sample_light, shade_quad_rgba8,
+    ResourceProvider, ResourceRequest, Rgba8Image, add_working_set_bytes, bloom_rgba8,
+    for_each_quad_pixel, glow_rgba8, light_quad_rgba8, quad_frame, quad_texel_rgba8, sample_light,
+    shade_quad_rgba8,
 };
 use tilewright_scene::{
     Digest256, Layer, LightField, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
@@ -221,7 +222,11 @@ impl Renderer for ReferenceRenderer {
         let mut resource_requests = 0_u64;
         let mut images: HashMap<(ResourceId, u64, Digest256), Arc<Rgba8Image>> =
             HashMap::with_capacity(distinct.len());
-        for quad in request.scene.quads() {
+        let world = request.scene.world_quads();
+        for (index, quad) in request.scene.quads().iter().enumerate() {
+            if index == world {
+                add_bloom(&mut output, request.scene);
+            }
             let key = (
                 quad.resource_id,
                 quad.resource_revision,
@@ -261,6 +266,9 @@ impl Renderer for ReferenceRenderer {
                 request.scene.clock_millis(),
             );
         }
+        if world == request.scene.quads().len() {
+            add_bloom(&mut output, request.scene);
+        }
         output.metrics.frames_submitted = 1;
         output.metrics.resource_requests = resource_requests;
         output.metrics.uploaded_bytes = uploaded_bytes;
@@ -271,6 +279,13 @@ impl Renderer for ReferenceRenderer {
         output.metrics.target_allocation_bytes = (pixel_count as u64) * 11;
         output.validate()?;
         Ok(output)
+    }
+}
+
+/// Adds the scene's bloom, if any, to what is drawn so far.
+fn add_bloom(output: &mut FrameOutput, scene: &SceneBundle) {
+    if let Some(bloom) = scene.bloom() {
+        bloom_rgba8(&mut output.rgba8, output.width, output.height, &bloom);
     }
 }
 

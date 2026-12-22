@@ -5,10 +5,12 @@
 
 use super::{
     Anchor, Animation, AnimationFrame, AnimationMode, Camera, ContactShadow, CornerRule, Error,
-    GlowEffect, HeightField, Projection, Stretch, TextureRef, WorldObject, WorldView, compile,
+    GlowEffect, HeightField, Projection, RetainedWorld, Stretch, TextureRef, UpdateError,
+    WorldObject, WorldUpdate, WorldView, compile,
 };
 use tilewright_scene::{
-    Digest256, Quad, ResourceId, Sampling, SceneLimits, SemanticId, TextureRect,
+    Bloom, Digest256, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Sampling, SceneLimits, SemanticId,
+    TextureRect,
 };
 
 fn texture(id: u64, width: u32, height: u32) -> TextureRef {
@@ -46,6 +48,7 @@ fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
         fog_style: crate::FogStyle::default(),
         lighting: None,
         sky: None,
+        bloom: None,
         lights: std::collections::BTreeMap::new(),
         walls: std::collections::BTreeMap::new(),
         ambient: std::collections::BTreeMap::new(),
@@ -3677,6 +3680,68 @@ fn contact_shadows_lie_on_the_ground_under_the_art() {
     let mut floor = ground(1, [0, 0]);
     floor.contact = contact(0.2, 0.5);
     assert!(!accepted(floor));
+}
+
+#[test]
+fn bloom_follows_the_zoom_and_changes_with_a_kept_world() {
+    let bloom = Bloom {
+        threshold: 0.5,
+        strength: 1.0,
+        radius: 40.0,
+    };
+    let mut view = iso_view(Vec::new(), HeightField::empty());
+    let plain = compile(&view, SceneLimits::default()).unwrap();
+    assert_eq!(plain.bloom(), None);
+    view.bloom = Some(bloom);
+    for (zoom, radius) in [(1.0, 40.0), (0.5, 20.0), (8.0, MAXIMUM_BLOOM_RADIUS)] {
+        view.camera.zoom = zoom;
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        assert_eq!(scene.bloom(), Some(Bloom { radius, ..bloom }));
+    }
+    for bad in [
+        Bloom {
+            radius: 128.5,
+            ..bloom
+        },
+        Bloom {
+            strength: f32::NAN,
+            ..bloom
+        },
+        Bloom {
+            threshold: -0.1,
+            ..bloom
+        },
+    ] {
+        view.bloom = Some(bad);
+        assert_eq!(
+            compile(&view, SceneLimits::default()).err(),
+            Some(Error::InvalidValue)
+        );
+    }
+
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut frame = |bloom| {
+        let update = WorldUpdate {
+            bloom,
+            ..WorldUpdate::default()
+        };
+        world
+            .frame(update, view.camera, 0)
+            .map(|scene| scene.bloom().is_some())
+    };
+    assert_eq!(frame(None), Ok(false));
+    assert_eq!(frame(Some(Some(bloom))), Ok(true));
+    assert_eq!(frame(None), Ok(true));
+    let bad = Bloom {
+        radius: -1.0,
+        ..bloom
+    };
+    assert_eq!(
+        frame(Some(Some(bad))),
+        Err(UpdateError::World(Error::InvalidValue))
+    );
+    assert_eq!(frame(None), Ok(true));
+    assert_eq!(frame(Some(None)), Ok(false));
 }
 
 #[test]

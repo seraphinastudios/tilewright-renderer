@@ -3,6 +3,9 @@
 
 #![forbid(unsafe_code)]
 
+mod bloom;
+
+use bloom::{BloomFrame, BloomPasses};
 use bytemuck::{Pod, Zeroable};
 use std::{
     borrow::Cow,
@@ -30,6 +33,7 @@ use tilewright_scene::{
 };
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// The cache holds at most one scene's distinct textures.
 const MAXIMUM_CACHED_TEXTURES: usize = MAXIMUM_SCENE_TEXTURES;
 type TextureKey = (ResourceId, u64, Digest256);
@@ -77,6 +81,8 @@ pub struct WgpuRenderer {
     vertices: Option<VertexCache>,
     light_vertices: Option<VertexCache>,
     light: Option<LightCache>,
+    /// Passes for scenes with bloom, made when first needed.
+    bloom: Option<BloomPasses>,
     textures: HashMap<TextureKey, TextureCacheEntry>,
     texture_bytes: u64,
     /// Target bounds narrowed to what the device was created with.
@@ -453,6 +459,7 @@ impl WgpuRenderer {
             vertices: None,
             light_vertices: None,
             light: None,
+            bloom: None,
             textures: HashMap::new(),
             texture_bytes: 0,
             limits,
@@ -642,6 +649,11 @@ impl WgpuRenderer {
         // The stream fits: `check_vertex_stream` applied the same bound.
         let (vertex_buffer, vertex_allocation_bytes) = self.ensure_vertex_buffer(&vertices)?;
         let light = self.ensure_light(request.scene)?;
+        let bloom = self.ensure_bloom(
+            request.scene,
+            configuration.format,
+            wgpu::ColorWrites::COLOR,
+        );
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -655,14 +667,17 @@ impl WgpuRenderer {
         // never write alpha, and the clear writes 1, so a WebGL2 canvas,
         // whose context keeps alpha, composites like an opaque WebGPU one.
         let [red, green, blue, _] = request.scene.clear_color();
-        encode_scene(
+        encode_frame(
             &mut encoder,
             &pipelines,
             &view,
             &depth_view,
-            &vertex_buffer,
-            light.as_ref(),
-            &prepared,
+            &SceneDraws {
+                vertices: &vertex_buffer,
+                light: light.as_ref(),
+                sprites: &prepared,
+            },
+            bloom.as_ref(),
             [red, green, blue, 1.0],
         )?;
         self.submit(encoder);
@@ -691,7 +706,7 @@ impl WgpuRenderer {
                 .ok_or(Error::LimitExceeded)?
         } else {
             0
-        };
+        } + bloom.map_or(0, |bloom| bloom.frame.allocated);
         self.metrics.readback_bytes = 0;
         self.metrics.frame_cpu_micros = started.elapsed_micros();
         Ok(PresentationDescription {
@@ -876,6 +891,37 @@ impl WgpuRenderer {
         }))
     }
 
+    /// What a scene's bloom draws with in a frame that ends in a target of
+    /// `format`. A scene without bloom frees its targets.
+    fn ensure_bloom(
+        &mut self,
+        scene: &SceneBundle,
+        format: wgpu::TextureFormat,
+        writes: wgpu::ColorWrites,
+    ) -> Option<BloomDraws> {
+        let Some(bloom) = scene.bloom() else {
+            if let Some(passes) = &mut self.bloom {
+                passes.release();
+            }
+            return None;
+        };
+        // The world is drawn into a picture of its own first.
+        let pipelines = if scene.light().is_some() {
+            self.ensure_lit_pipelines(OUTPUT_FORMAT, wgpu::ColorWrites::ALL)
+        } else {
+            self.pipelines.clone()
+        };
+        let size = target_extent(self.target);
+        let passes = self
+            .bloom
+            .get_or_insert_with(|| BloomPasses::new(&self.device));
+        Some(BloomDraws {
+            frame: passes.prepare(&self.device, &self.queue, &bloom, size, format, writes),
+            pipelines,
+            world: scene.world_quads(),
+        })
+    }
+
     fn ensure_surface_depth(&mut self) -> (wgpu::TextureView, bool) {
         let size = target_extent(self.target);
         if let Some(target) = self
@@ -972,6 +1018,7 @@ impl WgpuRenderer {
         } else {
             self.pipelines.clone()
         };
+        let bloom = self.ensure_bloom(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
         let allocated = self.ensure_offscreen_target()?;
         let target = self
             .offscreen
@@ -982,14 +1029,17 @@ impl WgpuRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Tilewright frame encoder"),
             });
-        encode_scene(
+        encode_frame(
             &mut encoder,
             &pipelines,
             &target.color_view,
             &target.depth_view,
-            &vertex_buffer,
-            light.as_ref(),
-            &prepared,
+            &SceneDraws {
+                vertices: &vertex_buffer,
+                light: light.as_ref(),
+                sprites: &prepared,
+            },
+            bloom.as_ref(),
             scene.clear_color(),
         )?;
         let uploaded_bytes = prepared
@@ -1013,7 +1063,7 @@ impl WgpuRenderer {
                 pixel_count.checked_mul(12).ok_or(Error::LimitExceeded)?
             } else {
                 0
-            },
+            } + bloom.map_or(0, |bloom| bloom.frame.allocated),
             readback_bytes: 0,
         };
         Ok((encoder, prepared, work))
@@ -1423,6 +1473,9 @@ impl Renderer for WgpuRenderer {
         self.metrics.surface_reconfigurations += 1;
         self.offscreen = None;
         self.surface_depth = None;
+        if let Some(passes) = &mut self.bloom {
+            passes.release();
+        }
         // Counted above, so the next configuration is not a recovery too.
         if let Some(owned) = &mut self.owned_surface {
             owned.state = SurfaceState::Unconfigured;
@@ -1976,7 +2029,7 @@ fn create_depth_target(device: &wgpu::Device, size: wgpu::Extent3d, label: &str)
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Depth24PlusStencil8,
+        format: DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     })
@@ -2093,7 +2146,7 @@ fn create_pipeline(
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24PlusStencil8,
+            format: DEPTH_FORMAT,
             depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
             stencil: wgpu::StencilState::default(),
@@ -2105,18 +2158,55 @@ fn create_pipeline(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn encode_scene(
+/// The quads of one frame and what they draw with.
+struct SceneDraws<'a> {
+    vertices: &'a wgpu::Buffer,
+    light: Option<&'a LightBinding>,
+    sprites: &'a [PreparedSprite],
+}
+
+/// One frame's bloom.
+struct BloomDraws {
+    frame: BloomFrame,
+    /// Draws the world for the bloom to read.
+    pipelines: Pipelines,
+    /// How many quads, from the first, are the world.
+    world: usize,
+}
+
+/// Draws a scene over `clear`. With bloom, its world is drawn into a target
+/// of its own first, and the interface over the result.
+fn encode_frame(
     encoder: &mut wgpu::CommandEncoder,
     pipelines: &Pipelines,
     color_view: &wgpu::TextureView,
     depth_view: &wgpu::TextureView,
-    vertex_buffer: &wgpu::Buffer,
-    light: Option<&LightBinding>,
-    sprites: &[PreparedSprite],
+    draws: &SceneDraws<'_>,
+    bloom: Option<&BloomDraws>,
     clear: [f32; 4],
 ) -> Result<(), Error> {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let count = draws.sprites.len();
+    let Some(bloom) = bloom else {
+        let mut pass = begin_scene_pass(encoder, color_view, depth_view, clear);
+        return draws.encode(&mut pass, pipelines, 0..count);
+    };
+    {
+        let mut pass = begin_scene_pass(encoder, &bloom.frame.world, depth_view, clear);
+        draws.encode(&mut pass, &bloom.pipelines, 0..bloom.world)?;
+    }
+    bloom.frame.encode_blocks(encoder);
+    let mut pass = begin_scene_pass(encoder, color_view, depth_view, clear);
+    bloom.frame.draw(&mut pass);
+    draws.encode(&mut pass, pipelines, bloom.world..count)
+}
+
+fn begin_scene_pass<'encoder>(
+    encoder: &'encoder mut wgpu::CommandEncoder,
+    color_view: &wgpu::TextureView,
+    depth_view: &wgpu::TextureView,
+    clear: [f32; 4],
+) -> wgpu::RenderPass<'encoder> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Tilewright scene pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: color_view,
@@ -2146,42 +2236,54 @@ fn encode_scene(
         timestamp_writes: None,
         occlusion_query_set: None,
         multiview_mask: None,
-    });
-    pass.set_vertex_buffer(0, vertex_buffer.slice(..));
-    if let Some(light) = light {
-        pass.set_vertex_buffer(1, light.vertices.slice(..));
-        pass.set_bind_group(1, &light.field, &[]);
-    }
-    // Consecutive quads that sample the same texture the same way share one
-    // draw call; order is unchanged.
-    let mut current = None;
-    let mut start = 0_usize;
-    while start < sprites.len() {
-        let mut end = start + 1;
-        while end < sprites.len()
-            && sprites[end].key == sprites[start].key
-            && sprites[end].sampling == sprites[start].sampling
-        {
-            end += 1;
+    })
+}
+
+impl SceneDraws<'_> {
+    /// Draws a range of the quads.
+    fn encode(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &Pipelines,
+        range: std::ops::Range<usize>,
+    ) -> Result<(), Error> {
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        if let Some(light) = self.light {
+            pass.set_vertex_buffer(1, light.vertices.slice(..));
+            pass.set_bind_group(1, &light.field, &[]);
         }
-        let pipeline = sprites[start].sampling;
-        if current != Some(pipeline) {
-            pass.set_pipeline(pipelines.get(pipeline));
-            current = Some(pipeline);
+        let sprites = &self.sprites[..range.end];
+        // Consecutive quads that sample the same texture the same way share one
+        // draw call; order is unchanged.
+        let mut current = None;
+        let mut start = range.start;
+        while start < sprites.len() {
+            let mut end = start + 1;
+            while end < sprites.len()
+                && sprites[end].key == sprites[start].key
+                && sprites[end].sampling == sprites[start].sampling
+            {
+                end += 1;
+            }
+            let pipeline = sprites[start].sampling;
+            if current != Some(pipeline) {
+                pass.set_pipeline(pipelines.get(pipeline));
+                current = Some(pipeline);
+            }
+            let first = u32::try_from(start)
+                .ok()
+                .and_then(|value| value.checked_mul(6))
+                .ok_or(Error::LimitExceeded)?;
+            let last = u32::try_from(end)
+                .ok()
+                .and_then(|value| value.checked_mul(6))
+                .ok_or(Error::LimitExceeded)?;
+            pass.set_bind_group(0, &sprites[start].bind_group, &[]);
+            pass.draw(first..last, 0..1);
+            start = end;
         }
-        let first = u32::try_from(start)
-            .ok()
-            .and_then(|value| value.checked_mul(6))
-            .ok_or(Error::LimitExceeded)?;
-        let last = u32::try_from(end)
-            .ok()
-            .and_then(|value| value.checked_mul(6))
-            .ok_or(Error::LimitExceeded)?;
-        pass.set_bind_group(0, &sprites[start].bind_group, &[]);
-        pass.draw(first..last, 0..1);
-        start = end;
+        Ok(())
     }
-    Ok(())
 }
 
 #[repr(C)]
@@ -2600,8 +2702,8 @@ mod tests {
     use super::WgpuRenderer;
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
-        ReferenceRenderer, atlas_provider, atlas_scene, contact_world_scene, iso_world_scene,
-        levels_world_scene, lit_world_scene, offscreen_target, sky_world_scene,
+        ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
+        iso_world_scene, levels_world_scene, lit_world_scene, offscreen_target, sky_world_scene,
         storeys_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
         top_down_world_scene, world_provider,
     };
@@ -3587,10 +3689,123 @@ mod tests {
             storeys_world_scene(256, 192).unwrap(),
             sky_world_scene(256, 192).unwrap(),
             contact_world_scene(192, 128).unwrap(),
+            bloom_world_scene(255, 190).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;
             }
+        }
+    }
+
+    #[test]
+    fn bloom_matches_the_reference_at_any_size_and_under_an_interface() {
+        let bloom = |threshold, strength, radius| tilewright_scene::Bloom {
+            threshold,
+            strength,
+            radius,
+        };
+        for (size, bloom) in [
+            ([1, 1], bloom(0.0, 2.0, 128.0)),
+            ([3, 70], bloom(0.1, 1.5, 40.0)),
+            ([97, 61], bloom(0.3, 1.0, 13.5)),
+            ([64, 64], bloom(0.0, 0.5, 0.0)),
+        ] {
+            let scene = synthetic_scene(size[0], size[1]).unwrap();
+            let count = scene.quads().len();
+            assert!(count > 1);
+            for interface in [0, 1, count] {
+                let mut quads = scene.quads().to_vec();
+                for (index, quad) in quads.iter_mut().rev().enumerate() {
+                    quad.layer = if index < interface {
+                        tilewright_scene::Layer::Interface
+                    } else {
+                        tilewright_scene::Layer::World
+                    };
+                }
+                let scene = tilewright_scene::SceneBundle::from_quads(
+                    1,
+                    375,
+                    scene.viewport(),
+                    [0.6, 0.3, 0.1, 0.5],
+                    quads,
+                    tilewright_scene::SceneLimits::default(),
+                )
+                .and_then(|scene| scene.with_bloom(Some(bloom)))
+                .unwrap();
+                assert_eq!(scene.world_quads(), count - interface);
+                // One step from the picture, and up to the strength from its bloom.
+                let allowance = if bloom.strength > 1.0 { 3 } else { 2 };
+                let resources = synthetic_provider().unwrap();
+                if assert_matches_reference_with_allowance(&scene, &resources, allowance).is_none()
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_renderer_draws_scenes_with_and_without_bloom_in_turn() {
+        let target = offscreen_target(255, 190);
+        let Ok(mut renderer) = WgpuRenderer::new(target) else {
+            eprintln!("skipping GPU comparison: no supported adapter");
+            return;
+        };
+        let bright = bloom_world_scene(255, 190).unwrap();
+        let plain = bright.clone().with_bloom(None).unwrap();
+        let mut draw = |scene| {
+            let request = RenderRequest {
+                scene,
+                resources: world_provider().unwrap(),
+            };
+            renderer.render(request).unwrap()
+        };
+        let [first, without, again, kept] = [&bright, &plain, &bright, &bright].map(&mut draw);
+        assert_ne!(first.rgba8, without.rgba8);
+        assert_eq!(first.semantic_ids, without.semantic_ids);
+        assert_eq!(first.rgba8, again.rgba8);
+        assert_eq!(first.rgba8, kept.rgba8);
+        // The picture's own target, and two of 64 × 48 blocks.
+        let targets = 255 * 190 * 4 + 2 * 64 * 48 * 8;
+        assert_eq!(
+            first.metrics.target_allocation_bytes,
+            255 * 190 * 12 + targets
+        );
+        assert_eq!(without.metrics.target_allocation_bytes, 0);
+        assert_eq!(again.metrics.target_allocation_bytes, targets);
+        assert_eq!(kept.metrics.target_allocation_bytes, 0);
+    }
+
+    #[test]
+    fn bloom_follows_new_values_and_new_sizes() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(255, 190)) else {
+            eprintln!("skipping GPU comparison: no supported adapter");
+            return;
+        };
+        let wide = bloom_world_scene(255, 190).unwrap();
+        let faint = tilewright_scene::Bloom {
+            strength: 0.2,
+            radius: 5.0,
+            ..wide.bloom().unwrap()
+        };
+        let faint = wide.clone().with_bloom(Some(faint)).unwrap();
+        let small = bloom_world_scene(130, 170).unwrap();
+        for scene in [&wide, &faint, &small, &wide] {
+            let request = RenderRequest {
+                scene,
+                resources: world_provider().unwrap(),
+            };
+            let size = scene.viewport();
+            if (renderer.target().width, renderer.target().height) != (size.width, size.height) {
+                renderer.resize(size.width, size.height).unwrap();
+            }
+            let expected = ReferenceRenderer::new(offscreen_target(size.width, size.height))
+                .unwrap()
+                .render(request.clone())
+                .unwrap();
+            let shown = renderer.render(request).unwrap();
+            let most = shown.rgba8.iter().zip(&expected.rgba8);
+            assert!(most.map(|(a, b)| a.abs_diff(*b)).max().unwrap() <= 2);
         }
     }
 

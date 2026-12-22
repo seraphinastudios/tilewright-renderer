@@ -33,7 +33,9 @@ use tilewright_render_world::{
     Camera, CornerRule, Flicker, FogStyle, Level, Light, Lighting, Projection, RetainedWorld,
     SlopeLight, Stretch, WorldUpdate,
 };
-use tilewright_scene::{ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport};
+use tilewright_scene::{
+    Bloom, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
+};
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, OffscreenCanvas};
 
@@ -344,7 +346,8 @@ impl WebRenderer {
     }
 
     /// Validates and stores the scene that [`WebRenderer::render`] and
-    /// [`WebRenderer::read_frame`] draw. `clear` is four colour channels;
+    /// [`WebRenderer::read_frame`] draw. `clear` is four colour channels,
+    /// `bloom` its threshold, strength and radius, or empty for none, and
     /// `quads` holds packed quad records.
     ///
     /// # Errors
@@ -359,6 +362,7 @@ impl WebRenderer {
         height: u32,
         scale_milli: u32,
         clear: &[f32],
+        bloom: &[f32],
         quads: &[u8],
     ) -> Result<(), JsError> {
         self.ready()?;
@@ -369,6 +373,20 @@ impl WebRenderer {
                 "clear must hold four channels",
             )));
         };
+        let bloom = match bloom {
+            [] => None,
+            [threshold, strength, radius] => Some(Bloom {
+                threshold: *threshold,
+                strength: *strength,
+                radius: *radius,
+            }),
+            _ => {
+                return Err(js_error(CodedError::new(
+                    "invalid-argument",
+                    "bloom must hold three numbers",
+                )));
+            }
+        };
         let header = SceneHeader {
             revision: safe_integer(revision, "revision").map_err(js_error)?,
             clock_millis: safe_integer(clock_millis, "clockMillis").map_err(js_error)?,
@@ -378,6 +396,7 @@ impl WebRenderer {
                 scale_milli,
             },
             clear_color: [*red, *green, *blue, *alpha],
+            bloom,
         };
         let scene = decode_scene(header, quads, &self.textures, SceneLimits::default())
             .map_err(|error| js_error(&error))?;
@@ -889,6 +908,22 @@ impl WebWorld {
     #[wasm_bindgen(js_name = removeSky)]
     pub fn remove_sky(&self) {
         self.staged.borrow_mut().sky = Some(None);
+    }
+
+    /// Stages the bloom; its values are checked with the frame.
+    #[wasm_bindgen(js_name = setBloom)]
+    pub fn set_bloom(&self, threshold: f32, strength: f32, radius: f32) {
+        self.staged.borrow_mut().bloom = Some(Some(Bloom {
+            threshold,
+            strength,
+            radius,
+        }));
+    }
+
+    /// Stages turning the bloom off.
+    #[wasm_bindgen(js_name = removeBloom)]
+    pub fn remove_bloom(&self) {
+        self.staged.borrow_mut().bloom = Some(None);
     }
 
     /// Stages a light. One whose `flicker_millis` is 0 is steady.

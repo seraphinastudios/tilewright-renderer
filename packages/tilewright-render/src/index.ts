@@ -15,6 +15,7 @@ import {
   SceneBuilder,
   type SceneOptions,
   type TextureIdentity,
+  bloomValues,
   checkDigest,
   colorChannels,
   integer,
@@ -27,6 +28,7 @@ export {
   QUAD_RECORD_BYTES,
   SceneBuilder,
   SpriteSheet,
+  type BloomInput,
   type Color,
   type GlowInput,
   type Layer,
@@ -623,6 +625,8 @@ export class TilewrightRenderer {
     }
     // Read as exactly four numbers: `options` may come from a subclass.
     const clear = Float32Array.from(colorChannels(options.clearColor, 'clearColor'));
+    const glare = options.bloom ? bloomValues(options.bloom) : undefined;
+    const bloom = Float32Array.from(glare ? [glare.threshold, glare.strength, glare.radius] : []);
     this.#call((inner) =>
       inner.submit(
         options.revision,
@@ -631,6 +635,7 @@ export class TilewrightRenderer {
         options.height,
         options.scaleMilli,
         clear,
+        bloom,
         records,
       ),
     );

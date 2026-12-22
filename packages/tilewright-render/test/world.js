@@ -17,6 +17,7 @@ import {
   shiftedPixels,
 } from './compare.js';
 import {
+  addBloom,
   addContacts,
   changeIsoWorld,
   isoWorld,
@@ -183,6 +184,34 @@ async function run() {
   garden.setLighting({}).setLight(2, { position: [4, 4], radius: 40, color: [1, 1, 1] });
   const tooWide = await codeOf(() => renderer.submitWorld(garden));
 
+  // An odd size leaves blocks of pixels that are only partly in the picture.
+  renderer.resize(255, 190);
+  const shining = litWorld(renderer, textures);
+  addBloom(shining);
+  renderer.submitWorld(shining, { clockMillis: 700 });
+  const bloom = await comparison(renderer);
+  renderer.render();
+  bloom.presentedDifference = colourDifference(
+    canvasPixels(canvas),
+    renderer.renderReference().rgba,
+  );
+  shining.setBloom(null);
+  renderer.submitWorld(shining, { clockMillis: 700 });
+  const dull = await comparison(renderer);
+  shining.setBloom({ radius: 129 });
+  const badBloom = await codeOf(() => renderer.submitWorld(shining));
+
+  // The interface draws over a scene's bloom.
+  const glare = renderer.scene({
+    clearColor: [0, 0, 0, 1],
+    bloom: { threshold: 0.2, strength: 2, radius: 12 },
+  });
+  const lamp = { texture: textures.get(104), y: 90, width: 40, height: 40 };
+  glare.sprite({ ...lamp, id: 7, x: 100 });
+  glare.sprite({ ...lamp, id: 8, x: 130, layer: 'interface', pickable: false });
+  renderer.submit(glare);
+  const covered = await comparison(renderer);
+
   renderer.resize(224, 192);
   renderer.submitWorld(terrainWorld(renderer, textures));
   const terrain = await comparison(renderer);
@@ -234,6 +263,10 @@ async function run() {
     sky,
     skyless,
     contact,
+    bloom,
+    dull,
+    badBloom,
+    covered,
     relit,
     unlit,
     tooWide,

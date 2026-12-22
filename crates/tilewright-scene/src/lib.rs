@@ -10,8 +10,10 @@
 //! A quad may draw one [`TextureRect`] frame of an atlas or sprite sheet;
 //! [`SpriteSheet`] numbers the frames of a regular grid.
 
+mod bloom;
 mod light;
 
+pub use bloom::{Bloom, MAXIMUM_BLOOM_RADIUS};
 pub use light::{
     LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE,
     QuadLight,
@@ -23,7 +25,8 @@ use std::{collections::HashSet, fmt, sync::Arc};
 /// optional texture frames: a quad can draw one rectangle of an atlas or
 /// sprite sheet, with its texture coordinates relative to that rectangle.
 /// Version 4 added an optional [`LightField`] that quads can take light from.
-pub const SCENE_BUNDLE_VERSION: u32 = 5;
+/// Version 5 added spots, and version 6 an optional [`Bloom`].
+pub const SCENE_BUNDLE_VERSION: u32 = 6;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -366,6 +369,7 @@ pub struct SceneBundle {
     viewport: Viewport,
     clear_color: [f32; 4],
     light: Option<Arc<LightField>>,
+    bloom: Option<Bloom>,
     quads: Vec<Quad>,
 }
 
@@ -498,8 +502,20 @@ impl SceneBundle {
             viewport,
             clear_color,
             light,
+            bloom: None,
             quads: values,
         })
+    }
+
+    /// The scene with bloom, or without it for `None`.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidValue`] for a value outside its range.
+    pub fn with_bloom(self, bloom: Option<Bloom>) -> Result<Self, Error> {
+        if bloom.is_some_and(|bloom| !bloom.valid()) {
+            return Err(Error::InvalidValue);
+        }
+        Ok(Self { bloom, ..self })
     }
 
     #[must_use]
@@ -531,6 +547,20 @@ impl SceneBundle {
     #[must_use]
     pub const fn light(&self) -> Option<&Arc<LightField>> {
         self.light.as_ref()
+    }
+
+    /// The bloom over the scene's world.
+    #[must_use]
+    pub const fn bloom(&self) -> Option<Bloom> {
+        self.bloom
+    }
+
+    /// How many of the quads, from the first, bloom covers: all but the
+    /// interface, which sorts last.
+    #[must_use]
+    pub fn world_quads(&self) -> usize {
+        self.quads
+            .partition_point(|quad| quad.layer != Layer::Interface)
     }
 
     #[must_use]
@@ -679,8 +709,8 @@ fn valid_color(color: [f32; 4]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Digest256, Glow, Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
-        Sprite, SpriteSheet, TextureRect, Viewport,
+        Bloom, Digest256, Glow, Layer, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Sampling,
+        SceneBundle, SceneLimits, SemanticId, Sprite, SpriteSheet, TextureRect, Viewport,
     };
 
     fn sprite(order: u32, depth: i16) -> Sprite {
@@ -721,9 +751,59 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 5);
+        assert_eq!(scene.version(), 6);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
+    }
+
+    #[test]
+    fn bloom_is_checked_and_covers_all_but_the_interface() {
+        let on = |layer, order| Sprite {
+            layer,
+            ..sprite(order, 0)
+        };
+        let scene = SceneBundle::new(
+            1,
+            0,
+            viewport(),
+            [0.0, 0.0, 0.0, 1.0],
+            [
+                on(Layer::Interface, 0),
+                on(Layer::Effect, 1),
+                on(Layer::World, 2),
+            ],
+            SceneLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(scene.world_quads(), 2);
+        let most = Bloom {
+            threshold: 1.0,
+            strength: 2.0,
+            radius: MAXIMUM_BLOOM_RADIUS,
+        };
+        let with = |bloom| {
+            scene
+                .clone()
+                .with_bloom(Some(bloom))
+                .map(|scene| scene.bloom())
+        };
+        assert_eq!(with(most), Ok(Some(most)));
+        for bad in [
+            Bloom {
+                strength: 2.01,
+                ..most
+            },
+            Bloom {
+                threshold: f32::NAN,
+                ..most
+            },
+            Bloom {
+                radius: 129.0,
+                ..most
+            },
+        ] {
+            assert_eq!(with(bad), Err(super::Error::InvalidValue));
+        }
     }
 
     #[test]
