@@ -20,6 +20,7 @@ import {
   changeIsoWorld,
   isoWorld,
   levelsWorld,
+  litWorld,
   terrainWorld,
   topDownWorld,
   worldTextures,
@@ -142,6 +143,26 @@ async function run() {
   stacked.setLevel(1, null);
   const orphaned = await codeOf(() => renderer.submitWorld(stacked));
 
+  // Light, then without its lights, then none.
+  renderer.resize(256, 192);
+  const garden = litWorld(renderer, textures);
+  renderer.submitWorld(garden, { clockMillis: 700 });
+  const lit = await comparison(renderer);
+  renderer.render();
+  lit.presentedDifference = colourDifference(
+    canvasPixels(canvas),
+    renderer.renderReference().rgba,
+  );
+  garden.setLight(1, null).setLight(3, null).setWalls(0, null).setAmbient(0, null);
+  garden.setLight(2, { position: [4.5, 4.5], radius: 6, color: [1, 1, 1] });
+  renderer.submitWorld(garden, { clockMillis: 700 });
+  const relit = await comparison(renderer);
+  garden.setLighting(null);
+  renderer.submitWorld(garden, { clockMillis: 700 });
+  const unlit = await comparison(renderer);
+  garden.setLighting({}).setLight(2, { position: [4, 4], radius: 40, color: [1, 1, 1] });
+  const tooWide = await codeOf(() => renderer.submitWorld(garden));
+
   renderer.resize(224, 192);
   renderer.submitWorld(terrainWorld(renderer, textures));
   const terrain = await comparison(renderer);
@@ -188,6 +209,10 @@ async function run() {
     resized,
     levels,
     terrain,
+    lit,
+    relit,
+    unlit,
+    tooWide,
     picking,
     busyPick,
     open,

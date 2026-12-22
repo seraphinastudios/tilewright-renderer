@@ -10,16 +10,22 @@
 //! object effects, and produces textured quads for any renderer backend.
 
 mod levels;
+mod light;
 mod retained;
 mod terrain;
 
 pub use levels::{
     Cutaway, FogField, FogStyle, Level, MAXIMUM_CUTAWAY_TILES, MAXIMUM_LEVELS, Visibility,
 };
+pub use light::{
+    AmbientField, Flicker, Light, Lighting, MAXIMUM_LIGHT_RADIUS, MAXIMUM_LIGHTS,
+    MAXIMUM_LIT_SAMPLES, Wall, WallField,
+};
 pub use retained::{GroundTile, RetainedWorld, UpdateError, WorldUpdate};
 pub use terrain::{CliffArt, SlopeLight};
 
 use levels::{cut_away, levels_ok, sight_ok};
+use light::{LightCache, TILE_OFFSET, light_ok, light_quads};
 use std::{
     collections::{BTreeMap, HashSet},
     fmt,
@@ -28,7 +34,7 @@ use std::{
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
     Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad,
-    ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport,
+    QuadLight, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport,
 };
 
 /// Most frames one animation may list.
@@ -470,6 +476,7 @@ pub struct GlowEffect {
 }
 
 /// One object to draw.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldObject {
     /// Picking identity: nonzero and unique within a view.
@@ -518,6 +525,10 @@ pub struct WorldObject {
     /// Art for the cliff faces under the tile, for ground of one tile. A
     /// face shows wherever the terrain drops at a hard edge in front of it.
     pub cliff: Option<CliffArt>,
+    /// Shines by itself, as a flame does: it takes no light, so it shows at
+    /// full brightness in the dark. It lights nothing around it; a [`Light`]
+    /// does.
+    pub emissive: bool,
 }
 
 impl WorldObject {
@@ -551,6 +562,7 @@ impl WorldObject {
             level: 0,
             overhead: false,
             cliff: None,
+            emissive: false,
         }
     }
 }
@@ -714,6 +726,15 @@ pub struct WorldView {
     pub fog_style: FogStyle,
     /// Shades terrain by its slope; off by default.
     pub slope_light: SlopeLight,
+    /// Lights the view; `None`, the default, shows art as it was drawn.
+    /// With light, fog fades smoothly from tile to tile.
+    pub lighting: Option<Lighting>,
+    /// The lights, by an identity of their own.
+    pub lights: BTreeMap<u32, Light>,
+    /// Per level, what stops light.
+    pub walls: BTreeMap<i16, Arc<WallField>>,
+    /// Per level, how much ambient light reaches its tiles.
+    pub ambient: BTreeMap<i16, Arc<AmbientField>>,
     pub objects: Vec<WorldObject>,
 }
 
@@ -767,7 +788,8 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
     let objects: Vec<&WorldObject> = view.objects.iter().collect();
     let draws = draw_order(view, &objects, limits)?;
     let cut = cut_away(view, &objects)?;
-    emit_scene(view, &objects, &draws, &cut, true, limits)
+    let mut light = LightCache::default();
+    emit_scene(view, &objects, &draws, &cut, true, &mut light, limits)
 }
 
 /// One draw of an object, by its index in the view's object list.
@@ -839,6 +861,7 @@ fn emit_scene(
     draws: &[Draw],
     cut: &[bool],
     check: bool,
+    light: &mut LightCache,
     limits: SceneLimits,
 ) -> Result<SceneBundle, Error> {
     let projector = Projector::new(view, limits);
@@ -911,6 +934,7 @@ fn emit_scene(
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
     }
+    let light = light_quads(view, projector.light_origin, &mut quads, light)?;
     let scale_milli = (view.camera.zoom * 1000.0).round().clamp(1.0, 8000.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let viewport = Viewport {
@@ -918,11 +942,12 @@ fn emit_scene(
         height: view.camera.height,
         scale_milli: scale_milli as u32,
     };
-    SceneBundle::from_quads(
+    SceneBundle::from_lit_quads(
         view.revision,
         view.clock_millis,
         viewport,
         view.clear_color,
+        light,
         quads,
         limits,
     )
@@ -1086,6 +1111,7 @@ fn validate(view: &WorldView, objects: &[&WorldObject], limits: SceneLimits) -> 
     // Every field is bounded before it is scanned for holes.
     levels_ok(view)?;
     sight_ok(view)?;
+    light_ok(view)?;
     let holes = [(0, &view.heights)]
         .into_iter()
         .chain(
@@ -1134,6 +1160,10 @@ struct Projector {
     maximum_span: f64,
     /// The highest level in the view.
     top_level: i16,
+    /// The view's light, for [`Self::light`].
+    lighting: Option<Lighting>,
+    /// The tile lit quads count from, near the camera so they stay precise.
+    light_origin: [i64; 2],
 }
 
 /// Pixels a quad's span must stay below the scene's dimension limit, so the
@@ -1169,6 +1199,7 @@ fn span_of(points: &[[f64; 2]; 4]) -> [f64; 2] {
 }
 
 impl Projector {
+    #[allow(clippy::cast_possible_truncation)]
     fn new(view: &WorldView, limits: SceneLimits) -> Self {
         let projection = view.camera.projection;
         let mut projector = Self {
@@ -1185,6 +1216,8 @@ impl Projector {
             sampling: view.camera.sampling,
             maximum_span: f64::from(limits.maximum_dimension) - SPAN_MARGIN_PX,
             top_level: view.levels.keys().copied().fold(0, i16::max),
+            lighting: view.lighting,
+            light_origin: view.camera.center.map(|value| value.floor() as i64),
         };
         projector.camera_world = projector.world(view.camera.center[0], view.camera.center[1], 0.0);
         projector
@@ -1525,7 +1558,7 @@ impl Projector {
     /// row, and a glow adds a halo.
     fn quads_per_draw(&self, view: &WorldView, object: &WorldObject) -> usize {
         if object.anchor == Anchor::Standing {
-            return 1 + usize::from(object.glow.is_some());
+            return 1 + usize::from(self.bends(object)) + usize::from(object.glow.is_some());
         }
         let mesh = matches!(self.projection, Projection::Isometric { .. })
             && (!flat(&self.ground_corners(view, object))
@@ -1575,6 +1608,12 @@ impl Projector {
         sight: Sight,
     ) -> Quad {
         let texture = frame.texture;
+        // Light carries the fog of what it falls on.
+        let (tint, grayscale) = if self.lighting.is_some() && !object.emissive {
+            ([1.0; 3], 0.0)
+        } else {
+            (sight.tint, sight.grayscale)
+        };
         Quad {
             semantic_id: object.semantic_id,
             part: if repeat { 0x8000 } else { 0 },
@@ -1587,18 +1626,54 @@ impl Projector {
             depth: 0,
             painter_order,
             color: [
-                object.tint[0] * sight.tint[0],
-                object.tint[1] * sight.tint[1],
-                object.tint[2] * sight.tint[2],
+                object.tint[0] * tint[0],
+                object.tint[1] * tint[1],
+                object.tint[2] * tint[2],
                 object.alpha * sight.opacity,
             ],
-            grayscale: object.grayscale.max(sight.grayscale),
+            grayscale: object.grayscale.max(grayscale),
             glow: None,
             shade: [1.0; 4],
+            light: None,
             pickable: object.pickable && !repeat && !sight.cut,
             sampling: self.sampling,
             layer: Layer::World,
         }
+    }
+
+    /// Whether standing art takes its light along two sides of its tiles,
+    /// which takes two quads.
+    fn bends(&self, object: &WorldObject) -> bool {
+        self.lighting.is_some()
+            && !object.emissive
+            && object.footprint != [1, 1]
+            && matches!(self.projection, Projection::Isometric { .. })
+    }
+
+    /// The light of an object's quad whose corners lie `at` these points,
+    /// counted in tiles from its head tile, with their height in art pixels.
+    /// The quad shows the light of the object's own tiles only.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn light(&self, object: &WorldObject, at: [[f64; 3]; 4]) -> Option<QuadLight> {
+        let lighting = self.lighting.filter(|_| !object.emissive)?;
+        let first = [0, 1].map(|axis| object.tile[axis] - self.light_origin[axis]);
+        let edge = |axis: usize, across: i64| {
+            (first[axis] + across + TILE_OFFSET).clamp(0, i64::from(u16::MAX)) as u16
+        };
+        let [across, down] = object.footprint.map(i64::from);
+        let full = f64::from(lighting.fade_height).max(1.0);
+        Some(QuadLight {
+            level: object.level.cast_unsigned(),
+            tiles: [edge(0, 0), edge(1, 0), edge(0, across), edge(1, down)],
+            at: at.map(|[x, y, height]| {
+                [first[0] as f64 + x, first[1] as f64 + y, height / full]
+                    .map(|value| value.clamp(-65_536.0, 65_536.0) as f32)
+            }),
+        })
     }
 
     /// Checks a quad with these corners and adds it to `quads` if it is in
@@ -1610,6 +1685,7 @@ impl Projector {
     /// dimension limit and corners that overflow to infinity are an invalid
     /// view, not quads to cull. A quad whose corners collapse onto a line
     /// covers no pixels and is dropped.
+    #[allow(clippy::large_types_passed_by_value)]
     fn push(
         &self,
         quads: Option<&mut Vec<Quad>>,
@@ -1683,6 +1759,17 @@ impl Projector {
                     part: base.part + index * MAXIMUM_FACE_PARTS + piece,
                     uvs,
                     shade: [face.shade; 4],
+                    // The edge the face hangs from, which its tile lights.
+                    light: self.light(
+                        object,
+                        points.map(|[along, _]| {
+                            if index == 0 {
+                                [along, 1.0, 0.0]
+                            } else {
+                                [1.0, 1.0 - along, 0.0]
+                            }
+                        }),
+                    ),
                     ..base
                 };
                 samples = samples.saturating_add(self.push(
@@ -1817,6 +1904,15 @@ impl Projector {
                                 .min(f64::from(MAXIMUM_SHADE)) as f32
                         })
                     };
+                    let light = |uvs: [[f64; 2]; 4]| {
+                        self.light(
+                            object,
+                            uvs.map(|[u, v]| {
+                                let [x, y] = inside([u * art_w, v * art_h]);
+                                [x, y, 0.0]
+                            }),
+                        )
+                    };
                     if flat(&heights) {
                         // The art's edges in world pixels before the tile's
                         // rise are multiples of half a pixel, so exact and
@@ -1837,6 +1933,7 @@ impl Projector {
                                 Quad {
                                     uvs,
                                     shade: [shade; 4],
+                                    light: light(uvs.map(|uv| uv.map(f64::from))),
                                     ..base
                                 },
                                 corners,
@@ -1872,6 +1969,7 @@ impl Projector {
                                         part: part_base + row * MESH_STEPS + column,
                                         uvs: uvs.map(|uv| uv.map(|value| value as f32)),
                                         shade: uvs.map(|[u, v]| shade([u * art_w, v * art_h])),
+                                        light: light(uvs),
                                         ..base
                                     },
                                     [[left, top], [right, top], [right, bottom], [left, bottom]],
@@ -1904,6 +2002,9 @@ impl Projector {
                                             [(point[0] / art_w) as f32, (point[1] / art_h) as f32]
                                         }),
                                         shade: cell.map(shade),
+                                        light: light(
+                                            cell.map(|point| [point[0] / art_w, point[1] / art_h]),
+                                        ),
                                         ..base
                                     },
                                     cell.map(|point| map(corners, point)),
@@ -1929,6 +2030,10 @@ impl Projector {
                         Quad {
                             uvs,
                             shade: shades.unwrap_or([1.0; 4]),
+                            light: self.light(
+                                object,
+                                uvs.map(|[u, v]| [f64::from(u) * across, f64::from(v) * down, 0.0]),
+                            ),
                             ..base
                         },
                         corners,
@@ -2025,6 +2130,7 @@ impl Projector {
                     // is the full radius.
                     radius_uv: [extend_u as f32, extend_v as f32],
                 }),
+                light: None,
                 pickable: false,
                 ..base
             };
@@ -2035,15 +2141,83 @@ impl Projector {
                 rotation != 0.0,
             )?;
         }
-        push(
-            Quad {
-                part: part_base + 2,
-                ..base
-            },
-            rotate(rect(left, top, width, height)),
-            rotated_span(width, height, rotation),
-            rotation != 0.0,
-        )?;
+        // Across the art, light changes along the tile's diagonal, or its row
+        // from above; up the art it moves from the ground's light to that
+        // above it. The diagonal of more tiles than one would lead through
+        // the middle of them, which walls or fog may hide, so there light
+        // follows the two sides towards the viewer instead.
+        let foot =
+            anchor[1] + f64::from(object.z) * f64::from(self.stretch.pixels_per_unit) * self.zoom;
+        let bent = self.bends(object);
+        let light = |corners: [[f64; 2]; 4]| {
+            let at = corners.map(|[x, y]| {
+                let aside = (x - anchor[0]) / self.zoom;
+                let height = (foot - y) / self.zoom;
+                let [front_x, front_y] = footprint.map(|side| side - 0.5);
+                match self.projection {
+                    Projection::Isometric { tile_width, .. } => {
+                        let aside = aside / f64::from(tile_width);
+                        if bent {
+                            let (left, right) = (aside.min(0.0), aside.max(0.0));
+                            [front_x + 2.0 * left, front_y - 2.0 * right, height]
+                        } else {
+                            [0.5 + aside, 0.5 - aside, height]
+                        }
+                    }
+                    Projection::TopDown { tile_size } => [
+                        footprint[0] / 2.0 + aside / f64::from(tile_size),
+                        front_y,
+                        height,
+                    ],
+                }
+            });
+            self.light(object, at)
+        };
+        if !bent {
+            let corners = rotate(rect(left, top, width, height));
+            push(
+                Quad {
+                    part: part_base + 2,
+                    light: light(corners),
+                    ..base
+                },
+                corners,
+                rotated_span(width, height, rotation),
+                rotation != 0.0,
+            )?;
+            return Ok(samples);
+        }
+        // One quad a side, cut along a whole pixel. The bend stays
+        // upright, so in turned art it only roughly follows the sides.
+        let cut = snap(anchor[0]).max(left).min(left + width);
+        #[allow(clippy::cast_possible_truncation)]
+        let along = ((cut - left) / width) as f32;
+        // Its place in the art, which does not depend on the camera.
+        let share = (width / 2.0 - f64::from(object.offset_px[0]) * self.zoom)
+            .max(0.0)
+            .min(width);
+        for (part, [start, end], [from, to], share) in [
+            (2, [left, cut], [0.0, along], share),
+            (3, [cut, left + width], [along, 1.0], width - share),
+        ] {
+            let corners = rotate([
+                [start, top],
+                [end, top],
+                [end, top + height],
+                [start, top + height],
+            ]);
+            push(
+                Quad {
+                    part: part_base + part,
+                    uvs: [[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]],
+                    light: light(corners),
+                    ..base
+                },
+                corners,
+                rotated_span((share + 1.0).min(width), height, rotation),
+                rotation != 0.0,
+            )?;
+        }
         Ok(samples)
     }
 
@@ -2374,3 +2548,6 @@ fn collapsed(quad: &Quad) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod light_tests;

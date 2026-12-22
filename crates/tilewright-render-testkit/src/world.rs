@@ -9,9 +9,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
-    Anchor, Animation, Camera, CliffArt, Cutaway, FogField, FogStyle, GlowEffect, HeightField,
-    Level, Projection, SlopeLight, Stretch, TextureRef, Visibility, WorldObject, WorldView,
-    compile,
+    AmbientField, Anchor, Animation, Camera, CliffArt, Cutaway, Flicker, FogField, FogStyle,
+    GlowEffect, HeightField, Level, Light, Lighting, Projection, SlopeLight, Stretch, TextureRef,
+    Visibility, Wall, WallField, WorldObject, WorldView, compile,
 };
 use tilewright_scene::{
     Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
@@ -242,10 +242,14 @@ pub fn iso_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
         },
         stretch: Stretch::default(),
         ground_layer_ranks: 3,
-        levels: std::collections::BTreeMap::new(),
+        levels: BTreeMap::new(),
         cutaway: None,
-        fog: std::collections::BTreeMap::new(),
+        fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
+        lighting: None,
+        lights: BTreeMap::new(),
+        walls: BTreeMap::new(),
+        ambient: BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
@@ -320,10 +324,14 @@ pub fn top_down_world_scene(
             ..Stretch::default()
         },
         ground_layer_ranks: 3,
-        levels: std::collections::BTreeMap::new(),
+        levels: BTreeMap::new(),
         cutaway: None,
-        fog: std::collections::BTreeMap::new(),
+        fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
+        lighting: None,
+        lights: BTreeMap::new(),
+        walls: BTreeMap::new(),
+        ambient: BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
@@ -400,6 +408,10 @@ pub fn levels_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
         }),
         fog: BTreeMap::from([(0, Arc::new(fog))]),
         fog_style: FogStyle::default(),
+        lighting: None,
+        lights: BTreeMap::new(),
+        walls: BTreeMap::new(),
+        ambient: BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
@@ -488,10 +500,161 @@ pub fn terrain_world_scene(
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: FogStyle::default(),
+        lighting: None,
+        lights: BTreeMap::new(),
+        walls: BTreeMap::new(),
+        ambient: BTreeMap::new(),
         slope_light: SlopeLight {
             strength: 0.75,
             ..SlopeLight::default()
         },
+        objects,
+    })
+}
+
+/// A garden at night around a room with thin walls and a doorway. A warm
+/// flickering light in the room shines out of the door past a stone and a
+/// pillar, across a blue one; the rock along the back shows the light on its
+/// front. Less ambient light reaches the room, an upper floor has a light of
+/// its own, and fog fades out one side.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+#[allow(clippy::too_many_lines)]
+pub fn lit_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    const SIDE: usize = 9;
+    let mut objects = Vec::new();
+    let mut put = |tile, level, rank, anchor, texture| {
+        let id = SemanticId(u32::try_from(objects.len() + 1).unwrap_or(u32::MAX));
+        objects.push(WorldObject {
+            level,
+            ..WorldObject::new(id, tile, rank, anchor, world_texture(texture))
+        });
+    };
+    let mut walls = vec![Wall::default(); SIDE * SIDE];
+    let mut ambient = vec![[255; 3]; SIDE * SIDE];
+    let mut fog = vec![Visibility::Visible; SIDE * SIDE];
+    for (index, tile) in (0..9)
+        .flat_map(|row| (0..9).map(move |column| [column, row]))
+        .enumerate()
+    {
+        let [column, row] = tile;
+        let rock = row == 0;
+        put(tile, 0, 1, Anchor::Ground, if rock { STONE } else { GRASS });
+        if rock || tile == [6, 3] {
+            walls[index].body = u8::MAX;
+        }
+        // The room's tiles are 2 to 4 across and 2 to 4 down; its doorway is
+        // in the middle of the side towards higher x.
+        if (2..5).contains(&column) && (2..5).contains(&row) {
+            ambient[index] = [90, 90, 110];
+            let wall = |there: bool| if there { u8::MAX } else { 0 };
+            walls[index].sides = [
+                wall(row == 2),
+                wall(column == 4 && row != 3),
+                wall(row == 4),
+                wall(column == 2),
+            ];
+        }
+        if row >= 7 {
+            fog[index] = if row == 8 {
+                Visibility::Unseen
+            } else {
+                Visibility::Remembered
+            };
+        }
+    }
+    for tile in [[2, 2], [4, 2], [2, 4], [6, 5], [7, 1]] {
+        put(tile, 0, 3, Anchor::Standing, PILLAR);
+    }
+    for tile in [[7, 5], [8, 5], [7, 6], [8, 6]] {
+        put(tile, 1, 1, Anchor::Ground, SAND);
+    }
+    put([8, 5], 1, 3, Anchor::Standing, PILLAR);
+    put([6, 3], 0, 3, Anchor::Standing, STONE);
+    put([3, 3], 0, 3, Anchor::Standing, PILLAR);
+    if let [.., stone, flame] = objects.as_mut_slice() {
+        // 16 texels over 40 pixels, so no pixel centre is on a texel border.
+        stone.scale = [2.5, 2.5];
+        // The room's flame needs no light to be seen.
+        flame.emissive = true;
+        flame.scale = [0.5, 0.25];
+        flame.tint = [1.0, 0.75, 0.25];
+    }
+    let warm = Light {
+        softness: 0.3,
+        flicker: Some(Flicker {
+            depth: 0.3,
+            millis: 200,
+        }),
+        ..Light::new([3.5, 3.5], 5.5, [1.2, 0.8, 0.4])
+    };
+    let blue = Light::new([5.75, 1.75], 3.5, [0.2, 0.5, 1.1]);
+    let upstairs = Light {
+        level: 1,
+        ..Light::new([8.0, 6.0], 2.0, [0.9, 0.9, 0.3])
+    };
+    let (side, origin) = (9, 0);
+    compiled(&WorldView {
+        revision: 1,
+        clock_millis: 700,
+        camera: Camera {
+            projection: Projection::Isometric {
+                tile_width: 48,
+                tile_height: 24,
+            },
+            center: [4.75, 4.0],
+            zoom: 1.0,
+            width,
+            height,
+            sampling: Sampling::Nearest,
+        },
+        clear_color: [0.0, 0.0, 0.02, 1.0],
+        heights: HeightField::empty(),
+        stretch: Stretch::default(),
+        ground_layer_ranks: 2,
+        levels: BTreeMap::from([(
+            1,
+            Arc::new(Level {
+                elevation: 40,
+                heights: HeightField::empty(),
+            }),
+        )]),
+        cutaway: None,
+        fog: BTreeMap::from([(
+            0,
+            Arc::new(FogField {
+                origin: [origin; 2],
+                width: side,
+                height: side,
+                tiles: fog,
+            }),
+        )]),
+        fog_style: FogStyle::default(),
+        slope_light: SlopeLight::default(),
+        lighting: Some(Lighting {
+            ambient: [0.3, 0.32, 0.45],
+            ..Lighting::default()
+        }),
+        lights: BTreeMap::from([(1, warm), (2, blue), (3, upstairs)]),
+        walls: BTreeMap::from([(
+            0,
+            Arc::new(WallField {
+                origin: [origin; 2],
+                width: side,
+                height: side,
+                tiles: walls,
+            }),
+        )]),
+        ambient: BTreeMap::from([(
+            0,
+            Arc::new(AmbientField {
+                origin: [origin; 2],
+                width: side,
+                height: side,
+                tiles: ambient,
+            }),
+        )]),
         objects,
     })
 }
@@ -675,10 +838,14 @@ pub fn ground_grid_view(
         heights: HeightField::empty(),
         stretch: Stretch::default(),
         ground_layer_ranks: 1,
-        levels: std::collections::BTreeMap::new(),
+        levels: BTreeMap::new(),
         cutaway: None,
-        fog: std::collections::BTreeMap::new(),
+        fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
+        lighting: None,
+        lights: BTreeMap::new(),
+        walls: BTreeMap::new(),
+        ambient: BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })

@@ -54,19 +54,18 @@ const GLOW_DIRECTIONS = array<vec2<f32>, 16>(
 // Must match tilewright_render_resources::GRAYSCALE_WEIGHTS.
 const GRAYSCALE_WEIGHTS = vec3<f32>(0.299, 0.587, 0.114);
 
-@vertex
-fn vertex_main(
-    @location(0) position: vec3<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) effect: f32,
-    @location(4) grayscale: f32,
-    @location(5) glow_color: vec4<f32>,
-    @location(6) glow_radius: vec2<f32>,
-    @location(7) flags: u32,
-    @location(8) frame: vec4<u32>,
-    @location(9) screen_rect: vec4<f32>,
-    @location(10) uv_rect: vec4<f32>,
+fn placed(
+    position: vec3<f32>,
+    color: vec4<f32>,
+    uv: vec2<f32>,
+    effect: f32,
+    grayscale: f32,
+    glow_color: vec4<f32>,
+    glow_radius: vec2<f32>,
+    flags: u32,
+    frame: vec4<u32>,
+    screen_rect: vec4<f32>,
+    uv_rect: vec4<f32>,
 ) -> VertexOutput {
     var output: VertexOutput;
     output.position = vec4<f32>(position, 1.0);
@@ -83,6 +82,23 @@ fn vertex_main(
     // Each corner's shade fills the high half of its flags.
     output.shade = f32(flags >> 16u) / SHADE_STEPS;
     return output;
+}
+
+@vertex
+fn vertex_main(
+    @location(0) position: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) effect: f32,
+    @location(4) grayscale: f32,
+    @location(5) glow_color: vec4<f32>,
+    @location(6) glow_radius: vec2<f32>,
+    @location(7) flags: u32,
+    @location(8) frame: vec4<u32>,
+    @location(9) screen_rect: vec4<f32>,
+    @location(10) uv_rect: vec4<f32>,
+) -> VertexOutput {
+    return placed(position, color, uv, effect, grayscale, glow_color, glow_radius, flags, frame, screen_rect, uv_rect);
 }
 
 // Round nonnegative byte-domain values as Rust f32::round does. WGSL round
@@ -134,8 +150,9 @@ fn pixel_uv(input: VertexOutput) -> vec2<f32> {
     return input.uv;
 }
 
-@fragment
-fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
+// The quad's colour at a pixel, under light: red, green and blue brightness
+// and a greyscale amount, or 1, 1, 1, 0 for none.
+fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     let uv = pixel_uv(input);
     if ((input.flags & FLAG_GLOW) != 0u) {
         var alpha = sample_inside(uv, input.frame).a;
@@ -152,12 +169,131 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if ((input.flags & FLAG_SHADED) != 0u) {
         output = vec4<f32>(output.rgb * input.shade, output.a);
     }
-    if (input.grayscale > 0.0) {
+    output = vec4<f32>(output.rgb * light.rgb, output.a);
+    let grayscale = max(input.grayscale, light.a);
+    if (grayscale > 0.0) {
         let gray = output.r * GRAYSCALE_WEIGHTS.r + output.g * GRAYSCALE_WEIGHTS.g
                  + output.b * GRAYSCALE_WEIGHTS.b;
-        output = vec4<f32>(output.rgb + (vec3<f32>(gray) - output.rgb) * input.grayscale, output.a);
+        output = vec4<f32>(output.rgb + (vec3<f32>(gray) - output.rgb) * grayscale, output.a);
     }
     output = bytes(output);
     output = bytes(vec4<f32>(fma(output.rgb, vec3<f32>(1.0 - input.effect), output.bgr * input.effect), output.a));
     return output / 255.0;
+}
+
+@fragment
+fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    return colored(input, vec4<f32>(1.0, 1.0, 1.0, 0.0));
+}
+
+// Scenes with a light field draw through the entry points below, which add a
+// second vertex buffer and the field's texture. Every tile owns its samples,
+// so blending never reads another tile's.
+@group(1) @binding(0) var light_field: texture_2d_array<u32>;
+// Must match tilewright_scene::LIGHT_STEPS.
+const LIGHT_STEPS: f32 = 32767.0;
+// Must match tilewright_render_resources::LIGHT_NUDGE.
+const LIGHT_NUDGE: f32 = 1.0 / 1023.0;
+
+struct LitVertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) effect: f32,
+    @location(3) @interpolate(flat) grayscale: f32,
+    @location(4) @interpolate(flat) glow_color: vec4<f32>,
+    @location(5) @interpolate(flat) glow_radius: vec2<f32>,
+    @location(6) @interpolate(flat) flags: u32,
+    @location(7) @interpolate(flat) frame: vec4<f32>,
+    @location(8) @interpolate(flat) screen_rect: vec4<f32>,
+    @location(9) @interpolate(flat) uv_rect: vec4<f32>,
+    @location(10) shade: f32,
+    // Tiles from the field's corner, and the way from the ground plane to the
+    // raised one.
+    @location(11) light_at: vec3<f32>,
+    // The first and last tile whose light the quad may show.
+    @location(12) @interpolate(flat) light_tiles: vec4<f32>,
+    // The ground plane's layer, and the samples along a tile's side; 0 for a
+    // quad without light.
+    @location(13) @interpolate(flat) light_layer: vec2<u32>,
+};
+
+@vertex
+fn vertex_lit(
+    @location(0) position: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) effect: f32,
+    @location(4) grayscale: f32,
+    @location(5) glow_color: vec4<f32>,
+    @location(6) glow_radius: vec2<f32>,
+    @location(7) flags: u32,
+    @location(8) frame: vec4<u32>,
+    @location(9) screen_rect: vec4<f32>,
+    @location(10) uv_rect: vec4<f32>,
+    @location(11) light_at: vec3<f32>,
+    @location(12) light_tiles: vec4<u32>,
+    @location(13) light_layer: vec2<u32>,
+) -> LitVertexOutput {
+    let plain = placed(position, color, uv, effect, grayscale, glow_color, glow_radius,
+                       flags, frame, screen_rect, uv_rect);
+    var output: LitVertexOutput;
+    output.position = plain.position;
+    output.color = plain.color;
+    output.uv = plain.uv;
+    output.effect = plain.effect;
+    output.grayscale = plain.grayscale;
+    output.glow_color = plain.glow_color;
+    output.glow_radius = plain.glow_radius;
+    output.flags = plain.flags;
+    output.frame = plain.frame;
+    output.screen_rect = plain.screen_rect;
+    output.uv_rect = plain.uv_rect;
+    output.shade = plain.shade;
+    output.light_at = light_at;
+    output.light_tiles = vec4<f32>(light_tiles);
+    output.light_layer = light_layer;
+    return output;
+}
+
+// Matches sample_light, one plane of it.
+fn light_plane(low: vec2<i32>, amount: vec2<f32>, layer: i32) -> vec4<f32> {
+    let a = vec4<f32>(textureLoad(light_field, low, layer, 0));
+    let b = vec4<f32>(textureLoad(light_field, low + vec2<i32>(1, 0), layer, 0));
+    let c = vec4<f32>(textureLoad(light_field, low + vec2<i32>(0, 1), layer, 0));
+    let d = vec4<f32>(textureLoad(light_field, low + vec2<i32>(1, 1), layer, 0));
+    let top = a + (b - a) * amount.x;
+    let bottom = c + (d - c) * amount.x;
+    return (top + (bottom - top) * amount.y) / LIGHT_STEPS;
+}
+
+@fragment
+fn fragment_lit(input: LitVertexOutput) -> @location(0) vec4<f32> {
+    var plain: VertexOutput;
+    plain.position = input.position;
+    plain.color = input.color;
+    plain.uv = input.uv;
+    plain.effect = input.effect;
+    plain.grayscale = input.grayscale;
+    plain.glow_color = input.glow_color;
+    plain.glow_radius = input.glow_radius;
+    plain.flags = input.flags;
+    plain.frame = input.frame;
+    plain.screen_rect = input.screen_rect;
+    plain.uv_rect = input.uv_rect;
+    plain.shade = input.shade;
+    if (input.light_layer.y == 0u) {
+        return colored(plain, vec4<f32>(1.0, 1.0, 1.0, 0.0));
+    }
+    let steps = f32(input.light_layer.y);
+    let tile = clamp(floor(input.light_at.xy + LIGHT_NUDGE), input.light_tiles.xy,
+                     input.light_tiles.zw - vec2<f32>(1.0));
+    let point = clamp(input.light_at.xy - tile, vec2<f32>(0.0), vec2<f32>(1.0)) * (steps - 1.0);
+    let low = min(floor(point), vec2<f32>(steps - 2.0));
+    let texel = vec2<i32>(tile * steps + low);
+    let layer = i32(input.light_layer.x);
+    let ground = light_plane(texel, point - low, layer);
+    let raised = light_plane(texel, point - low, layer + 1);
+    let light = ground + (raised - ground) * clamp(input.light_at.z, 0.0, 1.0);
+    return colored(plain, vec4<f32>(light.rgb, min(light.a, 1.0)));
 }

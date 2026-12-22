@@ -12,11 +12,14 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 1 | Axis-aligned sprites. |
 | 2 | Arbitrary textured quads with tint, greyscale, glow, pickability and sampling. |
 | 3 | Optional texture frames: a quad can draw one rectangle of an atlas or sprite sheet. |
+| 4 | An optional light field, which quads can take their light from. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
 digests of every version 2 scenario are unchanged. Rust callers that build
 `Quad` or `Sprite` literals add `frame: None` to keep the old behaviour.
+Version 4 is a superset of version 3 in the same way: literals add
+`light: None`, and a scene without a light field renders as before.
 
 ## Quads
 
@@ -32,10 +35,36 @@ carries:
 - `shade`: a brightness from 0 to 2 at each corner, multiplied with the
   colour before greyscale. It blends linearly across the two triangles the
   quad is drawn as. 1 everywhere, the default, changes nothing. Glow quads
-  take none, and the browser's packed scenes always use 1.
+  take none, and the browser's packed scenes always use 1;
+- `light`: optionally, where the quad lies in the scene's light field
+  (version 4).
 
 See [architecture](ARCHITECTURE.md#quads-rasterisation-and-effects) for
 rasterisation, ordering and limits.
+
+## Light fields
+
+A scene made with `SceneBundle::from_lit_quads` can carry one `LightField`: a
+grid of tiles on up to 128 levels. A tile has 2 to 4 samples along each side,
+the first and last right on its edges. Every tile owns its samples, so light
+can differ sharply across the line between two tiles, as it does at a wall,
+and still blend smoothly where both agree. A level has two planes, on the
+ground and raised above it. A sample holds a brightness of red, green and blue
+from 0 to 2 and a greyscale amount from 0 to 1, as whole numbers of 1/32,767.
+
+A quad's `QuadLight` names its level, the rectangle of tiles whose light it may
+show, and for each corner a point in tiles and how raised it is, from 0 to 1.
+Between the corners these blend as `shade` does. At each pixel the renderer
+takes the tile the point is in, or the nearest one of the quad's, blends its
+four nearest samples on both planes, then the planes. It multiplies the art's
+colour by the result, after `shade` and before greyscale, and uses the greater
+of the light's greyscale and the quad's. Coverage and picking do not change.
+Glow quads take no light. Validation rejects a light without a field, one
+outside it and one on a glow quad.
+
+A field holds at most 2,097,152 samples and 2,048 along a side, so it fits a
+WebGL2 texture. Its samples are whole numbers and both renderers blend them
+with the same arithmetic, so no backend's texture filtering is involved.
 
 ## Texture frames
 

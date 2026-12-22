@@ -129,6 +129,63 @@ export interface WorldObjectInput {
    * downwards. Only for ground of one tile.
    */
   readonly cliff?: { readonly texture: TextureIdentity; readonly frame?: TextureRect };
+  /** Shines by itself, as a flame does, so it stays bright in the dark. */
+  readonly emissive?: boolean;
+}
+
+/**
+ * Lights a world. A colour of 1 shows art as it was drawn and 0.5 at half its
+ * brightness; lights add up the way light does.
+ */
+export interface LightingInput {
+  /** The light everywhere, each channel 0 to 2; 1 by default. */
+  readonly ambient?: readonly [number, number, number];
+  /** Samples along each side of a tile, 2 to 4 (the default). */
+  readonly steps?: number;
+  /** How much weaker lights are high above the ground, 0 to 1; 0.5 by default. */
+  readonly fade?: number;
+  /** The height at which `fade` is complete, in art pixels; 96 by default. */
+  readonly fadeHeight?: number;
+  /** The brightest a channel gets, above 0 to 2; 1.25 by default. */
+  readonly maximum?: number;
+}
+
+/** A light on one level. */
+export interface LightInput {
+  /** In tiles; the middle of tile [3, 4] is [3.5, 4.5]. */
+  readonly position: Point;
+  readonly level?: number;
+  /** How far it reaches in tiles, above 0 to 32. */
+  readonly radius: number;
+  /** The light at its centre, each channel 0 to 4. */
+  readonly color: readonly [number, number, number];
+  /** How soft the edges of its shadows are: its source's radius in tiles, 0 to 2; 0.25 by default. */
+  readonly softness?: number;
+  /** Makes it waver, losing up to `depth` (0 to 1) of its light every `millis`. */
+  readonly flicker?: { readonly depth: number; readonly millis: number };
+}
+
+/** What stops light on a rectangle of tiles, from 0, nothing, to 255, all of it. */
+export interface WallsInput {
+  readonly origin: Point;
+  readonly width: number;
+  readonly height: number;
+  /** Row by row, whole tiles; those at 255 are solid. None when absent. */
+  readonly bodies?: ArrayLike<number>;
+  /**
+   * Row by row, four numbers a tile: thin walls along its sides towards lower
+   * y, higher x, higher y and lower x. None when absent.
+   */
+  readonly sides?: ArrayLike<number>;
+}
+
+/** How much ambient light reaches a rectangle of tiles; all of it reaches the others. */
+export interface AmbientInput {
+  readonly origin: Point;
+  readonly width: number;
+  readonly height: number;
+  /** Row by row, red, green and blue shares of a tile, 0 to 255. */
+  readonly tiles: ArrayLike<number>;
 }
 
 /** Shades terrain by its slope. */
@@ -177,6 +234,7 @@ export interface WorldOptions {
   readonly clearColor?: Color;
   readonly stretch?: StretchInput;
   readonly slopeLight?: SlopeLightInput;
+  readonly lighting?: LightingInput;
   /** Ranks below this draw before every other object in top-down views. */
   readonly groundRanks?: number;
 }
@@ -190,6 +248,7 @@ const FLAG_GLOW = 1 << 2;
 const FLAG_STANDING = 1 << 3;
 const FLAG_OVERHEAD = 1 << 6;
 const FLAG_CLIFF = 1 << 7;
+const FLAG_EMISSIVE = 1 << 8;
 const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
@@ -205,6 +264,11 @@ function finite(value: unknown, name: string): number {
     throw new TilewrightError('invalid-argument', `${name} must be a finite number`);
   }
   return value;
+}
+
+function triple(values: readonly number[], name: string): [number, number, number] {
+  const [red, green, blue] = values;
+  return [finite(red, name), finite(green, name), finite(blue, name)];
 }
 
 function levelNumber(value: number): number {
@@ -275,6 +339,7 @@ function encode(object: WorldObjectInput): Uint8Array {
     (object.anchor === 'standing' ? FLAG_STANDING : 0) |
     (object.overhead ? FLAG_OVERHEAD : 0) |
     (object.cliff ? FLAG_CLIFF : 0) |
+    (object.emissive ? FLAG_EMISSIVE : 0) |
     choice(MODES, animation?.mode ?? 'loop', 'animation mode');
   const subLayer = integer(object.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
   words[2] = integer(object.rank ?? 0, 'rank', 0, 0xffff) | (subLayer << 16);
@@ -361,6 +426,9 @@ export class World {
     }
     if (options.slopeLight !== undefined) {
       this.setSlopeLight(options.slopeLight);
+    }
+    if (options.lighting !== undefined) {
+      this.setLighting(options.lighting);
     }
     if (options.groundRanks !== undefined) {
       this.setGroundRanks(options.groundRanks);
@@ -526,6 +594,83 @@ export class World {
       number,
     ];
     this.#settings.set('slopeLight', (world) => world.setSlopeLight(strength, x, y, up));
+    return this;
+  }
+
+  /**
+   * Lights the world, or shows art as it was drawn with `null`. With light,
+   * fog fades smoothly from tile to tile.
+   */
+  setLighting(lighting: LightingInput | null): this {
+    if (lighting === null) {
+      this.#settings.set('lighting', (world) => world.removeLighting());
+      return this;
+    }
+    const color = triple(lighting.ambient ?? NO_TINT, 'ambient');
+    const steps = integer(lighting.steps ?? 4, 'steps', 2, 4);
+    const fade = finite(lighting.fade ?? 0.5, 'fade');
+    const height = finite(lighting.fadeHeight ?? 96, 'fadeHeight');
+    const maximum = finite(lighting.maximum ?? 1.25, 'maximum');
+    this.#settings.set('lighting', (world) =>
+      world.setLighting(...color, steps, fade, height, maximum),
+    );
+    return this;
+  }
+
+  /** Adds or replaces the light with an ID of its own choosing, or removes it with `null`. */
+  setLight(id: number, light: LightInput | null): this {
+    integer(id, 'light id', 0, U32_MAX);
+    if (light === null) {
+      this.#settings.set(`light ${id}`, (world) => world.removeLight(id));
+      return this;
+    }
+    const [x, y] = [finite(light.position[0], 'light x'), finite(light.position[1], 'light y')];
+    const level = levelNumber(light.level ?? 0);
+    const radius = finite(light.radius, 'radius');
+    const color = triple(light.color, 'color');
+    const softness = finite(light.softness ?? 0.25, 'softness');
+    const depth = finite(light.flicker?.depth ?? 0, 'flicker depth');
+    const millis = light.flicker ? integer(light.flicker.millis, 'flicker millis', 1, U32_MAX) : 0;
+    this.#settings.set(`light ${id}`, (world) =>
+      world.setLight(id, x, y, level, radius, ...color, softness, depth, millis),
+    );
+    return this;
+  }
+
+  /** Sets what stops light on a level; `null` removes its walls. */
+  setWalls(level: number, walls: WallsInput | null): this {
+    levelNumber(level);
+    if (walls === null) {
+      this.#settings.set(`walls ${level}`, (world) => world.removeWalls(level));
+      return this;
+    }
+    const { bodies, sides } = walls;
+    const count = bodies?.length ?? (sides ? Math.floor(sides.length / 4) : walls.width * walls.height);
+    const place = rectangle(walls, count, 'bodies');
+    if (sides !== undefined && sides.length !== count * 4) {
+      throw new TilewrightError('invalid-argument', 'sides must have four numbers a tile');
+    }
+    const tiles = new Uint8Array(count * 5);
+    for (let tile = 0; tile < count; tile += 1) {
+      tiles[tile * 5] = integer(bodies?.[tile] ?? 0, 'body', 0, 255);
+      for (let side = 0; side < 4; side += 1) {
+        tiles[tile * 5 + 1 + side] = integer(sides?.[tile * 4 + side] ?? 0, 'side', 0, 255);
+      }
+    }
+    this.#settings.set(`walls ${level}`, (world) => world.setWalls(level, ...place, tiles));
+    return this;
+  }
+
+  /** Sets how much ambient light reaches a level's tiles; `null` for all of it everywhere. */
+  setAmbient(level: number, ambient: AmbientInput | null): this {
+    levelNumber(level);
+    if (ambient === null) {
+      this.#settings.set(`ambient ${level}`, (world) => world.removeAmbient(level));
+      return this;
+    }
+    const place = rectangle(ambient, ambient.tiles.length / 3, 'tiles');
+    const tiles = Uint8Array.from(ambient.tiles, (share) => integer(share, 'share', 0, 255));
+    this.#settings.set(`ambient ${level}`, (world) => world.setAmbient(level, ...place, tiles));
     return this;
   }
 

@@ -143,12 +143,19 @@ for (const backend of ['webgl2', 'webgpu']) {
     }
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
     const { iso, flat, changed, resized, levels, open, terrain } = result;
+    const { lit, relit, unlit } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
     // renders them to the manifest's exact digests.
     assert.deepEqual(iso.digests, corpusCase('world-iso-terrain').digests);
     assert.deepEqual(resized.digests, corpusCase('world-top-down').digests);
     assert.deepEqual(levels.digests, corpusCase('world-levels').digests);
     assert.deepEqual(terrain.digests, corpusCase('world-terrain').digests);
+    assert.deepEqual(lit.digests, corpusCase('world-light').digests);
+    assert.ok(lit.rgbaDifference <= 1, `RGBA differs by ${lit.rgbaDifference}`);
+    assert.ok(lit.presentedDifference <= 1, `canvas differs by ${lit.presentedDifference}`);
+    assert.notDeepEqual(relit.digests.rgba8, lit.digests.rgba8);
+    assert.notDeepEqual(unlit.digests.rgba8, relit.digests.rgba8);
+    assert.equal(result.tooWide, 'invalid-world');
     for (const [name, frame] of Object.entries({
       iso,
       flat,
@@ -157,6 +164,9 @@ for (const backend of ['webgl2', 'webgpu']) {
       levels,
       open,
       terrain,
+      lit,
+      relit,
+      unlit,
     })) {
       const { shifted, unmatched } = frame;
       context.diagnostic(`${name}: ${shifted} pixels take a neighbouring texel`);

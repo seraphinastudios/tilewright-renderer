@@ -23,14 +23,14 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 880 KB | 228 KB |
-| `full` | WebGPU and WebGL2 | 4,344 KB | 1,160 KB |
+| `webgpu` | WebGPU | 1,019 KB | 266 KB |
+| `full` | WebGPU and WebGL2 | 4,482 KB | 1,200 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 61 KB gzipped of each. The
+world compiler takes about 100 KB gzipped of each. The
 sizes are for the `web` Cargo profile (size-optimised except the world
 compiler, link-time optimisation, one codegen unit) without a separate `wasm-opt` pass; `tools/build-web.sh`
 prints them for every build.
@@ -340,6 +340,31 @@ away from the light turn black at strength 1. A ground object's `cliff` art
 covers the drops in front of its tile; standing objects and ground of several
 tiles cannot have any.
 
+### Light
+
+```ts
+world.setLighting({ ambient: [0.25, 0.27, 0.4] }); // night; null shows art as drawn
+world.setLight(1, { position: [4.5, 6.5], radius: 6, color: [1.1, 0.8, 0.5], flicker: { depth: 0.2, millis: 120 } });
+world.setWalls(0, { origin: [0, 0], width: 24, height: 18, bodies: rock });
+world.setAmbient(0, { origin: [0, 0], width: 24, height: 18, tiles: shares }); // darker indoors
+world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive: true });
+```
+
+- A colour of 1 shows art as it was drawn and 0.5 at half its brightness.
+- `softness`, the radius of a light's source in tiles, sets how soft the edges
+  of its shadows are; 0 makes them sharp.
+- `setWalls` takes how much each tile stops, 0 to 255: `bodies` for whole tiles
+  and `sides` for thin walls, four a tile, towards lower y, higher x, higher y
+  and lower x. A tile whose body is 255 shows the light on its front.
+- `emissive` art takes no light. It lights nothing around it either, so give a
+  lamp a light too.
+- With light, fog fades from tile to tile.
+- Moving or resizing a light, or changing its softness or the walls near it,
+  works out its shadows again. Its colour and `flicker` do not, but a changed
+  colour or a flicker updates the light in view on that frame.
+- Lights that reach too many tiles together are refused, but only while there
+  is lighting: `setLighting` can then be refused for lights set before it.
+
 ### Levels, cutaways and fog
 
 ```ts
@@ -370,7 +395,7 @@ use `tilewright_render_web::world::encode_object`.
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |

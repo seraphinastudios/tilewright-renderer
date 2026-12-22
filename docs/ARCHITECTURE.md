@@ -84,7 +84,7 @@ between frames instead: each `frame` applies a `WorldUpdate` (objects put or
 removed by semantic ID, heights, settings) and returns exactly the scene
 `compile` gives for the resulting view. An update applies whole or not at all.
 Draw order is kept while only the camera centre, sampling, clear colour,
-cutaway, fog and clock change. Objects count as listed in ascending semantic ID, so a scene
+cutaway, fog, light and clock change. Objects count as listed in ascending semantic ID, so a scene
 never depends on the order of earlier updates.
 
 - **Projection.** Isometric tiles step by half the tile size along each axis;
@@ -126,6 +126,46 @@ never depends on the order of earlier updates.
   across a cliff each side uses its own tiles. Slopes that face right away
   from the light turn black at full strength. A flat tile beside a slope is cut into
   4 × 4 parts along whole pixels, which moves no texel.
+- **Light.** A view with `lighting` turns ambient light, coloured lights and
+  walls into the scene's [light field](SCENE.md#light-fields). Colours say what
+  they do to art: 1 leaves it as it was drawn. Lights add up as light does,
+  squared, and the sum shows as its square root; a sum past the chosen maximum
+  is scaled back, which keeps its hue.
+  - *Lights* belong to one level and light nothing on others. They fall off as
+    (1 − (d / radius)²)², so they end without an edge. Each has a source of its
+    own size: a sample sees all, none or some of the 8 points on its rim,
+    which gives shadows soft edges that widen with distance. A light may
+    flicker with the view's clock, by the same amounts on every machine.
+  - *Walls* stop some or all of the light through a tile's body or through
+    any of its four sides. The body of the tile a sample is in, and of the one
+    a light stands in, never stands in its way. A tile whose body stops
+    everything is solid: it shows the light beside its open sides towards the
+    viewer, the brightest if there are two, or beside the others if those are
+    solid too.
+  - *Ambient light* can reach each tile in part, to darken a cave or a room.
+    A corner takes the mean of the tiles around it that open onto each other,
+    so shares blend across open ground and not through walls. The light of
+    lamps meets across open tiles too, except that right at a shadow's edge
+    neighbours can take slightly different sides of it.
+  - *What takes it.* Ground takes the light of the point each pixel shows, and
+    a cliff face that of its edge. Standing art takes it across its width: in
+    isometric views along the diagonal of its tile, or along both front sides
+    of a larger footprint, which takes two quads, and from above along its
+    front row. Turned art on a larger footprint only roughly follows those
+    sides, and where the two quads meet a texel can fall the other way. Up the art, lights fade to the chosen share at the chosen
+    height. Emissive art and glows take none, so they stay bright.
+  - *Fog* moves into the field: what is remembered or unseen fades in over the
+    samples beside its border instead of ending at it; with two samples a
+    side it ends there. The middle of a visible tile always shows clearly.
+    Emissive art keeps its tile's fog style.
+  - *Cost.* A light's shadows are kept until it, or a wall near it, changes. The
+    field covers the tiles in view, in steps of 4 so that a moving camera
+    mostly keeps it, and is worked out again when a light, its flicker or the
+    fog changes. A view too wide for its samples uses fewer a tile, and past
+    that lights only the tiles around the camera, giving the rest the light of
+    the nearest edge. It holds at most 1,024 lights, of radius 32 or less, that
+    reach 2,097,152 samples together. That bounds the work but does not make
+    it cheap: with wide, soft lights among many walls it is about a second.
 - **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
   front edges end higher than the neighbours in front, a face covers the drop:
   both front sides in isometric views, the lower one in top-down views. The
@@ -133,7 +173,7 @@ never depends on the order of earlier updates.
   times, then stretches, and is cut off where the face ends. Faces belong to their tile: they pick as it and draw
   just before its ground, which covers their top edge, as the ground in front
   covers the bottom one. They reach a pixel under both, so translucent ground
-  shows a darker line there. A neighbour without a height of its own, such as one
+  shows a stronger line there. A neighbour without a height of its own, such as one
   outside the field, gets no face.
 - **Standing art** sits with its bottom centre on the front of its footprint,
   raised by the tile height and the object's `z`. Multi-tile footprints order
@@ -381,7 +421,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 3; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 4; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change

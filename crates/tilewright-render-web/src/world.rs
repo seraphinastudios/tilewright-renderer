@@ -8,9 +8,9 @@
 
 use crate::{errors::CodedError, textures::WebTextures};
 use tilewright_render_world::{
-    Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, Cutaway, FogField, GlowEffect,
-    HeightField, MAXIMUM_ANIMATION_FRAMES, MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_TILE_COORDINATE,
-    TextureRef, Visibility, WorldObject,
+    AmbientField, Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, Cutaway, FogField,
+    GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES, MAXIMUM_HEIGHT_FIELD_CELLS,
+    MAXIMUM_TILE_COORDINATE, TextureRef, Visibility, Wall, WallField, WorldObject,
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -35,13 +35,16 @@ pub const FLAG_OVERHEAD: u32 = 1 << 6;
 /// One more frame record follows the animation's: the art of the ground's
 /// cliff faces, with no duration.
 pub const FLAG_CLIFF: u32 = 1 << 7;
+/// The object shines by itself and takes no light.
+pub const FLAG_EMISSIVE: u32 = 1 << 8;
 const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_DOUBLE_DRAW
     | FLAG_GLOW
     | FLAG_STANDING
     | (3 << MODE_SHIFT)
     | FLAG_OVERHEAD
-    | FLAG_CLIFF;
+    | FLAG_CLIFF
+    | FLAG_EMISSIVE;
 
 fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
@@ -204,6 +207,7 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         level,
         overhead: flags & FLAG_OVERHEAD != 0,
         cliff: None,
+        emissive: flags & FLAG_EMISSIVE != 0,
     })
 }
 
@@ -311,6 +315,73 @@ pub fn decode_fog(
     })
 }
 
+/// The origin of a field of `N` bytes a tile, checked against its size.
+fn byte_field<const N: usize>(
+    origin: [f64; 2],
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+) -> Result<([i64; 2], impl Iterator<Item = [u8; N]>), CodedError> {
+    if bytes.len() > MAXIMUM_HEIGHT_FIELD_CELLS * N {
+        return Err(too_many("the field has too many tiles"));
+    }
+    if u128::from(width) * u128::from(height) * N as u128 != bytes.len() as u128 {
+        return Err(malformed("the field must have width × height tiles"));
+    }
+    let [Some(x), Some(y)] = origin.map(tile_coordinate) else {
+        return Err(malformed("the field's origin must be whole and in range"));
+    };
+    let tiles = bytes
+        .chunks_exact(N)
+        .map(|tile| std::array::from_fn(|index| tile[index]));
+    Ok(([x, y], tiles))
+}
+
+/// A wall field from row-major tiles of 5 bytes: how opaque the body and the
+/// sides towards lower y, higher x, higher y and lower x are.
+///
+/// # Errors
+/// Returns `invalid-world` for an origin or a number of bytes that does not
+/// fit, and `limit-exceeded` for too many.
+pub fn decode_walls(
+    origin: [f64; 2],
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+) -> Result<WallField, CodedError> {
+    let (origin, tiles) = byte_field(origin, width, height, bytes)?;
+    Ok(WallField {
+        origin,
+        width,
+        height,
+        tiles: tiles
+            .map(|[body, up, right, down, left]| Wall {
+                body,
+                sides: [up, right, down, left],
+            })
+            .collect(),
+    })
+}
+
+/// An ambient field from row-major tiles of 3 bytes.
+///
+/// # Errors
+/// As [`decode_walls`].
+pub fn decode_ambient(
+    origin: [f64; 2],
+    width: u32,
+    height: u32,
+    bytes: &[u8],
+) -> Result<AmbientField, CodedError> {
+    let (origin, tiles) = byte_field(origin, width, height, bytes)?;
+    Ok(AmbientField {
+        origin,
+        width,
+        height,
+        tiles: tiles.collect(),
+    })
+}
+
 /// A cutaway over one tile.
 ///
 /// # Errors
@@ -349,7 +420,8 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
             | flag(object.anchor == Anchor::Standing, FLAG_STANDING)
             | (mode << MODE_SHIFT)
             | flag(object.overhead, FLAG_OVERHEAD)
-            | flag(object.cliff.is_some(), FLAG_CLIFF),
+            | flag(object.cliff.is_some(), FLAG_CLIFF)
+            | flag(object.emissive, FLAG_EMISSIVE),
     );
     word(halves(object.layer_rank, object.sub_layer.cast_unsigned()));
     word(halves(object.footprint[0], object.footprint[1]));
@@ -468,6 +540,7 @@ mod tests {
             pickable: false,
             level: -3,
             overhead: true,
+            emissive: true,
             cliff: Some(CliffArt {
                 texture,
                 rect: None,
@@ -512,7 +585,7 @@ mod tests {
                 .unwrap_err()
                 .contains("ends inside an animation")
         );
-        assert!(with_word(1, 1 << 8).contains("unknown object flag"));
+        assert!(with_word(1, 1 << 9).contains("unknown object flag"));
         assert!(with_word(1, 3 << 4).contains("unknown animation mode"));
         assert!(with_word(1, 8).contains("glow values without"));
         assert!(with_word(27, 1 << 15).contains("level out of range"));

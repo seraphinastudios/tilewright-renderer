@@ -15,7 +15,9 @@ use crate::{
     packed::{SceneHeader, decode_scene},
     pick::pick,
     textures::WebTextures,
-    world::{decode_cutaway, decode_fog, decode_heights, decode_objects},
+    world::{
+        decode_ambient, decode_cutaway, decode_fog, decode_heights, decode_objects, decode_walls,
+    },
 };
 use std::{
     cell::{Cell, RefCell},
@@ -27,8 +29,8 @@ use tilewright_render_api::{
 };
 use tilewright_render_wgpu::{LossSignal, WgpuRenderer};
 use tilewright_render_world::{
-    Camera, CornerRule, FogStyle, Level, Projection, RetainedWorld, SlopeLight, Stretch,
-    WorldUpdate,
+    Camera, CornerRule, Flicker, FogStyle, Level, Light, Lighting, Projection, RetainedWorld,
+    SlopeLight, Stretch, WorldUpdate,
 };
 use tilewright_scene::{ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport};
 use wasm_bindgen::{JsCast, prelude::*};
@@ -829,6 +831,132 @@ impl WebWorld {
             strength,
             toward: [x, y, up],
         });
+    }
+
+    /// Stages the light: the ambient colour, the samples a tile side, how
+    /// much lights fade above the ground and by which height, and the
+    /// brightest a channel gets.
+    #[wasm_bindgen(js_name = setLighting)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_lighting(
+        &self,
+        red: f32,
+        green: f32,
+        blue: f32,
+        steps: u32,
+        fade: f32,
+        fade_height: f32,
+        maximum: f32,
+    ) {
+        self.staged.borrow_mut().lighting = Some(Some(Lighting {
+            ambient: [red, green, blue],
+            steps,
+            fade,
+            fade_height,
+            maximum,
+        }));
+    }
+
+    /// Stages turning the light off, so art shows as it was drawn.
+    #[wasm_bindgen(js_name = removeLighting)]
+    pub fn remove_lighting(&self) {
+        self.staged.borrow_mut().lighting = Some(None);
+    }
+
+    /// Stages a light. One whose `flicker_millis` is 0 is steady.
+    #[wasm_bindgen(js_name = setLight)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_light(
+        &self,
+        id: u32,
+        x: f64,
+        y: f64,
+        level: i16,
+        radius: f32,
+        red: f32,
+        green: f32,
+        blue: f32,
+        softness: f32,
+        flicker_depth: f32,
+        flicker_millis: u32,
+    ) {
+        self.staged.borrow_mut().lights.insert(
+            id,
+            Some(Light {
+                position: [x, y],
+                level,
+                radius,
+                color: [red, green, blue],
+                softness,
+                flicker: (flicker_millis > 0).then_some(Flicker {
+                    depth: flicker_depth,
+                    millis: flicker_millis,
+                }),
+            }),
+        );
+    }
+
+    /// Stages removing a light.
+    #[wasm_bindgen(js_name = removeLight)]
+    pub fn remove_light(&self, id: u32) {
+        self.staged.borrow_mut().lights.insert(id, None);
+    }
+
+    /// Stages what stops light on a level, 5 bytes a tile: the body and the
+    /// sides towards lower y, higher x, higher y and lower x.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`.
+    #[wasm_bindgen(js_name = setWalls)]
+    pub fn set_walls(
+        &self,
+        level: i16,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+        tiles: &[u8],
+    ) -> Result<(), JsError> {
+        let walls = decode_walls([x, y], width, height, tiles).map_err(js_error)?;
+        self.staged
+            .borrow_mut()
+            .walls
+            .insert(level, Some(Arc::new(walls)));
+        Ok(())
+    }
+
+    /// Stages removing a level's walls.
+    #[wasm_bindgen(js_name = removeWalls)]
+    pub fn remove_walls(&self, level: i16) {
+        self.staged.borrow_mut().walls.insert(level, None);
+    }
+
+    /// Stages how much ambient light reaches a level's tiles, 3 bytes each.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`.
+    #[wasm_bindgen(js_name = setAmbient)]
+    pub fn set_ambient(
+        &self,
+        level: i16,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+        tiles: &[u8],
+    ) -> Result<(), JsError> {
+        let ambient = decode_ambient([x, y], width, height, tiles).map_err(js_error)?;
+        self.staged
+            .borrow_mut()
+            .ambient
+            .insert(level, Some(Arc::new(ambient)));
+        Ok(())
+    }
+
+    /// Stages letting all ambient light reach a level again.
+    #[wasm_bindgen(js_name = removeAmbient)]
+    pub fn remove_ambient(&self, level: i16) {
+        self.staged.borrow_mut().ambient.insert(level, None);
     }
 
     /// Stages terrain stretching. `rule` is 0 for the mean, 1 for the

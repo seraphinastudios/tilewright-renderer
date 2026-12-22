@@ -46,7 +46,7 @@ jq -e --slurpfile font crates/tilewright-render-ui/assets/manifest.json '
       else .name == "ui-solid" and .width == 1 and .height == 1 and .license == "MIT" end)
     and all(["sha256", "source", "author", "license", "transformation", "notice"][];
       . as $key | $resource[$key] == $asset[$key]))
-  and (.cases | length == 11)
+  and (.cases | length == 12)
   and (.cases | map(.name) | length == (unique | length))
   and all(.cases[];
     .width > 0 and .height > 0

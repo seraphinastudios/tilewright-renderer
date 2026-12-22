@@ -220,6 +220,82 @@ export function terrainWorld(renderer, textures) {
   return world;
 }
 
+/** Testkit's `lit_world_scene`: a garden at night around a lit room. */
+export function litWorld(renderer, textures) {
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [4.75, 4] },
+    clearColor: [0, 0, 0.02, 1],
+    groundRanks: 2,
+    lighting: { ambient: [0.3, 0.32, 0.45] },
+  });
+  world.setLevel(1, { elevation: 40 });
+  let id = 0;
+  const put = (tile, level, anchor, texture, more = {}) => {
+    id += 1;
+    const rank = anchor === 'ground' ? 1 : 3;
+    world.put({ id, tile, level, rank, anchor, texture: textures.get(texture), ...more });
+  };
+  const place = { origin: [0, 0], width: 9, height: 9 };
+  const bodies = [];
+  const sides = [];
+  const shares = [];
+  const seen = [];
+  for (let row = 0; row < 9; row += 1) {
+    for (let column = 0; column < 9; column += 1) {
+      const rock = row === 0;
+      put([column, row], 0, 'ground', rock ? STONE : GRASS);
+      bodies.push(rock || (column === 6 && row === 3) ? 255 : 0);
+      const room = column >= 2 && column < 5 && row >= 2 && row < 5;
+      const doorway = row === 3;
+      sides.push(
+        ...[row === 2, column === 4 && !doorway, row === 4, column === 2].map((wall) =>
+          room && wall ? 255 : 0,
+        ),
+      );
+      shares.push(...(room ? [90, 90, 110] : [255, 255, 255]));
+      seen.push(Math.min(2, 8 - row));
+    }
+  }
+  for (const tile of [
+    [2, 2],
+    [4, 2],
+    [2, 4],
+    [6, 5],
+    [7, 1],
+  ]) {
+    put(tile, 0, 'standing', PILLAR);
+  }
+  for (const tile of [
+    [7, 5],
+    [8, 5],
+    [7, 6],
+    [8, 6],
+  ]) {
+    put(tile, 1, 'ground', SAND);
+  }
+  put([8, 5], 1, 'standing', PILLAR);
+  put([6, 3], 0, 'standing', STONE, { scale: [2.5, 2.5] });
+  put([3, 3], 0, 'standing', PILLAR, {
+    emissive: true,
+    scale: [0.5, 0.25],
+    tint: [1, 0.75, 0.25],
+  });
+  world.setWalls(0, { ...place, bodies, sides });
+  world.setAmbient(0, { ...place, tiles: shares });
+  world.setFog(0, { ...place, tiles: seen });
+  world.setLight(1, {
+    position: [3.5, 3.5],
+    radius: 5.5,
+    color: [1.2, 0.8, 0.4],
+    softness: 0.3,
+    flicker: { depth: 0.3, millis: 200 },
+  });
+  world.setLight(2, { position: [5.75, 1.75], radius: 3.5, color: [0.2, 0.5, 1.1] });
+  world.setLight(3, { position: [8, 6], level: 1, radius: 2, color: [0.9, 0.9, 0.3] });
+  return world;
+}
+
 /** Changes `isoWorld` as play would: something moves, appears and leaves. */
 export function changeIsoWorld(world, textures) {
   world.update(37, { tile: [2, 5], doubleDraw: false });
