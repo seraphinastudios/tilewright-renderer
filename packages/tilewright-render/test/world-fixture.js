@@ -119,6 +119,61 @@ export function addWater(world, tiles = 36) {
   }
 }
 
+/** Turns `litWorld` into testkit's `faces_world_scene`. */
+export function addFaces(world, textures) {
+  world.setSlopeLight({ strength: 0.75 });
+  const [stone, meadow] = [textures.get(STONE), textures.get(MEADOW)];
+  const frame = { x: 0, y: 0, width: 15, height: 16 };
+  // prettier-ignore
+  const uvs = [[0, 1], [1, 1], [1, 0], [0, 0]];
+  // prettier-ignore
+  const south = {
+    texture: stone, frame, uvs, normal: [0, 1, 0], lightTile: [0, 1],
+    corners: [[0, 1, 0], [1, 1, 0], [1, 1, 37], [0, 1, 37]],
+  };
+  // prettier-ignore
+  const east = {
+    texture: stone, frame, uvs, normal: [1, 0, 0], lightTile: [1, 0], shade: [0.5, 0.5, 1, 1],
+    corners: [[1, 1, 0], [1, 0, 0], [1, 0, 37], [1, 1, 37]],
+  };
+  // Two courses that meet between whole pixels.
+  const courses = (face) =>
+    [
+      [0, 13.25],
+      [13.25, 37],
+    ].map(([low, high]) => ({
+      ...face,
+      corners: face.corners.map(([x, y, z]) => [x, y, z === 0 ? low : high]),
+    }));
+  const pane = { ...east, texture: meadow, alpha: 0.5 };
+  // prettier-ignore
+  const rim = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  const top = [0.5, 0.5, 38];
+  const roof = rim.map((corner, side) => {
+    const ends = [corner, rim[(side + 1) % 4]];
+    const [left, right] = ends.map(([x, y]) => [x, y, 16]);
+    const [from, to] = ends.map(([x, y]) => [2 * x - 1, 2 * y - 1, 1]);
+    return {
+      texture: meadow,
+      frame,
+      corners: [left, right, top, top],
+      // prettier-ignore
+      uvs: [[0, 1], [1, 1], [0.5, 0], [0.5, 0]],
+      normals: [from, to, [0, 0, 1], [0, 0, 1]],
+    };
+  });
+  for (const [id, tile, faces] of [
+    [200, [2, 4], courses(south)],
+    [201, [3, 4], courses(south)],
+    [202, [4, 4], [...courses(south), ...courses(east)]],
+    [203, [4, 2], courses(east)],
+    [204, [4, 3], [pane]],
+    [205, [7, 3], roof],
+  ]) {
+    world.put({ id, tile, rank: 4, anchor: 'standing', faces });
+  }
+}
+
 /** Turns `litWorld` into testkit's `grade_world_scene`. */
 export function addGrade(world) {
   world.setGrade({ tint: [0.8, 0.9, 1], contrast: 0.9, saturation: 0.6 });

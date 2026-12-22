@@ -1013,6 +1013,7 @@ pub(crate) fn load_within(
             contact: None,
             water: None,
             show_through: 0.0,
+            faces: Vec::new(),
             cliff: None,
         });
     }

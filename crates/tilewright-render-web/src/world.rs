@@ -10,13 +10,15 @@ use crate::{errors::CodedError, textures::WebTextures};
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow,
     Cutaway, FogField, GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES,
-    MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_TILE_COORDINATE, Shadow, Sky, SkyLight, TextureRef,
-    Visibility, Wall, WallField, Water, WorldObject,
+    MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_OBJECT_FACES, MAXIMUM_TILE_COORDINATE, ObjectFace, Shadow,
+    Sky, SkyLight, TextureRef, Visibility, Wall, WallField, Water, WorldObject,
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
-/// Bytes of one object's head: 40 words.
-pub const OBJECT_HEAD_BYTES: usize = 160;
+/// Bytes of one object's head: 41 words.
+pub const OBJECT_HEAD_BYTES: usize = 164;
+/// Bytes of one face: 38 words and a frame.
+pub const OBJECT_FACE_BYTES: usize = 152 + OBJECT_FRAME_BYTES;
 /// Bytes of one animation frame: 9 words and the texture's digest.
 pub const OBJECT_FRAME_BYTES: usize = 68;
 const FRAME_DIGEST_OFFSET: usize = 36;
@@ -138,7 +140,18 @@ pub fn decode_objects(
         let (frames, rest) = rest
             .split_at_checked((count + usize::from(cliff)) * OBJECT_FRAME_BYTES)
             .ok_or_else(|| malformed("buffer ends inside an animation"))?;
+        let count = head.word(40) as usize;
+        if count > MAXIMUM_OBJECT_FACES {
+            return Err(too_many("an object lists too many faces"));
+        }
+        let (faces, rest) = rest
+            .split_at_checked(count * OBJECT_FACE_BYTES)
+            .ok_or_else(|| malformed("buffer ends inside a face"))?;
         records = rest;
+        let faces = faces
+            .chunks_exact(OBJECT_FACE_BYTES)
+            .map(|face| decode_face(face, textures))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut frames = frames
             .chunks_exact(OBJECT_FRAME_BYTES)
             .map(|frame| decode_frame(&Words(frame), textures))
@@ -152,6 +165,7 @@ pub fn decode_objects(
                 texture: art.texture,
                 rect: art.rect,
             }),
+            faces,
             ..decode_object(&head, frames)?
         });
     }
@@ -260,6 +274,31 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         contact,
         water,
         show_through: head.float(39),
+        faces: Vec::new(),
+    })
+}
+
+/// A face: 12 numbers of corners, 8 of texture coordinates, 12 of normals, 4
+/// of shade, its alpha, the way to its light's tile, then its art as a frame.
+fn decode_face(face: &[u8], textures: &WebTextures) -> Result<ObjectFace, CodedError> {
+    let words = Words(face);
+    let art = decode_frame(
+        &Words(&face[OBJECT_FACE_BYTES - OBJECT_FRAME_BYTES..]),
+        textures,
+    )?;
+    let [east, south, rest @ ..] = words.bytes::<4>(37 * 4).map(u8::cast_signed);
+    if rest != [0; 2] || art.millis != 0 {
+        return Err(malformed("a face holds unknown values"));
+    }
+    Ok(ObjectFace {
+        texture: art.texture,
+        rect: art.rect,
+        corners: std::array::from_fn(|corner| words.floats(corner * 3)),
+        uvs: std::array::from_fn(|corner| words.floats(12 + corner * 2)),
+        normals: std::array::from_fn(|corner| words.floats(20 + corner * 3)),
+        shade: words.floats(32),
+        alpha: words.float(36),
+        light_tile: [east, south],
     })
 }
 
@@ -505,7 +544,11 @@ pub fn decode_cutaway(tile: [f64; 2], level: i16, opacity: f32) -> Result<Cutawa
 #[allow(clippy::cast_precision_loss)]
 pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     let frames = &object.animation.frames;
-    let mut bytes = Vec::with_capacity(OBJECT_HEAD_BYTES + (frames.len() + 1) * OBJECT_FRAME_BYTES);
+    let mut bytes = Vec::with_capacity(
+        OBJECT_HEAD_BYTES
+            + (frames.len() + 1) * OBJECT_FRAME_BYTES
+            + object.faces.len() * OBJECT_FACE_BYTES,
+    );
     let mode = match object.animation.mode {
         AnimationMode::Loop => 0,
         AnimationMode::PingPong => 1,
@@ -583,35 +626,65 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     });
     water.into_iter().for_each(&mut word);
     word(object.show_through.to_bits());
+    word(u32::try_from(object.faces.len()).unwrap_or(u32::MAX));
     let cliff = object.cliff.map(|art| AnimationFrame {
         texture: art.texture,
         rect: art.rect,
         millis: 0,
     });
     for frame in frames.iter().chain(&cliff) {
-        bytes.extend_from_slice(&frame.texture.id.0.to_le_bytes());
-        bytes.extend_from_slice(&frame.texture.revision.to_le_bytes());
-        let rect = frame
-            .rect
-            .map_or([0; 4], |rect| [rect.x, rect.y, rect.width, rect.height]);
-        for value in rect.into_iter().chain([frame.millis]) {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-        bytes.extend_from_slice(&frame.texture.digest.0);
+        encode_frame(&mut bytes, *frame);
+    }
+    for face in &object.faces {
+        encode_face(&mut bytes, face);
     }
     bytes
+}
+
+fn encode_face(bytes: &mut Vec<u8>, face: &ObjectFace) {
+    let numbers = face
+        .corners
+        .as_flattened()
+        .iter()
+        .chain(face.uvs.as_flattened())
+        .chain(face.normals.as_flattened())
+        .chain(&face.shade)
+        .chain([&face.alpha]);
+    for value in numbers {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    let [east, south] = face.light_tile.map(i8::cast_unsigned);
+    bytes.extend_from_slice(&[east, south, 0, 0]);
+    let art = AnimationFrame {
+        texture: face.texture,
+        rect: face.rect,
+        millis: 0,
+    };
+    encode_frame(bytes, art);
+}
+
+fn encode_frame(bytes: &mut Vec<u8>, frame: AnimationFrame) {
+    bytes.extend_from_slice(&frame.texture.id.0.to_le_bytes());
+    bytes.extend_from_slice(&frame.texture.revision.to_le_bytes());
+    let rect = frame
+        .rect
+        .map_or([0; 4], |rect| [rect.x, rect.y, rect.width, rect.height]);
+    for value in rect.into_iter().chain([frame.millis]) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend_from_slice(&frame.texture.digest.0);
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, SKY_LIGHT_NUMBERS, decode_cutaway, decode_fog,
-        decode_heights, decode_objects, decode_sky, encode_object,
+        OBJECT_FACE_BYTES, OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, SKY_LIGHT_NUMBERS,
+        decode_cutaway, decode_fog, decode_heights, decode_objects, decode_sky, encode_object,
     };
     use crate::textures::WebTextures;
     use tilewright_render_world::{
         Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow, GlowEffect,
-        Shadow, TextureRef, Visibility, Water, WorldObject,
+        MAXIMUM_OBJECT_FACES, ObjectFace, Shadow, TextureRef, Visibility, Water, WorldObject,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -685,10 +758,39 @@ mod tests {
                 glint: 1.0,
             }),
             show_through: 0.375,
+            faces: Vec::new(),
             cliff: Some(CliffArt {
                 texture,
                 rect: None,
             }),
+        }
+    }
+
+    fn face(texture: TextureRef) -> ObjectFace {
+        ObjectFace {
+            texture,
+            rect: Some(TextureRect {
+                x: 1,
+                y: 0,
+                width: 2,
+                height: 1,
+            }),
+            corners: [
+                [0.0, 1.0, 0.0],
+                [1.0, 1.5, 2.0],
+                [-3.0, 4.0, 48.0],
+                [5.0, 6.0, -7.0],
+            ],
+            uvs: [[0.0, 0.25], [0.5, 0.75], [1.0, 0.125], [0.375, 0.625]],
+            normals: [
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.5],
+                [0.0, 0.0, 1.0],
+                [-1.0, 2.0, 3.0],
+            ],
+            shade: [0.25, 0.5, 1.0, 2.0],
+            alpha: 0.75,
+            light_tile: [-128, 127],
         }
     }
 
@@ -703,9 +805,22 @@ mod tests {
             double_draw: true,
             ..WorldObject::new(SemanticId(10), [3, -4], 1, Anchor::Ground, texture)
         };
-        let objects = vec![object(texture), plain];
+        let faced = WorldObject {
+            faces: vec![
+                face(texture),
+                ObjectFace {
+                    rect: None,
+                    ..face(texture)
+                },
+            ],
+            ..WorldObject::new(SemanticId(11), [0, 0], 1, Anchor::Standing, texture)
+        };
+        let objects = vec![object(texture), faced, plain];
         let bytes: Vec<u8> = objects.iter().flat_map(encode_object).collect();
-        assert_eq!(bytes.len(), 2 * OBJECT_HEAD_BYTES + 5 * OBJECT_FRAME_BYTES);
+        assert_eq!(
+            bytes.len(),
+            3 * OBJECT_HEAD_BYTES + 6 * OBJECT_FRAME_BYTES + 2 * OBJECT_FACE_BYTES
+        );
         assert_eq!(decode(&bytes, &textures), Ok(objects));
         assert_eq!(decode(&[], &textures), Ok(vec![]));
     }
@@ -734,6 +849,29 @@ mod tests {
         assert_eq!((moon.next, moon.color), (None, [0.1, 0.1, 0.2]));
         assert!(decode_sky([0.0; 3], 0.0, &[0.0; SKY_LIGHT_NUMBERS + 1]).is_err());
         assert!(decode_sky([0.0; 3], 0.0, &[0.0; SKY_LIGHT_NUMBERS * 5]).is_err());
+    }
+
+    #[test]
+    fn malformed_faces_are_refused() {
+        let (textures, texture) = store();
+        let record = encode_object(&WorldObject {
+            faces: vec![face(texture)],
+            ..WorldObject::new(SemanticId(1), [0, 0], 1, Anchor::Standing, texture)
+        });
+        let start = OBJECT_HEAD_BYTES + OBJECT_FRAME_BYTES;
+        let refused = |at: usize, value: u32| {
+            let mut bytes = record.clone();
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            decode(&bytes, &textures).unwrap_err()
+        };
+        assert!(decode(&record, &textures).is_ok());
+        assert!(refused(160, 2).contains("ends inside a face"));
+        let many = u32::try_from(MAXIMUM_OBJECT_FACES).unwrap() + 1;
+        assert!(refused(160, many).contains("too many faces"));
+        // Bytes after the light's tile, a duration, and another texture.
+        assert!(refused(start + 37 * 4, 1 << 16).contains("unknown values"));
+        assert!(refused(start + 46 * 4, 1).contains("unknown values"));
+        assert!(refused(start + 38 * 4, 1).contains("is not uploaded"));
     }
 
     #[test]

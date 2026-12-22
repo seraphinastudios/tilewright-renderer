@@ -1,0 +1,265 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Objects made of flat faces in the world, such as walls, roofs and rock,
+//! instead of one upright picture.
+
+use crate::{
+    Anchor, AnimationFrame, Error, GROUND_UV_MARGIN, Projection, Projector, Sight, SlopeLight,
+    TextureRef, WorldObject, WorldView, finite, span_of,
+};
+use tilewright_scene::{MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, SceneLimits, TextureRect};
+
+/// Most faces one object may have.
+pub const MAXIMUM_OBJECT_FACES: usize = 1_024;
+
+/// How far a face's corners may lie from its object's head tile, in tiles.
+const MAXIMUM_REACH: f32 = 64.0;
+
+/// How far a face's corners may lie above or below its object, in art pixels.
+const MAXIMUM_FACE_HEIGHT: f32 = 8_192.0;
+
+/// How far the tile whose light a face shows may lie from its object's head
+/// tile, so that one face cannot stretch a view's light over far tiles.
+pub const MAXIMUM_LIGHT_TILE_DISTANCE: i8 = 8;
+
+/// How far all faces move left and up, in pixels.
+///
+/// At common sizes, such as art drawn at half its width, pixel centres land
+/// exactly on texel boundaries and on the edges where faces meet. There the
+/// margin of [`inside`] would pick another texel in one half of a face than in
+/// the other, and backends would round differently. This takes them off. It is
+/// uneven so that it slides along no common edge: not one at 45°, nor one of a
+/// 2:1 tile. Renderers round corners to 1/256 px, so these are whole steps of
+/// that. Within upright faces over 256 px tall (128 px on the south side of a
+/// 2:1 tile) or 768 px wide on screen, the margin outgrows them near the edges.
+const FACE_TIE_OFFSET_PX: [f64; 2] = [3.0 / 256.0, 1.0 / 256.0];
+
+/// One flat face of an object, drawn from either side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectFace {
+    pub texture: TextureRef,
+    /// The part of the texture to use; `None` uses all of it.
+    pub rect: Option<TextureRect>,
+    /// Corners in order around the face: x and y in tiles from the first corner
+    /// of the object's head tile, each at most 64, and art pixels above its
+    /// base, at most 8,192. A triangle repeats a corner.
+    pub corners: [[f32; 3]; 4],
+    /// Texture coordinates of the corners, 0–1 across the art. Outside that
+    /// the face is transparent; art does not repeat.
+    pub uvs: [[f32; 2]; 4],
+    /// The way the surface looks at each corner, along tile x, tile y and up,
+    /// which the view's [`SlopeLight`] shades it by. Faces that share a corner
+    /// and its normal look round. All zeros leaves it unshaded.
+    pub normals: [[f32; 3]; 4],
+    /// Brightness at each corner, on top of that, from 0 to
+    /// [`MAXIMUM_SHADE`], which also bounds the two together.
+    pub shade: [f32; 4],
+    /// Opacity, times the object's own.
+    pub alpha: f32,
+    /// The tile whose light the face shows in a lit view, from the head tile,
+    /// at most [`MAXIMUM_LIGHT_TILE_DISTANCE`] away along each axis. A wall on
+    /// the line between two tiles shows the light of the one it faces.
+    ///
+    /// That light carries the tile's fog, which fades at its edges towards
+    /// tiles less known, as it does on the ground there. The object as a whole
+    /// is still hidden while its own front tile is unseen.
+    pub light_tile: [i8; 2],
+}
+
+impl ObjectFace {
+    const fn frame(&self) -> AnimationFrame {
+        AnimationFrame {
+            texture: self.texture,
+            rect: self.rect,
+            millis: 0,
+        }
+    }
+
+    fn valid(&self, limits: SceneLimits) -> bool {
+        self.texture.valid(limits)
+            && self.frame().rect_fits()
+            && self.corners.iter().all(|[x, y, z]| {
+                x.abs() <= MAXIMUM_REACH
+                    && y.abs() <= MAXIMUM_REACH
+                    && z.abs() <= MAXIMUM_FACE_HEIGHT
+            })
+            && self
+                .uvs
+                .iter()
+                .flatten()
+                .all(|value| value.abs() <= MAXIMUM_UV_MAGNITUDE)
+            && self.normals.iter().all(|normal| finite(normal))
+            && self
+                .shade
+                .iter()
+                .all(|shade| (0.0..=MAXIMUM_SHADE).contains(shade))
+            && (0.0..=1.0).contains(&self.alpha)
+            && self
+                .light_tile
+                .iter()
+                .all(|away| away.unsigned_abs() <= MAXIMUM_LIGHT_TILE_DISTANCE.unsigned_abs())
+    }
+}
+
+/// Whether an object's faces are valid, and nothing is asked of the object
+/// that faces do not do.
+#[allow(clippy::float_cmp)]
+pub(crate) fn faces_ok(object: &WorldObject, limits: SceneLimits) -> bool {
+    object.faces.is_empty()
+        || (object.faces.len() <= MAXIMUM_OBJECT_FACES
+            && object.anchor == Anchor::Standing
+            && object.animation.frames.len() == 1
+            && object.scale == [1.0, 1.0]
+            && object.rotation_degrees == 0.0
+            && object.glow.is_none()
+            && object.contact.is_none()
+            && object.show_through == 0.0
+            && !object.double_draw
+            && object.faces.iter().all(|face| face.valid(limits)))
+}
+
+impl SlopeLight {
+    /// The brightness of a face, from its normal; 1 for a level one. Unlike
+    /// terrain, which turns black where it faces away, it falls evenly to 0
+    /// right opposite the light, so that upright faces keep their texture.
+    fn face_shade(&self, normal: [f32; 3]) -> f64 {
+        let length = |way: [f64; 3]| way.iter().map(|value| value * value).sum::<f64>().sqrt();
+        let (normal, toward) = (normal.map(f64::from), self.toward.map(f64::from));
+        let size = length(normal);
+        if self.strength <= 0.0 || size == 0.0 {
+            return 1.0;
+        }
+        let way = length(toward);
+        let facing: f64 = normal.iter().zip(toward).map(|(a, b)| a * b).sum::<f64>() / (size * way);
+        let light = (1.0 + facing) / (1.0 + toward[2] / way);
+        1.0 + f64::from(self.strength) * (light - 1.0)
+    }
+}
+
+impl Projector {
+    /// Emits an object's faces in the order it lists them. As
+    /// [`Self::emit`] otherwise.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    pub(crate) fn emit_object_faces(
+        &self,
+        view: &WorldView,
+        object: &WorldObject,
+        painter_order: u32,
+        repeat: bool,
+        sight: Sight,
+        mut quads: Option<&mut Vec<Quad>>,
+    ) -> Result<u64, Error> {
+        let mut samples = 0_u64;
+        let ground = Self::tile_height(view, object) + f64::from(object.z);
+        // All faces move onto the pixel grid together, as ground does, so that
+        // those of neighbouring objects meet.
+        let whole = self.zoom.fract() == 0.0;
+        let shift: [f64; 2] = std::array::from_fn(|axis| {
+            let snapped = if whole {
+                self.ground_shift(axis, 0.0, 0.0)
+            } else {
+                0.0
+            };
+            snapped - FACE_TIE_OFFSET_PX[axis]
+        });
+        let offset = object.offset_px.map(|value| f64::from(value) * self.zoom);
+        let head = object.tile.map(|value| value as f64);
+        // Light follows the object's offset and rise, as it does for sprites.
+        let [aside, down] = object.offset_px.map(f64::from);
+        let moved = match self.projection {
+            Projection::Isometric { tile_width, .. } => {
+                let aside = aside / f64::from(tile_width);
+                [aside, -aside]
+            }
+            Projection::TopDown { tile_size } => [aside / f64::from(tile_size), 0.0],
+        };
+        let lift = f64::from(object.z) * f64::from(self.stretch.pixels_per_unit) - down;
+        for (part, face) in (0_u16..).zip(&object.faces) {
+            let base = self.base_quad(object, face.frame(), painter_order, repeat, sight);
+            let points = face.corners.map(|corner| corner.map(f64::from));
+            let corners = points.map(|[x, y, z]| {
+                let [across, down] = self.world(head[0] + x, head[1] + y, ground);
+                let [across, down] = self.screen([across, down - z]);
+                [across + shift[0] + offset[0], down + shift[1] + offset[1]]
+            });
+            // From their own geometry, so that it does not depend on the place.
+            let local = points.map(|[x, y, z]| {
+                let [across, down] = self.world(x, y, 0.0);
+                [across * self.zoom, (down - z) * self.zoom]
+            });
+            let shades = face
+                .normals
+                .map(|normal| view.slope_light.face_shade(normal));
+            let [east, south] = face.light_tile.map(i64::from);
+            let light = self.light_at(
+                [object.tile[0] + east, object.tile[1] + south],
+                [1, 1],
+                object.level,
+                object.emissive,
+                points.map(|[x, y, z]| {
+                    [
+                        x + moved[0] - east as f64,
+                        y + moved[1] - south as f64,
+                        z + lift,
+                    ]
+                }),
+            );
+            let quad = Quad {
+                part: base.part + part,
+                uvs: face.uvs.map(|uv| uv.map(inside)),
+                color: [
+                    base.color[0],
+                    base.color[1],
+                    base.color[2],
+                    base.color[3] * face.alpha,
+                ],
+                shade: std::array::from_fn(|corner| {
+                    (f64::from(face.shade[corner]) * shades[corner])
+                        .max(0.0)
+                        .min(f64::from(MAXIMUM_SHADE)) as f32
+                }),
+                light,
+                ..base
+            };
+            samples = samples.saturating_add(self.push(
+                quads.as_deref_mut(),
+                quad,
+                corners,
+                span_of(&local),
+                true,
+            )?);
+        }
+        Ok(samples)
+    }
+}
+
+/// Moves a texture coordinate on or right beside the art's edge just inside
+/// it, as [`GROUND_UV_MARGIN`] does for ground: a pixel centre on the line
+/// where two faces meet must not fall outside both. One beyond the edge stays.
+#[allow(clippy::cast_possible_truncation, clippy::manual_clamp)]
+fn inside(value: f32) -> f32 {
+    const MARGIN: f32 = GROUND_UV_MARGIN as f32;
+    if (0.0..=1.0).contains(&value) {
+        value.max(MARGIN).min(1.0 - MARGIN)
+    } else {
+        value
+    }
+}
+
+/// For [`Projector::ground_first`]: how far an object's faces reach to either
+/// side of the column of its front tile, `half` a tile width a column, and
+/// how far their lowest corner lies above its base, both in art pixels.
+/// `None` without faces.
+pub(crate) fn faces_reach(object: &WorldObject, half: f64) -> Option<(f64, f64)> {
+    let middle = f64::from(object.footprint[0]) - f64::from(object.footprint[1]);
+    object
+        .faces
+        .iter()
+        .flat_map(|face| face.corners)
+        .map(|corner| {
+            let [x, y, z] = corner.map(f64::from);
+            ((x - y - middle).abs() * half, z)
+        })
+        .reduce(|(reach, low), (across, z)| (reach.max(across), low.min(z)))
+}

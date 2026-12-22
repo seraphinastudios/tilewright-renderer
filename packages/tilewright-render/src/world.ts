@@ -80,7 +80,7 @@ export interface AnimationInput {
   readonly phaseMillis?: number;
 }
 
-/** One object of a world, drawing a `texture` or an `animation`. */
+/** One object of a world, drawing a `texture`, an `animation` or `faces`. */
 export interface WorldObjectInput {
   /** Picking identity, 1 to 2³² − 1, unique in the world. */
   readonly id: number;
@@ -184,6 +184,50 @@ export interface WorldObjectInput {
    * far by the cutaway, does not count as a cover.
    */
   readonly showThrough?: number;
+  /**
+   * Draws these flat faces, in this order, for things with a shape such as
+   * walls and roofs; at most 1,024. Only for `standing` objects, and without
+   * `scale`, `rotation`, `glow`, `contact`, `showThrough` or `doubleDraw`. The
+   * object draws at one place in the order, so a long wall is best one object a
+   * tile.
+   */
+  readonly faces?: readonly FaceInput[];
+}
+
+/** Tile x, tile y and up. */
+export type Point3 = readonly [number, number, number];
+/** One value for each corner of a face. */
+export type Corners<T> = readonly [T, T, T, T];
+
+/** One flat face of an object, such as a side of a wall, drawn from either side. */
+export interface FaceInput {
+  readonly texture: TextureIdentity;
+  readonly frame?: TextureRect;
+  /**
+   * Four corners in order around the face: x and y in tiles from the first
+   * corner of the object's tile, up to 64 away, and art pixels above its base.
+   * A triangle repeats a corner.
+   */
+  readonly corners: Corners<Point3>;
+  /** Texture coordinates of the corners, 0 to 1; outside that it is transparent. */
+  readonly uvs: Corners<Point>;
+  /**
+   * The way it looks, along tile x, tile y and up, which the world's
+   * `slopeLight` shades it by; unshaded by default.
+   */
+  readonly normal?: Point3;
+  /** Instead, one for each corner: faces that share them look round. */
+  readonly normals?: Corners<Point3>;
+  /** Brightness at each corner, 0 to 2; 1 by default. */
+  readonly shade?: Corners<number>;
+  /** Opacity, times the object's own; 1 by default. */
+  readonly alpha?: number;
+  /**
+   * The tile whose light it shows in a lit world, from the object's tile, −8 to
+   * 8; its own by default. A wall on the line between two tiles shows the light
+   * of the one it faces. An object on an unseen tile still shows no face.
+   */
+  readonly lightTile?: Point;
 }
 
 /**
@@ -336,8 +380,11 @@ export interface WorldOptions {
   readonly groundRanks?: number;
 }
 
-const HEAD_WORDS = 40;
+const HEAD_WORDS = 41;
 const FRAME_WORDS = 17;
+const FACE_WORDS = 38 + FRAME_WORDS;
+const MAXIMUM_FACES = 1_024;
+const MAXIMUM_LIGHT_TILE = 8;
 const NO_GROUND = -0x8000_0000;
 const FLAG_PICKABLE = 1;
 const FLAG_DOUBLE_DRAW = 1 << 1;
@@ -358,6 +405,8 @@ const MAXIMUM_TILE = 2 ** 40;
 const ORIGIN: Point = [0, 0];
 const ONE: Point = [1, 1];
 const NO_TINT = [1, 1, 1] as const;
+const NO_NORMAL: Point3 = [0, 0, 0];
+const NO_SHADE: Corners<number> = [1, 1, 1, 1];
 
 function finite(value: unknown, name: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -411,12 +460,15 @@ function choice<T extends object>(table: T, value: string, name: string): T[keyo
 
 /** Packs one object; `docs/WEB.md` documents the record. */
 function encode(object: WorldObjectInput): Uint8Array {
-  const { animation, texture, glow } = object;
-  if ((animation === undefined) === (texture === undefined)) {
-    throw new TilewrightError('invalid-argument', 'an object needs either a texture or an animation');
+  const { animation, glow, faces = [] } = object;
+  // Faces are drawn instead of a texture, but the record always names one.
+  const texture = object.texture ?? (animation ? undefined : faces[0]?.texture);
+  const named = [object.texture, animation, faces[0]].filter((art) => art !== undefined);
+  if (named.length !== 1) {
+    throw new TilewrightError('invalid-argument', 'an object needs one of a texture, an animation or faces');
   }
-  if (animation !== undefined && object.frame !== undefined) {
-    throw new TilewrightError('invalid-argument', 'an animation names its own frames');
+  if (object.texture === undefined && object.frame !== undefined) {
+    throw new TilewrightError('invalid-argument', 'only a texture takes a frame here');
   }
   const frames: readonly FrameInput[] =
     animation?.frames ??
@@ -428,7 +480,10 @@ function encode(object: WorldObjectInput): Uint8Array {
     throw new TilewrightError('invalid-argument', `unknown anchor ${String(object.anchor)}`);
   }
   const records: readonly FrameInput[] = object.cliff ? [...frames, object.cliff] : frames;
-  const words = new Uint32Array(HEAD_WORDS + records.length * FRAME_WORDS);
+  if (faces.length > MAXIMUM_FACES) {
+    throw new TilewrightError('limit-exceeded', `an object holds at most ${MAXIMUM_FACES} faces`);
+  }
+  const words = new Uint32Array(HEAD_WORDS + records.length * FRAME_WORDS + faces.length * FACE_WORDS);
   const floats = new Float32Array(words.buffer);
   const view = new DataView(words.buffer);
   words[0] = integer(object.id, 'id', 1, U32_MAX);
@@ -485,9 +540,9 @@ function encode(object: WorldObjectInput): Uint8Array {
     floats[38] = finite(glint, 'water glint');
   }
   floats[39] = finite(object.showThrough ?? 0, 'showThrough');
+  words[40] = faces.length;
   const bytes = new Uint8Array(words.buffer);
-  records.forEach((frame, index) => {
-    const base = HEAD_WORDS + index * FRAME_WORDS;
+  const writeFrame = (frame: FrameInput, base: number): void => {
     const id = integer(frame.texture.id, 'texture id', 1, Number.MAX_SAFE_INTEGER);
     const revision = integer(frame.texture.revision, 'texture revision', 1, Number.MAX_SAFE_INTEGER);
     words[base] = id >>> 0;
@@ -502,6 +557,33 @@ function encode(object: WorldObjectInput): Uint8Array {
     }
     words[base + 8] = integer(frame.millis ?? 0, 'millis', 0, U32_MAX);
     bytes.set(digestBytes(frame.texture), (base + 9) * 4);
+  };
+  records.forEach((frame, index) => writeFrame(frame, HEAD_WORDS + index * FRAME_WORDS));
+  faces.forEach((face, index) => {
+    const base = HEAD_WORDS + records.length * FRAME_WORDS + index * FACE_WORDS;
+    if (face.normal && face.normals) {
+      throw new TilewrightError('invalid-argument', 'a face takes a normal or normals, not both');
+    }
+    const { normal = NO_NORMAL, normals = [normal, normal, normal, normal] } = face;
+    const lists: [readonly (readonly number[])[], number, number, string][] = [
+      [face.corners, 0, 3, 'corners'],
+      [face.uvs, 12, 2, 'uvs'],
+      [normals, 20, 3, 'normals'],
+    ];
+    for (const [points, start, size, name] of lists) {
+      if (points.length !== 4) {
+        throw new TilewrightError('invalid-argument', `a face needs 4 ${name}`);
+      }
+      points.forEach((point, corner) => {
+        writeNumbers(floats, base + start + corner * size, point, size, name);
+      });
+    }
+    writeNumbers(floats, base + 32, face.shade ?? NO_SHADE, 4, 'shade');
+    floats[base + 36] = finite(face.alpha ?? 1, 'face alpha');
+    const [east, south] = face.lightTile ?? ORIGIN;
+    view.setInt8((base + 37) * 4, integer(east, 'lightTile x', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
+    view.setInt8((base + 37) * 4 + 1, integer(south, 'lightTile y', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
+    writeFrame({ texture: face.texture, ...(face.frame && { frame: face.frame }) }, base + 38);
   });
   return bytes;
 }

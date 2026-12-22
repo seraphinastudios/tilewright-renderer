@@ -10,9 +10,9 @@ use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, Camera, CliffArt, ContactShadow, Cutaway, Flicker, FogField,
-    FogStyle, GlowEffect, HeightField, Level, Light, Lighting, Projection, Shadow, Sky, SkyLight,
-    SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField, Water, WorldObject, WorldView,
-    compile,
+    FogStyle, GlowEffect, HeightField, Level, Light, Lighting, ObjectFace, Projection, Shadow, Sky,
+    SkyLight, SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField, Water, WorldObject,
+    WorldView, compile,
 };
 use tilewright_scene::{
     Bloom, Digest256, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
@@ -799,6 +799,126 @@ pub fn sky_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
     compiled(&view)
 }
 
+/// [`lit_world_scene`] with the walls the light already stops at drawn as
+/// faces, a pane in the doorway, and a small roof whose sides look round.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+#[allow(clippy::too_many_lines)] // Mostly literals.
+pub fn faces_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    const UPRIGHT: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let mut view = lit_world_view(width, height);
+    view.slope_light.strength = 0.75;
+    let face = |texture, corners, uvs, normals| ObjectFace {
+        texture: world_texture(texture),
+        // As for the cliffs of `terrain_world_scene`.
+        rect: Some(TextureRect {
+            x: 0,
+            y: 0,
+            width: 15,
+            height: 16,
+        }),
+        corners,
+        uvs,
+        normals,
+        shade: [1.0; 4],
+        alpha: 1.0,
+        light_tile: [0, 0],
+    };
+    let south = ObjectFace {
+        light_tile: [0, 1],
+        ..face(
+            STONE,
+            [
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 1.0, 37.0],
+                [0.0, 1.0, 37.0],
+            ],
+            UPRIGHT,
+            [[0.0, 1.0, 0.0]; 4],
+        )
+    };
+    let east = ObjectFace {
+        light_tile: [1, 0],
+        // Darker at the foot.
+        shade: [0.5, 0.5, 1.0, 1.0],
+        ..face(
+            STONE,
+            [
+                [1.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 37.0],
+                [1.0, 1.0, 37.0],
+            ],
+            UPRIGHT,
+            [[1.0, 0.0, 0.0]; 4],
+        )
+    };
+    // Two courses that meet between whole pixels, where a pixel centre can lie
+    // right on the line.
+    let courses = |face: ObjectFace| {
+        let part = |low: f32, high: f32| {
+            let mut part = face;
+            for (corner, height) in part.corners.iter_mut().zip([low, low, high, high]) {
+                corner[2] = height;
+            }
+            part
+        };
+        [part(0.0, 13.25), part(13.25, 37.0)]
+    };
+    let both = [courses(south), courses(east)].concat();
+    let pane = ObjectFace {
+        texture: world_texture(MEADOW),
+        alpha: 0.5,
+        ..east
+    };
+    let rim: [[f32; 3]; 4] = [
+        [0.0, 0.0, 16.0],
+        [1.0, 0.0, 16.0],
+        [1.0, 1.0, 16.0],
+        [0.0, 1.0, 16.0],
+    ];
+    let ways: [[f32; 3]; 4] = [
+        [-1.0, -1.0, 1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, 1.0, 1.0],
+    ];
+    let roof = (0..4)
+        .map(|side| {
+            let next = (side + 1) % 4;
+            let (top, up) = ([0.5, 0.5, 38.0], [0.0, 0.0, 1.0]);
+            face(
+                MEADOW,
+                [rim[side], rim[next], top, top],
+                [[0.0, 1.0], [1.0, 1.0], [0.5, 0.0], [0.5, 0.0]],
+                [ways[side], ways[next], up, up],
+            )
+        })
+        .collect();
+    for (id, tile, faces) in [
+        (200, [2, 4], courses(south).to_vec()),
+        (201, [3, 4], courses(south).to_vec()),
+        (202, [4, 4], both),
+        (203, [4, 2], courses(east).to_vec()),
+        (204, [4, 3], vec![pane]),
+        (205, [7, 3], roof),
+    ] {
+        view.objects.push(WorldObject {
+            faces,
+            ..WorldObject::new(
+                SemanticId(id),
+                tile,
+                4,
+                Anchor::Standing,
+                world_texture(STONE),
+            )
+        });
+    }
+    compiled(&view)
+}
+
 #[allow(clippy::too_many_lines)]
 fn lit_world_view(width: u32, height: u32) -> WorldView {
     const SIDE: usize = 9;
@@ -1264,6 +1384,79 @@ mod tests {
                 shows,
                 "{opacity}"
             );
+        }
+    }
+
+    /// Art at half its size, whose texel boundaries lie on pixel centres, takes
+    /// the same one of each two texels all along a face, across and down.
+    #[test]
+    fn faces_take_even_texels_at_half_size() {
+        let isometric = |tile_width| Projection::Isometric {
+            tile_width,
+            tile_height: tile_width / 2,
+        };
+        let top_down = Projection::TopDown { tile_size: 32 };
+        for (projection, [art, tall], rows, zoom) in [
+            (isometric(48), [48, 40], false, 1.0),
+            (isometric(64), [64, 40], false, 1.0),
+            (isometric(48), [96, 40], false, 2.0),
+            (top_down, [64, 40], false, 1.0),
+            (top_down, [32, 80], true, 1.0),
+            (top_down, [32, 40], true, 0.5),
+        ] {
+            let provider = Arc::new(FakeResourceProvider::default());
+            let stripes: Vec<[u8; 4]> = (0..art * tall)
+                .map(|index| {
+                    let line = if rows { index / art } else { index % art };
+                    [if line % 2 == 0 { 255 } else { 0 }, 0, 255, 255]
+                })
+                .collect();
+            let (bytes, digest) = texture_envelope(art, tall, &stripes);
+            provider.insert(ResourceId(1), 1, bytes).unwrap();
+            let half_art = TextureRef {
+                id: ResourceId(1),
+                revision: 1,
+                digest,
+                width: art,
+                height: tall,
+            };
+            let mut view = levels_world_view(224, 160);
+            view.camera.projection = projection;
+            view.camera.zoom = zoom;
+            view.cutaway = None;
+            view.fog.clear();
+            view.objects = vec![WorldObject {
+                faces: vec![ObjectFace {
+                    texture: half_art,
+                    rect: None,
+                    corners: [
+                        [0.0, 1.0, 0.0],
+                        [1.0, 1.0, 0.0],
+                        [1.0, 1.0, 40.0],
+                        [0.0, 1.0, 40.0],
+                    ],
+                    uvs: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+                    normals: [[0.0; 3]; 4],
+                    shade: [1.0; 4],
+                    alpha: 1.0,
+                    light_tile: [0, 0],
+                }],
+                ..WorldObject::new(SemanticId(1), [3, 3], 3, Anchor::Standing, half_art)
+            }];
+            let scene = compile(&view, SceneLimits::default()).unwrap();
+            let frame = ReferenceRenderer::new(offscreen_target(224, 160))
+                .unwrap()
+                .render(RenderRequest {
+                    scene: &scene,
+                    resources: provider,
+                })
+                .unwrap();
+            let reds: Vec<u8> = (0..frame.semantic_ids.len())
+                .filter(|index| frame.semantic_ids[*index] == 1)
+                .map(|index| pixel(&frame, index)[0])
+                .collect();
+            assert!(reds.len() >= 300, "{}", reds.len());
+            assert!(reds.iter().all(|red| *red == reds[0]), "{projection:?}");
         }
     }
 

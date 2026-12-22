@@ -21,6 +21,7 @@ import {
   addGrade,
   addShowThrough,
   addContacts,
+  addFaces,
   addLevels,
   addWater,
   changeIsoWorld,
@@ -279,6 +280,18 @@ async function run() {
     canvasPixels(canvas),
     renderer.renderReference().rgba,
   );
+  // A room with walls and a roof made of faces.
+  const housed = litWorld(renderer, textures);
+  addFaces(housed, textures);
+  renderer.submitWorld(housed, { clockMillis: 700 });
+  const faced = await comparison(renderer);
+  renderer.render();
+  faced.presentedDifference = colourDifference(
+    canvasPixels(canvas),
+    renderer.renderReference().rgba,
+  );
+  housed.update(200, { anchor: 'ground' });
+  const groundFaces = await codeOf(() => renderer.submitWorld(housed));
   renderer.resize(255, 190);
 
   // The interface draws over a scene's bloom.
@@ -350,6 +363,8 @@ async function run() {
     through,
     litThrough,
     groundThrough,
+    faced,
+    groundFaces,
     terrain,
     lit,
     storeys,

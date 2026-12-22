@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,180 KB | 321 KB |
-| `full` | WebGPU and WebGL2 | 4,621 KB | 1,248 KB |
+| `webgpu` | WebGPU | 1,212 KB | 332 KB |
+| `full` | WebGPU and WebGL2 | 4,652 KB | 1,259 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -436,6 +436,37 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   its texture do. An object behind another one that shows through stays
   hidden there. Each such object is drawn twice; leave out what need not be found,
   such as scenery. Only worlds have it, not `scene`.
+- `faces` on a standing object draws flat four-cornered pieces instead of a
+  texture, for things with a shape such as walls, roofs and rock:
+
+  ```ts
+  world.put({
+    id: 7,
+    tile: [4, 2],
+    anchor: 'standing',
+    faces: [
+      {
+        // The south side of the tile, 48 art pixels high.
+        texture: brick,
+        corners: [[0, 1, 0], [1, 1, 0], [1, 1, 48], [0, 1, 48]],
+        uvs: [[0, 1], [1, 1], [1, 0], [0, 0]],
+        normal: [0, 1, 0],
+        lightTile: [0, 1],
+      },
+    ],
+  });
+  ```
+
+  A corner is x and y in tiles from the first corner of the object's tile, and
+  art pixels above its base. Faces draw in the order given, back ones first;
+  the world has no depth buffer. The object as a whole draws where a sprite on
+  its tile would, so make a long wall one object a tile. `slopeLight` shades a
+  face by its `normal`, or by `normals`, one a corner, to look round. In a lit
+  world it shows the light of its `lightTile`, at most 8 tiles away. The object
+  is hidden while its own front tile is unseen, so mark a wall's tile as seen
+  when either side of it is. Faces do not block light
+  (`setWalls` does), and textures do not repeat inside one. `pick` finds
+  the object wherever one of its faces shows.
 - `setFog` takes 0 (never seen, not drawn), 1 (seen before) or 2 (visible) per
   tile, and `setFogStyle` sets how tiles seen before look.
 
@@ -444,7 +475,8 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 160-byte head followed by 68 bytes per animation frame. Rust code can
+each a 164-byte head followed by 68 bytes per animation frame and 220 bytes per
+face. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
@@ -467,6 +499,7 @@ use `tilewright_render_web::world::encode_object`.
 | 31–32 | contact shadow radius and strength (`f32`); zero without the contact flag |
 | 33–38 | water size, speed, flow x and y, ripple and glint (`f32`); zero without the water flag |
 | 39 | how strongly it shows through what covers it (`f32`) |
+| 40 | number of faces (`u32`) |
 
 With bit 7, one more frame record with no duration follows the animation's:
 the cliff art.
@@ -478,6 +511,19 @@ the cliff art.
 | 4–7 | texture rectangle x, y, width, height (`u32`; all zero for the whole texture) |
 | 8 | milliseconds shown (`u32`) |
 | bytes 36–67 | the texture's SHA-256 digest |
+
+The faces come last. An object with faces still has one frame, which is not
+drawn; `World` gives it the art of the first face.
+
+| Word of a face | Field |
+| --- | --- |
+| 0–11 | corners (`f32`, four times tile x, tile y and art pixels up) |
+| 12–19 | corner texture coordinates (`f32`, four u/v pairs) |
+| 20–31 | corner normals (`f32`, four x/y/up triples) |
+| 32–35 | corner shades (`f32`) |
+| 36 | alpha (`f32`) |
+| 37 | tile whose light it shows, x and y (`i8` each, low half; the rest zero) |
+| 38–54 | its art, as a frame record with no duration |
 
 ## Packed scenes
 

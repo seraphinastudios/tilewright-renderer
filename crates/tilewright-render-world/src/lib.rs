@@ -9,12 +9,15 @@
 //! top-down), terrain stretching, draw order, animation frame selection and
 //! object effects, and produces textured quads for any renderer backend.
 
+mod faces;
 mod levels;
 mod light;
 mod retained;
 mod sky;
 mod terrain;
 
+pub use faces::{MAXIMUM_LIGHT_TILE_DISTANCE, MAXIMUM_OBJECT_FACES, ObjectFace};
+use faces::{faces_ok, faces_reach};
 pub use levels::{
     Cutaway, FogField, FogStyle, Level, MAXIMUM_CUTAWAY_TILES, MAXIMUM_LEVELS, Visibility,
 };
@@ -549,6 +552,15 @@ pub struct WorldObject {
     /// opacity of its cutaway, is below 0.5 does not count as a cover, but the
     /// translucent parts of a texture do.
     pub show_through: f32,
+    /// Draws these flat faces, in this order, instead of the animation's art,
+    /// for things with a shape such as walls and roofs. At most
+    /// [`MAXIMUM_OBJECT_FACES`], and only for standing objects with a still
+    /// animation, which is not drawn, and without a scale, rotation, glow,
+    /// contact shadow, `show_through` or `double_draw`.
+    ///
+    /// The whole object still draws at one place in the order, that of its
+    /// front tile, so a long wall is best one object a tile.
+    pub faces: Vec<ObjectFace>,
 }
 
 /// Water on ground. Its pattern lies over the tiles and runs on from one to
@@ -644,6 +656,7 @@ impl WorldObject {
             contact: None,
             water: None,
             show_through: 0.0,
+            faces: Vec::new(),
         }
     }
 }
@@ -859,13 +872,13 @@ impl std::error::Error for Error {}
 /// [`MAXIMUM_HEIGHT_FIELD_CELLS`] cells. Every quad the view's objects and
 /// double-draw repeats would emit, counted before culling (a bent or
 /// unevenly shaded isometric tile emits 16, a glowing object 2,
-/// a contact shadow one more and a cliff
-/// face up to 65, all of it once more with [`WorldObject::show_through`]),
+/// a contact shadow one more, a cliff
+/// face up to 65 and each of [`WorldObject::faces`] one, all of it once more with [`WorldObject::show_through`]),
 /// must fit
 /// [`SceneLimits::maximum_quads`]. An animation lists at most
 /// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
-/// [`SceneLimits::maximum_quads`] together, naming at most
-/// [`MAXIMUM_SCENE_TEXTURES`] distinct textures across every frame; frames
+/// [`SceneLimits::maximum_quads`] together, faces included, naming at most
+/// [`MAXIMUM_SCENE_TEXTURES`] distinct textures across every frame and face; frames
 /// that are rectangles of one texture name it once. A frame rectangle that
 /// is empty or leaves its texture, frame durations summing past
 /// [`MAXIMUM_ANIMATION_PERIOD_MILLIS`], or a 0 ms frame in a multi-frame
@@ -906,11 +919,12 @@ fn draw_order(
         .iter()
         .try_fold((0_usize, 0_usize), |(draws, frames), object| {
             let count = object.animation.frames.len();
+            let faces = object.faces.len();
             let draws = draws
                 .checked_add(1 + usize::from(object.double_draw))
                 .filter(|draws| *draws <= limits.maximum_quads)?;
             let frames = frames
-                .checked_add(count)
+                .checked_add(count.checked_add(faces)?)
                 .filter(|frames| *frames <= limits.maximum_quads.saturating_mul(2))?;
             (count <= MAXIMUM_ANIMATION_FRAMES).then_some((draws, frames))
         })
@@ -1109,6 +1123,11 @@ fn check_emission(
         .iter()
         .flat_map(|object| object.animation.frames.iter().map(|frame| frame.texture))
         .chain(objects.iter().filter_map(art))
+        .chain(
+            objects
+                .iter()
+                .flat_map(|object| object.faces.iter().map(|face| face.texture)),
+        )
     {
         textures.insert((texture.id, texture.revision, texture.digest));
         if textures.len() > MAXIMUM_SCENE_TEXTURES {
@@ -1247,6 +1266,7 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
                 && unit(&[water.ripple, water.glint])
         })
         && unit(&[object.show_through])
+        && faces_ok(object, limits)
         && (object.show_through == 0.0 || object.anchor == Anchor::Standing)
         && object.cliff.is_none_or(|cliff| {
             object.anchor == Anchor::Ground
@@ -1588,7 +1608,8 @@ impl Projector {
     /// depend on heights, so the overlap test uses each object's widest
     /// frame, scale, rotation, glow and offset, widened by two screen pixels
     /// for snapping. It is conservative: a pair it cannot rule out counts as
-    /// overlapping, and ground then keeps its 0.8 place.
+    /// overlapping, and ground then keeps its 0.8 place. An object with
+    /// faces reaches as far as they do, and stands as low as their lowest corner.
     ///
     /// A double-draw repeat draws in the slot of diagonal `k + 2`, so a
     /// double-drawn standing object also holds back the ground it can reach
@@ -1708,6 +1729,9 @@ impl Projector {
     /// tile and one shaded unevenly are meshes, a cliff face takes a quad a
     /// row, and a glow adds a halo.
     fn quads_per_draw(&self, view: &WorldView, object: &WorldObject) -> usize {
+        if !object.faces.is_empty() {
+            return object.faces.len();
+        }
         if object.anchor == Anchor::Standing {
             return 1
                 + usize::from(self.bends(object))
@@ -1826,15 +1850,38 @@ impl Projector {
         clippy::cast_precision_loss
     )]
     fn light(&self, object: &WorldObject, at: [[f64; 3]; 4]) -> Option<QuadLight> {
-        let lighting = self.lighting.filter(|_| !object.emissive)?;
-        let first = [0, 1].map(|axis| object.tile[axis] - self.light_origin[axis]);
+        self.light_at(
+            object.tile,
+            object.footprint,
+            object.level,
+            object.emissive,
+            at,
+        )
+    }
+
+    /// As [`Self::light`], for any tiles.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn light_at(
+        &self,
+        tile: [i64; 2],
+        footprint: [u16; 2],
+        level: i16,
+        emissive: bool,
+        at: [[f64; 3]; 4],
+    ) -> Option<QuadLight> {
+        let lighting = self.lighting.filter(|_| !emissive)?;
+        let first = [0, 1].map(|axis| tile[axis] - self.light_origin[axis]);
         let edge = |axis: usize, across: i64| {
             (first[axis] + across + TILE_OFFSET).clamp(0, i64::from(u16::MAX)) as u16
         };
-        let [across, down] = object.footprint.map(i64::from);
+        let [across, down] = footprint.map(i64::from);
         let full = f64::from(lighting.fade_height).max(1.0);
         Some(QuadLight {
-            level: object.level.cast_unsigned(),
+            level: level.cast_unsigned(),
             tiles: [edge(0, 0), edge(1, 0), edge(0, across), edge(1, down)],
             at: at.map(|[x, y, height]| {
                 [first[0] as f64 + x, first[1] as f64 + y, height / full]
@@ -1982,6 +2029,9 @@ impl Projector {
         sight: Sight,
         mut quads: Option<&mut Vec<Quad>>,
     ) -> Result<u64, Error> {
+        if !object.faces.is_empty() {
+            return self.emit_object_faces(view, object, painter_order, repeat, sight, quads);
+        }
         let tile_height = Self::tile_height(view, object);
         let base = self.base_quad(object, frame, painter_order, repeat, sight);
         let part_base = base.part;
@@ -2633,13 +2683,15 @@ fn holds_back(
                 .contact
                 .map_or(0.0, |contact| 2.0 * f64::from(contact.radius) * half);
             let base = (Projector::tile_height(view, object) + f64::from(object.z)) * ppu;
+            let (reach, low) =
+                faces_reach(object, half).unwrap_or(((span[0] / 2.0).max(contact), 0.0));
             // The first draw precedes diagonal + 1; a repeat also
             // precedes the ground of diagonal + 2.
             Some((
                 diagonal + 1..=diagonal + 1 + i64::from(repeats),
-                base,
+                base + low,
                 column + f64::from(object.offset_px[0]),
-                (span[0] / 2.0).max(contact),
+                reach,
             ))
         }
         // A ground repeat precedes the ground of diagonal + 2 it
@@ -2828,6 +2880,8 @@ fn collapsed(quad: &Quad) -> bool {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod face_tests;
 #[cfg(test)]
 mod light_tests;
 #[cfg(test)]

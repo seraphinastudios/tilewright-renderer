@@ -115,6 +115,23 @@ never depends on the order of earlier updates.
   glow and a contact shadow do not show through, nor does an object that the
   cutaway opens or the fog hides. The object's quads count once more towards
   the view's limits.
+- **Faces.** A standing object can draw flat four-cornered faces in the world,
+  such as the sides of a wall or a roof, instead of upright art. A corner is a
+  point on the tile plane and a height in art pixels above the object's base,
+  so whatever the zoom or terrain scale, faces of neighbouring objects that
+  share a corner share its point on screen, unless their bases differ. All faces
+  move a small part of a pixel left and up, which keeps pixel centres off
+  their edges and texel boundaries. The
+  object's faces draw in the order listed, at the object's one place in the painter
+  order; there is no depth buffer. The slope light shades a face by its normal at
+  each corner, falling evenly to nothing right opposite the light, so upright
+  faces keep their texture where terrain would turn black. In a lit view a face shows the light
+  of a tile it names, at most 8 tiles away, so the two sides of a wall can differ.
+  That light carries the tile's fog, which fades at its edges as on the ground;
+  the object as a whole is hidden while its own front tile is unseen. Faces
+  block no light themselves. What sprites have and faces do not (scale,
+  rotation, glow, contact shadow, showing through, double draw and animation)
+  is rejected, not ignored.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least
@@ -417,7 +434,8 @@ never depends on the order of earlier updates.
   as walls built from segments.
 - **Validation.** Every quad the objects and their double-draw repeats will
   emit (16 for a bent or unevenly shaded isometric tile, 2 for a glowing
-  object, 1 more for a contact shadow, up to 65 for a cliff face, and all of an
+  object, 1 more for a contact shadow, up to 65 for a cliff face, 1 for each of an
+  object's faces, at most 1,024, and all of an
   object's once more if it shows through) is counted
   against the scene's quad budget before anything is ordered or culled,
   animations list at most 1,024 frames each and twice that budget together,
