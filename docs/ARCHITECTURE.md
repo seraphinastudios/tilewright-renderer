@@ -219,7 +219,10 @@ never depends on the order of earlier updates.
     side it ends there. The middle of a visible tile always shows clearly.
     Emissive art keeps its tile's fog style.
   - *Cost.* A light's shadows are kept until it, or a wall near it, changes, or
-    with `tile_height` the height of a level in its reach. The field covers the
+    with `tile_height` the height of a level in its reach. Where only walls
+    change, just the tiles are worked out again whose straight ways to the
+    light may meet one of them, so a step that uncovers a few walls costs far
+    less than new lights do. The field covers the
     tiles in view, in steps of 4 so that a moving camera mostly keeps it, and
     is worked out again when a light, its flicker or the fog changes. A view
     too wide for its samples uses fewer a tile, and past that lights only the

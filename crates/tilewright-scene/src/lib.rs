@@ -468,17 +468,16 @@ impl SceneBundle {
         {
             return Err(Error::InvalidValue);
         }
-        let mut values = Vec::new();
         let mut samples = 0_u64;
         // Distinct textures are counted as quads arrive, so an oversized
         // input stops at the first identity past the bound.
         let mut textures = HashSet::new();
-        for quad in quads {
-            if values.len() >= limits.maximum_quads {
+        let mut check = |index: usize, quad: &Quad| {
+            if index >= limits.maximum_quads {
                 return Err(Error::LimitExceeded);
             }
-            validate_quad(&quad, light.as_deref(), limits.maximum_dimension)?;
-            samples = samples.saturating_add(raster_samples(&quad, viewport));
+            validate_quad(quad, light.as_deref(), limits.maximum_dimension)?;
+            samples = samples.saturating_add(raster_samples(quad, viewport));
             textures.insert((
                 quad.resource_id,
                 quad.resource_revision,
@@ -487,7 +486,24 @@ impl SceneBundle {
             if samples > limits.maximum_raster_samples || textures.len() > MAXIMUM_SCENE_TEXTURES {
                 return Err(Error::LimitExceeded);
             }
-            values.push(quad);
+            Ok(())
+        };
+        let quads = quads.into_iter();
+        let most = quads.size_hint().1;
+        let mut values: Vec<Quad>;
+        if most.is_some_and(|most| most <= limits.maximum_quads) {
+            // Quads are large and scenes have many, so a list that fits is
+            // kept where it is rather than copied.
+            values = quads.collect();
+            for (index, quad) in values.iter().enumerate() {
+                check(index, quad)?;
+            }
+        } else {
+            values = Vec::new();
+            for quad in quads {
+                check(values.len(), &quad)?;
+                values.push(quad);
+            }
         }
         let mut identities = HashSet::with_capacity(values.len());
         if values
