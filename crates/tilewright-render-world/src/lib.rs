@@ -1843,11 +1843,10 @@ impl Projector {
         })
     }
 
-    /// The water of an object's quad whose corners lie `at` these points,
+    /// The `water` of an object's quad whose corners lie `at` these points,
     /// counted in tiles from its head tile.
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-    fn water(&self, object: &WorldObject, at: [[f64; 2]; 4]) -> Option<QuadWater> {
-        let water = object.water?;
+    fn water(&self, object: &WorldObject, water: Water, at: [[f64; 2]; 4]) -> QuadWater {
         let seconds = self.clock_millis as f64 / 1_000.0;
         let size = f64::from(water.size);
         // From the nearest repeat, so that far tiles are as exact as near ones.
@@ -1855,12 +1854,12 @@ impl Projector {
             let tile = object.tile[axis] as f64 - f64::from(water.flow[axis]) * seconds;
             (tile / size).rem_euclid(f64::from(WATER_REPEAT))
         });
-        Some(QuadWater {
+        QuadWater {
             at: at.map(|point| [0, 1].map(|axis| (first[axis] + point[axis] / size) as f32)),
             time: (seconds * f64::from(water.speed) / WATER_SECONDS).fract() as f32,
             ripple: water.ripple,
             glint: water.glint,
-        })
+        }
     }
 
     /// Checks a quad with these corners and adds it to `quads` if it is in
@@ -1876,7 +1875,7 @@ impl Projector {
     fn push(
         &self,
         quads: Option<&mut Vec<Quad>>,
-        quad: Quad,
+        mut quad: Quad,
         corners: [[f64; 2]; 4],
         span: [f64; 2],
         skewed: bool,
@@ -1885,10 +1884,8 @@ impl Projector {
             return Err(Error::InvalidValue);
         }
         #[allow(clippy::cast_possible_truncation)]
-        let quad = Quad {
-            positions: corners.map(|point| point.map(|value| value as f32)),
-            ..quad
-        };
+        let positions = corners.map(|point| point.map(|value| value as f32));
+        quad.positions = positions;
         if !quad
             .positions
             .iter()
@@ -2104,16 +2101,21 @@ impl Projector {
                         })
                     };
                     // The quad of these texture coordinates, with its light
-                    // and water.
+                    // and water. Bent ground has 16 of them a tile, so what
+                    // it does without is not worked out.
                     let laid = |uvs: [[f64; 2]; 4]| {
                         let images = uvs.map(|[u, v]| [u * art_w, v * art_h]);
-                        let lit = images.map(|image| {
+                        let lit = |image| {
                             let [x, y] = inside(image);
                             [x, y, 0.0]
-                        });
+                        };
                         Quad {
-                            light: self.light(object, lit),
-                            water: self.water(object, images.map(lands)),
+                            light: self
+                                .lighting
+                                .and_then(|_| self.light(object, images.map(lit))),
+                            water: object
+                                .water
+                                .map(|water| self.water(object, water, images.map(lands))),
                             ..base
                         }
                     };
@@ -2233,7 +2235,7 @@ impl Projector {
                             uvs,
                             shade: shades.unwrap_or([1.0; 4]),
                             light: self.light(object, at.map(|[x, y]| [x, y, 0.0])),
-                            water: self.water(object, at),
+                            water: object.water.map(|water| self.water(object, water, at)),
                             ..base
                         },
                         corners,
