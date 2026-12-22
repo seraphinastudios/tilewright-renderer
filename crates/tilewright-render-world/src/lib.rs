@@ -806,7 +806,8 @@ impl std::error::Error for Error {}
 /// its limits, or its height field holds more than
 /// [`MAXIMUM_HEIGHT_FIELD_CELLS`] cells. Every quad the view's objects and
 /// double-draw repeats would emit, counted before culling (a bent or
-/// unevenly shaded isometric tile emits 16, a glowing object 2 and a cliff
+/// unevenly shaded isometric tile emits 16, a glowing object 2,
+/// a contact shadow one more and a cliff
 /// face up to 65), must fit
 /// [`SceneLimits::maximum_quads`]. An animation lists at most
 /// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
@@ -2098,7 +2099,10 @@ impl Projector {
             }
             return Ok(samples);
         }
-        if let Some(contact) = object.contact.filter(|_| !repeat) {
+        if let Some(contact) = object
+            .contact
+            .filter(|contact| !repeat && contact.strength > 0.0)
+        {
             let (corners, span) = self.contact_corners(view, object, contact);
             push(
                 Quad {

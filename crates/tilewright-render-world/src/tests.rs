@@ -3675,3 +3675,112 @@ fn contact_shadows_lie_on_the_ground_under_the_art() {
     floor.contact = contact(0.2, 0.5);
     assert!(!accepted(floor));
 }
+
+#[test]
+fn contact_shadows_fit_their_footprint_at_any_zoom_and_fade_with_sight() {
+    let mut object = tall(10, [0, 0]);
+    object.contact = Some(ContactShadow {
+        radius: 1.0,
+        strength: 0.5,
+    });
+    object.footprint = [2, 3];
+    object.offset_px = [4.0, 2.0];
+    let raised = field([0, 0], 1, 1, &[Some(6)]);
+    let mut view = iso_view(vec![object.clone()], raised);
+    view.camera.zoom = 2.0;
+    // Its middle is tile point (1, 1.5) on ground 6 high, and the view's
+    // middle is (0.5, 0.5), all at twice the size.
+    let shadow = quads_of(&view, 10)[0];
+    assert!(shadow.spot);
+    let [x, y] = [
+        48.0 + 2.0 * (-0.5 * 24.0 + 4.0),
+        32.0 + 2.0 * (1.5 * 12.0 - 6.0 + 2.0),
+    ];
+    assert_eq!(
+        shadow.positions,
+        [[x, y - 48.0], [x + 96.0, y], [x, y + 48.0], [x - 96.0, y]]
+    );
+
+    // The budgets count it: one quad and the whole view, twice as it is skewed.
+    let accepted = |view: &WorldView, limits| compile(view, limits).is_ok();
+    let cost = |view: &WorldView| {
+        let quads = |count| SceneLimits {
+            maximum_quads: count,
+            ..SceneLimits::default()
+        };
+        let samples = |count| SceneLimits {
+            maximum_raster_samples: count,
+            ..SceneLimits::default()
+        };
+        let fewest = |accepts: &dyn Fn(u32) -> bool| {
+            let (mut low, mut high) = (0, 1 << 20);
+            while low < high {
+                let middle = u32::midpoint(low, high);
+                if accepts(middle) {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            low
+        };
+        (
+            fewest(&|count| accepted(view, quads(count as usize))),
+            fewest(&|count| accepted(view, samples(u64::from(count)))),
+        )
+    };
+    let with = cost(&view);
+    view.objects[0].contact = None;
+    let without = cost(&view);
+    assert_eq!(with.0, without.0 + 1);
+    assert_eq!(with.1, without.1 + 2 * 96 * 64);
+
+    // One that stops nothing draws nothing.
+    let mut view = iso_view(vec![object], HeightField::empty());
+    view.objects[0].contact.as_mut().unwrap().strength = 0.0;
+    assert!(quads_of(&view, 10).iter().all(|quad| !quad.spot));
+
+    // It is only as visible as the art of a storey cut away.
+    view.objects[0].contact.as_mut().unwrap().strength = 0.5;
+    view.levels.insert(
+        1,
+        std::sync::Arc::new(crate::Level {
+            elevation: 40,
+            heights: HeightField::empty(),
+        }),
+    );
+    let post = &mut view.objects[0];
+    post.level = 1;
+    post.footprint = [1, 1];
+    post.contact.as_mut().unwrap().radius = 0.5;
+    let mut roof = ground(2, [0, 0]);
+    roof.level = 1;
+    view.objects.extend([ground(1, [0, 0]), roof]);
+    view.cutaway = Some(crate::Cutaway {
+        tile: [0, 0],
+        level: 0,
+        opacity: 0.5,
+    });
+    assert_eq!(quads_of(&view, 10)[0].color[3], 0.25);
+}
+
+#[test]
+fn raised_ground_in_front_covers_a_wide_contact_shadow() {
+    // Thin art moved away from the ground in front, which is 8 high.
+    let mut object = tall(10, [0, 0]);
+    object.scale[0] = 0.1;
+    object.offset_px[0] = -6.0;
+    let front = field([1, 0], 1, 1, &[Some(8)]);
+    let mut view = iso_view(vec![ground(1, [0, 0]), ground(2, [1, 0]), object], front);
+    view.stretch.enabled = false;
+    let after = |view: &WorldView| {
+        let ids = painter_ids(view);
+        ids.iter().position(|id| *id == 2) > ids.iter().position(|id| *id == 10)
+    };
+    assert!(!after(&view));
+    view.objects[2].contact = Some(ContactShadow {
+        radius: 0.5,
+        strength: 0.5,
+    });
+    assert!(after(&view));
+}
