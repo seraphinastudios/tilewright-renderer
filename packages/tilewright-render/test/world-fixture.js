@@ -213,6 +213,20 @@ export function levelsWorld(renderer, textures) {
   return world;
 }
 
+/** Turns `levelsWorld` into testkit's `show_through_world_scene`. */
+export function addShowThrough(world) {
+  for (const id of [50, 52, 54, 56]) {
+    world.update(id, { showThrough: 0.375 });
+  }
+  for (const id of [59, 61, 63, 65]) {
+    world.update(id, { showThrough: 0.75 });
+  }
+  world.update(68, {
+    contact: { radius: 0.5, strength: 0.5 },
+    glow: { color: [1, 0.75, 0.25, 0.5], radius: 8 },
+  });
+}
+
 /** Testkit's `terrain_world_scene`: a shaded hill, a cliff and a pit. */
 export function terrainWorld(renderer, textures) {
   const world = renderer.world({

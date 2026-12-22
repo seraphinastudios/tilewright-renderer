@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
 
-const HEAD = 39 * 4;
+const HEAD = 40 * 4;
 const FRAME = 17 * 4;
 const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
 const tree = (id, more = {}) => ({ id, tile: [1, 2], anchor: 'standing', texture, ...more });
@@ -111,6 +111,15 @@ test('water has defaults and takes a flow', () => {
   assert.deepEqual(water(0), [1, 1, 0, 0, 0.5, 0.5]);
   assert.deepEqual(water(1), [2, 1, 1, -0.5, 0.5, 0]);
   assert.throws(() => world.put(tree(3, { water: { flow: [1] } })), { code: 'invalid-argument' });
+});
+
+test('objects show through what covers them only when asked to', () => {
+  const { world, submit } = subject();
+  world.put(tree(1)).put(tree(2, { showThrough: 0.5 }));
+  const records = submit(0).find(([name]) => name === 'change')[1].slice();
+  const floats = new Float32Array(records.buffer);
+  assert.deepEqual([0, 1].map((index) => floats[((HEAD + FRAME) / 4) * index + 39]), [0, 0.5]);
+  refused(() => world.put(tree(3, { showThrough: Number.NaN })));
 });
 
 test('a refused submit drops its changes', () => {

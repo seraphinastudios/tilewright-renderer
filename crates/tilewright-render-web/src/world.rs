@@ -15,8 +15,8 @@ use tilewright_render_world::{
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
-/// Bytes of one object's head: 39 words.
-pub const OBJECT_HEAD_BYTES: usize = 156;
+/// Bytes of one object's head: 40 words.
+pub const OBJECT_HEAD_BYTES: usize = 160;
 /// Bytes of one animation frame: 9 words and the texture's digest.
 pub const OBJECT_FRAME_BYTES: usize = 68;
 const FRAME_DIGEST_OFFSET: usize = 36;
@@ -158,6 +158,7 @@ pub fn decode_objects(
     Ok(objects)
 }
 
+#[allow(clippy::too_many_lines)] // A list of fields.
 fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldObject, CodedError> {
     let flags = head.word(1);
     if flags & !KNOWN_FLAGS != 0 {
@@ -258,6 +259,7 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         shadow,
         contact,
         water,
+        show_through: head.float(39),
     })
 }
 
@@ -580,6 +582,7 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
         .map(f32::to_bits)
     });
     water.into_iter().for_each(&mut word);
+    word(object.show_through.to_bits());
     let cliff = object.cliff.map(|art| AnimationFrame {
         texture: art.texture,
         rect: art.rect,
@@ -681,6 +684,7 @@ mod tests {
                 ripple: 0.75,
                 glint: 1.0,
             }),
+            show_through: 0.375,
             cliff: Some(CliffArt {
                 texture,
                 rect: None,

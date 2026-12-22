@@ -177,6 +177,12 @@ export interface WorldObjectInput {
     /** How bright the thin glints are, 0 to 1; 0.5 by default. */
     readonly glint?: number;
   };
+  /**
+   * How strongly standing art shows where other art covers it, 0 to 1; 0, not
+   * at all, by default. The parts in sight stay as they are, and clicks still
+   * pick what covers it.
+   */
+  readonly showThrough?: number;
 }
 
 /**
@@ -329,7 +335,7 @@ export interface WorldOptions {
   readonly groundRanks?: number;
 }
 
-const HEAD_WORDS = 39;
+const HEAD_WORDS = 40;
 const FRAME_WORDS = 17;
 const NO_GROUND = -0x8000_0000;
 const FLAG_PICKABLE = 1;
@@ -477,6 +483,7 @@ function encode(object: WorldObjectInput): Uint8Array {
     floats[37] = finite(ripple, 'water ripple');
     floats[38] = finite(glint, 'water glint');
   }
+  floats[39] = finite(object.showThrough ?? 0, 'showThrough');
   const bytes = new Uint8Array(words.buffer);
   records.forEach((frame, index) => {
     const base = HEAD_WORDS + index * FRAME_WORDS;

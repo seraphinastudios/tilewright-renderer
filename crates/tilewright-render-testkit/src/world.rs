@@ -419,6 +419,68 @@ pub fn top_down_world_scene(
 /// # Errors
 /// Returns a scene validation error for dimensions outside scene bounds.
 pub fn levels_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    compiled(&levels_world_view(width, height))
+}
+
+/// [`levels_world_scene`] with the pillars under its floors showing through
+/// what covers them, and a glowing one in front that does not.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn show_through_world_scene(
+    width: u32,
+    height: u32,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    compiled(&show_through_world_view(width, height))
+}
+
+/// [`lit_world_scene`] with all of its standing art showing through what
+/// covers it.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn lit_show_through_world_scene(
+    width: u32,
+    height: u32,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = lit_world_view(width, height);
+    for object in &mut view.objects {
+        if object.anchor == Anchor::Standing {
+            object.show_through = 0.5;
+        }
+    }
+    view.bloom = Some(Bloom {
+        threshold: 0.4,
+        strength: 0.9,
+        radius: 21.0,
+    });
+    compiled(&view)
+}
+
+fn show_through_world_view(width: u32, height: u32) -> WorldView {
+    let mut view = levels_world_view(width, height);
+    for object in &mut view.objects {
+        match object.semantic_id.0 {
+            50 | 52 | 54 | 56 => object.show_through = 0.375,
+            59 | 61 | 63 | 65 => object.show_through = 0.75,
+            68 => {
+                object.contact = Some(ContactShadow {
+                    radius: 0.5,
+                    strength: 0.5,
+                });
+                object.glow = Some(GlowEffect {
+                    color: [1.0, 0.75, 0.25, 0.5],
+                    radius_px: 8.0,
+                    pulse_millis: 0,
+                });
+            }
+            _ => {}
+        }
+    }
+    view
+}
+
+fn levels_world_view(width: u32, height: u32) -> WorldView {
     let mut objects = Vec::new();
     let mut put = |tile, level, rank, anchor, texture| {
         let id = SemanticId(u32::try_from(objects.len() + 1).unwrap_or(u32::MAX));
@@ -451,7 +513,7 @@ pub fn levels_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
         height: 7,
         tiles: [Visibility::Unseen, Visibility::Remembered].repeat(7),
     };
-    compiled(&WorldView {
+    WorldView {
         revision: 1,
         clock_millis: 0,
         camera: Camera {
@@ -492,7 +554,7 @@ pub fn levels_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
         ambient: BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
-    })
+    }
 }
 
 /// A shaded hill with a stone cliff in front of it and a pit beside it, on
@@ -1082,4 +1144,102 @@ pub fn ground_grid_scene(
     art: GroundArt,
 ) -> Result<SceneBundle, tilewright_scene::Error> {
     compiled(&ground_grid_view(camera, art)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ReferenceRenderer, offscreen_target};
+    use tilewright_render_api::{FrameOutput, RenderRequest, Renderer as _};
+
+    fn drawn(view: &WorldView) -> FrameOutput {
+        let scene = compile(view, SceneLimits::default()).unwrap();
+        ReferenceRenderer::new(offscreen_target(view.camera.width, view.camera.height))
+            .unwrap()
+            .render(RenderRequest {
+                scene: &scene,
+                resources: world_provider().unwrap(),
+            })
+            .unwrap()
+    }
+
+    fn pixel(frame: &FrameOutput, index: usize) -> &[u8] {
+        &frame.rgba8[index * 4..index * 4 + 4]
+    }
+
+    /// Art shows only where it is covered; what is in sight, and picking,
+    /// stay exactly as they were.
+    #[test]
+    fn showing_through_changes_covered_pixels_only() {
+        let mut view = show_through_world_view(224, 160);
+        // Art it fades cannot be picked, so the planes would not tell of it.
+        view.cutaway = None;
+        let mut plain = view.clone();
+        for object in &mut plain.objects {
+            object.show_through = 0.0;
+        }
+        let chosen: Vec<u32> = view
+            .objects
+            .iter()
+            .filter(|object| object.show_through > 0.0)
+            .map(|object| object.semantic_id.0)
+            .collect();
+        let (shown, hidden) = (drawn(&view), drawn(&plain));
+        assert_eq!(shown.semantic_ids, hidden.semantic_ids);
+        assert_eq!(shown.depth, hidden.depth);
+        assert_eq!(shown.coverage, hidden.coverage);
+        // Where each chosen object would be with nothing over it.
+        let mut alone = plain.clone();
+        alone
+            .objects
+            .retain(|object| chosen.contains(&object.semantic_id.0));
+        let alone = drawn(&alone);
+        let mut changed = 0;
+        for index in 0..shown.semantic_ids.len() {
+            let differs = pixel(&shown, index) != pixel(&hidden, index);
+            changed += usize::from(differs);
+            if differs {
+                assert!(chosen.contains(&alone.semantic_ids[index]));
+                assert!(!chosen.contains(&shown.semantic_ids[index]));
+            }
+        }
+        assert!(changed > 200, "{changed}");
+    }
+
+    /// Of several covered objects only the front one shows, once.
+    #[test]
+    fn covered_objects_do_not_add_up() {
+        let mut view = levels_world_view(224, 160);
+        view.cutaway = None;
+        view.fog.clear();
+        view.objects.truncate(49);
+        let mut put = |id, tile, level, anchor, texture, show_through| {
+            view.objects.push(WorldObject {
+                level,
+                show_through,
+                ..WorldObject::new(SemanticId(id), tile, 3, anchor, world_texture(texture))
+            });
+        };
+        put(100, [3, 3], 0, Anchor::Standing, PILLAR, 0.5);
+        put(101, [3, 3], 0, Anchor::Standing, ORB, 0.5);
+        put(102, [3, 3], 0, Anchor::Standing, PILLAR, 0.0);
+        view.objects[49].tint = [1.0, 0.25, 0.25];
+        let both = drawn(&view);
+        let mut front = view.clone();
+        front.objects[49].show_through = 0.0;
+        let front = drawn(&front);
+        let mut none = view.clone();
+        none.objects[49].show_through = 0.0;
+        none.objects[50].show_through = 0.0;
+        let none = drawn(&none);
+        let mut orb = 0;
+        for index in 0..both.semantic_ids.len() {
+            if pixel(&front, index) != pixel(&none, index) {
+                assert_eq!(pixel(&both, index), pixel(&front, index));
+                orb += 1;
+            }
+        }
+        assert!(orb > 40, "{orb}");
+        assert!(both.rgba8 != front.rgba8, "the one behind shows beside it");
+    }
 }

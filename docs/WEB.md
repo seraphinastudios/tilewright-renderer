@@ -427,6 +427,13 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   it, or fades them with `opacity`. Moving it to a tile nothing covers costs
   about as much as moving the camera; opening a surface also takes time for
   the tiles that could open.
+- `showThrough` on a standing object, from 0 to 1, shows it faintly where other
+  art covers it on the screen: `world.update(player, { showThrough: 0.5 })`. A
+  cutaway opens only what is right above a tile, while a high walkway nearer the
+  viewer can cover the player too. Parts in sight do not change, and `pick` still
+  finds what is in front. An object behind another one that shows through stays
+  hidden there. Each such object is drawn twice; leave out what need not be found,
+  such as scenery. Only worlds have it, not `scene`.
 - `setFog` takes 0 (never seen, not drawn), 1 (seen before) or 2 (visible) per
   tile, and `setFogStyle` sets how tiles seen before look.
 
@@ -435,7 +442,7 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 156-byte head followed by 68 bytes per animation frame. Rust code can
+each a 160-byte head followed by 68 bytes per animation frame. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
@@ -457,6 +464,7 @@ use `tilewright_render_web::world::encode_object`.
 | 28–30 | shadow height, radius and strength (`f32`); zero without the shadow flag |
 | 31–32 | contact shadow radius and strength (`f32`); zero without the contact flag |
 | 33–38 | water size, speed, flow x and y, ripple and glint (`f32`); zero without the water flag |
+| 39 | how strongly it shows through what covers it (`f32`) |
 
 With bit 7, one more frame record with no duration follows the animation's:
 the cliff art.

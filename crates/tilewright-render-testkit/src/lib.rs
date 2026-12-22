@@ -27,8 +27,9 @@ pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_u
 pub use world::{
     GroundArt, bloom_world_scene, contact_world_scene, grade_world_scene, graded_bloom_world_scene,
     ground_grid_provider, ground_grid_scene, ground_grid_view, iso_world_scene, levels_world_scene,
-    lit_water_world_scene, lit_world_scene, sky_world_scene, storeys_world_scene,
-    terrain_world_scene, top_down_world_scene, water_world_scene, world_provider, world_texture,
+    lit_show_through_world_scene, lit_water_world_scene, lit_world_scene, show_through_world_scene,
+    sky_world_scene, storeys_world_scene, terrain_world_scene, top_down_world_scene,
+    water_world_scene, world_provider, world_texture,
 };
 
 use sha2::{Digest, Sha256};
@@ -47,8 +48,8 @@ use tilewright_render_resources::{
     sample_light, shade_quad_rgba8,
 };
 use tilewright_scene::{
-    Digest256, Layer, LightField, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
-    Sprite, TextureRect, Viewport,
+    Digest256, Layer, LightField, Quad, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits,
+    SemanticId, Sprite, TextureRect, Viewport,
 };
 
 /// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
@@ -224,6 +225,8 @@ impl Renderer for ReferenceRenderer {
         let mut images: HashMap<(ResourceId, u64, Digest256), Arc<Rgba8Image>> =
             HashMap::with_capacity(distinct.len());
         let world = request.scene.world_quads();
+        // Where art that may show through what covers it is in sight.
+        let mut marks = vec![false; pixel_count];
         for (index, quad) in request.scene.quads().iter().enumerate() {
             if index == world {
                 finish(&mut output, request.scene);
@@ -260,6 +263,7 @@ impl Renderer for ReferenceRenderer {
                 .map_err(|error| RenderError::Resource(error.to_string()))?;
             raster_quad(
                 &mut output,
+                &mut marks,
                 quad,
                 &image,
                 frame,
@@ -315,6 +319,7 @@ fn pixel_count(width: u32, height: u32) -> Result<usize, RenderError> {
 
 fn raster_quad(
     output: &mut FrameOutput,
+    marks: &mut [bool],
     quad: &Quad,
     image: &Rgba8Image,
     frame: TextureRect,
@@ -342,6 +347,12 @@ fn raster_quad(
                 }
             };
             if source[3] != 0 {
+                if quad.glow.is_none() && !quad.spot {
+                    if marks[index] && quad.reveal == Reveal::Copy {
+                        return;
+                    }
+                    marks[index] = quad.reveal != Reveal::None;
+                }
                 blend(&mut output.rgba8[index * 4..index * 4 + 4], source);
                 if quad.pickable {
                     output.semantic_ids[index] = quad.semantic_id.0;
@@ -662,6 +673,7 @@ mod tests {
                 light: None,
                 spot: false,
                 water: None,
+                reveal: tilewright_scene::Reveal::None,
                 pickable: true,
                 sampling: Sampling::Nearest,
                 layer: Layer::World,

@@ -1087,6 +1087,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,

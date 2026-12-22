@@ -19,6 +19,7 @@ import {
 import {
   addBloom,
   addGrade,
+  addShowThrough,
   addContacts,
   addWater,
   changeIsoWorld,
@@ -155,6 +156,22 @@ async function run() {
   stacked.setCutaway(null).setFog(0, null).setFogStyle({ grayscale: 1 });
   renderer.submitWorld(stacked);
   const open = await comparison(renderer);
+  // Figures behind the houses, with and without bloom around them.
+  const crossed = levelsWorld(renderer, textures);
+  addShowThrough(crossed);
+  renderer.submitWorld(crossed);
+  const through = await comparison(renderer);
+  renderer.render();
+  through.presentedDifference = colourDifference(
+    canvasPixels(canvas),
+    renderer.renderReference().rgba,
+  );
+  addBloom(crossed);
+  crossed.setLighting({ ambient: [0.6, 0.6, 0.8] });
+  renderer.submitWorld(crossed);
+  const litThrough = await comparison(renderer);
+  crossed.update(1, { showThrough: 0.5 });
+  const groundThrough = await codeOf(() => renderer.submitWorld(crossed));
   stacked.setLevel(1, null);
   const orphaned = await codeOf(() => renderer.submitWorld(stacked));
 
@@ -293,6 +310,9 @@ async function run() {
     afterRefusals,
     resized,
     levels,
+    through,
+    litThrough,
+    groundThrough,
     terrain,
     lit,
     storeys,
