@@ -21,6 +21,7 @@ import {
   addGrade,
   addShowThrough,
   addContacts,
+  addLevels,
   addWater,
   changeIsoWorld,
   isoWorld,
@@ -59,6 +60,22 @@ function picks(renderer) {
     }
   }
   return result;
+}
+
+/** Lists the sizes of the light textures (RGBA16UI arrays) WebGL2 makes from now on. */
+function watchLightTextures() {
+  const sizes = [];
+  const context = WebGL2RenderingContext.prototype;
+  for (const name of ['texStorage2D', 'texStorage3D']) {
+    const original = context[name];
+    context[name] = function storage(target, mips, format, ...size) {
+      if (format === context.RGBA16UI) {
+        sizes.push(size);
+      }
+      return original.call(this, target, mips, format, ...size);
+    };
+  }
+  return sizes;
 }
 
 async function run() {
@@ -198,6 +215,17 @@ async function run() {
   garden.setLight(2, { position: [4.5, 4.5], radius: 6, color: [1, 1, 1] });
   renderer.submitWorld(garden, { clockMillis: 700 });
   const relit = await comparison(renderer);
+  // Light fields of 48 × 48 samples and 6, 8 and 12 layers. As textures of
+  // just that size, wgpu makes the first and last cube maps on WebGL2, and
+  // the shader reads no light from those.
+  const towers = [];
+  const lightTextures = watchLightTextures();
+  for (const count of [3, 4, 6]) {
+    const tower = litWorld(renderer, textures);
+    addLevels(tower, textures, count);
+    renderer.submitWorld(tower, { clockMillis: 700 });
+    towers.push(await comparison(renderer));
+  }
   const day = litWorld(renderer, textures);
   lightFromSky(day);
   renderer.submitWorld(day, { clockMillis: 700 });
@@ -335,6 +363,8 @@ async function run() {
     covered,
     mood,
     relit,
+    towers,
+    lightTextures: lightTextures.slice(0, 3),
     unlit,
     tooWide,
     picking,
