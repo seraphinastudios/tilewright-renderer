@@ -23,6 +23,16 @@ const MAXIMUM_FACE_HEIGHT: f32 = 8_192.0;
 /// tile, so that one face cannot stretch a view's light over far tiles.
 pub const MAXIMUM_LIGHT_TILE_DISTANCE: i8 = 8;
 
+/// How far all faces move left and up, in pixels.
+///
+/// At common sizes, such as art drawn at half its width, pixel centres land
+/// exactly on texel boundaries and on the edges where faces meet. There the
+/// margin of [`inside`] would pick another texel in one half of a face than in
+/// the other, and backends would round differently. This takes them off. It is
+/// uneven so that it slides along no common edge: not one at 45°, nor one of a
+/// 2:1 tile. Powers of two, so the move is exact.
+const FACE_TIE_OFFSET_PX: [f64; 2] = [1.0 / 128.0, 1.0 / 512.0];
+
 /// One flat face of an object, drawn from either side.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ObjectFace {
@@ -142,10 +152,15 @@ impl Projector {
         let ground = Self::tile_height(view, object) + f64::from(object.z);
         // All faces move onto the pixel grid together, as ground does, so that
         // those of neighbouring objects meet.
-        let shift = [
-            self.ground_shift(0, 0.0, 0.0),
-            self.ground_shift(1, 0.0, 0.0),
-        ];
+        let whole = self.zoom.fract() == 0.0;
+        let shift: [f64; 2] = std::array::from_fn(|axis| {
+            let snapped = if whole {
+                self.ground_shift(axis, 0.0, 0.0)
+            } else {
+                0.0
+            };
+            snapped - FACE_TIE_OFFSET_PX[axis]
+        });
         let offset = object.offset_px.map(|value| f64::from(value) * self.zoom);
         let head = object.tile.map(|value| value as f64);
         // Light follows the object's offset and rise, as it does for sprites.

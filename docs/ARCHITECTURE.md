@@ -119,7 +119,9 @@ never depends on the order of earlier updates.
   such as the sides of a wall or a roof, instead of upright art. A corner is a
   point on the tile plane and a height in art pixels above the object's base,
   so whatever the zoom or terrain scale, faces of neighbouring objects that
-  share a corner share its point on screen, unless their bases differ. The
+  share a corner share its point on screen, unless their bases differ. All faces
+  move a small part of a pixel left and up, which keeps pixel centres off
+  their edges and texel boundaries. The
   object's faces draw in the order listed, at the object's one place in the painter
   order; there is no depth buffer. The slope light shades a face by its normal at
   each corner, falling evenly to nothing right opposite the light, so upright

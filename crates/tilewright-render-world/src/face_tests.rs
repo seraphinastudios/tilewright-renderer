@@ -104,7 +104,12 @@ fn heights(values: [i32; 4]) -> HeightField {
 fn corners_lie_on_the_tile_plane_and_rise_in_art_pixels() {
     let mut view = view(vec![object(1, [2, 2], vec![south(40.0)])]);
     let foot = [[176.0, 138.0], [200.0, 150.0]];
-    let place = |view: &WorldView| quads(view)[0].positions;
+    // Less the small move off pixel ties, which is exact here.
+    let place = |view: &WorldView| {
+        quads(view)[0]
+            .positions
+            .map(|[x, y]| [x + 1.0 / 128.0, y + 1.0 / 512.0])
+    };
     assert_eq!(
         place(&view),
         [foot[0], foot[1], [200.0, 110.0], [176.0, 98.0]]

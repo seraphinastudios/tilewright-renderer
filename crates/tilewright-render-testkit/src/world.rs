@@ -1387,6 +1387,73 @@ mod tests {
         }
     }
 
+    /// Art at half its size, whose texel boundaries lie on pixel centres, takes
+    /// the same one of each two texels all along a face.
+    #[test]
+    fn faces_take_even_texels_at_half_size() {
+        let isometric = |tile_width| Projection::Isometric {
+            tile_width,
+            tile_height: tile_width / 2,
+        };
+        for (projection, art, zoom) in [
+            (isometric(48), 48, 1.0),
+            (isometric(64), 64, 1.0),
+            (isometric(48), 96, 2.0),
+            (Projection::TopDown { tile_size: 32 }, 64, 1.0),
+        ] {
+            let provider = Arc::new(FakeResourceProvider::default());
+            let stripes: Vec<[u8; 4]> = (0..art * 40)
+                .map(|index| [if index % 2 == 0 { 255 } else { 0 }, 0, 255, 255])
+                .collect();
+            let (bytes, digest) = texture_envelope(art, 40, &stripes);
+            provider.insert(ResourceId(1), 1, bytes).unwrap();
+            let half_art = TextureRef {
+                id: ResourceId(1),
+                revision: 1,
+                digest,
+                width: art,
+                height: 40,
+            };
+            let mut view = levels_world_view(224, 160);
+            view.camera.projection = projection;
+            view.camera.zoom = zoom;
+            view.cutaway = None;
+            view.fog.clear();
+            view.objects = vec![WorldObject {
+                faces: vec![ObjectFace {
+                    texture: half_art,
+                    rect: None,
+                    corners: [
+                        [0.0, 1.0, 0.0],
+                        [1.0, 1.0, 0.0],
+                        [1.0, 1.0, 40.0],
+                        [0.0, 1.0, 40.0],
+                    ],
+                    uvs: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+                    normals: [[0.0; 3]; 4],
+                    shade: [1.0; 4],
+                    alpha: 1.0,
+                    light_tile: [0, 0],
+                }],
+                ..WorldObject::new(SemanticId(1), [3, 3], 3, Anchor::Standing, half_art)
+            }];
+            let scene = compile(&view, SceneLimits::default()).unwrap();
+            let frame = ReferenceRenderer::new(offscreen_target(224, 160))
+                .unwrap()
+                .render(RenderRequest {
+                    scene: &scene,
+                    resources: provider,
+                })
+                .unwrap();
+            let reds: Vec<u8> = (0..frame.semantic_ids.len())
+                .filter(|index| frame.semantic_ids[*index] == 1)
+                .map(|index| pixel(&frame, index)[0])
+                .collect();
+            assert!(reds.len() > 500, "{}", reds.len());
+            assert!(reds.iter().all(|red| *red == reds[0]), "{projection:?}");
+        }
+    }
+
     /// Of several covered objects only the front one shows, once.
     #[test]
     fn covered_objects_do_not_add_up() {
