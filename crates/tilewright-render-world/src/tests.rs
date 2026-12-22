@@ -3249,11 +3249,59 @@ mod terrain {
             let middle = shades(12);
             assert!(middle.iter().all(|shade| *shade == middle[0]));
             assert_eq!(middle[0] > 1.0, brighter, "{middle:?}");
-            // Tiles 11 and 12 share two corners, whatever happens at the
-            // edge of the field.
-            assert_eq!(shades(10)[1], shades(11)[0]);
-            assert_eq!(shades(10)[2], shades(11)[3]);
+            // The field's edge along the ramp changes nothing.
+            for tile in (0..25).filter(|tile| (1..4).contains(&(tile % 5))) {
+                assert_eq!(shades(tile), middle, "{tile}");
+            }
         }
+    }
+
+    /// Tiles that blend with the same neighbours shade their corners alike,
+    /// whatever lies beside them: cliffs, holes or nothing.
+    #[test]
+    fn blending_tiles_shade_shared_corners_alike() {
+        // Ramps along x and y, cut by a cliff, with a hole.
+        let mut heights: Vec<i32> = (0..64)
+            .map(|index| index % 8 * 5 + index / 8 * 3 + if index / 8 > 4 { 100 } else { 0 })
+            .collect();
+        heights[20] += 2;
+        let mut view = land(8, &heights);
+        view.heights.heights[10] = None;
+        view.objects.remove(10);
+        view.slope_light = LIGHT;
+        let projector = super::super::Projector::new(&view, SceneLimits::default());
+        let mut corners = std::collections::BTreeMap::new();
+        for object in &view.objects {
+            let [x, y] = object.tile;
+            let shades = projector.corner_shades(&view, object).unwrap_or([1.0; 4]);
+            for (shade, [dx, dy]) in shades.into_iter().zip([[0, 0], [1, 0], [1, 1], [0, 1]]) {
+                // The cliff parts each corner's tiles into two groups.
+                let first = *corners.entry(([x + dx, y + dy], y > 4)).or_insert(shade);
+                assert_eq!(shade, first, "corner {dx},{dy} of {x},{y}");
+            }
+        }
+    }
+
+    /// Art that reaches far above its diamond keeps its slope's brightness.
+    #[test]
+    fn tall_ground_art_is_not_shaded_beyond_its_slope() {
+        let range = |height: u32| {
+            let mut view = land(3, &[0, 0, 0, 0, 8, 0, 0, 0, 0]);
+            view.slope_light = LIGHT;
+            for object in &mut view.objects {
+                object.animation = Animation::still(texture(3, 48, height));
+                object.cliff = None;
+            }
+            let shades = quads(&view).into_iter().flat_map(|quad| quad.shade);
+            shades.fold((2.0_f32, 0.0_f32), |(low, high), shade| {
+                (low.min(shade), high.max(shade))
+            })
+        };
+        let ((low, high), (tall_low, tall_high)) = (range(23), range(96));
+        assert!(
+            tall_low > low - 0.2 && tall_high < high + 0.2,
+            "{tall_low} {tall_high}"
+        );
     }
 
     #[test]
@@ -3341,12 +3389,29 @@ mod terrain {
         let view = land(3, &[0, 0, 0, 40, 40, 40, 0, 8, 0]);
         let faces: Vec<Quad> = quads(&view).into_iter().filter(is_face).collect();
         assert!(!faces.is_empty());
-        for pair in faces.windows(2) {
-            if pair[0].semantic_id == pair[1].semantic_id && pair[0].part + 1 == pair[1].part {
-                assert_eq!(pair[0].positions[3], pair[1].positions[0]);
-                assert_eq!(pair[0].positions[2], pair[1].positions[1]);
+        // Courses run along the top edge, with the art neither bent nor
+        // squeezed, and the pieces fill the whole face.
+        let mut area = std::collections::BTreeMap::new();
+        for quad in &faces {
+            let [first, ..] = quad.positions;
+            let side = quad.part / super::super::MAXIMUM_FACE_PARTS;
+            let slant = if side == 0 { 0.5 } else { -0.5 };
+            for (point, uv) in quad.positions.iter().zip(quad.uvs) {
+                let along = point[0] - first[0];
+                let depth = point[1] - first[1] - along * slant;
+                assert!((along - (uv[0] - quad.uvs[0][0]) * 24.0).abs() < 1.0e-3);
+                assert!((depth - (uv[1] - quad.uvs[0][1]) * 16.0).abs() < 1.0e-3);
             }
+            let twice: f32 = (0..4)
+                .map(|index| {
+                    let (a, b) = (quad.positions[index], quad.positions[(index + 1) % 4]);
+                    a[0] * b[1] - b[0] * a[1]
+                })
+                .sum();
+            *area.entry((quad.semantic_id.0, side)).or_insert(0.0) += twice.abs() / 2.0;
         }
+        // Tile (1, 1) stands 40 above neighbours that meet at 0, 4 and 4.
+        assert!((area[&(5, 0)] - 24.0 * (f32::midpoint(36.0, 36.0) + 2.0)).abs() < 60.0);
         assert!(
             faces
                 .iter()
@@ -3358,9 +3423,94 @@ mod terrain {
         let mut tall = land(2, &[3_000, 0, 0, 0]);
         tall.camera.height = 8_000;
         let faces = quads(&tall).into_iter().filter(is_face).count();
+        // The bottom slopes, so each face has a row of two pieces.
         assert_eq!(faces, 128);
         let projector = super::super::Projector::new(&tall, SceneLimits::default());
         assert_eq!(projector.quads_per_draw(&tall, &tall.objects[0]), 129);
+    }
+
+    /// Faces and the ground beside them share their pixel edges, so no slit
+    /// of background shows at any camera position or zoom.
+    #[test]
+    fn no_slit_opens_beside_a_face() {
+        let mut heights = [0; 36];
+        heights[..18].fill(30);
+        for zoom in [1.0, 1.1, 1.37, 2.0, 0.8] {
+            for step in 0..400_u32 {
+                let mut view = land(6, &heights);
+                view.camera = Camera {
+                    projection: Projection::TopDown { tile_size: 16 },
+                    center: [2.9 + f64::from(step) / 1_600.0, 2.5],
+                    zoom,
+                    width: 141,
+                    height: 141,
+                    ..view.camera
+                };
+                let (faces, ground): (Vec<_>, Vec<_>) = quads(&view).into_iter().partition(is_face);
+                assert!(!faces.is_empty());
+                for face in faces {
+                    let own = ground
+                        .iter()
+                        .find(|quad| quad.semantic_id == face.semantic_id)
+                        .unwrap();
+                    for corner in 0..4 {
+                        assert_eq!(face.positions[corner][0], own.positions[corner][0]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Faces are drawn, charged and counted once, whatever the frames.
+    #[test]
+    fn faces_do_not_depend_on_the_animation() {
+        let mut view = land(2, &[40, 0, 0, 0]);
+        let still = quads(&view);
+        let small = AnimationFrame::whole(texture(4, 24, 12), 10);
+        let shown = view.objects[0].animation.frames[0];
+        view.objects[0].animation.frames = vec![
+            AnimationFrame {
+                millis: 10,
+                ..shown
+            },
+            small,
+        ];
+        assert_eq!(quads(&view), still);
+        // The faces' level lifts them, and their art counts as a texture.
+        let faces =
+            |view: &WorldView| -> Vec<Quad> { quads(view).into_iter().filter(is_face).collect() };
+        let base = faces(&view);
+        let mut upper = view.clone();
+        upper.levels.insert(
+            1,
+            std::sync::Arc::new(crate::Level {
+                elevation: 7,
+                heights: view.heights.clone(),
+            }),
+        );
+        for object in &mut upper.objects {
+            object.level = 1;
+        }
+        for (low, high) in base.iter().zip(faces(&upper)) {
+            assert_eq!(low.positions[0][1] - 7.0, high.positions[0][1]);
+        }
+        let mut many = land(2, &[0; 4]);
+        many.objects[0].animation.frames = (0..1_024)
+            .map(|index| AnimationFrame::whole(texture(100 + index, 48, 23), 1))
+            .collect();
+        for (index, first) in [(1, 2_000), (2, 4_000), (3, 6_000)] {
+            many.objects[index].animation.frames = (0..1_024)
+                .map(|index| AnimationFrame::whole(texture(first + index, 48, 23), 1))
+                .collect();
+        }
+        assert_eq!(
+            compile(&many, SceneLimits::default()),
+            Err(Error::Scene(tilewright_scene::Error::LimitExceeded))
+        );
+        for object in &mut many.objects {
+            object.cliff = None;
+        }
+        assert!(compile(&many, SceneLimits::default()).is_ok());
     }
 
     #[test]
@@ -3411,18 +3561,24 @@ mod terrain {
         });
     }
 
+    /// Everything `view` holds, as one update.
+    fn filled(view: &WorldView) -> WorldUpdate {
+        let mut update = WorldUpdate {
+            heights: Some(view.heights.clone()),
+            stretch: Some(view.stretch),
+            ..WorldUpdate::default()
+        };
+        for object in view.objects.clone() {
+            update.put(object);
+        }
+        update
+    }
+
     #[test]
     fn a_kept_world_follows_the_light() {
         let hill = land(3, &[0, 0, 0, 0, 40, 6, 0, 0, 0]);
         let mut world = RetainedWorld::new(hill.camera, SceneLimits::default());
-        let mut first = WorldUpdate {
-            heights: Some(hill.heights.clone()),
-            stretch: Some(hill.stretch),
-            ..WorldUpdate::default()
-        };
-        for object in hill.objects.clone() {
-            first.put(object);
-        }
+        let first = filled(&hill);
         let light = |light| WorldUpdate {
             slope_light: Some(light),
             ..WorldUpdate::default()
@@ -3437,5 +3593,16 @@ mod terrain {
             assert_ne!(scene.quads(), last);
             last = scene.quads().to_vec();
         }
+        // Light cuts flat tiles beside a slope, which a tight budget refuses.
+        let mut heights = [0; 25];
+        heights[12] = 8;
+        let hill = land(5, &heights);
+        let limits = SceneLimits {
+            maximum_quads: quads(&hill).len(),
+            ..SceneLimits::default()
+        };
+        let mut world = RetainedWorld::new(hill.camera, limits);
+        world.frame(filled(&hill), hill.camera, 0).unwrap();
+        assert!(world.frame(light(LIGHT), hill.camera, 0).is_err());
     }
 }

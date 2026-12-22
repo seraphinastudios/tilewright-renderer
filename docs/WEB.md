@@ -313,8 +313,10 @@ world.put({ id: 1, tile: [0, 0], anchor: 'ground', texture: grass, cliff: { text
 ```
 
 `toward` turns the light: tile x, tile y and up, `[-0.5, 0.5, 1]` by default,
-from the left of an isometric view. A ground object's `cliff` art covers the
-drops in front of its tile.
+from the left of an isometric view. Slopes facing right
+away from the light turn black at strength 1. A ground object's `cliff` art
+covers the drops in front of its tile; standing objects and ground of several
+tiles cannot have any.
 
 ### Levels, cutaways and fog
 

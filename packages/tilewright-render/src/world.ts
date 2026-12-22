@@ -126,7 +126,7 @@ export interface WorldObjectInput {
   /**
    * Art for the cliff faces under a ground tile, shown wherever the terrain
    * drops at a hard edge in front of it. It spans one tile edge and repeats
-   * downwards.
+   * downwards. Only for ground of one tile.
    */
   readonly cliff?: { readonly texture: TextureIdentity; readonly frame?: TextureRect };
 }

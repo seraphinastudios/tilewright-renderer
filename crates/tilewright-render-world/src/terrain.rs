@@ -72,22 +72,26 @@ impl CliffArt {
 /// Most times a face's art repeats downwards; it stretches on taller faces.
 pub(crate) const MAXIMUM_FACE_ROWS: u16 = 64;
 
-/// One row of a cliff face: corners in world pixels, top left first and
-/// clockwise, and their texture coordinates.
-pub(crate) struct FaceRow {
-    pub corners: [[f64; 2]; 4],
+/// Most quads one face becomes: the row where its lower side ends takes two.
+pub(crate) const MAXIMUM_FACE_PARTS: u16 = MAXIMUM_FACE_ROWS + 1;
+
+/// One quad of a cliff face. Each point is how far along the face it lies,
+/// from 0 at its left side to 1 at its right, and its depth under the top
+/// edge there, in world pixels.
+pub(crate) struct FacePiece {
+    pub points: [[f64; 2]; 4],
     pub uvs: [[f32; 2]; 4],
 }
 
 /// A drop in front of a tile, seen from the front.
 pub(crate) struct Face {
     /// Its top left and top right corners in world pixels.
-    top: [[f64; 2]; 2],
+    pub top: [[f64; 2]; 2],
     /// How far each side drops, in world pixels, with the overlap.
     drop: [f64; 2],
     /// World pixels one repeat of the art covers.
     repeat: f64,
-    pub rows: u16,
+    rows: u16,
     pub shade: f32,
 }
 
@@ -112,35 +116,57 @@ impl Face {
         })
     }
 
-    /// Row `index`, from the top. Each side of a row ends where its drop
-    /// does, so rows meet exactly and fill the face whatever its slant.
-    #[allow(clippy::cast_possible_truncation)]
-    pub(crate) fn row(&self, index: u16) -> FaceRow {
-        let start = f64::from(index) * self.repeat;
-        let side = |side: usize, u: f32, below: f64| {
-            let depth = (start + below).min(self.drop[side]);
-            let [x, y] = self.top[side];
-            let v = ((depth - start) / self.repeat).max(0.0);
-            ([x, y + depth], [u, v as f32])
-        };
-        let corners = [
-            side(0, 0.0, 0.0),
-            side(1, 1.0, 0.0),
-            side(1, 1.0, self.repeat),
-            side(0, 0.0, self.repeat),
+    /// The face's quads, from the top. Each row is a level band of the art,
+    /// cut off along the face's bottom edge, so courses run straight whatever
+    /// the edge's slant. Pieces share whole edges, so nothing opens between
+    /// them.
+    #[allow(clippy::manual_clamp)]
+    pub(crate) fn pieces(&self) -> impl Iterator<Item = FacePiece> + '_ {
+        // Worked out from the side that drops less, and turned round after.
+        let turned = self.drop[0] > self.drop[1];
+        let [low, high] = [
+            self.drop[usize::from(turned)],
+            self.drop[usize::from(!turned)],
         ];
-        FaceRow {
-            corners: corners.map(|corner| corner.0),
-            uvs: corners.map(|corner| corner.1),
-        }
+        // How far along the bottom edge reaches a depth between the two.
+        let reaches = move |depth: f64| ((depth - low) / (high - low)).max(0.0).min(1.0);
+        (0..self.rows).flat_map(move |row| {
+            let start = f64::from(row) * self.repeat;
+            let end = start + self.repeat;
+            let piece = |points: [[f64; 2]; 4]| {
+                let points =
+                    points.map(|[along, depth]| [if turned { 1.0 - along } else { along }, depth]);
+                #[allow(clippy::cast_possible_truncation)]
+                let uvs = points
+                    .map(|[along, depth]| [along as f32, ((depth - start) / self.repeat) as f32]);
+                FacePiece { points, uvs }
+            };
+            let from = if low < start { reaches(start) } else { 0.0 };
+            let bottom = if low >= end {
+                [0.0, end]
+            } else if high > end {
+                [reaches(end), end]
+            } else if low < start {
+                [from, start]
+            } else {
+                [0.0, low]
+            };
+            let band = piece([[from, start], [1.0, start], [1.0, end.min(high)], bottom]);
+            // Where the bottom edge leaves both the side and the band, a
+            // corner is left.
+            let corner = (low >= start && low < end && high > end)
+                .then(|| piece([[0.0, start], bottom, [0.0, low], [0.0, start]]));
+            [Some(band), corner].into_iter().flatten()
+        })
     }
 }
 
 impl Projector {
     /// The brightness of ground art's four corners, clockwise from its
     /// tile's x and y, or `None` if nothing shades it. Tiles that blend
-    /// across a corner find the same slope there, so shading runs on from
-    /// one to the next; across a cliff each side keeps its own.
+    /// with the same neighbours at a corner find the same slope there, so
+    /// shading runs on from one to the next; across a cliff each side keeps
+    /// its own.
     #[allow(clippy::float_cmp)]
     pub(crate) fn corner_shades(&self, view: &WorldView, object: &WorldObject) -> Option<[f32; 4]> {
         if view.slope_light.strength <= 0.0 || !self.stretch.enabled {
@@ -159,16 +185,27 @@ impl Projector {
         };
         let steepness = f64::from(self.stretch.pixels_per_unit) / side;
         let shades = [[0, 0], [across, 0], [across, down], [0, down]].map(|[dx, dy]| {
+            // Only slopes between two tiles that blend here count, so every
+            // tile that blends with the same neighbours finds the same one,
+            // beside a cliff, a hole or the field's edge too.
             let height = |east: i64, south: i64| {
                 heights
                     .get(x + dx + east, y + dy + south)
                     .filter(|height| self.blends(*height, own))
-                    .map_or(f64::from(own), f64::from)
+                    .map(f64::from)
+            };
+            let slope = |pairs: [[Option<f64>; 2]; 2]| {
+                let mut slopes = pairs.into_iter().filter_map(|[from, to]| Some(to? - from?));
+                match (slopes.next(), slopes.next()) {
+                    (Some(first), Some(second)) => f64::midpoint(first, second),
+                    (Some(only), None) => only,
+                    _ => 0.0,
+                }
             };
             let (north_west, north_east) = (height(-1, -1), height(0, -1));
             let (south_west, south_east) = (height(-1, 0), height(0, 0));
-            let along_x = (north_east + south_east - north_west - south_west) / 2.0;
-            let along_y = (south_west + south_east - north_west - north_east) / 2.0;
+            let along_x = slope([[north_west, north_east], [south_west, south_east]]);
+            let along_y = slope([[north_west, south_west], [north_east, south_east]]);
             view.slope_light
                 .shade([-along_x * steepness, -along_y * steepness, 1.0])
         });
