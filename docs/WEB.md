@@ -388,7 +388,8 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   cave or a house whose upper levels the page does not have, add a level that
   has `floors` in `setWalls` and no objects.
 - `shadow` on an object casts a soft shadow that turns with the sun. Leave it
-  out for art that has a shadow painted in.
+  out for art that has a shadow painted in. A world with a sky and light
+  refuses more than about 10,000 slim ones with `limit-exceeded`.
 - `contact` on a standing object darkens the ground right under it, with or
   without lighting: `contact: { radius: 0.35, strength: 0.5 }`. It moves with
   `offset` and stays on the ground when `z` lifts the object.
