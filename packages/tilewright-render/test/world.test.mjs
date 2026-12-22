@@ -8,8 +8,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
 
-const HEAD = 40 * 4;
+const HEAD = 41 * 4;
 const FRAME = 17 * 4;
+const FACE = 38 * 4 + FRAME;
 const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
 const tree = (id, more = {}) => ({ id, tile: [1, 2], anchor: 'standing', texture, ...more });
 
@@ -120,6 +121,59 @@ test('objects show through what covers them only when asked to', () => {
   const floats = new Float32Array(records.buffer);
   assert.deepEqual([0, 1].map((index) => floats[((HEAD + FRAME) / 4) * index + 39]), [0, 0.5]);
   refused(() => world.put(tree(3, { showThrough: Number.NaN })));
+});
+
+test('faces are packed after the art, with what they leave out filled in', () => {
+  const { world, submit } = subject();
+  const other = { id: 8, revision: 2, digest: 'cd'.repeat(32) };
+  // prettier-ignore
+  const corners = [[0, 1, 0], [1, 1, 2], [1, 1, 48], [0, 1, 46]];
+  // prettier-ignore
+  const uvs = [[0, 1], [1, 0.5], [1, 0], [0, 0.25]];
+  const face = { texture: other, corners, uvs };
+  // prettier-ignore
+  const normals = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [-1, 0, 0]];
+  const wall = (id, faces, more) => ({ id, tile: [1, 2], anchor: 'standing', faces, ...more });
+  const frame = { x: 1, y: 2, width: 3, height: 4 };
+  world.put(
+    wall(1, [
+      { ...face, normal: [0, 1, 0] },
+      { ...face, frame, normals, shade: [0, 0.5, 1, 2], alpha: 0.5, lightTile: [-1, 127] },
+    ]),
+  );
+  const records = submit(0).find(([name]) => name === 'change')[1].slice();
+  const [floats, words] = [new Float32Array(records.buffer), new Uint32Array(records.buffer)];
+  assert.equal(records.length, HEAD + FRAME + 2 * FACE);
+  assert.equal(words[40], 2);
+  // The object's own art, which is not drawn, is that of its first face.
+  assert.deepEqual([...words.slice(HEAD / 4, HEAD / 4 + 3)], [8, 0, 2]);
+  const [first, second] = [0, 1].map((index) => (HEAD + FRAME + index * FACE) / 4);
+  const numbers = (from, count) => [...floats.slice(from, from + count)];
+  assert.deepEqual(numbers(first, 20), [...corners.flat(), ...uvs.flat()]);
+  assert.deepEqual(numbers(first + 20, 12), [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]);
+  assert.deepEqual(numbers(first + 32, 5), [1, 1, 1, 1, 1]);
+  assert.equal(words[first + 37], 0);
+  assert.deepEqual(numbers(second + 20, 12), normals.flat());
+  assert.deepEqual(numbers(second + 32, 5), [0, 0.5, 1, 2, 0.5]);
+  assert.equal(words[second + 37], 0x7fff);
+  assert.deepEqual([...words.slice(second + 38, second + 47)], [8, 0, 2, 0, 1, 2, 3, 4, 0]);
+  assert.equal(records.at(-1), 0xcd);
+
+  for (const faces of [
+    [{ ...face, corners: corners.slice(1) }],
+    [{ ...face, uvs: [...uvs, [0, 0]] }],
+    [{ ...face, normal: [0, 1] }],
+    [{ ...face, normal: [0, 1, 0], normals }],
+    [{ ...face, shade: [1] }],
+    [{ ...face, alpha: Number.NaN }],
+    [{ ...face, lightTile: [128, 0] }],
+    [],
+  ]) {
+    refused(() => world.put(wall(2, faces)));
+  }
+  refused(() => world.put(wall(2, [face], { texture })));
+  refused(() => world.put(wall(2, [face], { frame })));
+  assert.throws(() => world.put(wall(2, new Array(1025).fill(face))), { code: 'limit-exceeded' });
 });
 
 test('a refused submit drops its changes', () => {

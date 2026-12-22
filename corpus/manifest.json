@@ -514,6 +514,28 @@
       }
     },
     {
+      "name": "world-faces",
+      "width": 256,
+      "height": 192,
+      "clock_millis": 700,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 89,
+        "resource_requests": 5,
+        "uploaded_bytes": 13440,
+        "vertex_count": 534,
+        "vertex_allocation_bytes": 72624,
+        "target_allocation_bytes": 540672
+      },
+      "digests": {
+        "rgba8": "46b73ccde9d59d691ea4b1ed5070c803675ecf13c7f16acb1716c28e68192bca",
+        "semantic_u32le": "d377f201faa9194a5972e6e9c11c9c0129f3e4d390910b08d5885ba880e6ce7d",
+        "depth_i16le": "ee178a4a030947ac2d2a797db024d643a5ae9a3ca5b835dd36385b7832b62656",
+        "coverage_u8": "2c5dffa5ec1507966f2b0a4aa6bfac5127b4c78e98bc1aa8b606edcdd02d4a97"
+      }
+    },
+    {
       "name": "atlas-layered-characters",
       "width": 112,
       "height": 64,

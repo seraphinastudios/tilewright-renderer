@@ -10,9 +10,9 @@ use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, Camera, CliffArt, ContactShadow, Cutaway, Flicker, FogField,
-    FogStyle, GlowEffect, HeightField, Level, Light, Lighting, Projection, Shadow, Sky, SkyLight,
-    SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField, Water, WorldObject, WorldView,
-    compile,
+    FogStyle, GlowEffect, HeightField, Level, Light, Lighting, ObjectFace, Projection, Shadow, Sky,
+    SkyLight, SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField, Water, WorldObject,
+    WorldView, compile,
 };
 use tilewright_scene::{
     Bloom, Digest256, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
@@ -796,6 +796,112 @@ pub fn sky_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
         }
     }
     view.lights.clear();
+    compiled(&view)
+}
+
+/// [`lit_world_scene`] with the walls the light already stops at drawn as
+/// faces, a pane in the doorway, and a small roof whose sides look round.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn faces_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    const UPRIGHT: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let mut view = lit_world_view(width, height);
+    view.slope_light.strength = 0.75;
+    let face = |texture, corners, uvs, normals| ObjectFace {
+        texture: world_texture(texture),
+        // As for the cliffs of `terrain_world_scene`.
+        rect: Some(TextureRect {
+            x: 0,
+            y: 0,
+            width: 15,
+            height: 16,
+        }),
+        corners,
+        uvs,
+        normals,
+        shade: [1.0; 4],
+        alpha: 1.0,
+        light_tile: [0, 0],
+    };
+    let south = ObjectFace {
+        light_tile: [0, 1],
+        ..face(
+            STONE,
+            [
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 1.0, 37.0],
+                [0.0, 1.0, 37.0],
+            ],
+            UPRIGHT,
+            [[0.0, 1.0, 0.0]; 4],
+        )
+    };
+    let east = ObjectFace {
+        light_tile: [1, 0],
+        // Darker at the foot.
+        shade: [0.5, 0.5, 1.0, 1.0],
+        ..face(
+            STONE,
+            [
+                [1.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 37.0],
+                [1.0, 1.0, 37.0],
+            ],
+            UPRIGHT,
+            [[1.0, 0.0, 0.0]; 4],
+        )
+    };
+    let pane = ObjectFace {
+        texture: world_texture(MEADOW),
+        alpha: 0.5,
+        ..east
+    };
+    let rim: [[f32; 3]; 4] = [
+        [0.0, 0.0, 16.0],
+        [1.0, 0.0, 16.0],
+        [1.0, 1.0, 16.0],
+        [0.0, 1.0, 16.0],
+    ];
+    let ways: [[f32; 3]; 4] = [
+        [-1.0, -1.0, 1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, 1.0, 1.0],
+    ];
+    let roof = (0..4)
+        .map(|side| {
+            let next = (side + 1) % 4;
+            let (top, up) = ([0.5, 0.5, 41.0], [0.0, 0.0, 1.0]);
+            face(
+                MEADOW,
+                [rim[side], rim[next], top, top],
+                [[0.0, 1.0], [1.0, 1.0], [0.5, 0.0], [0.5, 0.0]],
+                [ways[side], ways[next], up, up],
+            )
+        })
+        .collect();
+    for (id, tile, faces) in [
+        (200, [2, 4], vec![south]),
+        (201, [3, 4], vec![south]),
+        (202, [4, 4], vec![south, east]),
+        (203, [4, 2], vec![east]),
+        (204, [4, 3], vec![pane]),
+        (205, [7, 3], roof),
+    ] {
+        view.objects.push(WorldObject {
+            faces,
+            ..WorldObject::new(
+                SemanticId(id),
+                tile,
+                4,
+                Anchor::Standing,
+                world_texture(STONE),
+            )
+        });
+    }
     compiled(&view)
 }
 
