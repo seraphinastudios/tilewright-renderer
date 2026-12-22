@@ -222,6 +222,8 @@ export function addShowThrough(world) {
     world.update(id, { showThrough: 0.75 });
   }
   world.update(68, {
+    // Too faint to count as a cover.
+    alpha: 0.375,
     contact: { radius: 0.5, strength: 0.5 },
     glow: { color: [1, 0.75, 0.25, 0.5], radius: 8 },
   });

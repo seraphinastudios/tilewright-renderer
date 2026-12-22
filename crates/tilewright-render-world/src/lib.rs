@@ -545,7 +545,9 @@ pub struct WorldObject {
     /// and contact shadow do not show through, and neither do objects that
     /// the [`Cutaway`] opens or the fog hides. Where several such objects are
     /// covered, only the front one shows, and none shows through another in
-    /// sight. Clicks still pick what covers it.
+    /// sight. Clicks still pick what covers it. Art whose `alpha`, times the
+    /// opacity of its cutaway, is below 0.5 does not count as a cover, but the
+    /// translucent parts of a texture do.
     pub show_through: f32,
 }
 

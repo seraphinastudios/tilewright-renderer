@@ -108,7 +108,9 @@ never depends on the order of earlier updates.
   where other art covers it on the screen, such as a walkway some levels up and
   nearer the viewer, which a cutaway leaves alone. It shows its own art, in its
   own light, at that share of its opacity. Parts in sight stay exactly as they
-  are, and picking still finds what covers it. Where several such objects are
+  are, and picking still finds what covers it. Art that the object's `alpha` or
+  the cutaway's opacity draws at less than half does not count as a cover, but
+  the translucent parts of a texture do. Where several such objects are
   covered, the front one shows, and none shows through another in sight. A
   glow and a contact shadow do not show through, nor does an object that the
   cutaway opens or the fog hides. The object's quads count once more towards

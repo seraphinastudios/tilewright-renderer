@@ -347,7 +347,7 @@ fn raster_quad(
                 }
             };
             if source[3] != 0 {
-                if quad.glow.is_none() && !quad.spot {
+                if !quad.leaves_marks() {
                     if marks[index] && quad.reveal == Reveal::Copy {
                         return;
                     }

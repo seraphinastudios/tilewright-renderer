@@ -464,6 +464,8 @@ fn show_through_world_view(width: u32, height: u32) -> WorldView {
             50 | 52 | 54 | 56 => object.show_through = 0.375,
             59 | 61 | 63 | 65 => object.show_through = 0.75,
             68 => {
+                // Too faint to count as a cover.
+                object.alpha = 0.375;
                 object.contact = Some(ContactShadow {
                     radius: 0.5,
                     strength: 0.5,
@@ -1204,6 +1206,34 @@ mod tests {
             }
         }
         assert!(changed > 200, "{changed}");
+    }
+
+    /// Art below half opacity leaves what is behind it in sight, so nothing
+    /// shows through it; more opaque art is a cover.
+    #[test]
+    fn nothing_shows_through_a_faint_cover() {
+        let mut view = levels_world_view(224, 160);
+        view.cutaway = None;
+        view.fog.clear();
+        view.objects.truncate(49);
+        for (id, texture, show_through) in [(100, ORB, 0.5), (101, PILLAR, 0.0)] {
+            view.objects.push(WorldObject {
+                show_through,
+                ..WorldObject::new(
+                    SemanticId(id),
+                    [3, 3],
+                    3,
+                    Anchor::Standing,
+                    world_texture(texture),
+                )
+            });
+        }
+        for (alpha, shows) in [(0.3, false), (0.49, false), (0.5, true), (1.0, true)] {
+            view.objects[50].alpha = alpha;
+            let mut plain = view.clone();
+            plain.objects[49].show_through = 0.0;
+            assert_eq!(drawn(&view).rgba8 != drawn(&plain).rgba8, shows, "{alpha}");
+        }
     }
 
     /// Of several covered objects only the front one shows, once.

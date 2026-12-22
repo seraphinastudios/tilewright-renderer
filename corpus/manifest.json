@@ -507,10 +507,10 @@
         "target_allocation_bytes": 394240
       },
       "digests": {
-        "rgba8": "e261cef363faa34adcbb6bf1a5d7b5ad8763ffad188decf9d1379e84783a61cf",
+        "rgba8": "8585fc5f30c57d330dacaeec39214d50bc9a0ffb3676d04d1b113cf368a73d4e",
         "semantic_u32le": "8810fff5dab7b29fa3907c153eda36d02a5b9bb8727109a4a06786f3f830139e",
         "depth_i16le": "d5f12f0e25cc12055a8a7ce0a90cec65d0ad677674d9398b9675d4c1adcedff7",
-        "coverage_u8": "a4cff749680d675f62b6a5dd0b022d1a5bf2e95c97bd493b053f54e1edd53a83"
+        "coverage_u8": "b42e79ca219d2585dd37f24506b45371948d6c5a1e64ff54e4a13c83015ed800"
       }
     },
     {

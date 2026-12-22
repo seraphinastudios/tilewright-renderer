@@ -795,7 +795,8 @@ impl WgpuRenderer {
     }
 
     /// What a scene draws with into a target of `format`: the offscreen
-    /// format if it writes every channel.
+    /// format if it writes every channel. With bloom or a grade, a surface
+    /// takes only the interface, which needs no marks.
     fn scene_pipelines(
         &mut self,
         scene: &SceneBundle,
@@ -803,6 +804,8 @@ impl WgpuRenderer {
         writes: wgpu::ColorWrites,
     ) -> ScenePipelines {
         let lit = scene.light().is_some();
+        let draws_world = writes == wgpu::ColorWrites::ALL
+            || (scene.bloom().is_none() && scene.grade().is_none());
         ScenePipelines {
             plain: if lit {
                 self.ensure_lit_pipelines(format, writes)
@@ -811,8 +814,7 @@ impl WgpuRenderer {
             } else {
                 self.ensure_surface_pipelines(format)
             },
-            marking: scene
-                .reveals()
+            marking: (scene.reveals() && draws_world)
                 .then(|| self.ensure_marking_pipelines(format, writes, lit)),
         }
     }
@@ -2115,8 +2117,8 @@ enum Marks {
 }
 
 /// How a quad treats the marks, and its stencil reference.
-const fn marks_of(quad: &Quad) -> (Marks, u32) {
-    if quad.glow.is_some() || quad.spot {
+fn marks_of(quad: &Quad) -> (Marks, u32) {
+    if quad.leaves_marks() {
         return (Marks::Keep, 0);
     }
     match quad.reveal {

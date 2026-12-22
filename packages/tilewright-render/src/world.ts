@@ -180,7 +180,8 @@ export interface WorldObjectInput {
   /**
    * How strongly standing art shows where other art covers it, 0 to 1; 0, not
    * at all, by default. The parts in sight stay as they are, and clicks still
-   * pick what covers it.
+   * pick what covers it. Art drawn at less than half `alpha`, or faded that
+   * far by the cutaway, does not count as a cover.
    */
   readonly showThrough?: number;
 }
