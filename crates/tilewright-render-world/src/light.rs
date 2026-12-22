@@ -662,11 +662,17 @@ impl Mask {
         let end = [to[0], to[1]].map(|value| value.floor() as i64);
         let mut left = [0, 1].map(|axis| (end[axis] - tile[axis]).abs());
         let way: [f32; 3] = std::array::from_fn(|axis| to[axis] - from[axis]);
-        // How far along the ray the next edge on each axis lies.
+        // The side it leaves tiles by on each axis, and how far along the ray
+        // the next such edge lies.
+        let sides = [
+            if way[0] > 0.0 { 1 } else { 3 },
+            if way[1] > 0.0 { 2 } else { 0 },
+        ];
         let edge = |axis: usize, tile: i64| {
             let edge = if way[axis] > 0.0 { tile + 1 } else { tile };
             (edge as f32 - from[axis]) / way[axis]
         };
+        let mut next = [edge(0, tile[0]), edge(1, tile[1])];
         // And the next floor.
         let floor = |storey: usize| {
             let next = storey.max(if last > storey { storey + 1 } else { 0 });
@@ -678,38 +684,58 @@ impl Mask {
         };
         let clear = |opacity: u8| f32::from(u8::MAX - opacity) / f32::from(u8::MAX);
         let mut light = 1.0;
-        while left != [0, 0] || storey != last {
-            let axis =
-                usize::from(left[0] == 0 || (left[1] != 0 && edge(1, tile[1]) < edge(0, tile[0])));
-            let wall =
-                if storey != last && (left == [0, 0] || floor(storey) < edge(axis, tile[axis])) {
-                    let upper = storey.max(last.min(storey + 1));
-                    light *= clear(self.wall(upper, tile).floor);
-                    storey = if last > storey {
-                        storey + 1
-                    } else {
-                        storey - 1
-                    };
-                    self.wall(storey, tile)
+        let mut wall = self.wall(storey, tile);
+        while storey != last {
+            let axis = usize::from(left[0] == 0 || (left[1] != 0 && next[1] < next[0]));
+            if left == [0, 0] || floor(storey) < next[axis] {
+                let upper = storey.max(last.min(storey + 1));
+                light *= clear(self.wall(upper, tile).floor);
+                storey = if last > storey {
+                    storey + 1
                 } else {
-                    let side = match (axis, way[axis] > 0.0) {
-                        (0, true) => 1,
-                        (0, false) => 3,
-                        (_, true) => 2,
-                        (_, false) => 0,
-                    };
-                    light *= clear(self.wall(storey, tile).sides[side]);
-                    tile = beside(tile, side);
-                    left[axis] -= 1;
-                    let wall = self.wall(storey, tile);
-                    light *= clear(wall.sides[(side + 2) % 4]);
-                    wall
+                    storey - 1
                 };
+                wall = self.wall(storey, tile);
+            } else {
+                let side = sides[axis];
+                light *= clear(wall.sides[side]);
+                tile = beside(tile, side);
+                left[axis] -= 1;
+                next[axis] = edge(axis, tile[axis]);
+                wall = self.wall(storey, tile);
+                light *= clear(wall.sides[(side + 2) % 4]);
+            }
             if left != [0, 0] || storey != last {
                 light *= clear(wall.body);
             }
             if light <= 0.0 {
                 return 0.0;
+            }
+        }
+        // Within a storey, which is most of the work, there are no floors.
+        let enter = |light: &mut f32, own: &mut Wall, tile, side: usize, body: bool| {
+            let entered = self.wall(storey, tile);
+            *light *= clear(own.sides[side]) * clear(entered.sides[(side + 2) % 4]);
+            if body {
+                *light *= clear(entered.body);
+            }
+            *own = entered;
+        };
+        let ([mut x, mut y], [mut across, mut down]) = (tile, left);
+        let [mut next_x, mut next_y] = next;
+        while light > 0.0 {
+            if across != 0 && (down == 0 || next_y >= next_x) {
+                x += if way[0] > 0.0 { 1 } else { -1 };
+                across -= 1;
+                next_x = edge(0, x);
+                enter(&mut light, &mut wall, [x, y], sides[0], across + down != 0);
+            } else if down != 0 {
+                y += if way[1] > 0.0 { 1 } else { -1 };
+                down -= 1;
+                next_y = edge(1, y);
+                enter(&mut light, &mut wall, [x, y], sides[1], across + down != 0);
+            } else {
+                break;
             }
         }
         light

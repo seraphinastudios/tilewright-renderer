@@ -390,7 +390,9 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 - `shadow` on an object casts a soft shadow that turns with the sun. Leave it
   out for art that has a shadow painted in.
 - Lights that reach too many tiles and levels together are refused, but only while there
-  is lighting: `setLighting` can then be refused for lights set before it.
+  is lighting: `setLighting` can then be refused for lights set before it. With
+  `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
+  within reach.
 
 ### Levels, cutaways and fog
 
