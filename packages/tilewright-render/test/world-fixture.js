@@ -148,7 +148,7 @@ export function addFaces(world, textures) {
   const pane = { ...east, texture: meadow, alpha: 0.5 };
   // prettier-ignore
   const rim = [[0, 0], [1, 0], [1, 1], [0, 1]];
-  const top = [0.5, 0.5, 41];
+  const top = [0.5, 0.5, 38];
   const roof = rim.map((corner, side) => {
     const ends = [corner, rim[(side + 1) % 4]];
     const [left, right] = ends.map(([x, y]) => [x, y, 16]);

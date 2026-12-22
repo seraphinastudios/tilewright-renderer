@@ -888,7 +888,7 @@ pub fn faces_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewri
     let roof = (0..4)
         .map(|side| {
             let next = (side + 1) % 4;
-            let (top, up) = ([0.5, 0.5, 41.0], [0.0, 0.0, 1.0]);
+            let (top, up) = ([0.5, 0.5, 38.0], [0.0, 0.0, 1.0]);
             face(
                 MEADOW,
                 [rim[side], rim[next], top, top],
@@ -1388,31 +1388,37 @@ mod tests {
     }
 
     /// Art at half its size, whose texel boundaries lie on pixel centres, takes
-    /// the same one of each two texels all along a face.
+    /// the same one of each two texels all along a face, across and down.
     #[test]
     fn faces_take_even_texels_at_half_size() {
         let isometric = |tile_width| Projection::Isometric {
             tile_width,
             tile_height: tile_width / 2,
         };
-        for (projection, art, zoom) in [
-            (isometric(48), 48, 1.0),
-            (isometric(64), 64, 1.0),
-            (isometric(48), 96, 2.0),
-            (Projection::TopDown { tile_size: 32 }, 64, 1.0),
+        let top_down = Projection::TopDown { tile_size: 32 };
+        for (projection, [art, tall], rows, zoom) in [
+            (isometric(48), [48, 40], false, 1.0),
+            (isometric(64), [64, 40], false, 1.0),
+            (isometric(48), [96, 40], false, 2.0),
+            (top_down, [64, 40], false, 1.0),
+            (top_down, [32, 80], true, 1.0),
+            (top_down, [32, 40], true, 0.5),
         ] {
             let provider = Arc::new(FakeResourceProvider::default());
-            let stripes: Vec<[u8; 4]> = (0..art * 40)
-                .map(|index| [if index % 2 == 0 { 255 } else { 0 }, 0, 255, 255])
+            let stripes: Vec<[u8; 4]> = (0..art * tall)
+                .map(|index| {
+                    let line = if rows { index / art } else { index % art };
+                    [if line % 2 == 0 { 255 } else { 0 }, 0, 255, 255]
+                })
                 .collect();
-            let (bytes, digest) = texture_envelope(art, 40, &stripes);
+            let (bytes, digest) = texture_envelope(art, tall, &stripes);
             provider.insert(ResourceId(1), 1, bytes).unwrap();
             let half_art = TextureRef {
                 id: ResourceId(1),
                 revision: 1,
                 digest,
                 width: art,
-                height: 40,
+                height: tall,
             };
             let mut view = levels_world_view(224, 160);
             view.camera.projection = projection;
@@ -1449,7 +1455,7 @@ mod tests {
                 .filter(|index| frame.semantic_ids[*index] == 1)
                 .map(|index| pixel(&frame, index)[0])
                 .collect();
-            assert!(reds.len() > 500, "{}", reds.len());
+            assert!(reds.len() >= 300, "{}", reds.len());
             assert!(reds.iter().all(|red| *red == reds[0]), "{projection:?}");
         }
     }

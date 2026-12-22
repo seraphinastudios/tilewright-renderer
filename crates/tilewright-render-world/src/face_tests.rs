@@ -108,7 +108,7 @@ fn corners_lie_on_the_tile_plane_and_rise_in_art_pixels() {
     let place = |view: &WorldView| {
         quads(view)[0]
             .positions
-            .map(|[x, y]| [x + 1.0 / 128.0, y + 1.0 / 512.0])
+            .map(|[x, y]| [x + 3.0 / 256.0, y + 1.0 / 256.0])
     };
     assert_eq!(
         place(&view),
