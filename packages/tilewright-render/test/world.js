@@ -20,6 +20,7 @@ import {
   changeIsoWorld,
   isoWorld,
   levelsWorld,
+  lightStoreys,
   litWorld,
   terrainWorld,
   topDownWorld,
@@ -153,6 +154,10 @@ async function run() {
     canvasPixels(canvas),
     renderer.renderReference().rgba,
   );
+  lightStoreys(garden);
+  renderer.submitWorld(garden, { clockMillis: 700 });
+  const storeys = await comparison(renderer);
+  garden.setLighting({ ambient: [0.3, 0.32, 0.45] }).setWalls(1, null);
   garden.setLight(1, null).setLight(3, null).setWalls(0, null).setAmbient(0, null);
   garden.setLight(2, { position: [4.5, 4.5], radius: 6, color: [1, 1, 1] });
   renderer.submitWorld(garden, { clockMillis: 700 });
@@ -210,6 +215,7 @@ async function run() {
     levels,
     terrain,
     lit,
+    storeys,
     relit,
     unlit,
     tooWide,

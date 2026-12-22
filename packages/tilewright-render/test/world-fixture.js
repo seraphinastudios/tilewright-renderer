@@ -296,6 +296,20 @@ export function litWorld(renderer, textures) {
   return world;
 }
 
+/** Turns `litWorld` into testkit's `storeys_world_scene`. */
+export function lightStoreys(world) {
+  world.setLighting({ ambient: [0.3, 0.32, 0.45], tileHeight: 29 });
+  world.setWalls(1, { origin: [7, 5], width: 2, height: 2, floors: [255, 255, 255, 255] });
+  world.setLight(2, { position: [6.25, 4.5], height: 64, radius: 4.5, color: [0.2, 0.5, 1.1] });
+  world.setLight(3, {
+    position: [8, 6],
+    level: 1,
+    height: 20,
+    radius: 4,
+    color: [0.9, 0.9, 0.3],
+  });
+}
+
 /** Changes `isoWorld` as play would: something moves, appears and leaves. */
 export function changeIsoWorld(world, textures) {
   world.update(37, { tile: [2, 5], doubleDraw: false });

@@ -18,8 +18,8 @@ pub use levels::{
     Cutaway, FogField, FogStyle, Level, MAXIMUM_CUTAWAY_TILES, MAXIMUM_LEVELS, Visibility,
 };
 pub use light::{
-    AmbientField, Flicker, Light, Lighting, MAXIMUM_LIGHT_RADIUS, MAXIMUM_LIGHTS,
-    MAXIMUM_LIT_SAMPLES, Wall, WallField,
+    AmbientField, Flicker, Light, Lighting, MAXIMUM_LIGHT_HEIGHT, MAXIMUM_LIGHT_RADIUS,
+    MAXIMUM_LIGHTS, MAXIMUM_LIT_SAMPLES, Wall, WallField,
 };
 pub use retained::{GroundTile, RetainedWorld, UpdateError, WorldUpdate};
 pub use terrain::{CliffArt, SlopeLight};

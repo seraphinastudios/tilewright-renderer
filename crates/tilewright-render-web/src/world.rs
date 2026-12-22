@@ -337,7 +337,7 @@ fn byte_field<const N: usize>(
     Ok(([x, y], tiles))
 }
 
-/// A wall field from row-major tiles of 5 bytes: how opaque the body and the
+/// A wall field from row-major tiles of 6 bytes: how opaque the body, the
 /// sides towards lower y, higher x, higher y and lower x are.
 ///
 /// # Errors
@@ -355,9 +355,10 @@ pub fn decode_walls(
         width,
         height,
         tiles: tiles
-            .map(|[body, up, right, down, left]| Wall {
+            .map(|[body, up, right, down, left, floor]| Wall {
                 body,
                 sides: [up, right, down, left],
+                floor,
             })
             .collect(),
     })

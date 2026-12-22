@@ -11,8 +11,9 @@ use tilewright_render_api::{
 };
 use tilewright_render_testkit::{
     ReferenceRenderer, atlas_provider, atlas_scene, dense_scene, iso_world_scene,
-    levels_world_scene, lit_world_scene, shared_ui_provider, shared_ui_scene, structural_scene,
-    synthetic_provider, synthetic_scene, terrain_world_scene, top_down_world_scene, world_provider,
+    levels_world_scene, lit_world_scene, shared_ui_provider, shared_ui_scene, storeys_world_scene,
+    structural_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
+    top_down_world_scene, world_provider,
 };
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SceneLimits;
@@ -160,7 +161,7 @@ type CorpusCase = (
     >,
 );
 
-fn corpus_cases() -> [CorpusCase; 12] {
+fn corpus_cases() -> [CorpusCase; 13] {
     [
         (
             "overlap-square",
@@ -203,6 +204,11 @@ fn corpus_cases() -> [CorpusCase; 12] {
             world_provider(),
         ),
         ("world-light", lit_world_scene(256, 192), world_provider()),
+        (
+            "world-light-storeys",
+            storeys_world_scene(256, 192),
+            world_provider(),
+        ),
         (
             "atlas-layered-characters",
             atlas_scene(112, 64),

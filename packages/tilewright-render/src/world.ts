@@ -146,15 +146,23 @@ export interface LightingInput {
   readonly fade?: number;
   /** The height at which `fade` is complete, in art pixels; 96 by default. */
   readonly fadeHeight?: number;
+  /**
+   * How many art pixels are as high as a tile is wide. Lights then reach other
+   * levels too, through what their floors leave open. 0, the default, keeps
+   * each light on its own level. About 0.6 of `tileWidth` suits isometric art.
+   */
+  readonly tileHeight?: number;
   /** The brightest a channel gets, above 0 to 2; 1.25 by default. */
   readonly maximum?: number;
 }
 
-/** A light on one level. */
+/** A light. */
 export interface LightInput {
   /** In tiles; the middle of tile [3, 4] is [3.5, 4.5]. */
   readonly position: Point;
   readonly level?: number;
+  /** Art pixels above its level, 0 to 4,096; 16 by default. Counts with `tileHeight` only. */
+  readonly height?: number;
   /** How far it reaches in tiles, above 0 to 32. */
   readonly radius: number;
   /** The light at its centre, each channel 0 to 4. */
@@ -177,6 +185,11 @@ export interface WallsInput {
    * y, higher x, higher y and lower x. None when absent.
    */
   readonly sides?: ArrayLike<number>;
+  /**
+   * Row by row, the floor under each tile, which is also the roof of the level
+   * below. Counts with `tileHeight` only. None when absent.
+   */
+  readonly floors?: ArrayLike<number>;
 }
 
 /** How much ambient light reaches a rectangle of tiles; all of it reaches the others. */
@@ -610,9 +623,10 @@ export class World {
     const steps = integer(lighting.steps ?? 4, 'steps', 2, 4);
     const fade = finite(lighting.fade ?? 0.5, 'fade');
     const height = finite(lighting.fadeHeight ?? 96, 'fadeHeight');
+    const tile = finite(lighting.tileHeight ?? 0, 'tileHeight');
     const maximum = finite(lighting.maximum ?? 1.25, 'maximum');
     this.#settings.set('lighting', (world) =>
-      world.setLighting(...color, steps, fade, height, maximum),
+      world.setLighting(...color, steps, fade, height, tile, maximum),
     );
     return this;
   }
@@ -626,13 +640,14 @@ export class World {
     }
     const [x, y] = [finite(light.position[0], 'light x'), finite(light.position[1], 'light y')];
     const level = levelNumber(light.level ?? 0);
+    const height = finite(light.height ?? 16, 'height');
     const radius = finite(light.radius, 'radius');
     const color = triple(light.color, 'color');
     const softness = finite(light.softness ?? 0.25, 'softness');
     const depth = finite(light.flicker?.depth ?? 0, 'flicker depth');
     const millis = light.flicker ? integer(light.flicker.millis, 'flicker millis', 1, U32_MAX) : 0;
     this.#settings.set(`light ${id}`, (world) =>
-      world.setLight(id, x, y, level, radius, ...color, softness, depth, millis),
+      world.setLight(id, x, y, level, height, radius, ...color, softness, depth, millis),
     );
     return this;
   }
@@ -644,18 +659,22 @@ export class World {
       this.#settings.set(`walls ${level}`, (world) => world.removeWalls(level));
       return this;
     }
-    const { bodies, sides } = walls;
-    const count = bodies?.length ?? (sides ? Math.floor(sides.length / 4) : walls.width * walls.height);
+    const { bodies, sides, floors } = walls;
+    const count = bodies?.length ?? floors?.length ?? (sides ? Math.floor(sides.length / 4) : walls.width * walls.height);
     const place = rectangle(walls, count, 'bodies');
     if (sides !== undefined && sides.length !== count * 4) {
       throw new TilewrightError('invalid-argument', 'sides must have four numbers a tile');
     }
-    const tiles = new Uint8Array(count * 5);
+    if (floors !== undefined && floors.length !== count) {
+      throw new TilewrightError('invalid-argument', 'floors must have one number a tile');
+    }
+    const tiles = new Uint8Array(count * 6);
     for (let tile = 0; tile < count; tile += 1) {
-      tiles[tile * 5] = integer(bodies?.[tile] ?? 0, 'body', 0, 255);
+      tiles[tile * 6] = integer(bodies?.[tile] ?? 0, 'body', 0, 255);
       for (let side = 0; side < 4; side += 1) {
-        tiles[tile * 5 + 1 + side] = integer(sides?.[tile * 4 + side] ?? 0, 'side', 0, 255);
+        tiles[tile * 6 + 1 + side] = integer(sides?.[tile * 4 + side] ?? 0, 'side', 0, 255);
       }
+      tiles[tile * 6 + 5] = integer(floors?.[tile] ?? 0, 'floor', 0, 255);
     }
     this.#settings.set(`walls ${level}`, (world) => world.setWalls(level, ...place, tiles));
     return this;

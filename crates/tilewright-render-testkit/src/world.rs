@@ -520,8 +520,50 @@ pub fn terrain_world_scene(
 ///
 /// # Errors
 /// Returns a scene validation error for dimensions outside scene bounds.
-#[allow(clippy::too_many_lines)]
 pub fn lit_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    compiled(&lit_world_view(width, height))
+}
+
+/// [`lit_world_scene`] with light that reaches from level to level: a lamp
+/// taller than the platform lights it and the garden, the platform shades
+/// what is under it, and its own light falls past its edges.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn storeys_world_scene(
+    width: u32,
+    height: u32,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = lit_world_view(width, height);
+    if let Some(lighting) = &mut view.lighting {
+        lighting.tile_height = 29.0;
+    }
+    let floor = Wall {
+        floor: u8::MAX,
+        ..Wall::default()
+    };
+    let platform = WallField {
+        origin: [7, 5],
+        width: 2,
+        height: 2,
+        tiles: vec![floor; 4],
+    };
+    view.walls.insert(1, Arc::new(platform));
+    let tall = Light {
+        height: 64.0,
+        ..Light::new([6.25, 4.5], 4.5, [0.2, 0.5, 1.1])
+    };
+    let upstairs = Light {
+        level: 1,
+        height: 20.0,
+        ..Light::new([8.0, 6.0], 4.0, [0.9, 0.9, 0.3])
+    };
+    view.lights.extend([(2, tall), (3, upstairs)]);
+    compiled(&view)
+}
+
+#[allow(clippy::too_many_lines)]
+fn lit_world_view(width: u32, height: u32) -> WorldView {
     const SIDE: usize = 9;
     let mut objects = Vec::new();
     let mut put = |tile, level, rank, anchor, texture| {
@@ -595,7 +637,7 @@ pub fn lit_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
         ..Light::new([8.0, 6.0], 2.0, [0.9, 0.9, 0.3])
     };
     let (side, origin) = (9, 0);
-    compiled(&WorldView {
+    WorldView {
         revision: 1,
         clock_millis: 700,
         camera: Camera {
@@ -656,7 +698,7 @@ pub fn lit_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
             }),
         )]),
         objects,
-    })
+    }
 }
 
 /// Art for [`ground_grid_view`].
