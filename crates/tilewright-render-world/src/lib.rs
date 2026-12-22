@@ -945,7 +945,7 @@ fn emit_scene(
     limits: SceneLimits,
 ) -> Result<SceneBundle, Error> {
     let projector = Projector::new(view, limits);
-    let mut quads = Vec::with_capacity(draws.len());
+    let mut quads = Vec::new();
     // Running sums of one animation's frame durations, reused by every
     // object, so choosing a frame allocates nothing once it has grown.
     let mut ends: Vec<u64> = Vec::new();

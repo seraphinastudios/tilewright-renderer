@@ -623,6 +623,8 @@ impl Mask {
         let level = storey == home;
         let open = self.walls.iter().all(Vec::is_empty);
         let [across, down] = self.reach.size;
+        // Short rays are followed sooner than all ways are found.
+        let short = across.max(down) <= SHORT;
         let steps = self.steps as usize;
         let count = across * down * steps * steps;
         // A solid tile shows the light beside it, so its neighbours count.
@@ -665,7 +667,9 @@ impl Mask {
                             1.0
                         } else {
                             let point = [inside[0], inside[1], planes[plane]];
-                            self.seen(maze, (point, storey), |part| &ways.get(part, storey)[place])
+                            self.seen(maze, (point, storey), |part| {
+                                (!short).then(|| &ways.get(part, storey)[place])
+                            })
                         }
                     };
                     // The nearer plane is lit wherever the other one is.
@@ -688,19 +692,20 @@ impl Mask {
     }
 
     /// How much of the source a point sees, given the ways from its tile to
-    /// each part. Points that see all or nothing of every second part of it
+    /// each part if they are known. Points that see all or nothing of every second part of it
     /// are not looked at closer.
     #[allow(clippy::float_cmp)]
     fn seen<'a>(
         &self,
         maze: &Maze,
         point: ([f32; 3], usize),
-        ways: impl Fn(usize) -> &'a Ways,
+        ways: impl Fn(usize) -> Option<&'a Ways>,
     ) -> f32 {
         let half = |first: usize| {
             [0, 2, 4, 6].map(|index| {
                 let part = first + index;
-                self.known(ways(part), maze, point, self.source[part])
+                ways(part)
+                    .and_then(|ways| self.known(ways, maze, point, self.source[part]))
                     .unwrap_or_else(|| self.passes(maze, point, self.source[part]))
             })
         };
@@ -742,11 +747,13 @@ impl Mask {
             let part = (self.stack.storeys[upper].floor - from[2]) / (to[2] - from[2]);
             let point = [0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * part);
             let tile = point.map(f32::floor);
-            // Rounding may put a point by an edge on either side of it.
-            let sure = [0, 1].iter().all(|axis| {
-                let within = point[*axis] - tile[*axis];
-                (SLACK..=1.0 - SLACK).contains(&within)
-            });
+            // Rounding may put a point by an edge on either side of it, and
+            // floors at huge heights outside the ray.
+            let sure = (0.0..=1.0).contains(&part)
+                && [0, 1].iter().all(|axis| {
+                    let within = point[*axis] - tile[*axis];
+                    (SLACK..=1.0 - SLACK).contains(&within)
+                });
             if !sure {
                 clear = None;
                 continue;
@@ -852,6 +859,10 @@ impl Mask {
 /// is less than 1/20,000.
 const SLACK: f32 = 1.0 / 4_096.0;
 
+/// The most tiles a light may reach across for its rays to be followed without
+/// finding the ways to it first.
+const SHORT: usize = 8;
+
 /// The parts of a light's source.
 type Source = [[f32; 3]; 8];
 
@@ -921,7 +932,9 @@ impl Span {
 struct Ways {
     /// Where some light may pass. None does in other directions.
     open: Span,
-    /// Where some light may be lost to walls. None is in other directions.
+    /// Where some light may be lost to walls. None is in other directions,
+    /// but floors that let part of it through do not count here:
+    /// [`Mask::floors`] finds those.
     dim: Span,
     /// How [`turn`] counts for this tile, so its directions lie together.
     wraps: bool,
@@ -1820,6 +1833,8 @@ mod tests {
     use super::*;
 
     const LEVELS: [(i16, f64); 4] = [(-1, -20.0), (0, 0.0), (1, 29.0), (2, 60.0)];
+    /// So far apart that heights round to whole tiles and more.
+    const FAR: [(i16, f64); 4] = [(-1, -20.0), (0, 0.0), (1, 5.8e8), (2, 5.8e8 + 29.0)];
     const FRONT: &[usize] = &[1, 2];
 
     struct Dice(u64);
@@ -1856,12 +1871,13 @@ mod tests {
         }
 
         /// The light's mask, with random walls and nothing worked out.
-        fn mask(&mut self, light: &Light) -> Mask {
+        fn mask(&mut self, light: &Light, levels: &[(i16, f64)]) -> Mask {
             let lighting = Lighting {
                 tile_height: 29.0,
+                fade_height: if levels == FAR { 1e10 } else { 29.0 },
                 ..Lighting::default()
             };
-            let stack = Stack::of(light, &lighting, &LEVELS);
+            let stack = Stack::of(light, &lighting, levels);
             let count = Reach::of(light).size.map(|side| side + 2);
             let mut storey = |_: &Storey| (0..count[0] * count[1]).map(|_| self.wall()).collect();
             let walls = stack.storeys.iter().map(&mut storey).collect();
@@ -1873,9 +1889,10 @@ mod tests {
     fn what_is_known_of_ways_is_what_following_them_gives() {
         let mut dice = Dice(5);
         let mut counts = [0; 3];
-        for _ in 0..150 {
+        for round in 0..200 {
             let light = dice.light();
-            let mut mask = dice.mask(&light);
+            let levels = if round % 4 == 0 { FAR } else { LEVELS };
+            let mut mask = dice.mask(&light, &levels);
             let maze = Maze::new(&mask, None);
             mask.source = mask.source(&maze);
             let ways = KnownWays {
@@ -1924,7 +1941,7 @@ mod tests {
         let mut kept = 0;
         for _ in 0..200 {
             let light = dice.light();
-            let mut old = dice.mask(&light);
+            let mut old = dice.mask(&light, &LEVELS);
             let levels = LEVELS.map(|(level, _)| level);
             old.light(&levels, None);
             let mut walls = old.walls.clone();
