@@ -112,7 +112,10 @@ export interface WorldObjectInput {
     /** Pulse period in milliseconds; steady when absent. */
     readonly pulseMillis?: number;
   };
-  /** Draw opaque tall art again after its next neighbours. */
+  /**
+   * Draw opaque tall art again after its next neighbours. Isometric worlds
+   * ignore this for objects below their highest level.
+   */
   readonly doubleDraw?: boolean;
   /** Whether picking reports the object; true by default. */
   readonly pickable?: boolean;

@@ -161,14 +161,16 @@ never depends on the order of earlier updates.
   before all of that diagonal. The order does not depend on the camera
   centre or the clock.
 
-  Levels change this only between levels. Top-down scenes draw level by
+  Within a level, only double drawing changes. Top-down scenes draw level by
   level. Isometric scenes walk all levels together: within a slot each level
   draws its three parts, lowest level first. Upper ground therefore covers
   lower art and ground on the diagonals behind it, and art in front of a house
   covers its upper floor. Art on the tile under an upper floor draws after
-  that floor, so the part of it taller than its storey shows above the floor.
-  Double-drawn isometric art draws once if the view has a level above its own,
-  since the repeat would cover that level's floors.
+  that floor, so the part of it taller than its storey shows above the floor;
+  the two floor tiles in front still trim that part's lower corners. Walls up
+  to one storey high show no such seams. Double-drawn isometric art draws once
+  if the view has any level above its own, even an empty one, since the repeat
+  would cover that level's floors.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches

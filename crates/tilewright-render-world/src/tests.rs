@@ -2757,6 +2757,41 @@ mod levels {
         view.objects[0].level = 0;
         view.camera.projection = Projection::TopDown { tile_size: 16 };
         assert_eq!(copies(&view), 2);
+        // The base level covers a basement without being listed.
+        view.camera.projection = stacked(Vec::new()).camera.projection;
+        view.levels.remove(&1);
+        view.objects.truncate(1);
+        view.objects[0].level = -1;
+        assert_eq!(copies(&view), 1);
+    }
+
+    #[test]
+    fn a_repeat_that_never_draws_costs_nothing_and_holds_nothing_back() {
+        let mut wall = post(1, [0, 0], 0, 48);
+        wall.double_draw = true;
+        let mut view = stacked(vec![wall, floor(2, [1, 1], 0)]);
+        view.stretch.enabled = false;
+        view.heights = field([0, 0], 2, 2, &[Some(0), Some(0), Some(0), Some(9)]);
+        let first = |view: &WorldView| {
+            super::super::Projector::new(view, SceneLimits::default())
+                .ground_first(view, &view.objects.iter().collect::<Vec<_>>())[1]
+        };
+        let least = |view: &WorldView| {
+            (0..20_000)
+                .find(|samples| {
+                    let limits = SceneLimits {
+                        maximum_raster_samples: *samples,
+                        ..SceneLimits::default()
+                    };
+                    compile(view, limits).is_ok()
+                })
+                .unwrap()
+        };
+        assert!(first(&view), "covered, so nothing repeats over it");
+        let once = least(&view);
+        view.levels.remove(&1);
+        assert!(!first(&view), "the repeat holds it back");
+        assert!(least(&view) > once);
     }
 
     #[test]
@@ -2839,6 +2874,7 @@ mod levels {
         assert_eq!(refused(&set(-1, 1)), Error::InvalidValue);
         assert_eq!(refused(&set(2, STOREY - 1)), Error::InvalidValue);
         let many = refused(&|view| {
+            view.levels.remove(&-1);
             for level in 1..=64 {
                 view.levels.insert(level, storey(STOREY));
             }
@@ -2951,17 +2987,22 @@ mod levels {
     fn a_cutaway_of_too_many_tiles_is_refused() {
         let mut view = houses();
         view.camera.projection = Projection::TopDown { tile_size: 1 };
-        view.objects[1].footprint = [u16::MAX, u16::MAX];
-        view.objects[1].double_draw = false;
+        view.objects.truncate(2);
         view.cutaway = Some(Cutaway {
             tile: [0, 0],
             level: 0,
             opacity: 1.0,
         });
-        assert_eq!(
-            super::super::cut_away(&view, &view.objects.iter().collect::<Vec<_>>()),
-            Err(Error::Scene(tilewright_scene::Error::LimitExceeded))
-        );
+        for (footprint, fits) in [
+            ([512, 512], true),
+            ([513, 512], false),
+            ([u16::MAX, u16::MAX], false),
+        ] {
+            view.objects[1].footprint = footprint;
+            let cut = super::super::cut_away(&view, &view.objects.iter().collect::<Vec<_>>());
+            let limit = Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+            assert!(if fits { cut.is_ok() } else { cut == limit });
+        }
     }
 
     #[test]

@@ -492,7 +492,8 @@ pub struct WorldObject {
     ///
     /// Isometric views draw flat ground before the standing art behind it,
     /// so there the repeat only matters for raised ground or standing art
-    /// on the next diagonal.
+    /// on the next diagonal. There, objects under any higher level of the
+    /// view draw once: the repeat would cover that level's floors.
     ///
     /// Double draw is for opaque art. The repeat composites over the first
     /// copy, so [`compile`] rejects it together with `alpha < 1` or a glow.
