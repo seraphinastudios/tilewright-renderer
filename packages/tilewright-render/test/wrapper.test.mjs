@@ -130,7 +130,7 @@ test('bytes reach the binding as plain views of their real length, and handles a
         received.rgba = rgba;
         return '0f'.repeat(32);
       },
-      submit(_revision, _clock, _width, _height, _scale, _clear, _bloom, records) {
+      submit(_revision, _clock, _width, _height, _scale, _clear, _bloom, _grade, records) {
         received.records = records;
       },
     }),

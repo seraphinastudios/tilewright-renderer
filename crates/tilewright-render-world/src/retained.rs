@@ -9,7 +9,7 @@ use crate::{
     WorldView, camera_ok, cut_away, draw_order, emit_scene, light_ok, object_ok, sight_ok,
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
-use tilewright_scene::{Bloom, SceneBundle, SceneLimits, SemanticId};
+use tilewright_scene::{Bloom, Grade, SceneBundle, SceneLimits, SemanticId};
 
 /// Changes to a [`RetainedWorld`], applied together or not at all. Fields
 /// left `None` keep their value.
@@ -38,6 +38,8 @@ pub struct WorldUpdate {
     pub sky: Option<Option<Sky>>,
     /// The new bloom; `Some(None)` turns it off.
     pub bloom: Option<Option<Bloom>>,
+    /// The new change of colour; `Some(None)` turns it off.
+    pub grade: Option<Option<Grade>>,
     /// Per identity, the light's new state, or `None` to remove it.
     pub lights: BTreeMap<u32, Option<Light>>,
     /// Per level number, its new walls, or `None` for none.
@@ -91,7 +93,7 @@ impl std::error::Error for UpdateError {}
 /// Each [`Self::frame`] applies one [`WorldUpdate`] and returns the scene
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
 /// nothing but the camera centre, the clock, the cutaway, the fog, the
-/// light or the bloom changed, the kept draw order is
+/// light, the bloom or the grade changed, the kept draw order is
 /// reused and objects are only projected again.
 ///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
@@ -132,6 +134,7 @@ impl RetainedWorld {
                 lighting: None,
                 sky: None,
                 bloom: None,
+                grade: None,
                 lights: BTreeMap::new(),
                 walls: BTreeMap::new(),
                 ambient: BTreeMap::new(),
@@ -243,6 +246,7 @@ impl RetainedWorld {
             lighting: update.lighting.unwrap_or(self.settings.lighting),
             sky: update.sky.unwrap_or(self.settings.sky),
             bloom: update.bloom.unwrap_or(self.settings.bloom),
+            grade: update.grade.unwrap_or(self.settings.grade),
             lights: replaced(&self.settings.lights, update.lights),
             walls: replaced(&self.settings.walls, update.walls),
             ambient: replaced(&self.settings.ambient, update.ambient),

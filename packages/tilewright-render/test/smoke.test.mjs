@@ -145,6 +145,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { iso, flat, changed, resized, levels, open, terrain } = result;
     const { lit, storeys, sky, skyless, contact, water, lake, relit, unlit } = result;
     const { bloom, dull, covered, badBloom } = result;
+    const { grade, warm, badGrade } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
     // renders them to the manifest's exact digests.
     assert.deepEqual(iso.digests, corpusCase('world-iso-terrain').digests);
@@ -165,6 +166,12 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(bloom.rgbaDifference <= 1, `RGBA differs by ${bloom.rgbaDifference}`);
     assert.ok(covered.rgbaDifference <= 2, `RGBA differs by ${covered.rgbaDifference}`);
     assert.equal(badBloom, 'invalid-world');
+    assert.deepEqual(grade.digests, corpusCase('world-grade').digests);
+    assert.ok(grade.rgbaDifference <= 1, `RGBA differs by ${grade.rgbaDifference}`);
+    // This grade makes a step of difference in the picture up to 3.
+    assert.ok(warm.rgbaDifference <= 4, `RGBA differs by ${warm.rgbaDifference}`);
+    assert.notDeepEqual(warm.digests.rgba8, bloom.digests.rgba8);
+    assert.equal(badGrade, 'invalid-world');
     assert.ok(lit.rgbaDifference <= 1, `RGBA differs by ${lit.rgbaDifference}`);
     assert.ok(lit.presentedDifference <= 1, `canvas differs by ${lit.presentedDifference}`);
     assert.notDeepEqual(relit.digests.rgba8, lit.digests.rgba8);

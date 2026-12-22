@@ -45,6 +45,7 @@ pub(crate) fn dark() -> WorldView {
         slope_light: crate::SlopeLight::default(),
         sky: None,
         bloom: None,
+        grade: None,
         lighting: Some(Lighting {
             ambient: [0.0; 3],
             maximum: 2.0,

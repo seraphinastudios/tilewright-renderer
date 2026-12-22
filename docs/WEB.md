@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,163 KB | 316 KB |
-| `full` | WebGPU and WebGL2 | 4,601 KB | 1,242 KB |
+| `webgpu` | WebGPU | 1,168 KB | 318 KB |
+| `full` | WebGPU and WebGL2 | 4,607 KB | 1,244 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -392,6 +392,11 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 - `setBloom({ threshold: 0.7, strength: 0.6, radius: 24 })` lets the bright parts
   of the world spread over what is around them, with or without lighting. A
   scene takes `bloom` in its options; its interface layer stays clear of it.
+- `setGrade({ tint: [0.8, 0.9, 1], contrast: 0.95, saturation: 0.7 })` changes the
+  colours of the finished world, with or without lighting, and `null` turns it
+  off. It costs little to change, so set values in between on each frame to go
+  from one mood to the next. A scene takes `grade` in its options; its interface
+  layer stays clear of it.
 - `contact` on a standing object darkens the ground right under it, with or
   without lighting: `contact: { radius: 0.35, strength: 0.5 }`. It moves with
   `offset` and stays on the ground when `z` lifts the object.

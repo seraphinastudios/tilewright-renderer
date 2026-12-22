@@ -11,10 +11,12 @@
 //! [`SpriteSheet`] numbers the frames of a regular grid.
 
 mod bloom;
+mod grade;
 mod light;
 mod water;
 
 pub use bloom::{Bloom, MAXIMUM_BLOOM_RADIUS};
+pub use grade::Grade;
 pub use light::{
     LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE,
     QuadLight,
@@ -27,9 +29,9 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// optional texture frames: a quad can draw one rectangle of an atlas or
 /// sprite sheet, with its texture coordinates relative to that rectangle.
 /// Version 4 added an optional [`LightField`] that quads can take light from.
-/// Version 5 added spots, version 6 an optional [`Bloom`], and
-/// version 7 water.
-pub const SCENE_BUNDLE_VERSION: u32 = 7;
+/// Version 5 added spots, version 6 an optional [`Bloom`], version 7 water,
+/// and version 8 an optional [`Grade`].
+pub const SCENE_BUNDLE_VERSION: u32 = 8;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -377,6 +379,7 @@ pub struct SceneBundle {
     clear_color: [f32; 4],
     light: Option<Arc<LightField>>,
     bloom: Option<Bloom>,
+    grade: Option<Grade>,
     quads: Vec<Quad>,
 }
 
@@ -510,6 +513,7 @@ impl SceneBundle {
             clear_color,
             light,
             bloom: None,
+            grade: None,
             quads: values,
         })
     }
@@ -523,6 +527,17 @@ impl SceneBundle {
             return Err(Error::InvalidValue);
         }
         Ok(Self { bloom, ..self })
+    }
+
+    /// The scene with its colours graded, or as drawn for `None`.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidValue`] for a value outside its range.
+    pub fn with_grade(self, grade: Option<Grade>) -> Result<Self, Error> {
+        if grade.is_some_and(|grade| !grade.valid()) {
+            return Err(Error::InvalidValue);
+        }
+        Ok(Self { grade, ..self })
     }
 
     #[must_use]
@@ -562,8 +577,14 @@ impl SceneBundle {
         self.bloom
     }
 
-    /// How many of the quads, from the first, bloom covers: all but the
-    /// interface, which sorts last.
+    /// The change of colour over the scene's world.
+    #[must_use]
+    pub const fn grade(&self) -> Option<Grade> {
+        self.grade
+    }
+
+    /// How many of the quads, from the first, bloom and grading cover: all but
+    /// the interface, which sorts last.
     #[must_use]
     pub fn world_quads(&self) -> usize {
         self.quads
@@ -761,7 +782,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 7);
+        assert_eq!(scene.version(), 8);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }

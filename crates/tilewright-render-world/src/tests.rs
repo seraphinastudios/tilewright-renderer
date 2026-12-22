@@ -9,8 +9,8 @@ use super::{
     WorldObject, WorldUpdate, WorldView, compile,
 };
 use tilewright_scene::{
-    Bloom, Digest256, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Sampling, SceneLimits, SemanticId,
-    TextureRect, WATER_REPEAT,
+    Bloom, Digest256, Grade, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Sampling, SceneLimits,
+    SemanticId, TextureRect, WATER_REPEAT,
 };
 
 fn texture(id: u64, width: u32, height: u32) -> TextureRef {
@@ -49,6 +49,7 @@ fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
         lighting: None,
         sky: None,
         bloom: None,
+        grade: None,
         lights: std::collections::BTreeMap::new(),
         walls: std::collections::BTreeMap::new(),
         ambient: std::collections::BTreeMap::new(),
@@ -3946,4 +3947,59 @@ fn water_runs_on_from_tile_to_tile() {
     ] {
         assert!(!accepted(&|object| object.water = Some(bad)), "{bad:?}");
     }
+}
+
+#[test]
+fn a_grade_reaches_the_scene_and_changes_with_a_kept_world() {
+    let grade = Grade {
+        tint: [1.0, 0.9, 0.7],
+        contrast: 1.1,
+        saturation: 0.8,
+    };
+    let mut view = iso_view(Vec::new(), HeightField::empty());
+    let scene = |view: &WorldView| compile(view, SceneLimits::default());
+    assert_eq!(scene(&view).unwrap().grade(), None);
+    view.grade = Some(grade);
+    assert_eq!(scene(&view).unwrap().grade(), Some(grade));
+    for bad in [
+        Grade {
+            tint: [1.0, 2.1, 1.0],
+            ..grade
+        },
+        Grade {
+            contrast: f32::NAN,
+            ..grade
+        },
+        Grade {
+            saturation: -0.1,
+            ..grade
+        },
+    ] {
+        view.grade = Some(bad);
+        assert_eq!(scene(&view).err(), Some(Error::InvalidValue));
+    }
+
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut frame = |grade| {
+        let update = WorldUpdate {
+            grade,
+            ..WorldUpdate::default()
+        };
+        world
+            .frame(update, view.camera, 0)
+            .map(|scene| scene.grade())
+    };
+    assert_eq!(frame(None), Ok(None));
+    assert_eq!(frame(Some(Some(grade))), Ok(Some(grade)));
+    assert_eq!(frame(None), Ok(Some(grade)));
+    let bad = Grade {
+        contrast: 3.0,
+        ..grade
+    };
+    assert_eq!(
+        frame(Some(Some(bad))),
+        Err(UpdateError::World(Error::InvalidValue))
+    );
+    assert_eq!(frame(None), Ok(Some(grade)));
+    assert_eq!(frame(Some(None)), Ok(None));
 }

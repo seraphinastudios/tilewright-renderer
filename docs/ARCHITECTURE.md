@@ -197,6 +197,9 @@ never depends on the order of earlier updates.
   - *Bloom.* A view's `bloom` is the scene's, with its radius scaled by the
     zoom. It works with or without light; under light, emissive art stands out
     most.
+  - *Grading.* A view's `grade` is the scene's. It is not part of the world's
+    state over time: to blend from one mood to the next, the caller gives each
+    frame values in between.
   - *Moving suns.* The view says where a sun stands `next` and how much of its
     light already comes from there, so shadows blend from one place to the
     next. The caller works out both from its own time of day. While none comes
@@ -487,7 +490,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 7; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 8; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change

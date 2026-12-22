@@ -15,7 +15,8 @@ use tilewright_render_world::{
     compile,
 };
 use tilewright_scene::{
-    Bloom, Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
+    Bloom, Digest256, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
+    TextureRect,
 };
 
 const GRASS: u64 = 101;
@@ -221,6 +222,7 @@ fn flood(view: &mut WorldView) {
     }
 }
 
+#[allow(clippy::too_many_lines)] // Mostly one literal.
 fn iso_world_view(width: u32, height: u32) -> WorldView {
     let size = 6_i64;
     let mut heights = Vec::new();
@@ -316,6 +318,7 @@ fn iso_world_view(width: u32, height: u32) -> WorldView {
         lighting: None,
         sky: None,
         bloom: None,
+        grade: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -400,6 +403,7 @@ pub fn top_down_world_scene(
         lighting: None,
         sky: None,
         bloom: None,
+        grade: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -482,6 +486,7 @@ pub fn levels_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
         lighting: None,
         sky: None,
         bloom: None,
+        grade: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -576,6 +581,7 @@ pub fn terrain_world_scene(
         lighting: None,
         sky: None,
         bloom: None,
+        grade: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -611,6 +617,35 @@ pub fn bloom_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewri
         radius: 21.0,
     });
     compiled(&view)
+}
+
+/// [`lit_world_scene`] in the colours of a cold night.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn grade_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = lit_world_view(width, height);
+    view.grade = Some(Grade {
+        tint: [0.8, 0.9, 1.0],
+        contrast: 0.9,
+        saturation: 0.6,
+    });
+    compiled(&view)
+}
+
+/// [`bloom_world_scene`] in strong, warm colours.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn graded_bloom_world_scene(
+    width: u32,
+    height: u32,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    bloom_world_scene(width, height)?.with_grade(Some(Grade {
+        tint: [1.2, 1.0, 0.8],
+        contrast: 1.3,
+        saturation: 1.4,
+    }))
 }
 
 /// [`lit_world_scene`] with light that reaches from level to level: a lamp
@@ -814,6 +849,7 @@ fn lit_world_view(width: u32, height: u32) -> WorldView {
         slope_light: SlopeLight::default(),
         sky: None,
         bloom: None,
+        grade: None,
         lighting: Some(Lighting {
             ambient: [0.3, 0.32, 0.45],
             ..Lighting::default()
@@ -1027,6 +1063,7 @@ pub fn ground_grid_view(
         lighting: None,
         sky: None,
         bloom: None,
+        grade: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),

@@ -16,6 +16,7 @@ import {
   type SceneOptions,
   type TextureIdentity,
   bloomValues,
+  gradeValues,
   checkDigest,
   colorChannels,
   integer,
@@ -29,6 +30,7 @@ export {
   SceneBuilder,
   SpriteSheet,
   type BloomInput,
+  type GradeInput,
   type Color,
   type GlowInput,
   type Layer,
@@ -627,6 +629,8 @@ export class TilewrightRenderer {
     const clear = Float32Array.from(colorChannels(options.clearColor, 'clearColor'));
     const glare = options.bloom ? bloomValues(options.bloom) : undefined;
     const bloom = Float32Array.from(glare ? [glare.threshold, glare.strength, glare.radius] : []);
+    const mood = options.grade ? gradeValues(options.grade) : undefined;
+    const grade = Float32Array.from(mood ? [...mood.tint, mood.contrast, mood.saturation] : []);
     this.#call((inner) =>
       inner.submit(
         options.revision,
@@ -636,6 +640,7 @@ export class TilewrightRenderer {
         options.scaleMilli,
         clear,
         bloom,
+        grade,
         records,
       ),
     );

@@ -38,6 +38,7 @@ mod tests {
             "world-contact",
             "world-bloom",
             "world-water",
+            "world-grade",
             "atlas-layered-characters",
             "shared-ui-dpi-150",
             "shared-ui-dpi-126",

@@ -1,19 +1,28 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! The passes over a finished world that add its [`Bloom`].
+//! The passes over a finished world that add its bloom and grade it.
 
 use crate::{DEPTH_FORMAT, OUTPUT_FORMAT};
 use std::{borrow::Cow, collections::HashMap};
-use tilewright_render_resources::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH};
-use tilewright_scene::Bloom;
+use tilewright_render_resources::{BLOOM_BLOCK, BloomKernel, GradeMatrix, MAXIMUM_BLOOM_REACH};
+use tilewright_scene::{Bloom, SceneBundle};
 
 const BLOCK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
-/// The kernel in `bloom.wgsl`: four values, then the weights, four at a time.
-const KERNEL_WORDS: usize = 4 + (MAXIMUM_BLOOM_REACH + 1).next_multiple_of(4);
+/// Where the grade starts in the kernel in `finish.wgsl`: after four values and
+/// the weights, four at a time.
+const GRADE_WORD: usize = 4 + (MAXIMUM_BLOOM_REACH + 1).next_multiple_of(4);
+const KERNEL_WORDS: usize = GRADE_WORD + 12;
+/// The bloom of a scene that has none.
+const DARK: Bloom = Bloom {
+    threshold: 1.0,
+    strength: 0.0,
+    radius: 0.0,
+};
 
-/// What bloom keeps between frames; made when a scene first asks for it.
-pub(crate) struct BloomPasses {
+/// What bloom and grading keep between frames; made when a scene first asks
+/// for either.
+pub(crate) struct FinishPasses {
     shader: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -35,8 +44,8 @@ struct Targets {
     bindings: [wgpu::BindGroup; 2],
 }
 
-/// What one frame's bloom draws with.
-pub(crate) struct BloomFrame {
+/// What one frame's bloom and grade draw with.
+pub(crate) struct FinishFrame {
     /// Where the world is drawn, in [`OUTPUT_FORMAT`].
     pub(crate) world: wgpu::TextureView,
     blocks: [wgpu::TextureView; 2],
@@ -45,15 +54,17 @@ pub(crate) struct BloomFrame {
     across: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
     screen: wgpu::RenderPipeline,
+    /// Whether any light spreads.
+    spreads: bool,
     /// Bytes of targets allocated for this frame.
     pub(crate) allocated: u64,
 }
 
-impl BloomPasses {
+impl FinishPasses {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Tilewright bloom shader"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("bloom.wgsl"))),
+            label: Some("Tilewright finish shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("finish.wgsl"))),
         });
         let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
             binding,
@@ -66,7 +77,7 @@ impl BloomPasses {
             count: None,
         };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Tilewright bloom layout"),
+            label: Some("Tilewright finish layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -83,7 +94,7 @@ impl BloomPasses {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Tilewright bloom pipeline layout"),
+            label: Some("Tilewright finish pipeline layout"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
@@ -104,7 +115,7 @@ impl BloomPasses {
             down: pipeline("blur_down"),
             screen: HashMap::new(),
             kernel: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Tilewright bloom kernel"),
+                label: Some("Tilewright finish kernel"),
                 size: (KERNEL_WORDS * 4) as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -116,20 +127,23 @@ impl BloomPasses {
         }
     }
 
-    /// Prepares a frame of `size` that ends in a target of `format`.
+    /// Prepares a frame of `scene` and `size` that ends in a target of `format`.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        bloom: &Bloom,
+        scene: &SceneBundle,
         size: wgpu::Extent3d,
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
-    ) -> BloomFrame {
-        let kernel = BloomKernel::new(bloom);
+    ) -> FinishFrame {
+        let kernel = BloomKernel::new(&scene.bloom().unwrap_or(DARK));
         let mut words = [0_u32; KERNEL_WORDS];
         words[..3].copy_from_slice(&[kernel.threshold, kernel.strength, kernel.reach]);
         words[4..4 + kernel.weights.len()].copy_from_slice(&kernel.weights);
+        let grade = GradeMatrix::new(&scene.grade().unwrap_or_default());
+        let rows = grade.rows.as_flattened();
+        words[GRADE_WORD..].copy_from_slice(bytemuck::cast_slice(rows));
         queue.write_buffer(&self.kernel, 0, bytemuck::cast_slice(&words));
         let screen = self
             .screen
@@ -158,7 +172,7 @@ impl BloomPasses {
             || create_targets(device, &self.layout, &self.kernel, size),
             |targets| (targets, 0),
         );
-        let frame = BloomFrame {
+        let frame = FinishFrame {
             world: targets.world.clone(),
             blocks: targets.blocks.clone(),
             bindings: targets.bindings.clone(),
@@ -166,6 +180,7 @@ impl BloomPasses {
             across: self.across.clone(),
             down: self.down.clone(),
             screen,
+            spreads: kernel.strength != 0,
             allocated,
         };
         self.targets = Some(targets);
@@ -178,13 +193,16 @@ impl BloomPasses {
     }
 }
 
-impl BloomFrame {
+impl FinishFrame {
     /// Finds and blurs what is bright in the drawn world.
     pub(crate) fn encode_blocks(&self, encoder: &mut wgpu::CommandEncoder) {
+        if !self.spreads {
+            return;
+        }
         // Each pass reads the blocks it does not write.
         for (pipeline, to) in [(&self.bright, 0), (&self.across, 1), (&self.down, 0)] {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Tilewright bloom pass"),
+                label: Some("Tilewright finish pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.blocks[to],
                     depth_slice: None,
@@ -205,7 +223,7 @@ impl BloomFrame {
         }
     }
 
-    /// Draws the world with its bloom over a whole target.
+    /// Draws the world, with its bloom and graded, over a whole target.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.screen);
         pass.set_bind_group(0, &self.bindings[0], &[]);
@@ -223,7 +241,7 @@ fn create_pipeline(
     depth_stencil: Option<wgpu::DepthStencilState>,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Tilewright bloom pipeline"),
+        label: Some("Tilewright finish pipeline"),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
@@ -279,10 +297,10 @@ fn create_targets(
         height: size.height.div_ceil(BLOOM_BLOCK),
         depth_or_array_layers: 1,
     };
-    let blocks = [(); 2].map(|()| texture("Tilewright bloom target", small, BLOCK_FORMAT));
+    let blocks = [(); 2].map(|()| texture("Tilewright finish target", small, BLOCK_FORMAT));
     let bindings = [0, 1].map(|index: usize| {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Tilewright bloom binding"),
+            label: Some("Tilewright finish binding"),
             layout,
             entries: &[
                 wgpu::BindGroupEntry {
