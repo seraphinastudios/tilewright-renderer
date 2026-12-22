@@ -131,6 +131,18 @@ export interface WorldObjectInput {
   readonly cliff?: { readonly texture: TextureIdentity; readonly frame?: TextureRect };
   /** Shines by itself, as a flame does, so it stays bright in the dark. */
   readonly emissive?: boolean;
+  /**
+   * Casts a soft shadow in the light of the sky, for art that has none painted
+   * in: an upright column in the middle of its footprint.
+   */
+  readonly shadow?: {
+    /** In art pixels, 0 to 4,096. */
+    readonly height: number;
+    /** In tiles, above 0 to 8; 0.35 by default. */
+    readonly radius?: number;
+    /** How much of the light it stops, 0 to 1; 1 by default. */
+    readonly strength?: number;
+  };
 }
 
 /**
@@ -154,6 +166,34 @@ export interface LightingInput {
   readonly tileHeight?: number;
   /** The brightest a channel gets, above 0 to 2; 1.25 by default. */
   readonly maximum?: number;
+}
+
+/**
+ * The sky, which lights what it can reach through the walls and floors of every
+ * level. It needs `setLighting` with a `tileHeight`. Its light adds to
+ * `ambient`.
+ */
+export interface SkyInput {
+  /** The light of the whole sky on open ground, each channel 0 to 2; none by default. */
+  readonly open?: readonly [number, number, number];
+  /** Suns and moons, at most 4. */
+  readonly lights?: readonly SkyLightInput[];
+  /** How high walls stand on the highest level, in art pixels; 64 by default. */
+  readonly wallHeight?: number;
+}
+
+/** A sun or a moon. */
+export interface SkyLightInput {
+  /** Where it stands: along tile x, tile y and up, of any length. It lights nothing below the horizon. */
+  readonly toward: readonly [number, number, number];
+  /** Where it stands next; its shadows are worked out ahead while `blend` is 0. */
+  readonly next?: readonly [number, number, number];
+  /** How much of its light already comes from `next`, 0 (the default) to 1. */
+  readonly blend?: number;
+  /** Its light where nothing stops it, each channel 0 to 4. */
+  readonly color: readonly [number, number, number];
+  /** How soft the edges of its shadows are, 0 to 1; 0.05 by default. */
+  readonly softness?: number;
 }
 
 /** A light. */
@@ -248,11 +288,12 @@ export interface WorldOptions {
   readonly stretch?: StretchInput;
   readonly slopeLight?: SlopeLightInput;
   readonly lighting?: LightingInput;
+  readonly sky?: SkyInput;
   /** Ranks below this draw before every other object in top-down views. */
   readonly groundRanks?: number;
 }
 
-const HEAD_WORDS = 28;
+const HEAD_WORDS = 31;
 const FRAME_WORDS = 17;
 const NO_GROUND = -0x8000_0000;
 const FLAG_PICKABLE = 1;
@@ -262,6 +303,7 @@ const FLAG_STANDING = 1 << 3;
 const FLAG_OVERHEAD = 1 << 6;
 const FLAG_CLIFF = 1 << 7;
 const FLAG_EMISSIVE = 1 << 8;
+const FLAG_SHADOW = 1 << 9;
 const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
@@ -353,6 +395,7 @@ function encode(object: WorldObjectInput): Uint8Array {
     (object.overhead ? FLAG_OVERHEAD : 0) |
     (object.cliff ? FLAG_CLIFF : 0) |
     (object.emissive ? FLAG_EMISSIVE : 0) |
+    (object.shadow ? FLAG_SHADOW : 0) |
     choice(MODES, animation?.mode ?? 'loop', 'animation mode');
   const subLayer = integer(object.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
   words[2] = integer(object.rank ?? 0, 'rank', 0, 0xffff) | (subLayer << 16);
@@ -377,6 +420,11 @@ function encode(object: WorldObjectInput): Uint8Array {
   }
   words[26] = frames.length;
   words[27] = levelNumber(object.level ?? 0);
+  if (object.shadow) {
+    floats[28] = finite(object.shadow.height, 'shadow height');
+    floats[29] = finite(object.shadow.radius ?? 0.35, 'shadow radius');
+    floats[30] = finite(object.shadow.strength ?? 1, 'shadow strength');
+  }
   const bytes = new Uint8Array(words.buffer);
   records.forEach((frame, index) => {
     const base = HEAD_WORDS + index * FRAME_WORDS;
@@ -442,6 +490,9 @@ export class World {
     }
     if (options.lighting !== undefined) {
       this.setLighting(options.lighting);
+    }
+    if (options.sky) {
+      this.setSky(options.sky);
     }
     if (options.groundRanks !== undefined) {
       this.setGroundRanks(options.groundRanks);
@@ -628,6 +679,28 @@ export class World {
     this.#settings.set('lighting', (world) =>
       world.setLighting(...color, steps, fade, height, tile, maximum),
     );
+    return this;
+  }
+
+  /** Sets the sky; `null` takes it away. */
+  setSky(sky: SkyInput | null): this {
+    if (sky === null) {
+      this.#settings.set('sky', (world) => world.removeSky());
+      return this;
+    }
+    const open = triple(sky.open ?? [0, 0, 0], 'open');
+    const wallHeight = finite(sky.wallHeight ?? 64, 'wallHeight');
+    const lights = Float32Array.from(
+      (sky.lights ?? []).flatMap((light) => [
+        ...triple(light.toward, 'toward'),
+        light.next ? 1 : 0,
+        ...triple(light.next ?? [0, 0, 0], 'next'),
+        finite(light.blend ?? 0, 'blend'),
+        ...triple(light.color, 'color'),
+        finite(light.softness ?? 0.05, 'softness'),
+      ]),
+    );
+    this.#settings.set('sky', (world) => world.setSky(...open, wallHeight, lights));
     return this;
   }
 

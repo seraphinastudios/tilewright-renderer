@@ -12,6 +12,7 @@
 mod levels;
 mod light;
 mod retained;
+mod sky;
 mod terrain;
 
 pub use levels::{
@@ -22,6 +23,7 @@ pub use light::{
     MAXIMUM_LIGHTS, MAXIMUM_LIT_SAMPLES, Wall, WallField,
 };
 pub use retained::{GroundTile, RetainedWorld, UpdateError, WorldUpdate};
+pub use sky::{MAXIMUM_SKY_LIGHTS, Sky, SkyLight};
 pub use terrain::{CliffArt, SlopeLight};
 
 use levels::{cut_away, levels_ok, sight_ok};
@@ -529,6 +531,22 @@ pub struct WorldObject {
     /// full brightness in the dark. It lights nothing around it; a [`Light`]
     /// does.
     pub emissive: bool,
+    /// Casts a shadow in the light of the [`Sky`], for art that has none
+    /// painted in.
+    pub shadow: Option<Shadow>,
+}
+
+/// The shape an object casts a shadow with: an upright column around the
+/// middle of its footprint. The shadow falls away from every
+/// [`SkyLight`] and turns with it, but not onto the object itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    /// In art pixels, from 0 to [`MAXIMUM_LIGHT_HEIGHT`].
+    pub height: f32,
+    /// In tiles, above 0 and at most 8.
+    pub radius: f32,
+    /// How much of the light it stops, from 0 to 1.
+    pub strength: f32,
 }
 
 impl WorldObject {
@@ -563,6 +581,7 @@ impl WorldObject {
             overhead: false,
             cliff: None,
             emissive: false,
+            shadow: None,
         }
     }
 }
@@ -729,6 +748,8 @@ pub struct WorldView {
     /// Lights the view; `None`, the default, shows art as it was drawn.
     /// With light, fog fades smoothly from tile to tile.
     pub lighting: Option<Lighting>,
+    /// The light that comes from the sky; it counts with `lighting`.
+    pub sky: Option<Sky>,
     /// The lights, by an identity of their own.
     pub lights: BTreeMap<u32, Light>,
     /// Per level, what stops light.
@@ -934,7 +955,7 @@ fn emit_scene(
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
     }
-    let light = light_quads(view, projector.light_origin, &mut quads, light)?;
+    let light = light_quads(view, objects, projector.light_origin, &mut quads, light)?;
     let scale_milli = (view.camera.zoom * 1000.0).round().clamp(1.0, 8000.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let viewport = Viewport {
@@ -1097,6 +1118,12 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
                 })
         })
         && ground_ok
+        && object.shadow.is_none_or(|shadow| {
+            (0.0..=MAXIMUM_LIGHT_HEIGHT).contains(&shadow.height)
+                && shadow.radius > 0.0
+                && shadow.radius <= 8.0
+                && (0.0..=1.0).contains(&shadow.strength)
+        })
         && object.cliff.is_none_or(|cliff| {
             object.anchor == Anchor::Ground
                 && object.footprint == [1, 1]
@@ -2551,3 +2578,5 @@ mod tests;
 
 #[cfg(test)]
 mod light_tests;
+#[cfg(test)]
+mod sky_tests;

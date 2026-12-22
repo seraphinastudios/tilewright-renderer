@@ -45,6 +45,7 @@ fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
         fog: std::collections::BTreeMap::new(),
         fog_style: crate::FogStyle::default(),
         lighting: None,
+        sky: None,
         lights: std::collections::BTreeMap::new(),
         walls: std::collections::BTreeMap::new(),
         ambient: std::collections::BTreeMap::new(),

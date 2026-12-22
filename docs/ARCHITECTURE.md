@@ -160,6 +160,27 @@ never depends on the order of earlier updates.
     above it, or half way to the next level if that is nearer, and standing
     art fades from there to the light at `fade_height`, or just below the next
     level. Only storeys count: the height of terrain within a level does not.
+  - *Sky.* A view can have a sky over all of its levels: up to four suns and
+    moons, each with a direction, a colour and a softness, and the colour of
+    the open sky. It needs `tile_height`, and its light adds to the ambient
+    light. A sample gets a sun's light if the way there is clear: past the
+    walls of its own level and, through what the floors leave open, past those
+    of every level above. Walls reach up to the next level, or to `wall_height`
+    on the highest one. Of the open sky it gets the part it sees, along 13 ways
+    from straight up to low. So a street lies in the shade of its houses, light
+    falls through windows and doors, and the sun reaches a cavern floor down a
+    shaft when it stands high enough. Where the caller has no upper level to
+    draw, a level with floors alone still covers what is below. Rock with rock
+    all around it shows its top.
+  - *Object shadows.* An object with a `shadow` stands in the sky's light as an
+    upright column, and shades the ground and what stands there, but not
+    itself. Shadows fall as if the ground were level, up to 16 tiles far, and
+    pass through walls. Art with a shadow painted in should have none.
+  - *Moving suns.* The view says where a sun stands `next` and how much of its
+    light already comes from there, so shadows blend from one place to the
+    next. The caller works out both from its own time of day. While none comes
+    from there, a kept world works out 12 squares of 4 × 4 tiles a frame ahead,
+    which never changes what a frame shows.
   - *What takes it.* Ground takes the light of the point each pixel shows, and
     a cliff face that of its edge. Standing art takes it across its width: in
     isometric views along the diagonal of its tile, or along both front sides
@@ -178,8 +199,11 @@ never depends on the order of earlier updates.
     that lights only the tiles around the camera, giving the rest the light of
     the nearest edge. It holds at most 1,024 lights, of radius 32 or less, that
     reach 2,097,152 samples together; between storeys, each further level in
-    reach counts twice. That bounds the work but does not make
-    it cheap: with wide, soft lights among many walls it is about a second.
+    reach counts twice. The sky's light is kept in squares of 4 × 4 tiles until
+    a wall that can shade one changes. Ways to a sun end after 32 tiles, and
+    with more than 1,048,576 samples in view its shadows are worked out at the
+    tiles' corners only. All of that bounds the work but does not make it
+    cheap: with wide, soft lights among many walls it is about a second.
 - **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
   front edges end higher than the neighbours in front, a face covers the drop:
   both front sides in isometric views, the lower one in top-down views. The

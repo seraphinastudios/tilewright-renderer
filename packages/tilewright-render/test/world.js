@@ -20,6 +20,7 @@ import {
   changeIsoWorld,
   isoWorld,
   levelsWorld,
+  lightFromSky,
   lightStoreys,
   litWorld,
   terrainWorld,
@@ -162,6 +163,14 @@ async function run() {
   garden.setLight(2, { position: [4.5, 4.5], radius: 6, color: [1, 1, 1] });
   renderer.submitWorld(garden, { clockMillis: 700 });
   const relit = await comparison(renderer);
+  const day = litWorld(renderer, textures);
+  lightFromSky(day);
+  renderer.submitWorld(day, { clockMillis: 700 });
+  const sky = await comparison(renderer);
+  day.setSky(null);
+  renderer.submitWorld(day, { clockMillis: 700 });
+  const skyless = await comparison(renderer);
+  renderer.submitWorld(garden, { clockMillis: 700 });
   garden.setLighting(null);
   renderer.submitWorld(garden, { clockMillis: 700 });
   const unlit = await comparison(renderer);
@@ -216,6 +225,8 @@ async function run() {
     terrain,
     lit,
     storeys,
+    sky,
+    skyless,
     relit,
     unlit,
     tooWide,

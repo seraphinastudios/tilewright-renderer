@@ -310,6 +310,32 @@ export function lightStoreys(world) {
   });
 }
 
+/** Turns `litWorld` into testkit's `sky_world_scene`. */
+export function lightFromSky(world) {
+  world.setLighting({ ambient: [0.1, 0.1, 0.1], tileHeight: 29 });
+  world.setWalls(1, { origin: [7, 5], width: 2, height: 2, floors: [255, 255, 255, 255] });
+  world.setSky({
+    open: [0.4, 0.45, 0.6],
+    wallHeight: 40,
+    lights: [
+      {
+        toward: [-1, 0.25, 1],
+        next: [-1, 0.25, 0.75],
+        blend: 0.25,
+        color: [0.95, 0.85, 0.7],
+        softness: 0.1,
+      },
+    ],
+  });
+  for (let id = 1; id <= world.size; id += 1) {
+    const object = world.get(id);
+    if (object.anchor === 'standing' && !object.emissive && object.scale === undefined) {
+      world.update(id, { shadow: { height: 38, radius: 0.2, strength: 0.9 } });
+    }
+  }
+  world.setLight(1, null).setLight(2, null).setLight(3, null);
+}
+
 /** Changes `isoWorld` as play would: something moves, appears and leaves. */
 export function changeIsoWorld(world, textures) {
   world.update(37, { tile: [2, 5], doubleDraw: false });

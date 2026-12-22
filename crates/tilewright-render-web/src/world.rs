@@ -10,12 +10,13 @@ use crate::{errors::CodedError, textures::WebTextures};
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, Cutaway, FogField,
     GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES, MAXIMUM_HEIGHT_FIELD_CELLS,
-    MAXIMUM_TILE_COORDINATE, TextureRef, Visibility, Wall, WallField, WorldObject,
+    MAXIMUM_TILE_COORDINATE, Shadow, Sky, SkyLight, TextureRef, Visibility, Wall, WallField,
+    WorldObject,
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
 /// Bytes of one object's head: 28 words.
-pub const OBJECT_HEAD_BYTES: usize = 112;
+pub const OBJECT_HEAD_BYTES: usize = 124;
 /// Bytes of one animation frame: 9 words and the texture's digest.
 pub const OBJECT_FRAME_BYTES: usize = 68;
 const FRAME_DIGEST_OFFSET: usize = 36;
@@ -37,6 +38,8 @@ pub const FLAG_OVERHEAD: u32 = 1 << 6;
 pub const FLAG_CLIFF: u32 = 1 << 7;
 /// The object shines by itself and takes no light.
 pub const FLAG_EMISSIVE: u32 = 1 << 8;
+/// The object casts a shadow in the light of the sky.
+pub const FLAG_SHADOW: u32 = 1 << 9;
 const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_DOUBLE_DRAW
     | FLAG_GLOW
@@ -44,7 +47,8 @@ const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | (3 << MODE_SHIFT)
     | FLAG_OVERHEAD
     | FLAG_CLIFF
-    | FLAG_EMISSIVE;
+    | FLAG_EMISSIVE
+    | FLAG_SHADOW;
 
 fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
@@ -171,6 +175,18 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
             pulse_millis: head.word(25),
         })
     };
+    let shadow = if flags & FLAG_SHADOW == 0 {
+        if (28..31).any(|index| head.word(index) != 0) {
+            return Err(malformed("shadow values without the shadow flag"));
+        }
+        None
+    } else {
+        Some(Shadow {
+            height: head.float(28),
+            radius: head.float(29),
+            strength: head.float(30),
+        })
+    };
     let coordinate = |index| {
         tile_coordinate(f64::from_bits(head.long(index)))
             .ok_or_else(|| malformed("tile coordinates must be whole and in range"))
@@ -208,6 +224,7 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         overhead: flags & FLAG_OVERHEAD != 0,
         cliff: None,
         emissive: flags & FLAG_EMISSIVE != 0,
+        shadow,
     })
 }
 
@@ -313,6 +330,55 @@ pub fn decode_fog(
         height,
         tiles,
     })
+}
+
+/// Numbers that make up one light of a sky.
+pub const SKY_LIGHT_NUMBERS: usize = 12;
+
+/// A sky from its open colour, the height of its walls and its lights: where
+/// each stands, whether it has a next place, that place, how much of its
+/// light comes from there, its colour and its softness.
+///
+/// # Errors
+/// Returns `invalid-world` for a part of a light, and `limit-exceeded` for
+/// too many.
+pub fn decode_sky(open: [f32; 3], wall_height: f32, lights: &[f32]) -> Result<Sky, CodedError> {
+    let (records, rest) = lights.as_chunks::<SKY_LIGHT_NUMBERS>();
+    if !rest.is_empty() {
+        return Err(malformed("the sky ends inside a light"));
+    }
+    let mut sky = Sky {
+        open,
+        wall_height,
+        ..Sky::default()
+    };
+    if records.len() > sky.lights.len() {
+        return Err(too_many("the sky has too many lights"));
+    }
+    for (slot, light) in sky.lights.iter_mut().zip(records) {
+        let [
+            x,
+            y,
+            up,
+            moves,
+            next_x,
+            next_y,
+            next_up,
+            blend,
+            red,
+            green,
+            blue,
+            softness,
+        ] = *light;
+        *slot = Some(SkyLight {
+            toward: [x, y, up],
+            next: (moves != 0.0).then_some([next_x, next_y, next_up]),
+            blend,
+            color: [red, green, blue],
+            softness,
+        });
+    }
+    Ok(sky)
 }
 
 /// The origin of a field of `N` bytes a tile, checked against its size.
@@ -422,7 +488,8 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
             | (mode << MODE_SHIFT)
             | flag(object.overhead, FLAG_OVERHEAD)
             | flag(object.cliff.is_some(), FLAG_CLIFF)
-            | flag(object.emissive, FLAG_EMISSIVE),
+            | flag(object.emissive, FLAG_EMISSIVE)
+            | flag(object.shadow.is_some(), FLAG_SHADOW),
     );
     word(halves(object.layer_rank, object.sub_layer.cast_unsigned()));
     word(halves(object.footprint[0], object.footprint[1]));
@@ -457,6 +524,10 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     glow.into_iter().for_each(&mut word);
     word(u32::try_from(frames.len()).unwrap_or(u32::MAX));
     word(i32::from(object.level).cast_unsigned());
+    let shadow = object.shadow.map_or([0; 3], |shadow| {
+        [shadow.height, shadow.radius, shadow.strength].map(f32::to_bits)
+    });
+    shadow.into_iter().for_each(&mut word);
     let cliff = object.cliff.map(|art| AnimationFrame {
         texture: art.texture,
         rect: art.rect,
@@ -479,12 +550,12 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, decode_cutaway, decode_fog, decode_heights,
-        decode_objects, encode_object,
+        OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, SKY_LIGHT_NUMBERS, decode_cutaway, decode_fog,
+        decode_heights, decode_objects, decode_sky, encode_object,
     };
     use crate::textures::WebTextures;
     use tilewright_render_world::{
-        Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, GlowEffect, TextureRef,
+        Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, GlowEffect, Shadow, TextureRef,
         Visibility, WorldObject,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
@@ -542,6 +613,11 @@ mod tests {
             level: -3,
             overhead: true,
             emissive: true,
+            shadow: Some(Shadow {
+                height: 48.0,
+                radius: 0.5,
+                strength: 0.75,
+            }),
             cliff: Some(CliffArt {
                 texture,
                 rect: None,
@@ -568,6 +644,32 @@ mod tests {
     }
 
     #[test]
+    fn a_sky_is_read_light_by_light() {
+        let sun = [
+            1.0, 2.0, 3.0, 1.0, 4.0, 5.0, 6.0, 0.5, 0.7, 0.8, 0.9, 0.1, //
+        ];
+        let moon = [
+            1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.1, 0.2, 0.0, //
+        ];
+        let sky = decode_sky([0.1, 0.2, 0.3], 48.0, &[sun, moon].concat()).unwrap();
+        assert_eq!((sky.open, sky.wall_height), ([0.1, 0.2, 0.3], 48.0));
+        let [Some(sun), Some(moon), None, None] = sky.lights else {
+            panic!("{sky:?}");
+        };
+        assert_eq!(
+            (sun.toward, sun.next),
+            ([1.0, 2.0, 3.0], Some([4.0, 5.0, 6.0]))
+        );
+        assert_eq!(
+            (sun.blend, sun.color, sun.softness),
+            (0.5, [0.7, 0.8, 0.9], 0.1)
+        );
+        assert_eq!((moon.next, moon.color), (None, [0.1, 0.1, 0.2]));
+        assert!(decode_sky([0.0; 3], 0.0, &[0.0; SKY_LIGHT_NUMBERS + 1]).is_err());
+        assert!(decode_sky([0.0; 3], 0.0, &[0.0; SKY_LIGHT_NUMBERS * 5]).is_err());
+    }
+
+    #[test]
     fn malformed_records_are_refused() {
         let (textures, texture) = store();
         let record = encode_object(&object(texture));
@@ -586,9 +688,10 @@ mod tests {
                 .unwrap_err()
                 .contains("ends inside an animation")
         );
-        assert!(with_word(1, 1 << 9).contains("unknown object flag"));
+        assert!(with_word(1, 1 << 10).contains("unknown object flag"));
         assert!(with_word(1, 3 << 4).contains("unknown animation mode"));
         assert!(with_word(1, 8).contains("glow values without"));
+        assert!(with_word(1, 4).contains("shadow values without"));
         assert!(with_word(27, 1 << 15).contains("level out of range"));
         // The count is checked before frames are read or allocated.
         assert!(with_word(26, u32::MAX).starts_with("limit-exceeded"));
