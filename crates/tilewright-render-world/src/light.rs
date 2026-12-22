@@ -8,10 +8,10 @@
 #![allow(clippy::cast_possible_wrap)]
 
 use crate::{
-    Error, FogField, FogStyle, Level, MAXIMUM_HEIGHT_FIELD_CELLS, Projection, Visibility,
+    Camera, Error, FogField, FogStyle, Level, MAXIMUM_HEIGHT_FIELD_CELLS, Projection, Visibility,
     WorldObject, WorldView, coordinate,
     levels::cells_ok,
-    sky::{SkyCache, SkyInputs, SkyLevel, casters, sky_ok},
+    sky::{SkyCache, SkyInputs, SkyLevel, casters, sky_ok, too_many_shadows},
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{LIGHT_STEPS, LightField, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad};
@@ -715,7 +715,9 @@ impl Mask {
         // Within a storey, which is most of the work, there are no floors.
         let enter = |light: &mut f32, own: &mut Wall, tile, side: usize, body: bool| {
             let entered = self.wall(storey, tile);
-            *light *= clear(own.sides[side]) * clear(entered.sides[(side + 2) % 4]);
+            // One at a time: multiplied together first, they round differently.
+            *light *= clear(own.sides[side]);
+            *light *= clear(entered.sides[(side + 2) % 4]);
             if body {
                 *light *= clear(entered.body);
             }
@@ -829,6 +831,9 @@ pub(crate) fn light_quads(
         *cache = LightCache::default();
         return Ok(None);
     };
+    if view.sky.is_some() && too_many_shadows(objects) {
+        return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+    }
     let mut levels: Vec<i16> = Vec::new();
     let (mut first, mut end) = ([i64::MAX; 2], [i64::MIN; 2]);
     for light in quads.iter().filter_map(|quad| quad.light) {
@@ -943,19 +948,38 @@ fn sky(
         tile_height,
         view.camera.projection,
     );
-    Some(SkyShown(cache.levels(&SkyInputs {
+    let inputs = SkyInputs {
         sky,
-        casters,
         tile_height,
         fade_height: inputs.lighting.fade_height,
         steps: inputs.lighting.steps as usize,
         front: inputs.front,
         origin: inputs.origin,
         size: inputs.size,
+        view_tiles: view_tiles(&view.camera),
         levels: inputs.levels.clone(),
         storeys: inputs.storeys.clone(),
         walls: view.walls.clone(),
-    })))
+    };
+    Some(SkyShown(cache.levels(&inputs, casters)))
+}
+
+/// About how many tiles a camera has in view, wherever it is.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn view_tiles(camera: &Camera) -> usize {
+    let [width, height] =
+        [camera.width, camera.height].map(|side| f64::from(side) / f64::from(camera.zoom));
+    let tiles = match camera.projection {
+        Projection::Isometric {
+            tile_width,
+            tile_height,
+        } => (width / f64::from(tile_width) + height / f64::from(tile_height)).powi(2),
+        Projection::TopDown { tile_size } => {
+            width * height / (f64::from(tile_size) * f64::from(tile_size))
+        }
+    };
+    // No view has more tiles than light has samples.
+    tiles.min(f64::from(MAXIMUM_LIGHT_SAMPLES as u32)) as usize
 }
 
 /// Refreshes the masks of the lights in reach and lays out every level.

@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,119 KB | 302 KB |
-| `full` | WebGPU and WebGL2 | 4,557 KB | 1,228 KB |
+| `webgpu` | WebGPU | 1,125 KB | 305 KB |
+| `full` | WebGPU and WebGL2 | 4,564 KB | 1,229 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -381,8 +381,8 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 
   `toward` points at the sun along tile x, tile y and up; below the horizon it
   lights nothing. For a sun that moves, set `next` to its next place a step
-  ahead, keep `blend` at 0 for the first third of the step while its shadows
-  are worked out, then raise it to 1. At the end of the step `next` becomes
+  ahead, keep `blend` at 0 for at least 120 frames while its shadows are worked
+  out, then raise it to 1. At the end of the step `next` becomes
   `toward`. The page works out the time of day.
 - Tiles are under the open sky unless a level above has a floor there. For a
   cave or a house whose upper levels the page does not have, add a level that
