@@ -31,8 +31,8 @@ pub const MAXIMUM_LIGHT_TILE_DISTANCE: i8 = 8;
 /// the other, and backends would round differently. This takes them off. It is
 /// uneven so that it slides along no common edge: not one at 45°, nor one of a
 /// 2:1 tile. Renderers round corners to 1/256 px, so these are whole steps of
-/// that. Within faces over 256 px tall or 768 px wide on screen, the margin
-/// outgrows them near the edges.
+/// that. Within upright faces over 256 px tall (128 px on the south side of a
+/// 2:1 tile) or 768 px wide on screen, the margin outgrows them near the edges.
 const FACE_TIE_OFFSET_PX: [f64; 2] = [3.0 / 256.0, 1.0 / 256.0];
 
 /// One flat face of an object, drawn from either side.
