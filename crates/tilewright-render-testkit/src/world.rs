@@ -1234,6 +1234,37 @@ mod tests {
             plain.objects[49].show_through = 0.0;
             assert_eq!(drawn(&view).rgba8 != drawn(&plain).rgba8, shows, "{alpha}");
         }
+        // The same under a floor that the cutaway fades.
+        view.objects.pop();
+        for index in 0..49 {
+            let WorldObject {
+                semantic_id, tile, ..
+            } = view.objects[index];
+            view.objects.push(WorldObject {
+                level: 1,
+                ..WorldObject::new(
+                    SemanticId(200 + semantic_id.0),
+                    tile,
+                    1,
+                    Anchor::Ground,
+                    world_texture(SAND),
+                )
+            });
+        }
+        for (opacity, shows) in [(0.3, false), (0.5, true)] {
+            view.cutaway = Some(Cutaway {
+                tile: [5, 5],
+                level: 0,
+                opacity,
+            });
+            let mut plain = view.clone();
+            plain.objects[49].show_through = 0.0;
+            assert_eq!(
+                drawn(&view).rgba8 != drawn(&plain).rgba8,
+                shows,
+                "{opacity}"
+            );
+        }
     }
 
     /// Of several covered objects only the front one shows, once.

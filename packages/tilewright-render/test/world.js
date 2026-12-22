@@ -170,6 +170,11 @@ async function run() {
   crossed.setLighting({ ambient: [0.6, 0.6, 0.8] });
   renderer.submitWorld(crossed);
   const litThrough = await comparison(renderer);
+  renderer.render();
+  litThrough.presentedDifference = colourDifference(
+    canvasPixels(canvas),
+    renderer.renderReference().rgba,
+  );
   crossed.update(1, { showThrough: 0.5 });
   const groundThrough = await codeOf(() => renderer.submitWorld(crossed));
   stacked.setLevel(1, null);

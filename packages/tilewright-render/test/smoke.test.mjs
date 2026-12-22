@@ -156,6 +156,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(through.rgbaDifference <= 1, `RGBA differs by ${through.rgbaDifference}`);
     assert.ok(through.presentedDifference <= 1, `canvas differs by ${through.presentedDifference}`);
     assert.ok(litThrough.rgbaDifference <= 2, `RGBA differs by ${litThrough.rgbaDifference}`);
+    assert.ok(litThrough.presentedDifference <= 2, `canvas differs by ${litThrough.presentedDifference}`);
     assert.notDeepEqual(litThrough.digests.rgba8, through.digests.rgba8);
     assert.equal(groundThrough, 'invalid-world');
     assert.deepEqual(terrain.digests, corpusCase('world-terrain').digests);

@@ -113,6 +113,7 @@ So a copy leaves the parts in sight exactly as they are. Copies drawn front ones
 first do not add up: a pixel shows one at most. A `None` quad whose colour alpha
 is below 0.5 leaves the marks alone, since what is behind it is still in sight.
 Only the quad's alpha counts, so a texture's own translucent parts still cover.
+Each quad is judged alone, so several faint ones together do not cover either.
 Glow quads and spots also leave the marks alone, and like interface quads they
 cannot be `Seen` or `Copy`. A copy
 cannot be pickable, so picking stays as it is. Copies count as quads and in
