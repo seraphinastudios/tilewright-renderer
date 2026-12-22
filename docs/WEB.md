@@ -287,8 +287,8 @@ renderer.render();
   renderer refuses a change (`invalid-world`, `unknown-texture`,
   `limit-exceeded`), every change since the last submit is dropped, the
   camera's and settings' too, and the current scene stays. Options given to
-  `renderer.world` hold until a submit succeeds. A `busy` renderer refuses
-  nothing: the changes wait for the next `submitWorld`.
+  `renderer.world` survive a refused submit. When the error is `busy`, the
+  changes are kept for the next `submitWorld` instead.
 - A world belongs to the renderer that made it. After `device-lost`, make a
   new one with the new renderer and put the objects again. A texture must be
   uploaded before an object using it is submitted, and stay until no object
