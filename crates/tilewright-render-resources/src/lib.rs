@@ -156,6 +156,28 @@ impl Rgba8Image {
     }
 }
 
+/// Row-major RGBA8 pixels that can be sampled, whoever owns them.
+pub trait Texels {
+    fn width(&self) -> u32;
+    fn height(&self) -> u32;
+    /// `width × height × 4` bytes.
+    fn pixels(&self) -> &[u8];
+}
+
+impl Texels for Rgba8Image {
+    fn width(&self) -> u32 {
+        self.width
+    }
+
+    fn height(&self) -> u32 {
+        self.height
+    }
+
+    fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PixelBounds {
     pub left: u32,
@@ -214,6 +236,22 @@ fn snapped_bounds(quad: &Quad, width: u32, height: u32) -> PixelBounds {
 /// only, so every pixel on a shared edge goes to exactly one triangle and
 /// matches what the hardware colours. The reference renderer and the GPU
 /// picking planes both use this function.
+pub fn for_each_quad_pixel(
+    quad: &Quad,
+    width: u32,
+    height: u32,
+    visit: impl FnMut(u32, u32, usize, f32, f32, f32),
+) {
+    let target = PixelBounds {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    rasterize(quad, target, width, visit);
+}
+
+/// [`for_each_quad_pixel`] for the pixels of `clip` alone.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -221,10 +259,10 @@ fn snapped_bounds(quad: &Quad, width: u32, height: u32) -> PixelBounds {
     clippy::float_cmp,
     clippy::too_many_lines
 )]
-pub fn for_each_quad_pixel(
+fn rasterize(
     quad: &Quad,
+    clip: PixelBounds,
     width: u32,
-    height: u32,
     mut visit: impl FnMut(u32, u32, usize, f32, f32, f32),
 ) {
     let quad = &snapped(quad);
@@ -235,9 +273,9 @@ pub fn for_each_quad_pixel(
     if let Some(rect) = quad.aligned_rect() {
         let rect_width = rect.right - rect.left;
         let rect_height = rect.bottom - rect.top;
-        let bounds = snapped_bounds(quad, width, height);
-        for y in bounds.top..bounds.bottom {
-            for x in bounds.left..bounds.right {
+        let bounds = snapped_bounds(quad, clip.right, clip.bottom);
+        for y in bounds.top.max(clip.top)..bounds.bottom {
+            for x in bounds.left.max(clip.left)..bounds.right {
                 let index = y as usize * width as usize + x as usize;
                 let horizontal = (x as f32 + 0.5 - rect.left) / rect_width;
                 let vertical = (y as f32 + 0.5 - rect.top) / rect_height;
@@ -278,8 +316,8 @@ pub fn for_each_quad_pixel(
         // Only pixels whose centres fall inside the triangle's box can be
         // covered; a triangle wholly outside the target scans nothing.
         let (Some((first_x, last_x)), Some((first_y, last_y))) = (
-            centre_range(min_x, max_x, width),
-            centre_range(min_y, max_y, height),
+            centre_range(min_x, max_x, clip.left, clip.right),
+            centre_range(min_y, max_y, clip.top, clip.bottom),
         ) else {
             continue;
         };
@@ -341,17 +379,17 @@ fn rect_shade(quad: &Quad, shades: [f32; 4], point: [f32; 2]) -> f32 {
     }
 }
 
-/// The pixels, within a target `size` pixels long, whose centres lie in the
-/// fixed-point interval `[low, high]`.
-fn centre_range(low: i64, high: i64, size: u32) -> Option<(i64, i64)> {
+/// The pixels from `start` up to `end` whose centres lie in the fixed-point
+/// interval `[low, high]`.
+fn centre_range(low: i64, high: i64, start: u32, end: u32) -> Option<(i64, i64)> {
     let half = SUBPIXEL_STEPS / 2;
     // The first centre at or after `low` and the last at or before `high`.
     let first = (low - half + SUBPIXEL_STEPS - 1)
         .div_euclid(SUBPIXEL_STEPS)
-        .max(0);
+        .max(i64::from(start));
     let last = (high - half)
         .div_euclid(SUBPIXEL_STEPS)
-        .min(i64::from(size) - 1);
+        .min(i64::from(end) - 1);
     (first <= last).then_some((first, last))
 }
 
@@ -367,6 +405,56 @@ fn snap(value: f32) -> i64 {
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 pub fn subpixel_position(value: f32) -> f32 {
     (snap(value) as f64 / SUBPIXEL_SCALE) as f32
+}
+
+/// The coverage a quad draws at one pixel, exactly as the reference renderer
+/// has it: 0 where the quad misses the pixel or shows nothing there. A
+/// pickable quad is what picking reports at a pixel where this is not 0 and
+/// no pickable quad drawn later has any. Glow halos count as 0.
+///
+/// `texels` is asked for the quad's texture only if the quad covers the
+/// pixel, so testing every quad of a scene reads few textures.
+///
+/// # Errors
+/// Returns what `texels` returns, or [`Error::FrameOutOfBounds`] when the
+/// quad's frame does not lie inside its texture.
+pub fn quad_coverage_at<T: Texels>(
+    quad: &Quad,
+    [x, y]: [u32; 2],
+    clock_millis: u64,
+    texels: impl FnOnce() -> Result<T, Error>,
+) -> Result<u8, Error> {
+    let (Some(right), Some(bottom)) = (x.checked_add(1), y.checked_add(1)) else {
+        return Ok(0);
+    };
+    if quad.glow.is_some() {
+        return Ok(0);
+    }
+    let clip = PixelBounds {
+        left: x,
+        top: y,
+        right,
+        bottom,
+    };
+    // A self-crossing quad can cover a pixel twice.
+    let mut points = [None; 2];
+    rasterize(quad, clip, 0, |_, _, _, u, v, shade| {
+        points[usize::from(points[0].is_some())] = Some((u, v, shade));
+    });
+    if points[0].is_none() {
+        return Ok(0);
+    }
+    let texels = texels()?;
+    let frame = frame_in_image(quad.frame, texels.width(), texels.height())?;
+    let mut coverage = 0;
+    for (u, v, shade) in points.into_iter().flatten() {
+        let texel = sample_quad_rgba8(&texels, frame, u, v, quad.sampling);
+        let alpha = shade_quad_rgba8(texel, quad, shade, clock_millis)[3];
+        if alpha != 0 {
+            coverage = alpha;
+        }
+    }
+    Ok(coverage)
 }
 
 /// The edge function in `i128`: fixed-point coordinate differences can
@@ -413,7 +501,7 @@ pub fn sample_rgba8(image: &Rgba8Image, u: f32, v: f32, sampling: Sampling) -> [
     clippy::cast_precision_loss
 )]
 pub fn sample_frame_rgba8(
-    image: &Rgba8Image,
+    image: &impl Texels,
     frame: TextureRect,
     u: f32,
     v: f32,
@@ -501,7 +589,7 @@ pub fn shade_rgba8(texel: [u8; 4], color: [f32; 4], layer: Layer, clock_millis: 
 /// transparent.
 #[must_use]
 pub fn sample_quad_rgba8(
-    image: &Rgba8Image,
+    image: &impl Texels,
     frame: TextureRect,
     u: f32,
     v: f32,
@@ -598,7 +686,7 @@ pub fn glow_rgba8(
 }
 
 /// One texel, or transparent outside the image.
-fn texel(image: &Rgba8Image, x: u32, y: u32) -> [u8; 4] {
+fn texel(image: &impl Texels, x: u32, y: u32) -> [u8; 4] {
     if x >= image.width() || y >= image.height() {
         return [0; 4];
     }
@@ -935,17 +1023,23 @@ mod tests {
     fn triangles_scan_only_pixel_centres_inside_their_box() {
         let step = super::SUBPIXEL_STEPS;
         // A box at x ∈ [-1, 0] holds no pixel centre of the target.
-        assert_eq!(super::centre_range(-step, 0, 1), None);
-        assert_eq!(super::centre_range(-step, 0, 8_192), None);
+        assert_eq!(super::centre_range(-step, 0, 0, 1), None);
+        assert_eq!(super::centre_range(-step, 0, 0, 8_192), None);
         // Centres lying exactly on either end are included.
         assert_eq!(
-            super::centre_range(step / 2, step * 3 + step / 2, 8),
+            super::centre_range(step / 2, step * 3 + step / 2, 0, 8),
             Some((0, 3))
         );
-        assert_eq!(super::centre_range(step / 2 + 1, step * 3, 8), Some((1, 2)));
+        assert_eq!(
+            super::centre_range(step / 2 + 1, step * 3, 0, 8),
+            Some((1, 2))
+        );
         // Ranges clip to the target.
-        assert_eq!(super::centre_range(-step * 10, step * 100, 4), Some((0, 3)));
-        assert_eq!(super::centre_range(step * 9, step * 10, 4), None);
+        assert_eq!(
+            super::centre_range(-step * 10, step * 100, 0, 4),
+            Some((0, 3))
+        );
+        assert_eq!(super::centre_range(step * 9, step * 10, 0, 4), None);
     }
 
     #[test]

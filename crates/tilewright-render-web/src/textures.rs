@@ -14,7 +14,7 @@ use std::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES,
     Error as ResourceError, MAXIMUM_SCENE_TEXTURES, ResourceBlob, ResourceProvider,
-    ResourceRequest,
+    ResourceRequest, Texels,
 };
 use tilewright_scene::{Digest256, ResourceId};
 
@@ -55,6 +55,27 @@ struct StoredTexture {
 struct Store {
     textures: HashMap<(ResourceId, u64), StoredTexture>,
     bytes: u64,
+}
+
+/// One stored texture's pixels, for sampling on the CPU.
+pub struct StoredTexels {
+    width: u32,
+    height: u32,
+    envelope: Arc<[u8]>,
+}
+
+impl Texels for StoredTexels {
+    fn width(&self) -> u32 {
+        self.width
+    }
+
+    fn height(&self) -> u32 {
+        self.height
+    }
+
+    fn pixels(&self) -> &[u8] {
+        &self.envelope[HEADER_BYTES..]
+    }
 }
 
 /// Uploaded textures by identity and revision.
@@ -205,6 +226,32 @@ impl WebTextures {
             .textures
             .get(&(id, revision))
             .map(|texture| (texture.digest, [texture.width, texture.height]))
+    }
+
+    /// The pixels of a stored texture, shared rather than copied.
+    ///
+    /// # Errors
+    /// Returns [`ResourceError::NotFound`] or
+    /// [`ResourceError::DigestMismatch`] as loading it would.
+    pub fn texels(
+        &self,
+        id: ResourceId,
+        revision: u64,
+        digest: Digest256,
+    ) -> Result<StoredTexels, ResourceError> {
+        let store = self.store.read().map_err(|_| ResourceError::Unavailable)?;
+        let texture = store
+            .textures
+            .get(&(id, revision))
+            .ok_or(ResourceError::NotFound)?;
+        if texture.digest != digest {
+            return Err(ResourceError::DigestMismatch);
+        }
+        Ok(StoredTexels {
+            width: texture.width,
+            height: texture.height,
+            envelope: Arc::clone(&texture.envelope),
+        })
     }
 
     /// Envelope bytes currently stored.

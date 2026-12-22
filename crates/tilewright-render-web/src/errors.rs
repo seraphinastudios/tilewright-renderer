@@ -7,6 +7,7 @@
 
 use crate::{packed::DecodeError, textures::TextureError};
 use tilewright_render_api::Error as RenderError;
+use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{Error as WorldError, UpdateError};
 
 /// An error code and its human-readable detail.
@@ -51,6 +52,18 @@ impl From<&RenderError> for CodedError {
             RenderError::DeviceLost => Self::new("device-lost", "the GPU device was lost"),
             RenderError::Resource(detail) => Self::new("resource", detail),
             RenderError::Internal(detail) => Self::new("internal", detail),
+        }
+    }
+}
+
+impl From<&ResourceError> for CodedError {
+    fn from(error: &ResourceError) -> Self {
+        match error {
+            ResourceError::NotFound | ResourceError::DigestMismatch => Self::new(
+                "unknown-texture",
+                "a texture the scene shows there is no longer uploaded",
+            ),
+            error => Self::new("resource", error.to_string()),
         }
     }
 }

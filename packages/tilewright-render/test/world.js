@@ -38,6 +38,21 @@ async function comparison(renderer) {
   };
 }
 
+/** Points where `pick` and the semantic plane disagree, and ground found. */
+function picks(renderer) {
+  const { width, height, semanticIds } = renderer.renderReference();
+  const result = { wrong: 0, objects: 0, ground: 0 };
+  for (let y = 0; y < height; y += 5) {
+    for (let x = y % 7; x < width; x += 7) {
+      const { object, ground } = renderer.pick(x + 0.5, y);
+      result.wrong += (object ?? 0) === semanticIds[y * width + x] ? 0 : 1;
+      result.objects += object === undefined ? 0 : 1;
+      result.ground += ground === undefined ? 0 : 1;
+    }
+  }
+  return result;
+}
+
 async function run() {
   const backend = new URLSearchParams(location.search).get('backend');
   const canvas = document.getElementById('target');
@@ -131,11 +146,26 @@ async function run() {
   renderer.submitWorld(terrainWorld(renderer, textures));
   const terrain = await comparison(renderer);
 
+  const picking = { terrain: picks(renderer) };
+  // Tile (3, 3) is 54 high, 6 px behind the view's centre at (112, 96).
+  picking.hill = renderer.pick(112, 96 - 54);
+  picking.outside = [renderer.pick(-1, 5), renderer.pick(5, 192), renderer.pick(0, 0)];
+  picking.invalid = await codeOf(() => renderer.pick(Number.NaN, 0));
+  const plain = renderer.scene({ clearColor: [0, 0, 0, 1] });
+  plain.sprite({ id: 7, texture: textures.get(105), x: 10, y: 10, width: 20, height: 20 });
+  renderer.submit(plain);
+  picking.scene = renderer.pick(20, 20);
+
+  renderer.resize(96, 64);
+  picking.resized = await codeOf(() => renderer.pick(1, 1));
+  renderer.resize(224, 192);
+
   const spare = await TilewrightRenderer.create(new OffscreenCanvas(8, 8), { backend });
   const otherRenderer = await codeOf(() => spare.submitWorld(world));
   spare.destroy();
   const pending = renderer.readFrame();
   const busy = await codeOf(() => renderer.submitWorld(world));
+  const busyPick = await codeOf(() => renderer.pick(1, 1));
   await pending;
   world.update(37, { tile: [4, 4] });
   const waiting = renderer.readFrame();
@@ -146,6 +176,7 @@ async function run() {
   renderer.destroy();
   const destroyed = [
     await codeOf(() => renderer.submitWorld(world)),
+    await codeOf(() => renderer.pick(-1, 1)),
     await codeOf(() => renderer.world({ projection: { kind: 'top-down', tileSize: 16 } })),
   ];
   return {
@@ -157,6 +188,8 @@ async function run() {
     resized,
     levels,
     terrain,
+    picking,
+    busyPick,
     open,
     orphaned,
     cleared,

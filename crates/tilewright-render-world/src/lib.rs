@@ -16,7 +16,7 @@ mod terrain;
 pub use levels::{
     Cutaway, FogField, FogStyle, Level, MAXIMUM_CUTAWAY_TILES, MAXIMUM_LEVELS, Visibility,
 };
-pub use retained::{RetainedWorld, UpdateError, WorldUpdate};
+pub use retained::{GroundTile, RetainedWorld, UpdateError, WorldUpdate};
 pub use terrain::{CliffArt, SlopeLight};
 
 use levels::{cut_away, levels_ok, sight_ok};
@@ -1212,6 +1212,29 @@ impl Projector {
             (world[0] - self.camera_world[0]) * self.zoom + self.half_viewport[0],
             (world[1] - self.camera_world[1]) * self.zoom + self.half_viewport[1],
         ]
+    }
+
+    /// The tile of a ground object's footprint under a pixel's centre, or
+    /// the nearest one. Only top-down ground covers more than one tile, and
+    /// it is level across its footprint.
+    #[allow(clippy::cast_possible_truncation)]
+    fn tile_at(&self, view: &WorldView, object: &WorldObject, pixel: [u32; 2]) -> [i64; 2] {
+        let Projection::TopDown { tile_size } = self.projection else {
+            return object.tile;
+        };
+        let rise = Self::tile_height(view, object) * f64::from(self.stretch.pixels_per_unit);
+        let origin = [0.0, -rise];
+        std::array::from_fn(|axis| {
+            // Undo what `ground_quad` does to the art; its edges all lie on
+            // whole world pixels.
+            let drawn = f64::from(pixel[axis]) + 0.5 - self.ground_shift(axis, 0.0, rise);
+            let point = (drawn - self.half_viewport[axis]) / self.zoom + self.camera_world[axis]
+                - origin[axis];
+            let first = object.tile[axis];
+            let last = first + i64::from(object.footprint[axis]) - 1;
+            // The cast saturates, so any point ends up in the footprint.
+            ((point / f64::from(tile_size)).floor() as i64).clamp(first, last)
+        })
     }
 
     /// The corners and texture coordinates of ground art spanning

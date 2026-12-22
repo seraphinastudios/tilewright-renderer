@@ -4,8 +4,9 @@
 //! A world kept between frames, so a frame costs only what changed.
 
 use crate::{
-    Camera, Cutaway, Draw, Error, FogField, FogStyle, HeightField, Level, SlopeLight, Stretch,
-    WorldObject, WorldView, camera_ok, cut_away, draw_order, emit_scene, object_ok, sight_ok,
+    Anchor, Camera, Cutaway, Draw, Error, FogField, FogStyle, HeightField, Level, Projector,
+    SlopeLight, Stretch, WorldObject, WorldView, camera_ok, cut_away, draw_order, emit_scene,
+    object_ok, sight_ok,
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
 use tilewright_scene::{SceneBundle, SceneLimits, SemanticId};
@@ -43,6 +44,13 @@ impl WorldUpdate {
     pub fn remove(&mut self, id: SemanticId) {
         self.objects.insert(id, None);
     }
+}
+
+/// A tile of the ground, from [`RetainedWorld::ground_tile`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GroundTile {
+    pub tile: [i64; 2],
+    pub level: i16,
 }
 
 /// Why a frame of a [`RetainedWorld`] was refused.
@@ -147,6 +155,28 @@ impl RetainedWorld {
                 .collect(),
             ..self.settings.clone()
         }
+    }
+
+    /// The tile an object's ground art shows at a pixel of the last frame,
+    /// counted from the frame's top left: the object's own, or the one of
+    /// its footprint under the pixel. `None` if it is not ground, or if the
+    /// cutaway cut it. Whether the art shows there at all is for the scene's
+    /// quads to say; a point outside the art gives the nearest tile.
+    #[must_use]
+    pub fn ground_tile(&self, id: SemanticId, pixel: [u32; 2]) -> Option<GroundTile> {
+        let index = self
+            .objects
+            .binary_search_by_key(&id, |object| object.semantic_id)
+            .ok()?;
+        let object = &self.objects[index];
+        if object.anchor != Anchor::Ground || self.cut.get(index) == Some(&true) {
+            return None;
+        }
+        let projector = Projector::new(&self.settings, self.limits);
+        Some(GroundTile {
+            tile: projector.tile_at(&self.settings, object, pixel),
+            level: object.level,
+        })
     }
 
     /// Applies `update` and compiles the world as `camera` sees it at
