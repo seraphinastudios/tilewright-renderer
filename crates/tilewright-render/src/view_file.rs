@@ -1010,6 +1010,7 @@ pub(crate) fn load_within(
             overhead: false,
             emissive: false,
             shadow: None,
+            contact: None,
             cliff: None,
         });
     }

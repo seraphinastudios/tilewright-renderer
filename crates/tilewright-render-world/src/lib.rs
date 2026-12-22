@@ -534,6 +534,21 @@ pub struct WorldObject {
     /// Casts a shadow in the light of the [`Sky`], for art that has none
     /// painted in.
     pub shadow: Option<Shadow>,
+    /// Darkens the ground right under standing art, whatever the light, so
+    /// that it does not seem to float.
+    pub contact: Option<ContactShadow>,
+}
+
+/// A soft dark round spot on the ground, around the middle of an object's
+/// footprint and moved by its `offset_px`. It stays on the ground whatever
+/// the object's `z`, fades with the object and cannot be picked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactShadow {
+    /// Where it fades out, in tiles: above 0, and at most half the
+    /// footprint's shorter side, so that it lies on the object's own ground.
+    pub radius: f32,
+    /// How dark its middle is, from 0 to 1.
+    pub strength: f32,
 }
 
 /// The shape an object casts a shadow with: an upright column around the
@@ -582,6 +597,7 @@ impl WorldObject {
             cliff: None,
             emissive: false,
             shadow: None,
+            contact: None,
         }
     }
 }
@@ -1124,6 +1140,13 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
                 && shadow.radius <= 8.0
                 && (0.0..=1.0).contains(&shadow.strength)
         })
+        && object.contact.is_none_or(|contact| {
+            let side = object.footprint[0].min(object.footprint[1]);
+            object.anchor == Anchor::Standing
+                && contact.radius > 0.0
+                && contact.radius <= f32::from(side) / 2.0
+                && (0.0..=1.0).contains(&contact.strength)
+        })
         && object.cliff.is_none_or(|cliff| {
             object.anchor == Anchor::Ground
                 && object.footprint == [1, 1]
@@ -1585,7 +1608,10 @@ impl Projector {
     /// row, and a glow adds a halo.
     fn quads_per_draw(&self, view: &WorldView, object: &WorldObject) -> usize {
         if object.anchor == Anchor::Standing {
-            return 1 + usize::from(self.bends(object)) + usize::from(object.glow.is_some());
+            return 1
+                + usize::from(self.bends(object))
+                + usize::from(object.glow.is_some())
+                + usize::from(object.contact.is_some());
         }
         let mesh = matches!(self.projection, Projection::Isometric { .. })
             && (!flat(&self.ground_corners(view, object))
@@ -1662,6 +1688,7 @@ impl Projector {
             glow: None,
             shade: [1.0; 4],
             light: None,
+            spot: false,
             pickable: object.pickable && !repeat && !sight.cut,
             sampling: self.sampling,
             layer: Layer::World,
@@ -2071,6 +2098,26 @@ impl Projector {
             }
             return Ok(samples);
         }
+        if let Some(contact) = object.contact.filter(|_| !repeat) {
+            let (corners, span) = self.contact_corners(view, object, contact);
+            push(
+                Quad {
+                    color: [
+                        0.0,
+                        0.0,
+                        0.0,
+                        contact.strength * object.alpha * sight.opacity,
+                    ],
+                    grayscale: 0.0,
+                    spot: true,
+                    pickable: false,
+                    ..base
+                },
+                corners,
+                span,
+                true,
+            )?;
+        }
         // Standing art: bottom centre at the front of the footprint.
         let footprint = [
             f64::from(object.footprint[0]),
@@ -2248,6 +2295,47 @@ impl Projector {
         Ok(samples)
     }
 
+    /// The square around an object's contact shadow, laid on its ground, and
+    /// its span on screen.
+    fn contact_corners(
+        &self,
+        view: &WorldView,
+        object: &WorldObject,
+        contact: ContactShadow,
+    ) -> ([[f64; 2]; 4], [f64; 2]) {
+        #[allow(clippy::cast_precision_loss)]
+        let head = object.tile.map(|value| value as f64);
+        let middle = object.footprint.map(|side| f64::from(side) / 2.0);
+        let radius = f64::from(contact.radius);
+        let ground = Self::tile_height(view, object);
+        // Only isometric ground of one tile follows its corners.
+        let heights = match self.projection {
+            Projection::Isometric { .. } if object.footprint == [1, 1] => {
+                self.ground_corners(view, object)
+            }
+            _ => [ground; 4],
+        };
+        let ways = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let points = ways.map(|way: [f64; 2]| {
+            let [east, south] = [0, 1].map(|axis| middle[axis] + way[axis] * radius);
+            let [a, b, c, d] = heights;
+            // Taken from one corner, so level ground keeps its exact height.
+            let rise = (b - a) * east + (d - a) * south + (a - b + c - d) * east * south;
+            ([east, south], if flat(&heights) { 0.0 } else { rise })
+        });
+        let offset = object.offset_px.map(|value| f64::from(value) * self.zoom);
+        let corners = points.map(|([east, south], rise)| {
+            let [x, y] =
+                self.screen(self.world(head[0] + east, head[1] + south, heights[0] + rise));
+            [x + offset[0], y + offset[1]]
+        });
+        // From its own geometry, so that it does not depend on the place.
+        let local = points.map(|([east, south], rise)| {
+            self.world(east, south, rise).map(|value| value * self.zoom)
+        });
+        (corners, span_of(&local))
+    }
+
     /// Raster samples a quad of this span may cost wherever it lies in view:
     /// its box widened by a pixel for sub-pixel placement and capped at the
     /// viewport, twice over for a skewed quad (one box per triangle), times
@@ -2384,6 +2472,10 @@ fn holds_back(
                 (f64::from(height) + 2.0 * radius) * scale_y,
                 f64::from(object.rotation_degrees).to_radians(),
             );
+            // A contact shadow can be wider than thin art.
+            let contact = object
+                .contact
+                .map_or(0.0, |contact| 2.0 * f64::from(contact.radius) * half);
             let base = (Projector::tile_height(view, object) + f64::from(object.z)) * ppu;
             // The first draw precedes diagonal + 1; a repeat also
             // precedes the ground of diagonal + 2.
@@ -2391,7 +2483,7 @@ fn holds_back(
                 diagonal + 1..=diagonal + 1 + i64::from(repeats),
                 base,
                 column + f64::from(object.offset_px[0]),
-                span[0] / 2.0,
+                (span[0] / 2.0).max(contact),
             ))
         }
         // A ground repeat precedes the ground of diagonal + 2 it

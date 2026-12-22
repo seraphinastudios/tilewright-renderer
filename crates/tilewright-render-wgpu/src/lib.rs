@@ -2194,8 +2194,8 @@ struct Vertex {
     grayscale: f32,
     glow_color: [f32; 4],
     glow_radius: [f32; 2],
-    /// [`FLAG_GLOW`], [`FLAG_ALIGNED`] and [`FLAG_SHADED`]; the corner's
-    /// shade fills the high half.
+    /// [`FLAG_GLOW`], [`FLAG_ALIGNED`], [`FLAG_SHADED`] and [`FLAG_SPOT`];
+    /// the corner's shade fills the high half.
     flags: u32,
     /// The sampled frame's texel x, y, width and height.
     frame: [u16; 4],
@@ -2209,6 +2209,7 @@ struct Vertex {
 const FLAG_GLOW: u32 = 1;
 const FLAG_ALIGNED: u32 = 2;
 const FLAG_SHADED: u32 = 4;
+const FLAG_SPOT: u32 = 8;
 
 impl Vertex {
     const ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
@@ -2286,6 +2287,9 @@ fn vertices(scene: &SceneBundle, prepared: &[PreparedSprite]) -> Result<Vec<Vert
                 ],
             )
         });
+        if quad.spot {
+            flags |= FLAG_SPOT;
+        }
         let shades = quad.shade.map(|shade| u32::from(packed_shade(shade)));
         if shades
             .iter()
@@ -2596,10 +2600,10 @@ mod tests {
     use super::WgpuRenderer;
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
-        ReferenceRenderer, atlas_provider, atlas_scene, iso_world_scene, levels_world_scene,
-        lit_world_scene, offscreen_target, sky_world_scene, storeys_world_scene,
-        synthetic_provider, synthetic_scene, terrain_world_scene, top_down_world_scene,
-        world_provider,
+        ReferenceRenderer, atlas_provider, atlas_scene, contact_world_scene, iso_world_scene,
+        levels_world_scene, lit_world_scene, offscreen_target, sky_world_scene,
+        storeys_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
+        top_down_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -2747,6 +2751,7 @@ mod tests {
             glow: None,
             shade: [1.0; 4],
             light: None,
+            spot: false,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3106,6 +3111,7 @@ mod tests {
             glow: None,
             shade: [1.0; 4],
             light: None,
+            spot: false,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3235,6 +3241,7 @@ mod tests {
             glow: None,
             shade: [1.0; 4],
             light: None,
+            spot: false,
             pickable: true,
             sampling,
             layer: Layer::World,
@@ -3313,6 +3320,7 @@ mod tests {
                 glow: None,
                 shade: [1.0; 4],
                 light: None,
+                spot: false,
                 pickable: true,
                 sampling: tilewright_scene::Sampling::Nearest,
                 layer: tilewright_scene::Layer::World,
@@ -3483,6 +3491,7 @@ mod tests {
             glow: None,
             shade: [1.0; 4],
             light: None,
+            spot: false,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3577,6 +3586,7 @@ mod tests {
             lit_world_scene(256, 192).unwrap(),
             storeys_world_scene(256, 192).unwrap(),
             sky_world_scene(256, 192).unwrap(),
+            contact_world_scene(192, 128).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;
@@ -3707,6 +3717,7 @@ mod tests {
             glow: None,
             shade: [1.0; 4],
             light: None,
+            spot: false,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,

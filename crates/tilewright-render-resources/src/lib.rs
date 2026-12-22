@@ -472,7 +472,7 @@ pub fn quad_coverage_at<T: Texels>(
     let frame = frame_in_image(quad.frame, texels.width(), texels.height())?;
     let mut coverage = 0;
     for (u, v) in points.into_iter().flatten() {
-        let texel = sample_quad_rgba8(&texels, frame, u, v, quad.sampling);
+        let texel = quad_texel_rgba8(&texels, frame, u, v, quad);
         let alpha = shade_quad_rgba8(texel, quad, 1.0, clock_millis)[3];
         if alpha != 0 {
             coverage = alpha;
@@ -623,6 +623,32 @@ pub fn sample_quad_rgba8(
         return [0; 4];
     }
     sample_frame_rgba8(image, frame, u, v, sampling)
+}
+
+/// The colour a quad takes before its own, at a texture coordinate: its
+/// texture's, or that of its spot.
+#[must_use]
+pub fn quad_texel_rgba8(
+    image: &impl Texels,
+    frame: TextureRect,
+    u: f32,
+    v: f32,
+    quad: &Quad,
+) -> [u8; 4] {
+    if quad.spot {
+        spot_rgba8(u, v)
+    } else {
+        sample_quad_rgba8(image, frame, u, v, quad.sampling)
+    }
+}
+
+/// White, fading from the middle of 0–1 to nothing 0.5 away from it.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn spot_rgba8(u: f32, v: f32) -> [u8; 4] {
+    let (x, y) = (u * 2.0 - 1.0, v * 2.0 - 1.0);
+    let left = (1.0 - (x * x + y * y)).max(0.0);
+    [255, 255, 255, (left * left * 255.0).round() as u8]
 }
 
 /// Luma weights used for greyscale.
@@ -1028,6 +1054,7 @@ mod tests {
             glow: None,
             shade: [1.0; 4],
             light: None,
+            spot: false,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,

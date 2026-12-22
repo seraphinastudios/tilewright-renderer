@@ -23,7 +23,7 @@ use std::{collections::HashSet, fmt, sync::Arc};
 /// optional texture frames: a quad can draw one rectangle of an atlas or
 /// sprite sheet, with its texture coordinates relative to that rectangle.
 /// Version 4 added an optional [`LightField`] that quads can take light from.
-pub const SCENE_BUNDLE_VERSION: u32 = 4;
+pub const SCENE_BUNDLE_VERSION: u32 = 5;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -243,6 +243,11 @@ pub struct Quad {
     /// leaves it as it is. Light multiplies the shaded colour, and its
     /// greyscale applies where it is above `grayscale`. Glow quads take none.
     pub light: Option<QuadLight>,
+    /// Draws a soft round spot instead of the texture: white in the middle of
+    /// texture coordinates 0–1, fading to nothing at 0.5 from there. `color`
+    /// and the rest apply as they do to art. A spot still names a texture,
+    /// which it does not sample. It cannot glow or be pickable.
+    pub spot: bool,
     /// Whether this quad writes the semantic, depth and coverage planes.
     /// Glow quads must not be pickable.
     pub pickable: bool,
@@ -272,6 +277,7 @@ impl From<Sprite> for Quad {
             glow: None,
             shade: [1.0; 4],
             light: None,
+            spot: false,
             pickable: true,
             sampling: sprite.sampling,
             layer: sprite.layer,
@@ -598,6 +604,7 @@ fn validate_quad(
             .iter()
             .all(|shade| (0.0..=MAXIMUM_SHADE).contains(shade))
         || !glow_ok
+        || (quad.spot && (quad.pickable || quad.glow.is_some()))
         || !light_ok
         || !frame_ok
     {
@@ -714,7 +721,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 4);
+        assert_eq!(scene.version(), 5);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }
@@ -1120,6 +1127,42 @@ mod tests {
             })
         );
         assert_eq!(spaced_out.frame(1), None);
+    }
+
+    #[test]
+    fn spots_neither_glow_nor_pick() {
+        let compile = |quad| {
+            SceneBundle::from_quads(
+                1,
+                0,
+                Viewport {
+                    width: 1,
+                    height: 1,
+                    scale_milli: 1_000,
+                },
+                [0.0; 4],
+                vec![quad],
+                SceneLimits::default(),
+            )
+            .is_ok()
+        };
+        let spot = Quad {
+            spot: true,
+            pickable: false,
+            ..sprite(0, 0).into()
+        };
+        assert!(compile(spot));
+        assert!(!compile(Quad {
+            pickable: true,
+            ..spot
+        }));
+        assert!(!compile(Quad {
+            glow: Some(Glow {
+                color: [1.0; 4],
+                radius_uv: [0.0; 2],
+            }),
+            ..spot
+        }));
     }
 
     #[test]

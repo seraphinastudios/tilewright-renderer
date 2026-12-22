@@ -583,6 +583,7 @@ pub(crate) fn clipped_quad(
         glow: None,
         shade: [1.0; 4],
         light: None,
+        spot: false,
         pickable,
         sampling: Sampling::Linear,
         layer: Layer::Interface,

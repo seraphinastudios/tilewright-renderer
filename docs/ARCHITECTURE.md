@@ -176,6 +176,11 @@ never depends on the order of earlier updates.
     upright column, and shades the ground and what stands there, but not
     itself. Shadows fall as if the ground were level, up to 16 tiles far, and
     pass through walls. Art with a shadow painted in should have none.
+  - *Contact shadows.* An object's `contact` is not part of the light: it is a
+    dark spot on the ground under standing art, drawn right before the art and
+    the same in any light. It follows the slope of the ground and the object's
+    `offset_px`, but not its `z`. Its radius is at most half the footprint, so
+    it stays on the object's own ground.
   - *Moving suns.* The view says where a sun stands `next` and how much of its
     light already comes from there, so shadows blend from one place to the
     next. The caller works out both from its own time of day. While none comes

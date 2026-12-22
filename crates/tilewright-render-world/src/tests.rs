@@ -4,8 +4,8 @@
 #![allow(clippy::float_cmp)]
 
 use super::{
-    Anchor, Animation, AnimationFrame, AnimationMode, Camera, CornerRule, Error, GlowEffect,
-    HeightField, Projection, Stretch, TextureRef, WorldObject, WorldView, compile,
+    Anchor, Animation, AnimationFrame, AnimationMode, Camera, ContactShadow, CornerRule, Error,
+    GlowEffect, HeightField, Projection, Stretch, TextureRef, WorldObject, WorldView, compile,
 };
 use tilewright_scene::{
     Digest256, Quad, ResourceId, Sampling, SceneLimits, SemanticId, TextureRect,
@@ -3610,4 +3610,68 @@ mod terrain {
         world.frame(filled(&hill), hill.camera, 0).unwrap();
         assert!(world.frame(light(LIGHT), hill.camera, 0).is_err());
     }
+}
+
+#[test]
+fn contact_shadows_lie_on_the_ground_under_the_art() {
+    let contact = |radius, strength| Some(ContactShadow { radius, strength });
+    let mut object = tall(10, [0, 0]);
+    object.contact = contact(0.25, 0.5);
+    let shadow = |object: &WorldObject, heights: HeightField| {
+        let quads = quads_of(&iso_view(vec![object.clone()], heights), 10);
+        assert!(quads[0].spot && !quads[0].pickable && quads[0].light.is_none());
+        assert!(quads[1..].iter().all(|quad| !quad.spot));
+        quads[0]
+    };
+    // Tile (0, 0) has its middle in the middle of the view, at (48, 32).
+    let level = shadow(&object, HeightField::empty());
+    let around = [[48.0, 26.0], [60.0, 32.0], [48.0, 38.0], [36.0, 32.0]];
+    assert_eq!(level.positions, around);
+    assert_eq!(level.color, [0.0, 0.0, 0.0, 0.5]);
+    // It moves and fades with the object, but does not rise with it.
+    object.offset_px = [6.0, -3.0];
+    object.z = 20;
+    object.alpha = 0.5;
+    let moved = shadow(&object, HeightField::empty());
+    assert_eq!(moved.positions, around.map(|[x, y]| [x + 6.0, y - 3.0]));
+    assert_eq!(moved.color[3], 0.25);
+    // On a slope that is 4 high along its edge towards x, a quarter and
+    // three quarters of the way there.
+    (object.offset_px, object.z, object.alpha) = ([0.0; 2], 0, 1.0);
+    let slope = field([0, 0], 2, 1, &[Some(0), Some(8)]);
+    let bent = shadow(&object, slope);
+    assert_eq!(
+        bent.positions,
+        [[48.0, 25.0], [60.0, 29.0], [48.0, 35.0], [36.0, 31.0]]
+    );
+    // A repeat adds no second shadow.
+    object.double_draw = true;
+    let quads = quads_of(&iso_view(vec![object.clone()], HeightField::empty()), 10);
+    assert_eq!(quads.iter().filter(|quad| quad.spot).count(), 1);
+    object.double_draw = false;
+
+    let accepted = |object: WorldObject| {
+        compile(
+            &iso_view(vec![object], HeightField::empty()),
+            SceneLimits::default(),
+        )
+        .is_ok()
+    };
+    for (radius, strength, fits) in [
+        (0.5, 1.0, true),
+        (0.51, 1.0, false),
+        (0.0, 1.0, false),
+        (f32::NAN, 1.0, false),
+        (0.2, 1.1, false),
+        (0.2, f32::NAN, false),
+    ] {
+        object.contact = contact(radius, strength);
+        assert_eq!(accepted(object.clone()), fits, "{radius} {strength}");
+    }
+    object.contact = contact(1.0, 1.0);
+    object.footprint = [2, 3];
+    assert!(accepted(object));
+    let mut floor = ground(1, [0, 0]);
+    floor.contact = contact(0.2, 0.5);
+    assert!(!accepted(floor));
 }

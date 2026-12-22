@@ -35,6 +35,7 @@ mod tests {
             "world-light",
             "world-light-storeys",
             "world-light-sky",
+            "world-contact",
             "atlas-layered-characters",
             "shared-ui-dpi-150",
             "shared-ui-dpi-126",

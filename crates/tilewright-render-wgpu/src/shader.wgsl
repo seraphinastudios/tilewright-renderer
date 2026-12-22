@@ -26,6 +26,7 @@ struct VertexOutput {
 const FLAG_GLOW: u32 = 1u;
 const FLAG_ALIGNED: u32 = 2u;
 const FLAG_SHADED: u32 = 4u;
+const FLAG_SPOT: u32 = 8u;
 // Must match tilewright_render_resources::SHADE_STEPS.
 const SHADE_STEPS: f32 = 32767.0;
 override NEAREST: bool = true;
@@ -150,6 +151,13 @@ fn pixel_uv(input: VertexOutput) -> vec2<f32> {
     return input.uv;
 }
 
+// Matches spot_rgba8.
+fn spot(uv: vec2<f32>) -> vec4<f32> {
+    let way = uv * 2.0 - vec2<f32>(1.0);
+    let left = max(1.0 - (way.x * way.x + way.y * way.y), 0.0);
+    return bytes(vec4<f32>(255.0, 255.0, 255.0, left * left * 255.0));
+}
+
 // The quad's colour at a pixel, under light: red, green and blue brightness
 // and a greyscale amount, or 1, 1, 1, 0 for none.
 fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
@@ -165,7 +173,12 @@ fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
         }
         return bytes(vec4<f32>(input.glow_color.rgb * 255.0, input.glow_color.a * alpha)) / 255.0;
     }
-    var output = sample_inside(uv, input.frame) * input.color;
+    var output: vec4<f32>;
+    if ((input.flags & FLAG_SPOT) != 0u) {
+        output = spot(uv) * input.color;
+    } else {
+        output = sample_inside(uv, input.frame) * input.color;
+    }
     if ((input.flags & FLAG_SHADED) != 0u) {
         output = vec4<f32>(output.rgb * input.shade, output.a);
     }

@@ -26,9 +26,12 @@ pub const FLAG_LINEAR: u32 = 1 << 1;
 pub const FLAG_GLOW: u32 = 1 << 2;
 /// The quad samples a texture frame.
 pub const FLAG_FRAME: u32 = 1 << 3;
+/// The quad draws a spot instead of its texture.
+pub const FLAG_SPOT: u32 = 1 << 4;
 /// Bits 8–9 hold the layer: 0 world, 1 effect, 2 interface.
 pub const LAYER_SHIFT: u32 = 8;
-const KNOWN_FLAGS: u32 = FLAG_PICKABLE | FLAG_LINEAR | FLAG_GLOW | FLAG_FRAME | (3 << LAYER_SHIFT);
+const KNOWN_FLAGS: u32 =
+    FLAG_PICKABLE | FLAG_LINEAR | FLAG_GLOW | FLAG_FRAME | FLAG_SPOT | (3 << LAYER_SHIFT);
 
 /// Scene-wide values sent beside the records.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -178,6 +181,7 @@ fn decode_quad(record: &[u8]) -> Result<Quad, DecodeError> {
         glow,
         shade: [1.0; 4],
         light: None,
+        spot: flags & FLAG_SPOT != 0,
         pickable: flags & FLAG_PICKABLE != 0,
         sampling: if flags & FLAG_LINEAR == 0 {
             Sampling::Nearest
@@ -208,7 +212,8 @@ pub fn encode_quad(quad: &Quad) -> [u8; QUAD_RECORD_BYTES] {
             Sampling::Linear => FLAG_LINEAR,
         }
         | if quad.glow.is_some() { FLAG_GLOW } else { 0 }
-        | if quad.frame.is_some() { FLAG_FRAME } else { 0 };
+        | if quad.frame.is_some() { FLAG_FRAME } else { 0 }
+        | if quad.spot { FLAG_SPOT } else { 0 };
     let split = |value: u64| {
         [
             u32::try_from(value & 0xffff_ffff).unwrap_or(0),
@@ -297,6 +302,7 @@ mod tests {
             }),
             shade: [1.0; 4],
             light: None,
+            spot: false,
             pickable: false,
             sampling: Sampling::Linear,
             layer: Layer::Effect,
@@ -313,19 +319,28 @@ mod tests {
             glow: None,
             shade: [1.0; 4],
             light: None,
+            spot: false,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::Interface,
             depth: i16::MAX,
             ..quad(digest)
         };
-        let records = [encode_quad(&quad(digest)), encode_quad(&plain)].concat();
+        let spot = Quad {
+            spot: true,
+            pickable: false,
+            part: 1,
+            ..plain
+        };
+        let records = [quad(digest), spot, plain]
+            .map(|quad| encode_quad(&quad))
+            .concat();
         let scene = decode_scene(header(), &records, &textures, SceneLimits::default()).unwrap();
         assert_eq!(scene.revision(), 3);
         assert_eq!(scene.clock_millis(), 250);
         assert_eq!(scene.viewport(), header().viewport);
         // Effect sorts before interface.
-        assert_eq!(scene.quads(), [quad(digest), plain]);
+        assert_eq!(scene.quads(), [quad(digest), plain, spot]);
     }
 
     #[test]
@@ -346,7 +361,7 @@ mod tests {
         };
         let flags = u32::from_le_bytes([record[12], record[13], record[14], record[15]]);
         assert_eq!(
-            decode(&with_word(3, flags | 1 << 4)),
+            decode(&with_word(3, flags | 1 << 5)),
             Err(DecodeError::Malformed("unknown quad flag"))
         );
         assert_eq!(
