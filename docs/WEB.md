@@ -23,14 +23,14 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 844 KB | 217 KB |
-| `full` | WebGPU and WebGL2 | 4,311 KB | 1,148 KB |
+| `webgpu` | WebGPU | 859 KB | 222 KB |
+| `full` | WebGPU and WebGL2 | 4,325 KB | 1,153 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 56 KB gzipped of each. The
+world compiler takes about 61 KB gzipped of each. The
 sizes are for the `web` Cargo profile (size-optimised except the world
 compiler, link-time optimisation, one codegen unit) without a separate `wasm-opt` pass; `tools/build-web.sh`
 prints them for every build.
@@ -304,6 +304,18 @@ renderer.render();
   of the pixels of a hilly view. Which object covers each pixel is not
   affected, nor is flat ground or standing art.
 
+### Slopes and cliffs
+
+```ts
+world.setStretch({ cliffThreshold: 20 }); // steeper steps keep a hard edge
+world.setSlopeLight({ strength: 0.6 }); // shades slopes; level ground stays as it is
+world.put({ id: 1, tile: [0, 0], anchor: 'ground', texture: grass, cliff: { texture: rock } });
+```
+
+`toward` turns the light: tile x, tile y and up, `[-0.5, 0.5, 1]` by default,
+from the left of an isometric view. A ground object's `cliff` art covers the
+drops in front of its tile.
+
 ### Levels, cutaways and fog
 
 ```ts
@@ -334,7 +346,7 @@ use `tilewright_render_web::world::encode_object`.
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -347,6 +359,9 @@ use `tilewright_render_web::world::encode_object`.
 | 20–25 | glow colour (`f32` RGBA), radius (`f32`), pulse in milliseconds (`u32`); zero without the glow flag |
 | 26 | number of frames (`u32`) |
 | 27 | level (`i32`, within `i16`) |
+
+With bit 7, one more frame record with no duration follows the animation's:
+the cliff art.
 
 | Word of a frame | Field |
 | --- | --- |

@@ -50,6 +50,7 @@ export {
   type HeightsInput,
   type LevelInput,
   type Projection,
+  type SlopeLightInput,
   type StretchInput,
   type WorldObjectInput,
   type WorldOptions,

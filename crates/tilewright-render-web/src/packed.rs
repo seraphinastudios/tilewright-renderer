@@ -176,6 +176,7 @@ fn decode_quad(record: &[u8]) -> Result<Quad, DecodeError> {
         color: [float(28), float(29), float(30), float(31)],
         grayscale: float(32),
         glow,
+        shade: [1.0; 4],
         pickable: flags & FLAG_PICKABLE != 0,
         sampling: if flags & FLAG_LINEAR == 0 {
             Sampling::Nearest
@@ -293,6 +294,7 @@ mod tests {
                 color: [1.0, 0.5, 0.0, 0.5],
                 radius_uv: [0.1, 0.2],
             }),
+            shade: [1.0; 4],
             pickable: false,
             sampling: Sampling::Linear,
             layer: Layer::Effect,
@@ -307,6 +309,7 @@ mod tests {
             part: 0,
             frame: None,
             glow: None,
+            shade: [1.0; 4],
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::Interface,
@@ -350,6 +353,7 @@ mod tests {
         let plain = encode_quad(&Quad {
             frame: None,
             glow: None,
+            shade: [1.0; 4],
             ..quad(digest)
         });
         let mut framed = plain;

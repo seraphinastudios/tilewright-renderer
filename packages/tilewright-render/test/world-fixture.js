@@ -187,6 +187,39 @@ export function levelsWorld(renderer, textures) {
   return world;
 }
 
+/** Testkit's `terrain_world_scene`: a shaded hill, a cliff and a pit. */
+export function terrainWorld(renderer, textures) {
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [3.5, 3.5] },
+    clearColor: [0.05, 0.05, 0.08, 1],
+    groundRanks: 2,
+    stretch: { cliffThreshold: 20 },
+    slopeLight: { strength: 0.75 },
+  });
+  // prettier-ignore
+  const values = [
+    0,  0,  0,  0,  0,  0,  0,
+    0,  6, 12, 12,  6,  0,  0,
+    0, 12, 48, 52,  8,  0,  0,
+    0, 12, 50, 54,  8,  0,  0,
+    0,  6,  8,  8,  4,  0,  0,
+    0,  0,  0,  0,  0, -24, 0,
+    0,  0,  0,  0,  0,  0,  0,
+  ];
+  world.setHeights({ origin: [0, 0], width: 7, height: 7, values });
+  const frame = { x: 0, y: 0, width: 15, height: 16 };
+  const cliff = { texture: textures.get(STONE), frame };
+  values.forEach((_, index) => {
+    const tile = [index % 7, Math.floor(index / 7)];
+    const texture = textures.get(GRASS);
+    world.put({ id: index + 1, tile, rank: 1, anchor: 'ground', texture, cliff });
+  });
+  world.put(standing(100, [3, 3], textures.get(PILLAR)));
+  world.put(standing(101, [4, 4], textures.get(PILLAR)));
+  return world;
+}
+
 /** Changes `isoWorld` as play would: something moves, appears and leaves. */
 export function changeIsoWorld(world, textures) {
   world.update(37, { tile: [2, 5], doubleDraw: false });

@@ -26,7 +26,7 @@ pub use crowd::{
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
 pub use world::{
     GroundArt, ground_grid_provider, ground_grid_scene, ground_grid_view, iso_world_scene,
-    levels_world_scene, top_down_world_scene, world_provider, world_texture,
+    levels_world_scene, terrain_world_scene, top_down_world_scene, world_provider, world_texture,
 };
 
 use sha2::{Digest, Sha256};
@@ -294,24 +294,30 @@ fn raster_quad(
     frame: TextureRect,
     clock_millis: u64,
 ) {
-    for_each_quad_pixel(quad, output.width, output.height, |_x, _y, index, u, v| {
-        let source = match quad.glow {
-            Some(glow) => glow_rgba8(image, frame, u, v, &glow, quad.sampling),
-            None => shade_quad_rgba8(
-                sample_quad_rgba8(image, frame, u, v, quad.sampling),
-                quad,
-                clock_millis,
-            ),
-        };
-        if source[3] != 0 {
-            blend(&mut output.rgba8[index * 4..index * 4 + 4], source);
-            if quad.pickable {
-                output.semantic_ids[index] = quad.semantic_id.0;
-                output.depth[index] = quad.depth;
-                output.coverage[index] = source[3];
+    for_each_quad_pixel(
+        quad,
+        output.width,
+        output.height,
+        |_x, _y, index, u, v, shade| {
+            let source = match quad.glow {
+                Some(glow) => glow_rgba8(image, frame, u, v, &glow, quad.sampling),
+                None => shade_quad_rgba8(
+                    sample_quad_rgba8(image, frame, u, v, quad.sampling),
+                    quad,
+                    shade,
+                    clock_millis,
+                ),
+            };
+            if source[3] != 0 {
+                blend(&mut output.rgba8[index * 4..index * 4 + 4], source);
+                if quad.pickable {
+                    output.semantic_ids[index] = quad.semantic_id.0;
+                    output.depth[index] = quad.depth;
+                    output.coverage[index] = source[3];
+                }
             }
-        }
-    });
+        },
+    );
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -619,6 +625,7 @@ mod tests {
                 color: [1.0; 4],
                 grayscale: 0.0,
                 glow: None,
+                shade: [1.0; 4],
                 pickable: true,
                 sampling: Sampling::Nearest,
                 layer: Layer::World,

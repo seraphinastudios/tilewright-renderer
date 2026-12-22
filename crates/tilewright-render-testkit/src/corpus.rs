@@ -31,6 +31,7 @@ mod tests {
             "world-iso-terrain",
             "world-top-down",
             "world-levels",
+            "world-terrain",
             "atlas-layered-characters",
             "shared-ui-dpi-150",
             "shared-ui-dpi-126",

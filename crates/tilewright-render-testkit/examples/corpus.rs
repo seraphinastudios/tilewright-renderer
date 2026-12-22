@@ -8,7 +8,8 @@ use tilewright_render_testkit::{
     ATLAS_ID, ReferenceRenderer, atlas_digest, atlas_provider, atlas_scene,
     corpus_maximum_rgba_channel_difference, dense_scene, iso_world_scene, levels_world_scene,
     offscreen_target, shared_ui_provider, shared_ui_scene, structural_scene, synthetic_digest,
-    synthetic_provider, synthetic_scene, top_down_world_scene, world_provider, world_texture,
+    synthetic_provider, synthetic_scene, terrain_world_scene, top_down_world_scene, world_provider,
+    world_texture,
 };
 use tilewright_scene::{Digest256, SceneBundle};
 
@@ -66,7 +67,7 @@ fn print_resources() {
 
 type Case = (&'static str, SceneBundle, u64, Resources);
 
-fn cases() -> Result<[Case; 10], tilewright_scene::Error> {
+fn cases() -> Result<[Case; 11], tilewright_scene::Error> {
     Ok([
         (
             "overlap-square",
@@ -107,6 +108,12 @@ fn cases() -> Result<[Case; 10], tilewright_scene::Error> {
         (
             "world-levels",
             levels_world_scene(224, 160)?,
+            500_000,
+            Resources::World,
+        ),
+        (
+            "world-terrain",
+            terrain_world_scene(224, 192)?,
             500_000,
             Resources::World,
         ),

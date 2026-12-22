@@ -172,6 +172,7 @@ fn crowd_quad(
         color: [1.0; 4],
         grayscale: 0.0,
         glow: None,
+        shade: [1.0; 4],
         pickable: true,
         sampling: Sampling::Nearest,
         layer: Layer::World,

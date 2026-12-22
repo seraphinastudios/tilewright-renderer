@@ -4,8 +4,8 @@
 //! A world kept between frames, so a frame costs only what changed.
 
 use crate::{
-    Camera, Cutaway, Draw, Error, FogField, FogStyle, HeightField, Level, Stretch, WorldObject,
-    WorldView, camera_ok, cut_away, draw_order, emit_scene, object_ok, sight_ok,
+    Camera, Cutaway, Draw, Error, FogField, FogStyle, HeightField, Level, SlopeLight, Stretch,
+    WorldObject, WorldView, camera_ok, cut_away, draw_order, emit_scene, object_ok, sight_ok,
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
 use tilewright_scene::{SceneBundle, SceneLimits, SemanticId};
@@ -30,6 +30,7 @@ pub struct WorldUpdate {
     /// Per level number, its new fog, or `None` to see all of it.
     pub fog: BTreeMap<i16, Option<Arc<FogField>>>,
     pub fog_style: Option<FogStyle>,
+    pub slope_light: Option<SlopeLight>,
 }
 
 impl WorldUpdate {
@@ -104,6 +105,7 @@ impl RetainedWorld {
                 cutaway: None,
                 fog: BTreeMap::new(),
                 fog_style: FogStyle::default(),
+                slope_light: crate::SlopeLight::default(),
                 objects: Vec::new(),
             },
             objects: Vec::new(),
@@ -184,6 +186,7 @@ impl RetainedWorld {
             levels: replaced(&self.settings.levels, update.levels),
             cutaway: update.cutaway.unwrap_or(self.settings.cutaway),
             fog: replaced(&self.settings.fog, update.fog),
+            slope_light: update.slope_light.unwrap_or(self.settings.slope_light),
             fog_style: update.fog_style.unwrap_or(self.settings.fog_style),
             objects: Vec::new(),
         };
@@ -279,6 +282,7 @@ impl RetainedWorld {
             && update.heights.is_none()
             && update.levels.is_empty()
             && update.stretch.is_none()
+            && update.slope_light.is_none()
             && update.ground_layer_ranks.is_none()
             && camera.projection == last.projection
             && camera.zoom.to_bits() == last.zoom.to_bits()

@@ -68,6 +68,7 @@ fn view(mode: AnimationMode, clock_millis: u64) -> WorldView {
         cutaway: None,
         fog: std::collections::BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
+        slope_light: tilewright_render_world::SlopeLight::default(),
         objects: vec![ground, walker],
     }
 }

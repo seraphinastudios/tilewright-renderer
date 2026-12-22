@@ -16,6 +16,7 @@ struct VertexOutput {
     // Original snapped physical bounds, before conversion to NDC.
     @location(8) @interpolate(flat) screen_rect: vec4<f32>,
     @location(9) @interpolate(flat) uv_rect: vec4<f32>,
+    @location(10) shade: f32,
 };
 
 // The sampler binding remains in the shared resource layout. Texel loads
@@ -24,6 +25,9 @@ struct VertexOutput {
 @group(0) @binding(0) var sprite_texture: texture_2d<f32>;
 const FLAG_GLOW: u32 = 1u;
 const FLAG_ALIGNED: u32 = 2u;
+const FLAG_SHADED: u32 = 4u;
+// Must match tilewright_render_resources::SHADE_STEPS.
+const SHADE_STEPS: f32 = 32767.0;
 override NEAREST: bool = true;
 const BELOW_ONE: f32 = 0.99999988;
 
@@ -76,6 +80,8 @@ fn vertex_main(
     output.frame = vec4<f32>(frame);
     output.screen_rect = screen_rect;
     output.uv_rect = uv_rect;
+    // Each corner's shade fills the high half of its flags.
+    output.shade = f32(flags >> 16u) / SHADE_STEPS;
     return output;
 }
 
@@ -143,6 +149,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         return bytes(vec4<f32>(input.glow_color.rgb * 255.0, input.glow_color.a * alpha)) / 255.0;
     }
     var output = sample_inside(uv, input.frame) * input.color;
+    if ((input.flags & FLAG_SHADED) != 0u) {
+        output = vec4<f32>(output.rgb * input.shade, output.a);
+    }
     if (input.grayscale > 0.0) {
         let gray = output.r * GRAYSCALE_WEIGHTS.r + output.g * GRAYSCALE_WEIGHTS.g
                  + output.b * GRAYSCALE_WEIGHTS.b;

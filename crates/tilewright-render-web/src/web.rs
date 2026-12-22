@@ -26,7 +26,8 @@ use tilewright_render_api::{
 };
 use tilewright_render_wgpu::{LossSignal, WgpuRenderer};
 use tilewright_render_world::{
-    Camera, CornerRule, FogStyle, Level, Projection, RetainedWorld, Stretch, WorldUpdate,
+    Camera, CornerRule, FogStyle, Level, Projection, RetainedWorld, SlopeLight, Stretch,
+    WorldUpdate,
 };
 use tilewright_scene::{ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport};
 use wasm_bindgen::{JsCast, prelude::*};
@@ -772,6 +773,15 @@ impl WebWorld {
     #[wasm_bindgen(js_name = removeCutaway)]
     pub fn remove_cutaway(&self) {
         self.staged.borrow_mut().cutaway = Some(None);
+    }
+
+    /// Stages slope shading: its strength, and where the light comes from.
+    #[wasm_bindgen(js_name = setSlopeLight)]
+    pub fn set_slope_light(&self, strength: f32, x: f32, y: f32, up: f32) {
+        self.staged.borrow_mut().slope_light = Some(SlopeLight {
+            strength,
+            toward: [x, y, up],
+        });
     }
 
     /// Stages terrain stretching. `rule` is 0 for the mean, 1 for the

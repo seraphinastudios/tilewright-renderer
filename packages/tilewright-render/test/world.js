@@ -16,7 +16,14 @@ import {
   planeDigests,
   shiftedPixels,
 } from './compare.js';
-import { changeIsoWorld, isoWorld, levelsWorld, topDownWorld, worldTextures } from './world-fixture.js';
+import {
+  changeIsoWorld,
+  isoWorld,
+  levelsWorld,
+  terrainWorld,
+  topDownWorld,
+  worldTextures,
+} from './world-fixture.js';
 
 async function comparison(renderer) {
   const frame = await renderer.readFrame();
@@ -120,6 +127,10 @@ async function run() {
   stacked.setLevel(1, null);
   const orphaned = await codeOf(() => renderer.submitWorld(stacked));
 
+  renderer.resize(224, 192);
+  renderer.submitWorld(terrainWorld(renderer, textures));
+  const terrain = await comparison(renderer);
+
   const spare = await TilewrightRenderer.create(new OffscreenCanvas(8, 8), { backend });
   const otherRenderer = await codeOf(() => spare.submitWorld(world));
   spare.destroy();
@@ -145,6 +156,7 @@ async function run() {
     afterRefusals,
     resized,
     levels,
+    terrain,
     open,
     orphaned,
     cleared,

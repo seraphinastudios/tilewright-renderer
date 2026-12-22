@@ -28,7 +28,11 @@ carries:
 - `uvs`: the matching texture coordinates;
 - `frame`: an optional `TextureRect` of the texture (version 3);
 - depth, painter order, layer, tint colour with alpha, greyscale amount, an
-  optional glow, sampling (`Nearest` or `Linear`), and a pickable flag.
+  optional glow, sampling (`Nearest` or `Linear`), and a pickable flag;
+- `shade`: a brightness from 0 to 2 at each corner, multiplied with the
+  colour before greyscale. It blends linearly across the two triangles the
+  quad is drawn as. 1 everywhere, the default, changes nothing. Glow quads
+  take none, and the browser's packed scenes always use 1.
 
 See [architecture](ARCHITECTURE.md#quads-rasterisation-and-effects) for
 rasterisation, ordering and limits.
@@ -103,8 +107,9 @@ frames; a quad drawing the whole texture can share that batch too. The corpus sc
 
 Frames cost nothing on the CPU reference. The GPU vertex carries the frame
 as four 16-bit integers, plus flat physical/UV rectangles for stable sampling;
-a vertex is 112 bytes and a quad 672 bytes. Eleven vertex attributes and ten
-inter-stage variables fit the WebGL2 downlevel limits. The fragment shader
+a vertex is 112 bytes and a quad 672 bytes. A corner's shade takes 16 spare
+bits of the vertex flags. Eleven vertex attributes and eleven inter-stage
+variables fit the WebGL2 downlevel limits. The fragment shader
 checks frame-relative coordinates and directly loads texels inside that frame.
 The nearest and linear pipelines serve both atlas frames and whole textures.
 Linear sampling rounds horizontal then vertical blends to RGBA8, like the

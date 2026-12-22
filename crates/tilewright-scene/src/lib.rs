@@ -187,6 +187,9 @@ pub struct Sprite {
     pub layer: Layer,
 }
 
+/// The brightest a corner of a quad can be shaded.
+pub const MAXIMUM_SHADE: f32 = 2.0;
+
 /// A coloured halo around the texture's silhouette. A quad with a glow draws
 /// only the halo; its texture supplies the silhouette. Halos are never
 /// pickable, so a glow quad must have `pickable: false`.
@@ -225,6 +228,10 @@ pub struct Quad {
     /// 0 keeps colour, 1 is fully grey.
     pub grayscale: f32,
     pub glow: Option<Glow>,
+    /// Brightness at each corner, from 0 to [`MAXIMUM_SHADE`], blended
+    /// linearly across the triangles (0, 1, 2) and (0, 2, 3) and multiplied
+    /// with the colour. 1 leaves it as it is. Glow quads take no shade.
+    pub shade: [f32; 4],
     /// Whether this quad writes the semantic, depth and coverage planes.
     /// Glow quads must not be pickable.
     pub pickable: bool,
@@ -252,6 +259,7 @@ impl From<Sprite> for Quad {
             color: sprite.color,
             grayscale: 0.0,
             glow: None,
+            shade: [1.0; 4],
             pickable: true,
             sampling: sprite.sampling,
             layer: sprite.layer,
@@ -495,6 +503,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+#[allow(clippy::float_cmp)]
 fn validate_quad(quad: &Quad, maximum_dimension: u32) -> Result<(), Error> {
     let maximum = maximum_dimension as f32;
     let position_ok = |point: &[f32; 2]| {
@@ -507,8 +516,10 @@ fn validate_quad(quad: &Quad, maximum_dimension: u32) -> Result<(), Error> {
             .iter()
             .all(|value| value.is_finite() && value.abs() <= MAXIMUM_UV_MAGNITUDE)
     };
+    let shaded = quad.shade.iter().any(|shade| *shade != 1.0);
     let glow_ok = quad.glow.is_none_or(|glow| {
         !quad.pickable
+            && !shaded
             && valid_color(glow.color)
             && glow
                 .radius_uv
@@ -529,6 +540,10 @@ fn validate_quad(quad: &Quad, maximum_dimension: u32) -> Result<(), Error> {
         || !valid_color(quad.color)
         || !quad.grayscale.is_finite()
         || !(0.0..=1.0).contains(&quad.grayscale)
+        || !quad
+            .shade
+            .iter()
+            .all(|shade| (0.0..=MAXIMUM_SHADE).contains(shade))
         || !glow_ok
         || !frame_ok
     {
@@ -1051,5 +1066,32 @@ mod tests {
             })
         );
         assert_eq!(spaced_out.frame(1), None);
+    }
+
+    #[test]
+    fn shade_is_bounded_and_not_for_glows() {
+        let render = |quad: Quad| {
+            SceneBundle::from_quads(1, 0, viewport(), [0.0; 4], [quad], SceneLimits::default())
+        };
+        let shaded = |shade| Quad {
+            shade: [1.0, shade, 1.0, 1.0],
+            ..Quad::from(sprite(1, 1))
+        };
+        for shade in [0.0, 1.0, super::MAXIMUM_SHADE] {
+            assert!(render(shaded(shade)).is_ok());
+        }
+        for shade in [-0.1, 2.1, f32::NAN, f32::INFINITY] {
+            assert_eq!(render(shaded(shade)), Err(super::Error::InvalidValue));
+        }
+        let halo = |shade| Quad {
+            glow: Some(Glow {
+                color: [1.0; 4],
+                radius_uv: [0.1; 2],
+            }),
+            pickable: false,
+            ..shaded(shade)
+        };
+        assert!(render(halo(1.0)).is_ok());
+        assert_eq!(render(halo(0.5)), Err(super::Error::InvalidValue));
     }
 }

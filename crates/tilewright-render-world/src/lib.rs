@@ -11,11 +11,13 @@
 
 mod levels;
 mod retained;
+mod terrain;
 
 pub use levels::{
     Cutaway, FogField, FogStyle, Level, MAXIMUM_CUTAWAY_TILES, MAXIMUM_LEVELS, Visibility,
 };
 pub use retained::{RetainedWorld, UpdateError, WorldUpdate};
+pub use terrain::{CliffArt, SlopeLight};
 
 use levels::{cut_away, levels_ok, sight_ok};
 use std::{
@@ -23,9 +25,10 @@ use std::{
     fmt,
     sync::Arc,
 };
+use terrain::{FaceRow, MAXIMUM_FACE_ROWS};
 use tilewright_scene::{
-    Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_SCENE_TEXTURES, Quad, ResourceId,
-    Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport,
+    Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad,
+    ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport,
 };
 
 /// Most frames one animation may list.
@@ -111,7 +114,22 @@ pub struct AnimationFrame {
     pub millis: u32,
 }
 
+impl TextureRef {
+    fn valid(&self, limits: SceneLimits) -> bool {
+        self.id.0 != 0
+            && self.revision != 0
+            && self.digest.0.iter().any(|byte| *byte != 0)
+            && (1..=limits.maximum_dimension).contains(&self.width)
+            && (1..=limits.maximum_dimension).contains(&self.height)
+    }
+}
+
 impl AnimationFrame {
+    fn rect_fits(&self) -> bool {
+        self.rect
+            .is_none_or(|rect| rect.fits(self.texture.width, self.texture.height))
+    }
+
     /// A frame showing the whole texture.
     #[must_use]
     pub const fn whole(texture: TextureRef, millis: u32) -> Self {
@@ -289,19 +307,10 @@ impl Animation {
             return Err(AnimationError::TooManyFrames);
         }
         for (index, frame) in frames.iter().enumerate() {
-            let texture = &frame.texture;
-            let identity = texture.id.0 != 0
-                && texture.revision != 0
-                && texture.digest.0.iter().any(|byte| *byte != 0)
-                && (1..=limits.maximum_dimension).contains(&texture.width)
-                && (1..=limits.maximum_dimension).contains(&texture.height);
-            if !identity {
+            if !frame.texture.valid(limits) {
                 return Err(AnimationError::InvalidTexture { frame: index });
             }
-            if !frame
-                .rect
-                .is_none_or(|rect| rect.fits(texture.width, texture.height))
-            {
+            if !frame.rect_fits() {
                 return Err(AnimationError::RectOutsideTexture { frame: index });
             }
         }
@@ -506,6 +515,9 @@ pub struct WorldObject {
     /// Covers its own level, as a roof does, so a [`Cutaway`] on that level
     /// can open it.
     pub overhead: bool,
+    /// Art for the cliff faces under the tile, for ground of one tile. A
+    /// face shows wherever the terrain drops at a hard edge in front of it.
+    pub cliff: Option<CliffArt>,
 }
 
 impl WorldObject {
@@ -538,6 +550,7 @@ impl WorldObject {
             pickable: true,
             level: 0,
             overhead: false,
+            cliff: None,
         }
     }
 }
@@ -699,6 +712,8 @@ pub struct WorldView {
     /// Per level, what the viewer knows of it; all of it if absent.
     pub fog: BTreeMap<i16, Arc<FogField>>,
     pub fog_style: FogStyle,
+    /// Shades terrain by its slope; off by default.
+    pub slope_light: SlopeLight,
     pub objects: Vec<WorldObject>,
 }
 
@@ -926,8 +941,12 @@ fn check_emission(
     // or the clock cannot change whether the scene fits every renderer.
     // A sheet is one texture however many of its rectangles are frames.
     let mut textures = HashSet::new();
-    for frame in objects.iter().flat_map(|object| &object.animation.frames) {
-        let texture = frame.texture;
+    let art = |object: &&WorldObject| object.cliff.map(|cliff| cliff.texture);
+    for texture in objects
+        .iter()
+        .flat_map(|object| object.animation.frames.iter().map(|frame| frame.texture))
+        .chain(objects.iter().filter_map(art))
+    {
         textures.insert((texture.id, texture.revision, texture.digest));
         if textures.len() > MAXIMUM_SCENE_TEXTURES {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
@@ -999,6 +1018,7 @@ fn camera_ok(view: &WorldView) -> bool {
         && view.stretch.pixels_per_unit.is_finite()
         && view.stretch.pixels_per_unit >= 0.0
         && view.stretch.cliff_threshold.is_none_or(|value| value >= 0)
+        && view.slope_light.valid()
 }
 
 fn coordinate(value: i64) -> bool {
@@ -1041,6 +1061,12 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
                 })
         })
         && ground_ok
+        && object.cliff.is_none_or(|cliff| {
+            object.anchor == Anchor::Ground
+                && object.footprint == [1, 1]
+                && cliff.texture.valid(limits)
+                && cliff.frame().rect_fits()
+        })
         // The repeat would composite translucency over the first copy.
         && (!object.double_draw || (object.alpha >= 1.0 && object.glow.is_none()))
 }
@@ -1454,19 +1480,20 @@ impl Projector {
     }
 
     /// Quads one draw of an object emits before culling: a bent isometric
-    /// tile is a mesh, and a glow adds a halo.
+    /// tile and one shaded unevenly are meshes, a cliff face takes a quad a
+    /// row, and a glow adds a halo.
     fn quads_per_draw(&self, view: &WorldView, object: &WorldObject) -> usize {
-        match (object.anchor, self.projection) {
-            (Anchor::Ground, Projection::Isometric { .. }) => {
-                if flat(&self.ground_corners(view, object)) {
-                    1
-                } else {
-                    usize::from(MESH_STEPS * MESH_STEPS)
-                }
-            }
-            (Anchor::Ground, Projection::TopDown { .. }) => 1,
-            (Anchor::Standing, _) => 1 + usize::from(object.glow.is_some()),
+        if object.anchor == Anchor::Standing {
+            return 1 + usize::from(object.glow.is_some());
         }
+        let mesh = matches!(self.projection, Projection::Isometric { .. })
+            && (!flat(&self.ground_corners(view, object))
+                || self
+                    .corner_shades(view, object)
+                    .is_some_and(|shades| uneven(&shades)));
+        let ground = if mesh { MESH_STEPS * MESH_STEPS } else { 1 };
+        let faces = self.faces(view, object).into_iter().flatten();
+        usize::from(ground) + faces.map(|face| usize::from(face.rows)).sum::<usize>()
     }
 
     fn corner_height(&self, heights: &HeightField, corner: [i64; 2], own: i32) -> f64 {
@@ -1476,14 +1503,11 @@ impl Projector {
         let mut samples = [0_i32; 4];
         let mut count = 0;
         for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
-            if let Some(height) = heights.get(corner[0] + dx, corner[1] + dy) {
-                let within = self.stretch.cliff_threshold.is_none_or(|threshold| {
-                    (i64::from(height) - i64::from(own)).abs() <= i64::from(threshold)
-                });
-                if within {
-                    samples[count] = height;
-                    count += 1;
-                }
+            if let Some(height) = heights.get(corner[0] + dx, corner[1] + dy)
+                && self.blends(height, own)
+            {
+                samples[count] = height;
+                count += 1;
             }
         }
         if count == 0 {
@@ -1536,6 +1560,7 @@ impl Projector {
             ],
             grayscale: object.grayscale.max(sight.grayscale),
             glow: None,
+            shade: [1.0; 4],
             pickable: object.pickable && !repeat && !sight.cut,
             sampling: self.sampling,
             layer: Layer::World,
@@ -1579,6 +1604,45 @@ impl Projector {
             Ok(())
         };
         if object.anchor == Anchor::Ground {
+            // Cliff faces draw first: the ground above covers their top edge.
+            let faces = self.faces(view, object);
+            for (index, face) in (0_u16..).zip(faces.iter().flatten()) {
+                let Some(cliff) = object.cliff else { break };
+                for row in 0..face.rows {
+                    let FaceRow { corners, uvs } = face.row(row);
+                    let local = corners.map(|point| {
+                        [
+                            (point[0] - corners[0][0]) * self.zoom,
+                            (point[1] - corners[0][1]) * self.zoom,
+                        ]
+                    });
+                    push(
+                        Quad {
+                            part: part_base + index * MAXIMUM_FACE_ROWS + row,
+                            resource_id: cliff.texture.id,
+                            resource_revision: cliff.texture.revision,
+                            resource_digest: cliff.texture.digest,
+                            frame: cliff.rect,
+                            uvs,
+                            shade: [face.shade; 4],
+                            ..base
+                        },
+                        corners.map(|point| self.screen(point)),
+                        span_of(&local),
+                        true,
+                    )?;
+                }
+            }
+            let part_base = if object.cliff.is_some() {
+                part_base + FACE_PARTS
+            } else {
+                part_base
+            };
+            let base = Quad {
+                part: part_base,
+                ..base
+            };
+            let shades = self.corner_shades(view, object);
             match self.projection {
                 Projection::Isometric {
                     tile_width,
@@ -1617,23 +1681,39 @@ impl Projector {
                     // hairline gaps where the art's stepped edges no longer interlock.
                     let half_w = f64::from(tile_width) / 2.0 - SEAM_BLEED_PX;
                     let half_h = f64::from(diamond_height) / 2.0 - SEAM_BLEED_PX / 2.0;
-                    let map = |corners: [[f64; 2]; 4], image: [f64; 2]| {
+                    let weights = |image: [f64; 2]| {
                         let across = (image[0] - center_x) / half_w;
                         let down = (image[1] - center_y) / half_h + 1.0;
                         let east = f64::midpoint(across, down);
                         let south = (down - across) / 2.0;
-                        let weights = [
+                        [
                             (1.0 - east) * (1.0 - south),
                             east * (1.0 - south),
                             east * south,
                             (1.0 - east) * south,
-                        ];
+                        ]
+                    };
+                    let map = |corners: [[f64; 2]; 4], image: [f64; 2]| {
                         let mut point = [0.0; 2];
-                        for (weight, corner) in weights.iter().zip(corners) {
+                        for (weight, corner) in weights(image).iter().zip(corners) {
                             point[0] += weight * corner[0];
                             point[1] += weight * corner[1];
                         }
                         point
+                    };
+                    // Art outside the diamond is transparent, so its shade
+                    // only has to be valid.
+                    #[allow(clippy::cast_possible_truncation, clippy::manual_clamp)]
+                    let shade = |image: [f64; 2]| {
+                        shades.map_or(1.0, |shades| {
+                            weights(image)
+                                .iter()
+                                .zip(shades)
+                                .map(|(weight, shade)| weight * f64::from(shade))
+                                .sum::<f64>()
+                                .max(0.0)
+                                .min(f64::from(MAXIMUM_SHADE)) as f32
+                        })
                     };
                     if flat(&heights) {
                         // The art's edges in world pixels before the tile's
@@ -1648,12 +1728,56 @@ impl Projector {
                         let rise = heights[0] * ppu;
                         let (corners, uvs) =
                             self.ground_quad([left, top], [left + art_w, top + art_h], rise);
-                        push(
-                            Quad { uvs, ..base },
-                            corners,
-                            [art_w * self.zoom, art_h * self.zoom],
-                            false,
-                        )?;
+                        let size = [art_w * self.zoom, art_h * self.zoom];
+                        if !shades.as_ref().is_some_and(uneven) {
+                            let shade = shades.map_or(1.0, |shades| shades[0]);
+                            push(
+                                Quad {
+                                    uvs,
+                                    shade: [shade; 4],
+                                    ..base
+                                },
+                                corners,
+                                size,
+                                false,
+                            )?;
+                            return Ok(samples);
+                        }
+                        // The same pixels and texels as one quad, cut along
+                        // whole pixels so each part takes its own shade.
+                        let cut = |axis: usize, step: u16| {
+                            let (start, end) = (corners[0][axis], corners[2][axis]);
+                            let (first, last) = (f64::from(uvs[0][axis]), f64::from(uvs[2][axis]));
+                            let part = f64::from(step) / f64::from(MESH_STEPS);
+                            let edge = snap(start + (end - start) * part);
+                            let along = if end > start {
+                                (edge - start) / (end - start)
+                            } else {
+                                0.0
+                            };
+                            (edge, first + (last - first) * along)
+                        };
+                        let span = size.map(|size| size / f64::from(MESH_STEPS) + 1.0);
+                        for row in 0..MESH_STEPS {
+                            for column in 0..MESH_STEPS {
+                                let ((left, u0), (right, u1)) =
+                                    (cut(0, column), cut(0, column + 1));
+                                let ((top, v0), (bottom, v1)) = (cut(1, row), cut(1, row + 1));
+                                let uvs = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+                                #[allow(clippy::cast_possible_truncation)]
+                                push(
+                                    Quad {
+                                        part: part_base + row * MESH_STEPS + column,
+                                        uvs: uvs.map(|uv| uv.map(|value| value as f32)),
+                                        shade: uvs.map(|[u, v]| shade([u * art_w, v * art_h])),
+                                        ..base
+                                    },
+                                    [[left, top], [right, top], [right, bottom], [left, bottom]],
+                                    span,
+                                    false,
+                                )?;
+                            }
+                        }
                     } else {
                         let steps = MESH_STEPS;
                         for row in 0..steps {
@@ -1677,6 +1801,7 @@ impl Projector {
                                         uvs: cell.map(|point| {
                                             [(point[0] / art_w) as f32, (point[1] / art_h) as f32]
                                         }),
+                                        shade: cell.map(shade),
                                         ..base
                                     },
                                     cell.map(|point| map(corners, point)),
@@ -1699,7 +1824,11 @@ impl Projector {
                         rise,
                     );
                     push(
-                        Quad { uvs, ..base },
+                        Quad {
+                            uvs,
+                            shade: shades.unwrap_or([1.0; 4]),
+                            ..base
+                        },
                         corners,
                         [size * across, size * down],
                         false,
@@ -2106,6 +2235,15 @@ const MAXIMUM_MARKED_COLUMNS: i64 = 16;
 
 /// Rows and columns of the mesh a bent isometric tile becomes.
 const MESH_STEPS: u16 = 4;
+/// Part numbers a tile's cliff faces take. An object's parts draw in order,
+/// so its ground, which covers their edges, is numbered after them.
+const FACE_PARTS: u16 = 2 * MAXIMUM_FACE_ROWS;
+
+/// Whether a tile's corners differ in shade.
+#[allow(clippy::float_cmp)]
+fn uneven(shades: &[f32; 4]) -> bool {
+    shades.iter().any(|shade| *shade != shades[0])
+}
 
 #[allow(clippy::float_cmp)]
 fn flat(heights: &[f64; 4]) -> bool {

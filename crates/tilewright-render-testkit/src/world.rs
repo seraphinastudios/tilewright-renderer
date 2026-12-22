@@ -9,10 +9,13 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
-    Anchor, Animation, Camera, Cutaway, FogField, FogStyle, GlowEffect, HeightField, Level,
-    Projection, Stretch, TextureRef, Visibility, WorldObject, WorldView, compile,
+    Anchor, Animation, Camera, CliffArt, Cutaway, FogField, FogStyle, GlowEffect, HeightField,
+    Level, Projection, SlopeLight, Stretch, TextureRef, Visibility, WorldObject, WorldView,
+    compile,
 };
-use tilewright_scene::{Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId};
+use tilewright_scene::{
+    Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
+};
 
 const GRASS: u64 = 101;
 const SAND: u64 = 102;
@@ -243,6 +246,7 @@ pub fn iso_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
         cutaway: None,
         fog: std::collections::BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
+        slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
 }
@@ -320,6 +324,7 @@ pub fn top_down_world_scene(
         cutaway: None,
         fog: std::collections::BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
+        slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
 }
@@ -395,6 +400,98 @@ pub fn levels_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
         }),
         fog: BTreeMap::from([(0, Arc::new(fog))]),
         fog_style: FogStyle::default(),
+        slope_light: tilewright_render_world::SlopeLight::default(),
+        objects,
+    })
+}
+
+/// A shaded hill with a stone cliff in front of it and a pit beside it, on
+/// ground flat and bent, with a pillar on the hilltop and one below.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn terrain_world_scene(
+    width: u32,
+    height: u32,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    #[rustfmt::skip]
+    let heights = [
+        0,  0,  0,  0,  0,  0,  0,
+        0,  6, 12, 12,  6,  0,  0,
+        0, 12, 48, 52,  8,  0,  0,
+        0, 12, 50, 54,  8,  0,  0,
+        0,  6,  8,  8,  4,  0,  0,
+        0,  0,  0,  0,  0, -24, 0,
+        0,  0,  0,  0,  0,  0,  0,
+    ];
+    let cliff = Some(CliffArt {
+        texture: world_texture(STONE),
+        // 16 texels across a tile's 24 pixels would put pixel centres right
+        // on texel borders, where renderers may pick either texel.
+        rect: Some(TextureRect {
+            x: 0,
+            y: 0,
+            width: 15,
+            height: 16,
+        }),
+    });
+    let mut objects = Vec::new();
+    for (id, tile) in (1_u32..).zip((0..7).flat_map(|row| (0..7).map(move |column| [column, row])))
+    {
+        objects.push(WorldObject {
+            cliff,
+            ..WorldObject::new(
+                SemanticId(id),
+                tile,
+                1,
+                Anchor::Ground,
+                world_texture(GRASS),
+            )
+        });
+    }
+    for (id, tile) in [(100, [3, 3]), (101, [4, 4])] {
+        objects.push(WorldObject::new(
+            SemanticId(id),
+            tile,
+            3,
+            Anchor::Standing,
+            world_texture(PILLAR),
+        ));
+    }
+    compiled(&WorldView {
+        revision: 1,
+        clock_millis: 0,
+        camera: Camera {
+            projection: Projection::Isometric {
+                tile_width: 48,
+                tile_height: 24,
+            },
+            center: [3.5, 3.5],
+            zoom: 1.0,
+            width,
+            height,
+            sampling: Sampling::Nearest,
+        },
+        clear_color: [0.05, 0.05, 0.08, 1.0],
+        heights: HeightField {
+            origin: [0, 0],
+            width: 7,
+            height: 7,
+            heights: heights.map(Some).to_vec(),
+        },
+        stretch: Stretch {
+            cliff_threshold: Some(20),
+            ..Stretch::default()
+        },
+        ground_layer_ranks: 2,
+        levels: BTreeMap::new(),
+        cutaway: None,
+        fog: BTreeMap::new(),
+        fog_style: FogStyle::default(),
+        slope_light: SlopeLight {
+            strength: 0.75,
+            ..SlopeLight::default()
+        },
         objects,
     })
 }
@@ -582,6 +679,7 @@ pub fn ground_grid_view(
         cutaway: None,
         fog: std::collections::BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
+        slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
 }

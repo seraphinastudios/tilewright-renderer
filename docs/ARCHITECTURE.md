@@ -117,6 +117,21 @@ never depends on the order of earlier updates.
   wider than twice the seam bleed, and tile coordinates and the camera centre
   stay within ±2⁴⁰; a view whose projected corners overflow is rejected rather
   than culled.
+- **Slope light.** An optional light shades ground by how its slope faces it,
+  as a brightness of each corner of its quads. Level ground keeps its
+  brightness, slopes towards the light gain and slopes away lose, up to the
+  chosen strength. The slope at a corner comes from the four tiles around it,
+  so tiles that blend there shade it alike and slopes run on smoothly; across
+  a cliff each side uses its own tiles. A flat tile beside a slope is cut into
+  4 × 4 parts along whole pixels, which moves no texel.
+- **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
+  front edges end higher than the neighbours in front, a face covers the drop:
+  both front sides in isometric views, the lower one in top-down views. The
+  art spans the edge once and repeats downwards from the top, at most 64
+  times, then stretches. Faces belong to their tile: they pick as it and draw
+  just before its ground, which covers their top edge, as the ground in front
+  covers the bottom one. A neighbour without a height of its own, such as one
+  outside the field, gets no face.
 - **Standing art** sits with its bottom centre on the front of its footprint,
   raised by the tile height and the object's `z`. Multi-tile footprints order
   by their front tile.
