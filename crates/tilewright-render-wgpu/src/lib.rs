@@ -2597,8 +2597,8 @@ mod tests {
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, iso_world_scene, levels_world_scene,
-        lit_world_scene, offscreen_target, synthetic_provider, synthetic_scene,
-        terrain_world_scene, top_down_world_scene, world_provider,
+        lit_world_scene, offscreen_target, storeys_world_scene, synthetic_provider,
+        synthetic_scene, terrain_world_scene, top_down_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -3574,6 +3574,7 @@ mod tests {
             levels_world_scene(224, 160).unwrap(),
             terrain_world_scene(224, 192).unwrap(),
             lit_world_scene(256, 192).unwrap(),
+            storeys_world_scene(256, 192).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;

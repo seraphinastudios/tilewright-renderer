@@ -8,8 +8,8 @@
 #![allow(clippy::cast_possible_wrap)]
 
 use crate::{
-    Error, FogField, FogStyle, MAXIMUM_HEIGHT_FIELD_CELLS, Projection, Visibility, WorldView,
-    coordinate, levels::cells_ok,
+    Error, FogField, FogStyle, Level, MAXIMUM_HEIGHT_FIELD_CELLS, Projection, Visibility,
+    WorldView, coordinate, levels::cells_ok,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{LIGHT_STEPS, LightField, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad};
@@ -20,8 +20,12 @@ pub const MAXIMUM_LIGHTS: usize = 1_024;
 /// Largest radius of a light, in tiles.
 pub const MAXIMUM_LIGHT_RADIUS: f32 = 32.0;
 
+/// Largest height of a light above its level, in art pixels.
+pub const MAXIMUM_LIGHT_HEIGHT: f32 = 4_096.0;
+
 /// Most samples all of a view's lights may reach together, each light
-/// counting [`Lighting::steps`]² for every tile of the square around it.
+/// counting [`Lighting::steps`]² for every tile of the square around it. With
+/// [`Lighting::tile_height`], every other level it reaches counts twice more.
 ///
 /// Working out the shadows of that many takes from tens of milliseconds to
 /// about a second, the most with wide, soft lights among many walls, so
@@ -46,6 +50,10 @@ pub struct Lighting {
     pub fade: f32,
     /// The height at which `fade` is complete, in art pixels.
     pub fade_height: f32,
+    /// How many art pixels are as high as a tile is wide, which lets lights
+    /// reach other levels, by their distance in all three directions. 0 keeps
+    /// every light on its own level and off its height.
+    pub tile_height: f32,
     /// The brightest a channel gets, above 0 and at most 2. Brighter light
     /// keeps its hue.
     pub maximum: f32,
@@ -58,17 +66,21 @@ impl Default for Lighting {
             steps: 4,
             fade: 0.5,
             fade_height: 96.0,
+            tile_height: 0.0,
             maximum: 1.25,
         }
     }
 }
 
-/// A light on one level. It falls off smoothly to nothing at its radius.
+/// A light. It falls off smoothly to nothing at its radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
     /// In tiles; the middle of tile (3, 4) is (3.5, 4.5).
     pub position: [f64; 2],
     pub level: i16,
+    /// Art pixels above its level's elevation, from 0 to
+    /// [`MAXIMUM_LIGHT_HEIGHT`]. It counts with [`Lighting::tile_height`].
+    pub height: f32,
     /// In tiles, above 0 and at most [`MAXIMUM_LIGHT_RADIUS`].
     pub radius: f32,
     /// The light at its centre, each channel from 0 to 4.
@@ -86,6 +98,7 @@ impl Light {
         Self {
             position,
             level: 0,
+            height: 16.0,
             radius,
             color,
             softness: 0.25,
@@ -113,6 +126,9 @@ pub struct Wall {
     /// Thin walls along its sides: towards lower y, higher x, higher y and
     /// lower x. The neighbour's wall on the same line counts too.
     pub sides: [u8; 4],
+    /// The floor under the tile, in both directions: a floor, or the roof of
+    /// the level below. It counts with [`Lighting::tile_height`].
+    pub floor: u8,
 }
 
 /// The walls of a rectangle of one level's tiles; there are none outside it.
@@ -192,6 +208,7 @@ pub(crate) fn light_ok(view: &WorldView) -> Result<(), Error> {
         placed
             && light.radius > 0.0
             && light.radius <= MAXIMUM_LIGHT_RADIUS
+            && (0.0..=MAXIMUM_LIGHT_HEIGHT).contains(&light.height)
             && light.color.iter().all(|value| (0.0..=4.0).contains(value))
             && (0.0..=2.0).contains(&light.softness)
             && light
@@ -209,18 +226,24 @@ pub(crate) fn light_ok(view: &WorldView) -> Result<(), Error> {
             && (0.0..=1.0).contains(&lighting.fade)
             && lighting.fade_height.is_finite()
             && lighting.fade_height >= 0.0
+            && (lighting.tile_height == 0.0
+                || (1.0..=MAXIMUM_LIGHT_HEIGHT).contains(&lighting.tile_height))
             && lighting.maximum > 0.0
             && lighting.maximum <= 2.0
     });
     if !lights_ok || !lighting_ok {
         return Err(Error::InvalidValue);
     }
+    let storeys = storeys(view);
     let lit: u64 = view
         .lights
         .values()
         .map(|light| {
             let [across, down] = Reach::of(light).size;
-            (across * down) as u64 * u64::from(steps * steps)
+            let planes = view.lighting.map_or(0, |lighting| {
+                2 * Stack::of(light, &lighting, &storeys).storeys.len() - 1
+            });
+            (across * down * planes) as u64 * u64::from(steps * steps)
         })
         .sum();
     if lit > MAXIMUM_LIT_SAMPLES {
@@ -248,6 +271,98 @@ impl Reach {
         }
     }
 }
+
+/// Every level with its elevation in art pixels, from the lowest up.
+fn storeys(view: &WorldView) -> Vec<(i16, f64)> {
+    let unit = f64::from(view.stretch.pixels_per_unit);
+    let level = |(number, level): (&i16, &Arc<Level>)| (*number, f64::from(level.elevation) * unit);
+    let below = view.levels.range(..0).map(level);
+    let above = view.levels.range(1..).map(level);
+    below.chain([(0, 0.0)]).chain(above).collect()
+}
+
+/// One level a light reaches, its heights in tiles above the light's level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Storey {
+    level: i16,
+    floor: f32,
+    /// Where the light on its ground and high above it is looked up.
+    planes: [f32; 2],
+}
+
+/// The levels a light reaches, from the lowest up.
+#[derive(Clone, Debug, PartialEq)]
+struct Stack {
+    storeys: Vec<Storey>,
+    /// The height of the light, and the storey that is in.
+    height: f32,
+    home: usize,
+    /// Whether heights count at all.
+    deep: bool,
+}
+
+impl Stack {
+    #[allow(clippy::cast_possible_truncation)]
+    fn of(light: &Light, lighting: &Lighting, levels: &[(i16, f64)]) -> Self {
+        let own = levels.binary_search_by_key(&light.level, |(level, _)| *level);
+        let (Ok(own), true) = (own, lighting.tile_height > 0.0) else {
+            // A light on a level the view does not have lights nothing.
+            return Self {
+                storeys: vec![Storey {
+                    level: light.level,
+                    floor: 0.0,
+                    planes: [0.0; 2],
+                }],
+                height: 0.0,
+                home: 0,
+                deep: false,
+            };
+        };
+        let tile = f64::from(lighting.tile_height);
+        let above = |elevation: f64| ((elevation - levels[own].1) / tile) as f32;
+        let height = light.height / lighting.tile_height;
+        let raise = lighting.fade_height / lighting.tile_height;
+        let all: Vec<Storey> = (0..levels.len())
+            .map(|index| {
+                let floor = above(levels[index].1);
+                let room = levels
+                    .get(index + 1)
+                    .map_or(f32::INFINITY, |(_, next)| above(*next) - floor);
+                // What stands on a floor takes the light a little above it,
+                // and none from above the next one.
+                let low = LIFT.min(room / 2.0);
+                Storey {
+                    level: levels[index].0,
+                    floor,
+                    planes: [floor + low, floor + raise.max(low).min(room - low)],
+                }
+            })
+            .collect();
+        let home = (own..all.len())
+            .take_while(|index| all[*index].floor <= height)
+            .last()
+            .unwrap_or(own);
+        // Whether the light reaches either plane of a storey.
+        let near = |storey: &Storey| {
+            let [low, high] = storey.planes;
+            low - light.radius < height && height < high + light.radius
+        };
+        let first = (0..home).find(|index| near(&all[*index])).unwrap_or(home);
+        let last = (home..all.len())
+            .rev()
+            .find(|index| near(&all[*index]))
+            .unwrap_or(home);
+        Self {
+            storeys: all[first..=last].to_vec(),
+            height,
+            home: home - first,
+            deep: true,
+        }
+    }
+}
+
+/// How far above a floor its light is looked up, in tiles.
+const LIFT: f32 = 0.5;
 
 /// How far from a tile's edge its light is looked up, so a point on the edge
 /// belongs to its own side of a wall there.
@@ -329,11 +444,21 @@ struct Mask {
     steps: u32,
     front: &'static [usize],
     reach: Reach,
-    /// The walls around it when it was worked out, a tile more on each side;
-    /// empty if there are none.
-    walls: Vec<Wall>,
-    /// Row by row, `steps` samples a tile each way.
-    values: Vec<f32>,
+    stack: Stack,
+    /// Per storey, the walls around it when it was worked out, a tile more on
+    /// each side; empty if there are none.
+    walls: Vec<Vec<Wall>>,
+    /// Per storey, once it was in view, its light.
+    lit: Vec<Option<Lit>>,
+}
+
+/// A light's reach over one storey, row by row, `steps` samples a tile each
+/// way.
+#[derive(Clone, Debug)]
+struct Lit {
+    ground: Vec<f32>,
+    /// High above the ground; empty if heights do not count.
+    raised: Vec<f32>,
 }
 
 impl Mask {
@@ -355,39 +480,63 @@ impl Mask {
         if any { walls } else { Vec::new() }
     }
 
-    fn new(light: &Light, steps: u32, front: &'static [usize], walls: Vec<Wall>) -> Self {
-        let mut mask = Self {
+    fn new(
+        light: &Light,
+        steps: u32,
+        front: &'static [usize],
+        stack: Stack,
+        walls: Vec<Vec<Wall>>,
+    ) -> Self {
+        Self {
             position: light.position,
             radius: light.radius,
             softness: light.softness,
             steps,
             front,
             reach: Reach::of(light),
+            lit: vec![None; stack.storeys.len()],
+            stack,
             walls,
-            values: Vec::new(),
-        };
-        mask.values = mask.trace();
-        mask
+        }
     }
 
     /// Whether this is still the mask of `light`, but for the walls.
     #[allow(clippy::float_cmp)]
-    fn holds(&self, light: &Light, steps: u32, front: &[usize]) -> bool {
+    fn holds(&self, light: &Light, steps: u32, front: &[usize], stack: &Stack) -> bool {
         self.position == light.position
             && self.radius == light.radius
             && self.softness == light.softness
             && self.steps == steps
             && self.front == front
+            && self.stack == *stack
     }
 
-    /// The wall of a tile counted from the reach's first.
-    fn wall(&self, tile: [i64; 2]) -> Wall {
+    /// Works out the light on the storeys of these levels.
+    fn light(&mut self, levels: &[i16]) {
+        for storey in 0..self.lit.len() {
+            let level = self.stack.storeys[storey].level;
+            if self.lit[storey].is_none() && levels.binary_search(&level).is_ok() {
+                self.lit[storey] = Some(self.trace(storey));
+            }
+        }
+    }
+
+    /// The light on a level, if it reaches it.
+    fn on(&self, level: i16) -> Option<&Lit> {
+        let storeys = &self.stack.storeys;
+        let storey = storeys.binary_search_by_key(&level, |storey| storey.level);
+        self.lit[storey.ok()?].as_ref()
+    }
+
+    /// The wall of a storey's tile counted from the reach's first.
+    fn wall(&self, storey: usize, tile: [i64; 2]) -> Wall {
         let [across, down] = self.reach.size.map(|side| side as i64 + 2);
         let [x, y] = tile.map(|value| value + 1);
-        if self.walls.is_empty() || x < 0 || y < 0 || x >= across || y >= down {
+        let walls = &self.walls[storey];
+        if walls.is_empty() || x < 0 || y < 0 || x >= across || y >= down {
             return Wall::default();
         }
-        usize::try_from(y * across + x).map_or_else(|_| Wall::default(), |index| self.walls[index])
+        usize::try_from(y * across + x).map_or_else(|_| Wall::default(), |index| walls[index])
     }
 
     #[allow(
@@ -395,72 +544,99 @@ impl Mask {
         clippy::cast_precision_loss,
         clippy::float_cmp
     )]
-    fn trace(&self) -> Vec<f32> {
+    fn trace(&self, storey: usize) -> Lit {
         // Everything from here on is counted from the reach's first tile, so
         // it is as precise far from the origin as near it.
         let center: [f32; 2] = std::array::from_fn(|axis| {
             (self.position[axis] - self.reach.origin[axis] as f64) as f32
         });
-        let home = |point: [f32; 2]| point.map(|value| value.floor() as i64);
+        let (home, height) = (self.stack.home, self.stack.height);
+        let own = |point: [f32; 2]| self.wall(home, point.map(|value| value.floor() as i64));
+        let raise = |[x, y]: [f32; 2], height: f32| [x, y, height];
         // A light on the edge of a solid tile hangs outside it.
         let on_edge = center.map(|value| value == value.floor());
         let lamp = [[false, false], [true, false], [false, true], [true, true]]
             .into_iter()
             .filter(|moved| [0, 1].iter().all(|axis| on_edge[*axis] || !moved[*axis]))
             .map(|moved| [0, 1].map(|axis| center[axis] - if moved[axis] { NUDGE } else { 0.0 }))
-            .find(|point| !solid(self.wall(home(*point))))
+            .find(|point| !solid(own(*point)))
             .unwrap_or(center);
         // The source keeps to its own side of anything beside it that stops
         // light, whose own body would not count for a point inside it.
         let source = SOURCE.map(|[x, y]| {
             let point = [lamp[0] + x * self.softness, lamp[1] + y * self.softness];
-            let beside = home(point) != home(lamp) && self.wall(home(point)).body > 0;
-            if beside || self.passes(lamp, point) < 1.0 {
-                lamp
+            let beside = point.map(f32::floor) != lamp.map(f32::floor) && own(point).body > 0;
+            let from = (raise(lamp, height), home);
+            let to = (raise(point, height), home);
+            if beside || self.passes(from, to) < 1.0 {
+                raise(lamp, height)
             } else {
-                point
+                raise(point, height)
             }
         });
-        let falloff = |point: [f32; 2]| {
+        let planes = self.stack.storeys[storey].planes;
+        let falloff = |point: [f32; 2], above: f32| {
             let [x, y] = [point[0] - center[0], point[1] - center[1]];
-            let near = (1.0 - (x * x + y * y) / (self.radius * self.radius)).max(0.0);
+            let away = x * x + y * y + above * above;
+            let near = (1.0 - away / (self.radius * self.radius)).max(0.0);
             near * near
         };
+        // Up a storey's own height the light's way does not change.
+        let level = storey == home;
+        let open = self.walls.iter().all(Vec::is_empty);
         let [across, down] = self.reach.size;
         let steps = self.steps as usize;
-        let mut values = Vec::with_capacity(across * down * steps * steps);
+        let count = across * down * steps * steps;
+        let mut ground = Vec::with_capacity(count);
+        let mut raised = Vec::with_capacity(if self.stack.deep { count } else { 0 });
         let along = |index: usize| (index / steps, (index % steps) as f32 / (steps - 1) as f32);
         for row in 0..down * steps {
             let (y, down) = along(row);
             for column in 0..across * steps {
                 let (x, right) = along(column);
                 let tile = [x as i64, y as i64];
-                let seen = |(tile, at): ([i64; 2], [f32; 2])| {
+                let mut brightest = [0.0_f32; 2];
+                let wall = |tile| self.wall(storey, tile);
+                for (tile, at) in lookups(wall, self.front, tile, [right, down]) {
                     let corner = tile.map(|value| value as f32);
-                    let light = falloff([corner[0] + at[0], corner[1] + at[1]]);
-                    if light <= 0.0 || self.walls.is_empty() {
-                        return light;
-                    }
+                    let point = [corner[0] + at[0], corner[1] + at[1]];
+                    let light = planes.map(|plane| falloff(point, plane - height));
                     let inside = at.map(|value| value.clamp(NUDGE, 1.0 - NUDGE));
-                    light * self.seen([corner[0] + inside[0], corner[1] + inside[1]], &source)
-                };
-                let wall = |tile| self.wall(tile);
-                values.push(
-                    lookups(wall, self.front, tile, [right, down])
-                        .map(seen)
-                        .fold(0.0, f32::max),
-                );
+                    let inside = [corner[0] + inside[0], corner[1] + inside[1]];
+                    let seen = |plane: usize| {
+                        if light[plane] <= 0.0 || open {
+                            1.0
+                        } else {
+                            self.seen((raise(inside, planes[plane]), storey), &source)
+                        }
+                    };
+                    // The nearer plane is lit wherever the other one is.
+                    let shown = if level {
+                        [seen(usize::from(light[1] > light[0])); 2]
+                    } else {
+                        [seen(0), if self.stack.deep { seen(1) } else { 1.0 }]
+                    };
+                    for plane in 0..2 {
+                        brightest[plane] = brightest[plane].max(light[plane] * shown[plane]);
+                    }
+                }
+                ground.push(brightest[0]);
+                if self.stack.deep {
+                    raised.push(brightest[1]);
+                }
             }
         }
-        values
+        Lit { ground, raised }
     }
 
     /// How much of the source a point sees. Points that see all or nothing
     /// of every second part of it are not looked at closer.
     #[allow(clippy::float_cmp)]
-    fn seen(&self, point: [f32; 2], source: &[[f32; 2]; 8]) -> f32 {
-        let half =
-            |first: usize| [0, 2, 4, 6].map(|index| self.passes(point, source[first + index]));
+    fn seen(&self, point: ([f32; 3], usize), source: &[[f32; 3]; 8]) -> f32 {
+        let home = self.stack.home;
+        let half = |first: usize| {
+            [0, 2, 4, 6].map(|index| self.passes(point, (source[first + index], home)))
+        };
         let even = half(0);
         if even.iter().all(|part| *part == even[0]) {
             return even[0];
@@ -468,40 +644,91 @@ impl Mask {
         (even.iter().sum::<f32>() + half(1).iter().sum::<f32>()) / 8.0
     }
 
-    /// How much light passes from `to` to `from`. The tile `from` lies in
-    /// does not count, nor does the one the light stands in.
+    /// How much light passes from one point to another, each in a storey. The
+    /// tile the first lies in does not count, nor does the second's.
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-    fn passes(&self, from: [f32; 2], to: [f32; 2]) -> f32 {
-        let mut tile = from.map(|value| value.floor() as i64);
-        let end = to.map(|value| value.floor() as i64);
+    fn passes(&self, (from, mut storey): ([f32; 3], usize), (to, last): ([f32; 3], usize)) -> f32 {
+        let [x, y, height] = from;
+        let mut tile = [x, y].map(|value| value.floor() as i64);
+        let end = [to[0], to[1]].map(|value| value.floor() as i64);
         let mut left = [0, 1].map(|axis| (end[axis] - tile[axis]).abs());
-        let way = [to[0] - from[0], to[1] - from[1]];
-        // How far along the ray the next edge on each axis lies.
+        let way: [f32; 3] = std::array::from_fn(|axis| to[axis] - from[axis]);
+        // The side it leaves tiles by on each axis, and how far along the ray
+        // the next such edge lies.
+        let sides = [
+            if way[0] > 0.0 { 1 } else { 3 },
+            if way[1] > 0.0 { 2 } else { 0 },
+        ];
         let edge = |axis: usize, tile: i64| {
             let edge = if way[axis] > 0.0 { tile + 1 } else { tile };
             (edge as f32 - from[axis]) / way[axis]
         };
+        let mut next = [edge(0, tile[0]), edge(1, tile[1])];
+        // And the next floor.
+        let floor = |storey: usize| {
+            let next = storey.max(if last > storey { storey + 1 } else { 0 });
+            if way[2] == 0.0 {
+                0.0
+            } else {
+                (self.stack.storeys[next].floor - height) / way[2]
+            }
+        };
         let clear = |opacity: u8| f32::from(u8::MAX - opacity) / f32::from(u8::MAX);
         let mut light = 1.0;
-        while left != [0, 0] {
-            let axis =
-                usize::from(left[0] == 0 || (left[1] != 0 && edge(1, tile[1]) < edge(0, tile[0])));
-            let side = match (axis, way[axis] > 0.0) {
-                (0, true) => 1,
-                (0, false) => 3,
-                (_, true) => 2,
-                (_, false) => 0,
-            };
-            light *= clear(self.wall(tile).sides[side]);
-            tile = beside(tile, side);
-            left[axis] -= 1;
-            let wall = self.wall(tile);
-            light *= clear(wall.sides[(side + 2) % 4]);
-            if left != [0, 0] {
+        let mut wall = self.wall(storey, tile);
+        while storey != last {
+            let axis = usize::from(left[0] == 0 || (left[1] != 0 && next[1] < next[0]));
+            if left == [0, 0] || floor(storey) < next[axis] {
+                let upper = storey.max(last.min(storey + 1));
+                light *= clear(self.wall(upper, tile).floor);
+                storey = if last > storey {
+                    storey + 1
+                } else {
+                    storey - 1
+                };
+                wall = self.wall(storey, tile);
+            } else {
+                let side = sides[axis];
+                light *= clear(wall.sides[side]);
+                tile = beside(tile, side);
+                left[axis] -= 1;
+                next[axis] = edge(axis, tile[axis]);
+                wall = self.wall(storey, tile);
+                light *= clear(wall.sides[(side + 2) % 4]);
+            }
+            if left != [0, 0] || storey != last {
                 light *= clear(wall.body);
             }
             if light <= 0.0 {
                 return 0.0;
+            }
+        }
+        // Within a storey, which is most of the work, there are no floors.
+        let enter = |light: &mut f32, own: &mut Wall, tile, side: usize, body: bool| {
+            let entered = self.wall(storey, tile);
+            // One at a time: multiplied together first, they round differently.
+            *light *= clear(own.sides[side]);
+            *light *= clear(entered.sides[(side + 2) % 4]);
+            if body {
+                *light *= clear(entered.body);
+            }
+            *own = entered;
+        };
+        let ([mut x, mut y], [mut across, mut down]) = (tile, left);
+        let [mut next_x, mut next_y] = next;
+        while light > 0.0 {
+            if across != 0 && (down == 0 || next_y >= next_x) {
+                x += if way[0] > 0.0 { 1 } else { -1 };
+                across -= 1;
+                next_x = edge(0, x);
+                enter(&mut light, &mut wall, [x, y], sides[0], across + down != 0);
+            } else if down != 0 {
+                y += if way[1] > 0.0 { 1 } else { -1 };
+                down -= 1;
+                next_y = edge(1, y);
+                enter(&mut light, &mut wall, [x, y], sides[1], across + down != 0);
+            } else {
+                break;
             }
         }
         light
@@ -539,6 +766,7 @@ struct Inputs {
     origin: [i64; 2],
     size: [u32; 2],
     levels: Vec<i16>,
+    storeys: Vec<(i16, f64)>,
     lights: BTreeMap<u32, Light>,
     brightness: Vec<f32>,
     walls: BTreeMap<i16, Arc<WallField>>,
@@ -650,6 +878,7 @@ pub(crate) fn light_quads(
         origin: first,
         size: span.map(|side| side as u32),
         levels,
+        storeys: storeys(view),
         lights: view.lights.clone(),
         brightness: view
             .lights
@@ -686,19 +915,26 @@ fn field(
             origin[axis] < inputs.origin[axis] + i64::from(inputs.size[axis])
                 && origin[axis] + size[axis] as i64 > inputs.origin[axis]
         });
-        if !in_view || inputs.levels.binary_search(&light.level).is_err() {
+        let stack = Stack::of(light, &inputs.lighting, &inputs.storeys);
+        let shown = |storey: &Storey| inputs.levels.binary_search(&storey.level).is_ok();
+        if !in_view || !stack.storeys.iter().any(shown) {
             // It may come back into view as it was.
             masks.extend(
-                old.filter(|mask| mask.holds(light, steps, inputs.front))
+                old.filter(|mask| mask.holds(light, steps, inputs.front, &stack))
                     .map(|mask| (*id, mask)),
             );
             continue;
         }
-        let walls = Mask::walls(light, inputs.walls.get(&light.level).map(Arc::as_ref));
-        let mask = match old {
-            Some(mask) if mask.holds(light, steps, inputs.front) && mask.walls == walls => mask,
-            _ => Mask::new(light, steps, inputs.front, walls),
+        let walls =
+            |storey: &Storey| Mask::walls(light, inputs.walls.get(&storey.level).map(Arc::as_ref));
+        let walls: Vec<_> = stack.storeys.iter().map(walls).collect();
+        let mut mask = match old {
+            Some(mask) if mask.holds(light, steps, inputs.front, &stack) && mask.walls == walls => {
+                mask
+            }
+            _ => Mask::new(light, steps, inputs.front, stack, walls),
         };
+        mask.light(&inputs.levels);
         masks.push((*id, mask));
     }
     let [width, height] = inputs.size.map(|side| side as usize * steps as usize);
@@ -723,6 +959,8 @@ struct Plane<'a> {
     fog: Option<&'a FogField>,
     /// The sum of the lights at each sample, as light adds up.
     local: Vec<[f32; 3]>,
+    /// The same high above the ground; empty if heights do not count.
+    raised: Vec<[f32; 3]>,
     /// The tiles any light reaches.
     touched: Vec<bool>,
 }
@@ -734,15 +972,20 @@ impl<'a> Plane<'a> {
         let [across, down] = inputs.size.map(|side| side as usize);
         let width = across * steps;
         let mut local = vec![[0.0_f32; 3]; width * down * steps];
+        let mut raised = if inputs.lighting.tile_height > 0.0 {
+            local.clone()
+        } else {
+            Vec::new()
+        };
         let mut touched = vec![false; across * down];
         for ((id, light), brightness) in inputs.lights.iter().zip(&inputs.brightness) {
-            if light.level != level {
-                continue;
-            }
             let Ok(index) = masks.binary_search_by_key(id, |(id, _)| *id) else {
                 continue;
             };
             let mask = &masks[index].1;
+            let Some(lit) = mask.on(level) else {
+                continue;
+            };
             let color = light.color.map(|value| value * value * brightness);
             // The tiles both have, counted from the plane's first and from
             // the mask's.
@@ -769,12 +1012,19 @@ impl<'a> Plane<'a> {
                 let from = (mask_top * steps + row) * stride + mask_left * steps;
                 let into = (top * steps + row) * width + left * steps;
                 let count = (right - left) * steps;
-                for (sum, value) in local[into..into + count]
-                    .iter_mut()
-                    .zip(&mask.values[from..from + count])
-                {
-                    for (sum, color) in sum.iter_mut().zip(color) {
-                        *sum += value * color;
+                let planes = [(&mut local, &lit.ground), (&mut raised, &lit.raised)];
+                for (sums, values) in planes {
+                    // Without heights there is nothing raised.
+                    if values.is_empty() || sums.is_empty() {
+                        continue;
+                    }
+                    for (sum, value) in sums[into..into + count]
+                        .iter_mut()
+                        .zip(&values[from..from + count])
+                    {
+                        for (sum, color) in sum.iter_mut().zip(color) {
+                            *sum += value * color;
+                        }
                     }
                 }
             }
@@ -785,6 +1035,7 @@ impl<'a> Plane<'a> {
             ambient: inputs.ambient.get(&level).map(Arc::as_ref),
             fog: inputs.fog.get(&level).map(Arc::as_ref),
             local,
+            raised,
             touched,
         }
     }
@@ -824,14 +1075,15 @@ impl<'a> Plane<'a> {
                         .map_or([1.0; 3], |shares| self.share(tile, shares, at));
                     let seen = sight.map_or(Seen::CLEAR, |sight| self.seen(sight, at));
                     let local = self.local[index];
-                    let light = |keep: f32| {
+                    let raised = self.raised.get(index).copied().unwrap_or(local);
+                    let light = |local: [f32; 3], keep: f32| {
                         std::array::from_fn(|channel| {
                             let ambient = ambient[channel] * share[channel];
                             ambient * ambient + local[channel] * keep
                         })
                     };
-                    samples[first + index] = self.encode(light(1.0), seen);
-                    samples[first + plane + index] = self.encode(light(keep), seen);
+                    samples[first + index] = self.encode(light(local, 1.0), seen);
+                    samples[first + plane + index] = self.encode(light(raised, keep), seen);
                 }
             }
         }

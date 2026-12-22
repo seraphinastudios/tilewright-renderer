@@ -131,7 +131,8 @@ never depends on the order of earlier updates.
   they do to art: 1 leaves it as it was drawn. Lights add up as light does,
   squared, and the sum shows as its square root; a sum past the chosen maximum
   is scaled back, which keeps its hue.
-  - *Lights* belong to one level and light nothing on others. They fall off as
+  - *Lights* belong to one level and light nothing on others, unless the view
+    asks for that (see *Storeys* below). They fall off as
     (1 − (d / radius)²)², so they end without an edge. Each has a source of its
     own size: a sample sees all, none or some of the 8 points on its rim,
     which gives shadows soft edges that widen with distance. A light may
@@ -147,24 +148,38 @@ never depends on the order of earlier updates.
     so shares blend across open ground and not through walls. The light of
     lamps meets across open tiles too, except that right at a shadow's edge
     neighbours can take slightly different sides of it.
+  - *Storeys.* With `tile_height`, which says how many art pixels are as high
+    as a tile is wide, light works in all three directions. A light then has a
+    height above its level and reaches every level within its radius, by its
+    distance through the air. Its rays go through the walls of each storey
+    they pass, and through the `floor` of each tile where they cross from one
+    level to the next, up or down alike. A tile without one is a hole, and a
+    floor can stop part of the light. A lamp taller than its storey counts as
+    standing in the one it reaches into, so it lights the roofs around it and
+    those shade the ground below. A level's ground takes the light half a tile
+    above it, or half way to the next level if that is nearer, and standing
+    art fades from there to the light at `fade_height`, or just below the next
+    level. Only storeys count: the height of terrain within a level does not.
   - *What takes it.* Ground takes the light of the point each pixel shows, and
     a cliff face that of its edge. Standing art takes it across its width: in
     isometric views along the diagonal of its tile, or along both front sides
     of a larger footprint, which takes two quads, and from above along its
     front row. Turned art on a larger footprint only roughly follows those
-    sides, and where the two quads meet a texel can fall the other way. Up the art, lights fade to the chosen share at the chosen
-    height. Emissive art and glows take none, so they stay bright.
+    sides, and where the two quads meet a texel can fall the other way. Up the
+    art, lights fade to the chosen share at the chosen height. Emissive art and glows take none, so they stay bright.
   - *Fog* moves into the field: what is remembered or unseen fades in over the
     samples beside its border instead of ending at it; with two samples a
     side it ends there. The middle of a visible tile always shows clearly.
     Emissive art keeps its tile's fog style.
-  - *Cost.* A light's shadows are kept until it, or a wall near it, changes. The
+  - *Cost.* A light's shadows are kept until it, or a wall near it, changes, or
+    with `tile_height` the height of a level in its reach. The
     field covers the tiles in view, in steps of 4 so that a moving camera
     mostly keeps it, and is worked out again when a light, its flicker or the
     fog changes. A view too wide for its samples uses fewer a tile, and past
     that lights only the tiles around the camera, giving the rest the light of
     the nearest edge. It holds at most 1,024 lights, of radius 32 or less, that
-    reach 2,097,152 samples together. That bounds the work but does not make
+    reach 2,097,152 samples together; between storeys, each further level in
+    reach counts twice. That bounds the work but does not make
     it cheap: with wide, soft lights among many walls it is about a second.
 - **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
   front edges end higher than the neighbours in front, a face covers the drop:

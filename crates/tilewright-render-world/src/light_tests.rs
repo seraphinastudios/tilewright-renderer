@@ -8,7 +8,7 @@
 )]
 
 use super::{
-    AmbientField, Anchor, Camera, Error, Flicker, FogField, HeightField, Light, Lighting,
+    AmbientField, Anchor, Camera, Error, Flicker, FogField, HeightField, Level, Light, Lighting,
     MAXIMUM_LIGHTS, Projection, RetainedWorld, Stretch, TextureRef, Visibility, Wall, WallField,
     WorldObject, WorldUpdate, WorldView, compile,
 };
@@ -113,10 +113,45 @@ fn walls(tiles: &[([i64; 2], Wall)]) -> BTreeMap<i16, Arc<WallField>> {
     )])
 }
 
+/// Adds level 1, 2 tiles up at a `tile_height` of 16, with ground and an
+/// opaque floor on some tiles.
+fn add_storey(view: &mut WorldView, there: impl Fn([i64; 2]) -> bool) {
+    let level = Level {
+        elevation: 32,
+        heights: HeightField::empty(),
+    };
+    view.levels.insert(1, Arc::new(level));
+    let tiles: Vec<[i64; 2]> = (0..SIDE * SIDE)
+        .map(|index| [index % SIDE, index / SIDE])
+        .filter(|tile| there(*tile))
+        .collect();
+    let floor = Wall {
+        floor: OPAQUE,
+        ..Wall::default()
+    };
+    let field: Vec<_> = tiles.iter().map(|tile| (*tile, floor)).collect();
+    let field = walls(&field).remove(&0).unwrap();
+    view.walls.insert(1, field);
+    view.objects.extend(tiles.into_iter().map(|[x, y]| {
+        let id = SemanticId(u32::try_from(1_000 + y * SIDE + x).unwrap());
+        WorldObject {
+            level: 1,
+            ..WorldObject::new(id, [x, y], 1, Anchor::Ground, texture(16, 16))
+        }
+    }));
+    view.lighting.as_mut().unwrap().tile_height = 16.0;
+}
+
+/// As [`sample`], on level 1's ground.
+fn upstairs(scene: &SceneBundle, tile: [i64; 2], at: [u32; 2], plane: usize) -> f32 {
+    ground(scene, 1_000 + tile[1] * SIDE + tile[0], at, plane)[0]
+}
+
 fn solid() -> Wall {
     Wall {
         body: OPAQUE,
         sides: [0; 4],
+        floor: 0,
     }
 }
 
@@ -126,8 +161,12 @@ fn scene(view: &WorldView) -> SceneBundle {
 
 /// The light at sample (`x`, `y`) of a ground tile, on a plane: 0 the
 /// ground's and 1 the raised one's.
-fn sample(scene: &SceneBundle, tile: [i64; 2], [x, y]: [u32; 2], plane: usize) -> [f32; 4] {
-    let id = u32::try_from(tile[1] * SIDE + tile[0] + 1).unwrap();
+fn sample(scene: &SceneBundle, tile: [i64; 2], at: [u32; 2], plane: usize) -> [f32; 4] {
+    ground(scene, tile[1] * SIDE + tile[0] + 1, at, plane)
+}
+
+fn ground(scene: &SceneBundle, id: i64, [x, y]: [u32; 2], plane: usize) -> [f32; 4] {
+    let id = u32::try_from(id).unwrap();
     let quad = scene
         .quads()
         .iter()
@@ -223,6 +262,7 @@ fn walls_stop_light_and_soft_sources_soften_their_shadows() {
     let half = Wall {
         body: 128,
         sides: [0; 4],
+        floor: 0,
     };
     view.walls = walls(&[([5, 6], half)]);
     let dimmed = sample(&scene(&view), [8, 6], [1, 1], 0)[0];
@@ -305,6 +345,7 @@ fn ambient_shares_blend_between_open_tiles_only() {
                 Wall {
                     body: 0,
                     sides: [0, OPAQUE, 0, 0],
+                    floor: 0,
                 },
             )
         })
@@ -420,9 +461,12 @@ fn the_field_stays_put_while_the_camera_moves_a_little() {
 #[test]
 fn kept_light_is_the_light_of_a_fresh_view() {
     let mut view = with_light(Light::new([2.5, 6.5], 6.0, [1.0, 0.5, 0.2]));
+    add_storey(&mut view, |[x, _]| x > 5);
     let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
     let mut first = changes(&view);
     first.lights.insert(1, Some(view.lights[&1]));
+    first.levels.insert(1, Some(Arc::clone(&view.levels[&1])));
+    first.walls.insert(1, Some(Arc::clone(&view.walls[&1])));
     world.frame(first, view.camera, 0).unwrap();
     let mut state = 7_u32;
     let mut next = |bound: u32| {
@@ -431,11 +475,13 @@ fn kept_light_is_the_light_of_a_fresh_view() {
     };
     for step in 0..400_u64 {
         let mut update = WorldUpdate::default();
-        match next(6) {
+        match next(7) {
             0 => {
                 let id = next(4);
                 let light = Light {
                     softness: f32::from(u8::try_from(next(3)).unwrap()) / 2.0,
+                    level: i16::from(next(3) == 0),
+                    height: f32::from(u8::try_from(next(60)).unwrap()),
                     flicker: (next(2) == 0).then_some(Flicker {
                         depth: 0.4,
                         millis: 150,
@@ -460,20 +506,46 @@ fn kept_light_is_the_light_of_a_fresh_view() {
                         let wall = Wall {
                             body: if next(2) == 0 { OPAQUE } else { 0 },
                             sides: [0; 4].map(|_: u8| if next(3) == 0 { OPAQUE } else { 0 }),
+                            floor: if next(2) == 0 { OPAQUE } else { 90 },
                         };
                         ([i64::from(next(12)), i64::from(next(12))], wall)
                     })
                     .collect();
-                view.walls = walls(&tiles);
-                update.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+                let level = i16::from(next(2) == 0);
+                let field = walls(&tiles).remove(&0).unwrap();
+                view.walls.insert(level, Arc::clone(&field));
+                update.walls.insert(level, Some(field));
             }
             3 => {
                 view.camera.center = [next(12), next(12)].map(f64::from);
+            }
+            5 => {
+                // Level 1 rises or falls, and one below comes and goes.
+                let raised = Level {
+                    elevation: i32::try_from(8 * next(6)).unwrap(),
+                    heights: HeightField::empty(),
+                };
+                view.levels.insert(1, Arc::new(raised));
+                update.levels.insert(1, Some(Arc::clone(&view.levels[&1])));
+                let cellar = (next(2) == 0).then(|| {
+                    Arc::new(Level {
+                        elevation: -20,
+                        heights: HeightField::empty(),
+                    })
+                });
+                view.levels.remove(&-1);
+                view.levels
+                    .extend(cellar.clone().map(|cellar| (-1, cellar)));
+                update.levels.insert(-1, cellar);
+                view.stretch.pixels_per_unit = [0.5, 1.0][next(2) as usize];
+                update.stretch = Some(view.stretch);
             }
             4 => {
                 let lighting = Lighting {
                     steps: 2 + next(3),
                     ambient: [0.1 * f32::from(u8::try_from(next(5)).unwrap()); 3],
+                    tile_height: if next(3) == 0 { 0.0 } else { 16.0 },
+                    fade_height: [24.0, 96.0][next(2) as usize],
                     ..Lighting::default()
                 };
                 view.lighting = Some(lighting);
@@ -557,6 +629,13 @@ fn light_is_checked_before_it_is_worked_out() {
     assert_eq!(light(&|light| light.position[1] = 1e300), invalid);
     assert_eq!(light(&|light| light.color[2] = -0.1), invalid);
     assert_eq!(light(&|light| light.softness = 3.0), invalid);
+    assert_eq!(light(&|light| light.height = -1.0), invalid);
+    assert_eq!(light(&|light| light.height = f32::NAN), invalid);
+    assert_eq!(lighting(&|lighting| lighting.tile_height = 0.5), invalid);
+    assert_eq!(
+        lighting(&|lighting| lighting.tile_height = f32::NAN),
+        invalid
+    );
     let flicker = |depth, millis| light(&|light| light.flicker = Some(Flicker { depth, millis }));
     assert_eq!(flicker(0.5, 1), None);
     assert_eq!(flicker(0.5, 0), invalid);
@@ -667,6 +746,7 @@ fn nearly_opaque_tiles_and_wall_lamps_let_no_light_through() {
         let wall = Wall {
             body,
             sides: [0; 4],
+            floor: 0,
         };
         let column: Vec<_> = (0..SIDE).map(|y| ([4, y], wall)).collect();
         view.walls = walls(&column);
@@ -813,4 +893,231 @@ fn turning_light_on_counts_the_quads_it_adds() {
     );
     // The world stays as it was.
     world.frame(light(None), view.camera, 0).unwrap();
+}
+
+fn lamp(position: [f64; 2], height: f32) -> Light {
+    Light {
+        height,
+        softness: 0.0,
+        ..Light::new(position, 8.0, [1.0; 3])
+    }
+}
+
+#[test]
+fn light_falls_off_with_height_too() {
+    let mut view = with_light(lamp([6.5, 6.5], 8.0));
+    let flat = sample(&scene(&view), [6, 6], [1, 1], 0)[0];
+    // Off, the height does not count; on, a lamp as high as light is looked
+    // up gives the same.
+    view.lights.get_mut(&1).unwrap().height = 40.0;
+    assert_eq!(sample(&scene(&view), [6, 6], [1, 1], 0)[0], flat);
+    view.lighting.as_mut().unwrap().tile_height = 16.0;
+    view.lights.get_mut(&1).unwrap().height = 8.0;
+    assert_eq!(sample(&scene(&view), [6, 6], [1, 1], 0)[0], flat);
+    // 4 tiles above that, a quarter of the reach's square is used up.
+    view.lights.get_mut(&1).unwrap().height = 72.0;
+    let away = |across: f32| 1.0 - (16.0 + across) / 64.0;
+    let sixth = 1.0_f32 / 6.0;
+    near(
+        sample(&scene(&view), [6, 6], [1, 1], 0)[0],
+        away(2.0 * sixth * sixth),
+    );
+    // High up, light is weakened by its own distance and the fade.
+    let lighting = view.lighting.as_mut().unwrap();
+    (lighting.fade, lighting.fade_height) = (0.0, 72.0);
+    let high = sample(&scene(&view), [6, 6], [1, 1], 1)[0];
+    near(high, 1.0 - 2.0 * sixth * sixth / 64.0);
+}
+
+#[test]
+fn a_street_lamp_lights_the_edge_of_a_roof_and_a_taller_one_all_of_it() {
+    let mut view = with_light(lamp([3.5, 6.5], 8.0));
+    add_storey(&mut view, |[x, _]| x > 5);
+    let low = scene(&view);
+    // Under the roof the street's light goes on.
+    assert!(sample(&low, [8, 6], [1, 1], 0)[0] > 0.3);
+    // It comes up past the edge, but not through the roof.
+    assert!(upstairs(&low, [6, 6], [0, 1], 0) > 0.2);
+    assert_eq!(upstairs(&low, [8, 6], [1, 1], 0), 0.0);
+    view.lights.get_mut(&1).unwrap().height = 64.0;
+    let tall = scene(&view);
+    assert!(upstairs(&tall, [8, 6], [1, 1], 0) > 0.3);
+    // Now the roof shades the ground under it.
+    assert_eq!(sample(&tall, [8, 6], [1, 1], 0)[0], 0.0);
+    // A wall upstairs stops it there; one downstairs does not.
+    let wall = Wall {
+        body: OPAQUE,
+        floor: OPAQUE,
+        ..Wall::default()
+    };
+    let column: Vec<_> = (0..SIDE).map(|y| ([6, y], wall)).collect();
+    let field = walls(&column).remove(&0).unwrap();
+    let before = view.walls.insert(1, Arc::clone(&field)).unwrap();
+    assert_eq!(upstairs(&scene(&view), [8, 6], [1, 1], 0), 0.0);
+    view.walls.insert(1, before);
+    view.walls.insert(0, field);
+    let past = upstairs(&scene(&view), [8, 6], [1, 1], 0);
+    assert_eq!(past, upstairs(&tall, [8, 6], [1, 1], 0));
+}
+
+#[test]
+fn light_goes_down_and_up_through_holes() {
+    let hole = |[x, y]: [i64; 2]| x == 6 && y == 6;
+    // A lamp above the hole lights the ground right under it only.
+    let mut view = with_light(Light {
+        level: 1,
+        ..lamp([6.5, 6.5], 16.0)
+    });
+    add_storey(&mut view, |tile| !hole(tile));
+    let down = scene(&view);
+    assert!(sample(&down, [6, 6], [1, 1], 0)[0] > 0.5);
+    assert_eq!(sample(&down, [2, 6], [1, 1], 0)[0], 0.0);
+    assert!(upstairs(&down, [2, 6], [1, 1], 0) > 0.3);
+    // One in the cellar shows around the hole's edge and no further.
+    view.lights.insert(1, lamp([6.5, 6.5], 8.0));
+    let up = scene(&view);
+    assert!(upstairs(&up, [7, 6], [0, 1], 0) > 0.2);
+    assert_eq!(upstairs(&up, [10, 6], [1, 1], 0), 0.0);
+    // Half a floor lets half the light through.
+    let wall = |floor| Wall {
+        floor,
+        ..Wall::default()
+    };
+    let through = |view: &mut WorldView, floor: u8| {
+        view.lights.insert(
+            1,
+            Light {
+                level: 1,
+                ..lamp([6.5, 6.5], 16.0)
+            },
+        );
+        view.walls = BTreeMap::from([(1, walls(&[([6, 6], wall(floor))]).remove(&0).unwrap())]);
+        sample(&scene(view), [6, 6], [1, 1], 0)[0]
+    };
+    let open = through(&mut view, 0);
+    near(through(&mut view, 128), open * (127.0_f32 / 255.0).sqrt());
+    assert_eq!(through(&mut view, OPAQUE), 0.0);
+    // Without heights each light stays on its own level.
+    view.lighting.as_mut().unwrap().tile_height = 0.0;
+    assert_eq!(through(&mut view, 0), 0.0);
+}
+
+/// Level `number` at an elevation, without anything on it.
+fn add_level(view: &mut WorldView, number: i16, elevation: i32) {
+    let level = Level {
+        elevation,
+        heights: HeightField::empty(),
+    };
+    view.levels.insert(number, Arc::new(level));
+}
+
+#[test]
+fn levels_in_reach_count_towards_the_limit() {
+    let mut view = dark();
+    for id in 0..20 {
+        view.lights
+            .insert(id, Light::new([6.0, 6.0], 32.0, [1.0; 3]));
+    }
+    let check = |view: &WorldView| compile(view, SceneLimits::default()).err();
+    let limit = Some(Error::Scene(tilewright_scene::Error::LimitExceeded));
+    view.lighting.as_mut().unwrap().tile_height = 16.0;
+    assert_eq!(check(&view), None);
+    add_level(&mut view, 1, 32);
+    assert_eq!(check(&view), limit);
+    // Out of reach, or with every light on its own level, it does not count.
+    add_level(&mut view, 1, 32 * 40);
+    assert_eq!(check(&view), None);
+    add_level(&mut view, 1, 32);
+    view.lighting.as_mut().unwrap().tile_height = 0.0;
+    assert_eq!(check(&view), None);
+}
+
+#[test]
+fn heights_come_from_the_levels_and_the_stretch() {
+    // A lamp in the cellar, 2 tiles down, right under the camera.
+    let mut view = with_light(Light {
+        level: -1,
+        ..lamp([6.5, 6.5], 0.0)
+    });
+    view.lighting.as_mut().unwrap().tile_height = 16.0;
+    add_level(&mut view, -1, -32);
+    let sixth = 1.0_f32 / 6.0;
+    let light = |up: f32| 1.0 - (up * up + 2.0 * sixth * sixth) / 64.0;
+    let at = |view: &WorldView| sample(&scene(view), [6, 6], [1, 1], 0)[0];
+    near(at(&view), light(2.5));
+    view.stretch.pixels_per_unit = 2.0;
+    near(at(&view), light(4.5));
+    view.walls = walls(&[(
+        [6, 6],
+        Wall {
+            floor: OPAQUE,
+            ..Wall::default()
+        },
+    )]);
+    near(at(&view), 0.0);
+}
+
+#[test]
+fn low_storeys_take_the_light_below_the_next_floor() {
+    // The next level is a quarter of a tile up, so light is looked up an
+    // eighth above the ground, on both planes.
+    let mut view = with_light(lamp([6.5, 6.5], 0.0));
+    let lighting = view.lighting.as_mut().unwrap();
+    (lighting.tile_height, lighting.fade) = (16.0, 0.0);
+    add_level(&mut view, 1, 4);
+    let lit = scene(&view);
+    let sixth = 1.0_f32 / 6.0;
+    let light = 1.0 - (0.125_f32 * 0.125 + 2.0 * sixth * sixth) / 64.0;
+    for plane in 0..2 {
+        let value = sample(&lit, [6, 6], [1, 1], plane)[0];
+        assert!((value - light).abs() < 1e-4, "{plane}: {value} {light}");
+    }
+}
+
+#[test]
+fn a_lamp_on_a_floor_is_above_it() {
+    // As high as level 1 lies: it lights the roof and not the ground.
+    let mut view = with_light(lamp([8.5, 6.5], 32.0));
+    add_storey(&mut view, |[x, _]| x > 5);
+    let lit = scene(&view);
+    assert!(upstairs(&lit, [8, 6], [1, 1], 0) > 0.9);
+    near(sample(&lit, [8, 6], [1, 1], 0)[0], 0.0);
+}
+
+#[test]
+fn light_on_one_level_keeps_its_exact_values() {
+    // Walls that stop a little each, where a step more or less of rounding
+    // shows in the samples.
+    let mut view = with_light(Light {
+        softness: 0.25,
+        ..Light::new([2.3, 3.1], 15.0, [0.9; 3])
+    });
+    let other = Light {
+        softness: 0.25,
+        ..Light::new([9.6, 8.4], 20.0, [0.7, 0.8, 1.0])
+    };
+    view.lights.insert(2, other);
+    let tiles: Vec<_> = (0..SIDE * SIDE)
+        .map(|index| {
+            let part = |salt: i64| u8::try_from((index * 37 + salt * 11) % 30).unwrap();
+            let wall = Wall {
+                body: part(5),
+                sides: [part(1), part(2), part(3), part(4)],
+                ..Wall::default()
+            };
+            ([index % SIDE, index / SIDE], wall)
+        })
+        .collect();
+    view.walls = walls(&tiles);
+    let lit = scene(&view);
+    let digest = lit
+        .light()
+        .unwrap()
+        .samples()
+        .iter()
+        .flatten()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, value| {
+            (hash ^ u64::from(*value)).wrapping_mul(0x0100_0000_01b3)
+        });
+    assert_eq!(digest, 17_476_026_077_374_684_156);
 }

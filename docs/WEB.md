@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,019 KB | 266 KB |
-| `full` | WebGPU and WebGL2 | 4,482 KB | 1,200 KB |
+| `webgpu` | WebGPU | 1,029 KB | 269 KB |
+| `full` | WebGPU and WebGL2 | 4,493 KB | 1,203 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -356,14 +356,22 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 - `setWalls` takes how much each tile stops, 0 to 255: `bodies` for whole tiles
   and `sides` for thin walls, four a tile, towards lower y, higher x, higher y
   and lower x. A tile whose body is 255 shows the light on its front.
+- `tileHeight` in `setLighting` lets lights reach other levels, up and down. It
+  is how many art pixels are as high as a tile is wide, about 0.6 of
+  `tileWidth` in isometric views. Each light then has a `height` in art pixels
+  above its level, 16 by default, and `floors` in `setWalls` says how much each
+  tile's floor stops. Give every level its floors: light falls through a level
+  without any.
 - `emissive` art takes no light. It lights nothing around it either, so give a
   lamp a light too.
 - With light, fog fades from tile to tile.
-- Moving or resizing a light, or changing its softness or the walls near it,
-  works out its shadows again. Its colour and `flicker` do not, but a changed
+- Moving or resizing a light, or changing its softness or the walls or floors
+  near it, works out its shadows again. Its colour and `flicker` do not, but a changed
   colour or a flicker updates the light in view on that frame.
-- Lights that reach too many tiles together are refused, but only while there
-  is lighting: `setLighting` can then be refused for lights set before it.
+- Lights that reach too many tiles and levels together are refused, but only while there
+  is lighting: `setLighting` can then be refused for lights set before it. With
+  `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
+  within reach.
 
 ### Levels, cutaways and fog
 

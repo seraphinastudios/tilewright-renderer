@@ -834,8 +834,8 @@ impl WebWorld {
     }
 
     /// Stages the light: the ambient colour, the samples a tile side, how
-    /// much lights fade above the ground and by which height, and the
-    /// brightest a channel gets.
+    /// much lights fade above the ground and by which height, the height of a
+    /// tile or 0, and the brightest a channel gets.
     #[wasm_bindgen(js_name = setLighting)]
     #[allow(clippy::too_many_arguments)]
     pub fn set_lighting(
@@ -846,6 +846,7 @@ impl WebWorld {
         steps: u32,
         fade: f32,
         fade_height: f32,
+        tile_height: f32,
         maximum: f32,
     ) {
         self.staged.borrow_mut().lighting = Some(Some(Lighting {
@@ -853,6 +854,7 @@ impl WebWorld {
             steps,
             fade,
             fade_height,
+            tile_height,
             maximum,
         }));
     }
@@ -872,6 +874,7 @@ impl WebWorld {
         x: f64,
         y: f64,
         level: i16,
+        height: f32,
         radius: f32,
         red: f32,
         green: f32,
@@ -885,6 +888,7 @@ impl WebWorld {
             Some(Light {
                 position: [x, y],
                 level,
+                height,
                 radius,
                 color: [red, green, blue],
                 softness,
@@ -902,8 +906,8 @@ impl WebWorld {
         self.staged.borrow_mut().lights.insert(id, None);
     }
 
-    /// Stages what stops light on a level, 5 bytes a tile: the body and the
-    /// sides towards lower y, higher x, higher y and lower x.
+    /// Stages what stops light on a level, 6 bytes a tile: the body, the
+    /// sides towards lower y, higher x, higher y and lower x, and the floor.
     ///
     /// # Errors
     /// Throws `invalid-world`.
