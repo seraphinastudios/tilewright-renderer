@@ -204,7 +204,8 @@ never depends on the order of earlier updates.
     a wall that can shade one changes. Ways to a sun end after 32 tiles, and
     with more than 1,048,576 samples in view its shadows are worked out at the
     tiles' corners only. All of that bounds the work but does not make it
-    cheap: with wide, soft lights among many walls it is about a second.
+    cheap: with wide, soft lights among many walls it is about a second,
+    and with four soft suns over 160,000 tiles under two storeys nearly three.
 - **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
   front edges end higher than the neighbours in front, a face covers the drop:
   both front sides in isometric views, the lower one in top-down views. The
