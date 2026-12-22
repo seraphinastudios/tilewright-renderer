@@ -550,7 +550,7 @@ fn a_cache_keeps_what_is_in_view_and_works_ahead_in_time() {
         inputs.view_tiles = tiles;
         cache.levels(&inputs, Vec::new())[0].planes[0].clone()
     };
-    let (fine, coarse) = (lit(32_768), lit(32_769));
+    let (fine, coarse) = (lit(65_536), lit(65_537));
     assert_ne!(fine, coarse);
     for tile in coarse.chunks_exact(8 * 4 * 4) {
         for corner in 0..8 {
@@ -633,6 +633,6 @@ fn how_fine_the_light_is_does_not_depend_on_the_levels_in_view() {
     };
     let coarse = lit(1 << 21);
     // The limit with 64 levels, though one shows.
-    assert_ne!(lit(512), coarse);
-    assert_eq!(lit(513), coarse);
+    assert_ne!(lit(1_024), coarse);
+    assert_eq!(lit(1_025), coarse);
 }

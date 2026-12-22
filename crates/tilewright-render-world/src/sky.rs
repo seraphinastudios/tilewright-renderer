@@ -283,7 +283,7 @@ impl Space {
 
 /// Samples in view up to which shadows are worked out at every one of them. Past
 /// that, they are at the corners of tiles and blend in between.
-const MOST_FINE_SAMPLES: usize = 1 << 20;
+const MOST_FINE_SAMPLES: usize = 1 << 21;
 
 /// How much light comes down a way to one point.
 type Passes<'a> = dyn Fn([f32; 3]) -> f32 + 'a;
