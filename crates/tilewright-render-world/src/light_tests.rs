@@ -1,7 +1,11 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-#![allow(clippy::cast_precision_loss, clippy::float_cmp)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::float_cmp
+)]
 
 use super::{
     AmbientField, Anchor, Camera, Error, Flicker, FogField, HeightField, Light, Lighting,
@@ -338,6 +342,9 @@ fn fog_fades_across_the_tiles_it_starts_on() {
         sample(&scene, [4, 1], [1, 3], 0),
         sample(&scene, [4, 2], [1, 0], 0)
     );
+    // It fades beside the edge only, so the middle of a visible tile, however
+    // narrow the way it lies on, is clear at any number of samples.
+    near(sample(&scene, [4, 2], [1, 1], 0)[0], 1.0);
     near(sample(&scene, [4, 2], [1, 3], 0)[0], 1.0);
     // The light carries the fog, so the art's own colour does not.
     assert!(scene.quads().iter().all(|quad| quad.color == [1.0; 4]));
@@ -422,7 +429,7 @@ fn kept_light_is_the_light_of_a_fresh_view() {
         state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
         (state >> 16) % bound
     };
-    for step in 0..120_u64 {
+    for step in 0..400_u64 {
         let mut update = WorldUpdate::default();
         match next(6) {
             0 => {
@@ -434,8 +441,8 @@ fn kept_light_is_the_light_of_a_fresh_view() {
                         millis: 150,
                     }),
                     ..Light::new(
-                        [next(1200), next(1200)].map(|value| f64::from(value) / 100.0),
-                        2.5,
+                        [next(3600), next(3600)].map(|value| f64::from(value) / 100.0 - 12.0),
+                        1.5 + f32::from(u8::try_from(next(4)).unwrap()),
                         [0.7, 0.9, 1.0],
                     )
                 };
@@ -579,6 +586,17 @@ fn light_is_checked_before_it_is_worked_out() {
     assert_eq!(many(MAXIMUM_LIGHTS, 0.5), None);
     assert_eq!(many(MAXIMUM_LIGHTS + 1, 0.5), limit);
     assert_eq!(many(100, 32.0), limit);
+    // Lights take no work without lighting, so it can always be turned off.
+    assert_eq!(
+        check(&|view: &mut WorldView| {
+            for id in 0..100 {
+                view.lights
+                    .insert(id, Light::new([6.0, 6.0], 32.0, [0.1; 3]));
+            }
+            view.lighting = None;
+        }),
+        None
+    );
     // Fields must match their size.
     assert!(
         check(&|view: &mut WorldView| {
@@ -588,4 +606,155 @@ fn light_is_checked_before_it_is_worked_out() {
         })
         .is_some()
     );
+}
+
+#[test]
+fn a_light_that_leaves_view_leaves_nothing_behind() {
+    let mut view = with_light(Light::new([6.0, 6.0], 3.0, [1.0; 3]));
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut update = changes(&view);
+    update.lights.insert(1, Some(view.lights[&1]));
+    world.frame(update, view.camera, 0).unwrap();
+    // Away, then to other samples, which its old shadows do not fit.
+    view.lights.get_mut(&1).unwrap().position = [500.0, 500.0];
+    view.revision = 2;
+    let update = WorldUpdate {
+        lights: BTreeMap::from([(1, Some(view.lights[&1]))]),
+        ..WorldUpdate::default()
+    };
+    assert_eq!(world.frame(update, view.camera, 0).unwrap(), scene(&view));
+    view.lighting.as_mut().unwrap().steps = 3;
+    view.revision = 3;
+    let update = WorldUpdate {
+        lighting: Some(view.lighting),
+        ..WorldUpdate::default()
+    };
+    assert_eq!(world.frame(update, view.camera, 0).unwrap(), scene(&view));
+}
+
+#[test]
+fn a_visible_corridor_stays_clear_at_any_number_of_samples() {
+    for steps in 2..=4 {
+        let mut view = dark();
+        view.lighting = Some(Lighting {
+            steps,
+            ..Lighting::default()
+        });
+        let side = u32::try_from(SIDE).unwrap();
+        let mut tiles = vec![Visibility::Unseen; (side * side) as usize];
+        tiles[(5 * side) as usize..(6 * side) as usize].fill(Visibility::Visible);
+        let fog = FogField {
+            origin: [0, 0],
+            width: side,
+            height: side,
+            tiles,
+        };
+        view.fog.insert(0, Arc::new(fog));
+        let scene = scene(&view);
+        let brightest = (0..steps)
+            .map(|y| sample(&scene, [6, 5], [1, y], 0)[0])
+            .fold(0.0, f32::max);
+        near(brightest, 1.0);
+    }
+}
+
+#[test]
+fn nearly_opaque_tiles_and_wall_lamps_let_no_light_through() {
+    // A column of tiles that stops nearly all light, and a light so close to
+    // it that part of its source would lie inside.
+    let behind = |x: f64, body: u8| {
+        let mut view = with_light(Light::new([x, 6.5], 8.0, [1.0; 3]));
+        let wall = Wall {
+            body,
+            sides: [0; 4],
+        };
+        let column: Vec<_> = (0..SIDE).map(|y| ([4, y], wall)).collect();
+        view.walls = walls(&column);
+        sample(&scene(&view), [5, 6], [1, 1], 0)[0]
+    };
+    assert!(behind(3.9, OPAQUE - 1) < 0.08);
+    // A lamp right on the face of solid tiles hangs outside them, whichever
+    // side they are on.
+    assert_eq!(behind(4.0, OPAQUE), 0.0);
+    let mut view = with_light(Light::new([5.0, 6.5], 8.0, [1.0; 3]));
+    let column: Vec<_> = (0..SIDE).map(|y| ([4, y], solid())).collect();
+    view.walls = walls(&column);
+    let lit = scene(&view);
+    assert_eq!(sample(&lit, [3, 6], [1, 1], 0)[0], 0.0);
+    assert!(sample(&lit, [5, 6], [1, 1], 0)[0] > 0.9);
+}
+
+#[test]
+fn wide_standing_art_takes_the_light_along_its_front() {
+    // A solid block of 3 × 3 tiles whose inside is unseen, lit from in front.
+    let mut view = with_light(Light::new([9.0, 9.0], 9.0, [1.0; 3]));
+    view.camera.projection = Projection::Isometric {
+        tile_width: 32,
+        tile_height: 16,
+    };
+    let block = |x: i64, y: i64| (4..7).contains(&x) && (4..7).contains(&y);
+    let tiles: Vec<_> = (0..SIDE * SIDE)
+        .map(|index| [index % SIDE, index / SIDE])
+        .filter(|[x, y]| block(*x, *y))
+        .map(|tile| (tile, solid()))
+        .collect();
+    view.walls = walls(&tiles);
+    let side = u32::try_from(SIDE).unwrap();
+    let known = |index: i64| {
+        let (x, y) = (index % SIDE, index / SIDE);
+        if x < 6 && y < 6 {
+            Visibility::Unseen
+        } else {
+            Visibility::Visible
+        }
+    };
+    view.fog.insert(
+        0,
+        Arc::new(FogField {
+            origin: [0, 0],
+            width: side,
+            height: side,
+            tiles: (0..SIDE * SIDE).map(known).collect(),
+        }),
+    );
+    let id = SemanticId(1_000);
+    view.objects.push(WorldObject {
+        footprint: [3, 3],
+        ..WorldObject::new(id, [4, 4], 5, Anchor::Standing, texture(96, 80))
+    });
+    let scene = scene(&view);
+    let halves: Vec<&Quad> = scene
+        .quads()
+        .iter()
+        .filter(|quad| quad.semantic_id == id)
+        .collect();
+    let [left, right] = halves[..] else {
+        panic!("{} quads", halves.len());
+    };
+    // They meet, and so do their art and light.
+    assert_eq!(left.positions[1], right.positions[0]);
+    assert_eq!(left.uvs[1], right.uvs[0]);
+    assert_eq!(left.positions[1][0] - left.positions[0][0], 48.0);
+    let (left, right) = (left.light.unwrap(), right.light.unwrap());
+    assert_eq!(left.at[1], right.at[0]);
+    // All across the foot, light falls on it.
+    let field = scene.light().unwrap();
+    for light in [left, right] {
+        for step in 1..16_u8 {
+            let along = f32::from(step) / 16.0;
+            let at = [0, 1, 2]
+                .map(|axis| light.at[3][axis] + (light.at[2][axis] - light.at[3][axis]) * along);
+            let tile = [0, 1].map(|axis| {
+                (at[axis].floor() as i64).clamp(
+                    i64::from(light.tiles[axis]),
+                    i64::from(light.tiles[axis + 2]) - 1,
+                )
+            });
+            let steps = usize::try_from(field.steps()).unwrap();
+            let row = usize::try_from(field.size()[0]).unwrap() * steps;
+            let place = |axis: usize| usize::try_from(tile[axis]).unwrap() * steps + 1;
+            let red = field.samples()[place(1) * row + place(0)][0];
+            assert!(f32::from(red) / LIGHT_STEPS > 0.2, "{at:?}");
+        }
+    }
 }

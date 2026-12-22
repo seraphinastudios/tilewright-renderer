@@ -1558,7 +1558,7 @@ impl Projector {
     /// row, and a glow adds a halo.
     fn quads_per_draw(&self, view: &WorldView, object: &WorldObject) -> usize {
         if object.anchor == Anchor::Standing {
-            return 1 + usize::from(object.glow.is_some());
+            return 1 + usize::from(self.bends(object)) + usize::from(object.glow.is_some());
         }
         let mesh = matches!(self.projection, Projection::Isometric { .. })
             && (!flat(&self.ground_corners(view, object))
@@ -1639,6 +1639,15 @@ impl Projector {
             sampling: self.sampling,
             layer: Layer::World,
         }
+    }
+
+    /// Whether standing art takes its light along two sides of its tiles,
+    /// which takes two quads.
+    fn bends(&self, object: &WorldObject) -> bool {
+        self.lighting.is_some()
+            && !object.emissive
+            && object.footprint != [1, 1]
+            && matches!(self.projection, Projection::Isometric { .. })
     }
 
     /// The light of an object's quad whose corners lie `at` these points,
@@ -2134,36 +2143,80 @@ impl Projector {
         }
         // Across the art, light changes along the tile's diagonal, or its row
         // from above; up the art it moves from the ground's light to that
-        // above it.
-        let corners = rotate(rect(left, top, width, height));
+        // above it. The diagonal of more tiles than one would lead through
+        // the middle of them, which walls or fog may hide, so there light
+        // follows the two sides towards the viewer instead.
         let foot =
             anchor[1] + f64::from(object.z) * f64::from(self.stretch.pixels_per_unit) * self.zoom;
-        let light = corners.map(|[x, y]| {
-            let aside = (x - anchor[0]) / self.zoom;
-            let height = (foot - y) / self.zoom;
-            let [middle, depth] = footprint.map(|side| side / 2.0);
-            match self.projection {
-                Projection::Isometric { tile_width, .. } => {
-                    let aside = aside / f64::from(tile_width);
-                    [middle + aside, depth - aside, height]
+        let bent = self.bends(object);
+        let light = |corners: [[f64; 2]; 4]| {
+            let at = corners.map(|[x, y]| {
+                let aside = (x - anchor[0]) / self.zoom;
+                let height = (foot - y) / self.zoom;
+                let [front_x, front_y] = footprint.map(|side| side - 0.5);
+                match self.projection {
+                    Projection::Isometric { tile_width, .. } => {
+                        let aside = aside / f64::from(tile_width);
+                        if bent {
+                            let (left, right) = (aside.min(0.0), aside.max(0.0));
+                            [front_x + 2.0 * left, front_y - 2.0 * right, height]
+                        } else {
+                            [0.5 + aside, 0.5 - aside, height]
+                        }
+                    }
+                    Projection::TopDown { tile_size } => [
+                        footprint[0] / 2.0 + aside / f64::from(tile_size),
+                        front_y,
+                        height,
+                    ],
                 }
-                Projection::TopDown { tile_size } => [
-                    middle + aside / f64::from(tile_size),
-                    footprint[1] - 0.5,
-                    height,
-                ],
-            }
-        });
-        push(
-            Quad {
-                part: part_base + 2,
-                light: self.light(object, light),
-                ..base
-            },
-            corners,
-            rotated_span(width, height, rotation),
-            rotation != 0.0,
-        )?;
+            });
+            self.light(object, at)
+        };
+        if !bent {
+            let corners = rotate(rect(left, top, width, height));
+            push(
+                Quad {
+                    part: part_base + 2,
+                    light: light(corners),
+                    ..base
+                },
+                corners,
+                rotated_span(width, height, rotation),
+                rotation != 0.0,
+            )?;
+            return Ok(samples);
+        }
+        // One quad a side, cut along a whole pixel so no texel moves.
+        let cut = snap(anchor[0]).max(left).min(left + width);
+        #[allow(clippy::cast_possible_truncation)]
+        let along = ((cut - left) / width) as f32;
+        // Its place in the art, which does not depend on the camera.
+        let share = (width / 2.0 - f64::from(object.offset_px[0]) * self.zoom)
+            .max(0.0)
+            .min(width);
+        for (part, [start, end], [from, to], share) in [
+            (2, [left, cut], [0.0, along], share),
+            (3, [cut, left + width], [along, 1.0], width - share),
+        ] {
+            let corners = rotate([
+                [start, top],
+                [end, top],
+                [end, top + height],
+                [start, top + height],
+            ]);
+            push(
+                Quad {
+                    part: part_base + part,
+                    uvs: [[from, 0.0], [to, 0.0], [to, 1.0], [from, 1.0]],
+                    light: light(corners),
+                    ..base
+                },
+                corners,
+                rotated_span((share + 1.0).min(width), height, rotation),
+                rotation != 0.0,
+            )?;
+        }
         Ok(samples)
     }
 

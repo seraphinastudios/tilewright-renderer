@@ -144,14 +144,18 @@ never depends on the order of earlier updates.
     solid too.
   - *Ambient light* can reach each tile in part, to darken a cave or a room.
     A corner takes the mean of the tiles around it that open onto each other,
-    so shares blend across open ground and not through walls.
+    so shares blend across open ground and not through walls. The light of
+    lamps meets across open tiles too, except that right at a shadow's edge
+    neighbours can take slightly different sides of it.
   - *What takes it.* Ground takes the light of the point each pixel shows, and
     a cliff face that of its edge. Standing art takes it across its width: in
-    isometric views along the diagonal of its footprint, from above along its
+    isometric views along the diagonal of its tile, or along both front sides
+    of a larger footprint, which takes two quads, and from above along its
     front row. Up the art, lights fade to the chosen share at the chosen
     height. Emissive art and glows take none, so they stay bright.
-  - *Fog* moves into the field: what is remembered or unseen fades in from the
-    middle of the tiles at its border instead of ending at their edge.
+  - *Fog* moves into the field: what is remembered or unseen fades in over the
+    samples beside its border instead of ending at it; with two samples a
+    side it ends there. The middle of a visible tile always shows clearly.
     Emissive art keeps its tile's fog style.
   - *Cost.* A light's shadows are kept until it, or a wall near it, changes. The
     field covers the tiles in view, in steps of 4 so that a moving camera
@@ -159,7 +163,8 @@ never depends on the order of earlier updates.
     fog changes. A view too wide for its samples uses fewer a tile, and past
     that lights only the tiles around the camera, giving the rest the light of
     the nearest edge. It holds at most 1,024 lights, of radius 32 or less, that
-    reach 2,097,152 samples together.
+    reach 2,097,152 samples together. That bounds the work but does not make
+    it cheap: with wide, soft lights among many walls it is about a second.
 - **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
   front edges end higher than the neighbours in front, a face covers the drop:
   both front sides in isometric views, the lower one in top-down views. The

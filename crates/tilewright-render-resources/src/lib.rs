@@ -682,6 +682,10 @@ pub fn light_quad_rgba8(
     shade_rgba8(shaded, [1.0; 4], quad.layer, clock_millis)
 }
 
+/// A point this close below a tile's edge already shows the tile past it, so
+/// edges that fall on pixel centres go the same way on every machine.
+pub const LIGHT_NUDGE: f32 = 1.0 / 1_024.0;
+
 /// The light a quad shows where its [`QuadLight::at`] blends to `at`: red,
 /// green and blue brightness and greyscale. The four samples around the point
 /// blend, all from one tile, on each plane.
@@ -697,7 +701,7 @@ pub fn sample_light(field: &LightField, light: &QuadLight, at: [f32; 3]) -> [f32
     // The first of the two samples along an axis, and the way to the second.
     let along = |value: f32, first: f32, end: f32| {
         // `clamp` would bring in the code that prints its bounds.
-        let tile = value.floor().min(end - 1.0).max(first);
+        let tile = (value + LIGHT_NUDGE).floor().min(end - 1.0).max(first);
         let point = (value - tile).clamp(0.0, 1.0) * (steps - 1) as f32;
         let low = point.floor().min((steps - 2) as f32);
         (tile as u32 * steps + low as u32, point - low)

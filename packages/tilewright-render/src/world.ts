@@ -645,7 +645,7 @@ export class World {
       return this;
     }
     const { bodies, sides } = walls;
-    const count = bodies?.length ?? Math.floor((sides?.length ?? 0) / 4);
+    const count = bodies?.length ?? (sides ? Math.floor(sides.length / 4) : walls.width * walls.height);
     const place = rectangle(walls, count, 'bodies');
     if (sides !== undefined && sides.length !== count * 4) {
       throw new TilewrightError('invalid-argument', 'sides must have four numbers a tile');

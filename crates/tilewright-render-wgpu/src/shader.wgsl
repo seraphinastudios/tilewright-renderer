@@ -192,6 +192,8 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
 @group(1) @binding(0) var light_field: texture_2d_array<u32>;
 // Must match tilewright_scene::LIGHT_STEPS.
 const LIGHT_STEPS: f32 = 32767.0;
+// Must match tilewright_render_resources::LIGHT_NUDGE.
+const LIGHT_NUDGE: f32 = 0.0009765625;
 
 struct LitVertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -284,7 +286,7 @@ fn fragment_lit(input: LitVertexOutput) -> @location(0) vec4<f32> {
         return colored(plain, vec4<f32>(1.0, 1.0, 1.0, 0.0));
     }
     let steps = f32(input.light_layer.y);
-    let tile = clamp(floor(input.light_at.xy), input.light_tiles.xy,
+    let tile = clamp(floor(input.light_at.xy + LIGHT_NUDGE), input.light_tiles.xy,
                      input.light_tiles.zw - vec2<f32>(1.0));
     let point = clamp(input.light_at.xy - tile, vec2<f32>(0.0), vec2<f32>(1.0)) * (steps - 1.0);
     let low = min(floor(point), vec2<f32>(steps - 2.0));

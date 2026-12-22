@@ -359,8 +359,9 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 - `emissive` art takes no light. It lights nothing around it either, so give a
   lamp a light too.
 - With light, fog fades from tile to tile.
-- Changing a light works out its shadows again; `flicker` does not, but it does
-  update the light in view on every frame.
+- Moving or resizing a light, or changing its softness or the walls near it,
+  works out its shadows again. Its colour and `flicker` do not, but a changed
+  colour or a flicker updates the light in view on that frame.
 
 ### Levels, cutaways and fog
 

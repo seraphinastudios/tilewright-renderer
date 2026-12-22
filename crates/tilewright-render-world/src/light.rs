@@ -22,6 +22,10 @@ pub const MAXIMUM_LIGHT_RADIUS: f32 = 32.0;
 
 /// Most samples all of a view's lights may reach together, each light
 /// counting [`Lighting::steps`]² for every tile of the square around it.
+///
+/// Working out the shadows of that many takes from tens of milliseconds to
+/// about a second, the most with wide, soft lights among many walls, so
+/// lights that move should stay far below it.
 pub const MAXIMUM_LIT_SAMPLES: u64 = 1 << 21;
 
 /// Lights a view. Without it, art shows as it was drawn.
@@ -193,7 +197,8 @@ pub(crate) fn light_ok(view: &WorldView) -> Result<(), Error> {
                 .flicker
                 .is_none_or(|flicker| (0.0..=1.0).contains(&flicker.depth) && flicker.millis > 0)
     });
-    let steps = view.lighting.map_or(4, |lighting| lighting.steps);
+    // Lights take no work, and so no samples, without lighting.
+    let steps = view.lighting.map_or(0, |lighting| lighting.steps);
     let lighting_ok = view.lighting.is_none_or(|lighting| {
         lighting
             .ambient
@@ -364,15 +369,14 @@ impl Mask {
         mask
     }
 
-    /// Whether this is still the mask of `light` among `walls`.
+    /// Whether this is still the mask of `light`, but for the walls.
     #[allow(clippy::float_cmp)]
-    fn holds(&self, light: &Light, steps: u32, front: &[usize], walls: &[Wall]) -> bool {
+    fn holds(&self, light: &Light, steps: u32, front: &[usize]) -> bool {
         self.position == light.position
             && self.radius == light.radius
             && self.softness == light.softness
             && self.steps == steps
             && self.front == front
-            && self.walls == walls
     }
 
     /// The wall of a tile counted from the reach's first.
@@ -385,22 +389,34 @@ impl Mask {
         usize::try_from(y * across + x).map_or_else(|_| Wall::default(), |index| self.walls[index])
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::float_cmp
+    )]
     fn trace(&self) -> Vec<f32> {
         // Everything from here on is counted from the reach's first tile, so
         // it is as precise far from the origin as near it.
         let center: [f32; 2] = std::array::from_fn(|axis| {
             (self.position[axis] - self.reach.origin[axis] as f64) as f32
         });
-        // The source keeps to its own side of any wall beside it.
+        let home = |point: [f32; 2]| point.map(|value| value.floor() as i64);
+        // A light on the edge of a solid tile hangs outside it.
+        let mut lamp = center;
+        for axis in 0..2 {
+            if lamp[axis] == lamp[axis].floor() && solid(self.wall(home(lamp))) {
+                lamp[axis] -= NUDGE;
+            }
+        }
+        // The source keeps to its own side of anything beside it that stops
+        // light, whose own body would not count for a point inside it.
         let source = SOURCE.map(|[x, y]| {
-            let point = [center[0] + x * self.softness, center[1] + y * self.softness];
-            if self.passes(center, point) >= 1.0
-                && !solid(self.wall(point.map(|v| v.floor() as i64)))
-            {
-                point
+            let point = [lamp[0] + x * self.softness, lamp[1] + y * self.softness];
+            let beside = home(point) != home(lamp) && self.wall(home(point)).body > 0;
+            if beside || self.passes(lamp, point) < 1.0 {
+                lamp
             } else {
-                center
+                point
             }
         });
         let falloff = |point: [f32; 2]| {
@@ -670,12 +686,15 @@ fn field(
         });
         if !in_view || inputs.levels.binary_search(&light.level).is_err() {
             // It may come back into view as it was.
-            masks.extend(old.map(|mask| (*id, mask)));
+            masks.extend(
+                old.filter(|mask| mask.holds(light, steps, inputs.front))
+                    .map(|mask| (*id, mask)),
+            );
             continue;
         }
         let walls = Mask::walls(light, inputs.walls.get(&light.level).map(Arc::as_ref));
         let mask = match old {
-            Some(mask) if mask.holds(light, steps, inputs.front, &walls) => mask,
+            Some(mask) if mask.holds(light, steps, inputs.front) && mask.walls == walls => mask,
             _ => Mask::new(light, steps, inputs.front, walls),
         };
         masks.push((*id, mask));
@@ -737,7 +756,6 @@ impl<'a> Plane<'a> {
             };
             let (left, right, mask_left) = span(0, across);
             let (top, bottom, mask_top) = span(1, down);
-            // The mask of a light out of reach may be an old one.
             if left == right || top == bottom {
                 continue;
             }
@@ -933,12 +951,15 @@ impl<'a> Plane<'a> {
             .then_some(around)
     }
 
-    /// Fades a tile towards less known neighbours, from its middle to the
-    /// edge they share, where both agree.
+    /// Fades a tile towards less known neighbours over the samples beside the
+    /// edge they share, where both agree. Two samples a side leave no room
+    /// for that, so there each tile shows its own.
+    #[allow(clippy::float_cmp)]
     fn seen(&self, around: [[f32; 3]; 3], at: [f32; 2]) -> Seen {
         let side = |at: f32| if at < 0.5 { 0 } else { 2 };
         let [x, y] = at.map(side);
-        let [across, down] = at.map(|at| (2.0 * at - 1.0).abs());
+        let fades = self.inputs.lighting.steps > 2;
+        let [across, down] = at.map(|at| f32::from(u8::from(fades && (at == 0.0 || at == 1.0))));
         let own = around[1][1];
         let (beside, below) = (own.min(around[1][x]), own.min(around[y][1]));
         let corner = beside.min(below).min(around[y][x]);

@@ -311,6 +311,8 @@ struct LightBinding {
     vertices: wgpu::Buffer,
     /// Bytes allocated for `vertices` this frame.
     allocated: u64,
+    /// Bytes of the field written this frame.
+    uploaded: u64,
 }
 
 struct VertexCache {
@@ -674,9 +676,10 @@ impl WgpuRenderer {
             .count() as u64;
         self.metrics.uploaded_bytes = prepared
             .iter()
-            .try_fold(0_u64, |total, sprite| {
-                total.checked_add(sprite.uploaded_bytes)
-            })
+            .try_fold(
+                light.as_ref().map_or(0, |light| light.uploaded),
+                |total, sprite| total.checked_add(sprite.uploaded_bytes),
+            )
             .ok_or(Error::LimitExceeded)?;
         self.metrics.vertex_count = vertices.len() as u64;
         self.metrics.vertex_allocation_bytes =
@@ -805,9 +808,11 @@ impl WgpuRenderer {
     }
 
     /// Puts the scene's light field and its quads' light on the GPU. The
-    /// field is written only when it differs from the last one.
+    /// field is written only when it differs from the last one, and dropped by
+    /// a scene without one.
     fn ensure_light(&mut self, scene: &SceneBundle) -> Result<Option<LightBinding>, Error> {
         let Some(field) = scene.light() else {
+            self.light = None;
             return Ok(None);
         };
         let [width, height] = field.size().map(|side| side * field.steps());
@@ -863,6 +868,11 @@ impl WgpuRenderer {
             field: binding,
             vertices: buffer,
             allocated,
+            uploaded: if kept {
+                0
+            } else {
+                std::mem::size_of_val(field.samples()) as u64
+            },
         }))
     }
 
@@ -984,9 +994,10 @@ impl WgpuRenderer {
         )?;
         let uploaded_bytes = prepared
             .iter()
-            .try_fold(0_u64, |total, sprite| {
-                total.checked_add(sprite.uploaded_bytes)
-            })
+            .try_fold(
+                light.as_ref().map_or(0, |light| light.uploaded),
+                |total, sprite| total.checked_add(sprite.uploaded_bytes),
+            )
             .ok_or(Error::LimitExceeded)?;
         let pixel_count = u64::from(self.target.width) * u64::from(self.target.height);
         let work = FrameWork {
@@ -3568,6 +3579,47 @@ mod tests {
                 return;
             }
         }
+    }
+
+    #[test]
+    fn tile_borders_on_pixel_centres_take_the_same_light_everywhere() {
+        // Every second tile is dark, and the border between two tiles falls
+        // on the centres of a column of pixels.
+        let samples = (0..2 * 2 * 16)
+            .map(|index| {
+                let light = if index % 4 < 2 { 0 } else { 32_767 };
+                [light, light, light, 0]
+            })
+            .collect();
+        let field = tilewright_scene::LightField::new(8, 1, 1, 2, samples).unwrap();
+        let scene = lit_world_scene(256, 192).unwrap();
+        let mut quad = *scene
+            .quads()
+            .iter()
+            .find(|quad| quad.light.is_some() && quad.glow.is_none())
+            .unwrap();
+        quad.positions = [[8.5, 4.0], [112.5, 4.0], [112.5, 60.0], [8.5, 60.0]];
+        quad.light = Some(tilewright_scene::QuadLight {
+            level: 0,
+            tiles: [0, 0, 8, 1],
+            at: [
+                [0.0, 0.5, 0.0],
+                [8.0, 0.5, 0.0],
+                [8.0, 0.5, 0.0],
+                [0.0, 0.5, 0.0],
+            ],
+        });
+        let scene = tilewright_scene::SceneBundle::from_lit_quads(
+            1,
+            0,
+            scene.viewport(),
+            scene.clear_color(),
+            Some(std::sync::Arc::new(field)),
+            vec![quad],
+            tilewright_scene::SceneLimits::default(),
+        )
+        .unwrap();
+        assert_matches_reference(&scene, &world_provider().unwrap());
     }
 
     #[test]
