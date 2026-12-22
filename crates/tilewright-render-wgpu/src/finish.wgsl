@@ -1,14 +1,17 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-// tilewright_render_resources::bloom_rgba8 in four passes. Everything is in
-// whole numbers, so each pass gives the reference's exact values.
+// tilewright_render_resources::bloom_rgba8 in four passes, the last of which
+// also does its grade_rgba8. Everything is in whole numbers, so each pass
+// gives the reference's exact values.
 
 struct Kernel {
     // Threshold, strength, reach.
     values: vec4<u32>,
     // Four weights each, from the middle outwards.
     weights: array<vec4<u32>, 9>,
+    // For red, green and blue, in 4,096ths.
+    grade: array<vec4<i32>, 3>,
 };
 
 @group(0) @binding(0) var<uniform> kernel: Kernel;
@@ -66,9 +69,8 @@ fn blur_down(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
     return blur(vec2<i32>(position.xy), vec2<i32>(0, 1));
 }
 
-@fragment
-fn screen(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let at = vec2<i32>(position.xy);
+// The bloom at a pixel, in 65,280ths.
+fn spread(at: vec2<i32>) -> vec3<u32> {
     let last = vec2<i32>(textureDimensions(blocks)) - 1;
     // In eighths of a block from the middle of the block before the first.
     let place = 2 * at + 5;
@@ -80,8 +82,27 @@ fn screen(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         + part.x * rest.y * textureLoad(blocks, vec2<i32>(next.x, before.y), 0).rgb
         + rest.x * part.y * textureLoad(blocks, vec2<i32>(before.x, next.y), 0).rgb
         + part.x * part.y * textureLoad(blocks, next, 0).rgb;
-    let light = min((sum * kernel.values.y + 8192u) >> vec3<u32>(14u), vec3<u32>(65280u));
+    return min((sum * kernel.values.y + 8192u) >> vec3<u32>(14u), vec3<u32>(65280u));
+}
+
+fn graded(color: vec3<u32>) -> vec3<u32> {
+    let from_color = vec4<i32>(vec3<i32>(color), 1);
+    let sum = vec3<i32>(
+        dot(kernel.grade[0], from_color),
+        dot(kernel.grade[1], from_color),
+        dot(kernel.grade[2], from_color),
+    );
+    let level = (sum + 2048) >> vec3<u32>(12u);
+    return vec3<u32>(clamp(level, vec3<i32>(0), vec3<i32>(255)));
+}
+
+@fragment
+fn screen(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(position.xy);
     let color = world_levels(at);
-    let screened = color.rgb + ((255u - color.rgb) * light + 32640u) / 65280u;
-    return vec4<f32>(vec4<u32>(screened, color.a)) / 255.0;
+    var screened = color.rgb;
+    if kernel.values.y > 0u {
+        screened += ((255u - color.rgb) * spread(at) + 32640u) / 65280u;
+    }
+    return vec4<f32>(vec4<u32>(graded(screened), color.a)) / 255.0;
 }

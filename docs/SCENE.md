@@ -16,6 +16,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 5 | Spots: quads that draw a soft round spot instead of their texture. |
 | 6 | Optional bloom around the bright parts of the world. |
 | 7 | Optional water over a quad's texture. |
+| 8 | Optional grading of the world's colours. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -24,7 +25,8 @@ digests of every version 2 scenario are unchanged. Rust callers that build
 Version 4 is a superset of version 3 in the same way: literals add
 `light: None`, and a scene without a light field renders as before. So is
 version 5, with `spot: false`, version 6, as a scene has no bloom unless
-`SceneBundle::with_bloom` gives it one, and version 7, with `water: None`.
+`SceneBundle::with_bloom` gives it one, version 7, with `water: None`, and
+version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one.
 
 ## Quads
 
@@ -112,6 +114,22 @@ picture. Renderers may differ by one step in the picture, and bloom adds at most
 its strength, rounded up, to that: two steps in all for a strength of up to 1. It
 reads at most 15 texels a pixel, whatever its values, and is not counted in
 `maximum_raster_samples`.
+
+## Grading
+
+A scene can carry a `Grade`, which changes the colours of its world and effect
+layers after bloom. Interface quads draw over it, unchanged. It never changes
+alpha or the picking planes.
+
+- `saturation` moves each colour away from its own grey, or towards it below 1.
+- `contrast` then moves it away from middle grey, or towards it below 1. Below 1,
+  black becomes a dark grey, in empty parts of the view too.
+- `tint` then multiplies red, green and blue.
+
+Each is from 0 to 2, and 1 changes nothing. Results are cut off at black and white
+only at the end. The three together are one matrix of whole numbers, so every
+renderer gets the same colours from the same picture. As renderers may differ by
+one step in the picture, a strong grade can make that difference larger.
 
 ## Texture frames
 

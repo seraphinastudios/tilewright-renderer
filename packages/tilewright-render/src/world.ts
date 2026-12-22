@@ -11,6 +11,7 @@ import { TilewrightError } from './errors.js';
 import {
   type BloomInput,
   type Color,
+  type GradeInput,
   MAXIMUM_QUADS,
   type Point,
   type Sampling,
@@ -20,6 +21,7 @@ import {
   bloomValues,
   colorChannels,
   digestBytes,
+  gradeValues,
   integer,
   writeNumbers,
 } from './scene.js';
@@ -322,6 +324,7 @@ export interface WorldOptions {
   readonly lighting?: LightingInput;
   readonly sky?: SkyInput;
   readonly bloom?: BloomInput;
+  readonly grade?: GradeInput;
   /** Ranks below this draw before every other object in top-down views. */
   readonly groundRanks?: number;
 }
@@ -546,6 +549,9 @@ export class World {
     if (options.bloom) {
       this.setBloom(options.bloom);
     }
+    if (options.grade) {
+      this.setGrade(options.grade);
+    }
     if (options.groundRanks !== undefined) {
       this.setGroundRanks(options.groundRanks);
     }
@@ -767,6 +773,20 @@ export class World {
     }
     const { threshold, strength, radius } = bloomValues(bloom);
     this.#settings.set('bloom', (world) => world.setBloom(threshold, strength, radius));
+    return this;
+  }
+
+  /**
+   * Changes the colours of the finished world, after its bloom; `null` turns it
+   * off. It costs little to change every frame, to go from one mood to the next.
+   */
+  setGrade(grade: GradeInput | null): this {
+    if (grade === null) {
+      this.#settings.set('grade', (world) => world.removeGrade());
+      return this;
+    }
+    const { tint, contrast, saturation } = gradeValues(grade);
+    this.#settings.set('grade', (world) => world.setGrade(...tint, contrast, saturation));
     return this;
   }
 

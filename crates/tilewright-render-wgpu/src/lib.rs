@@ -3,10 +3,10 @@
 
 #![forbid(unsafe_code)]
 
-mod bloom;
+mod finish;
 
-use bloom::{BloomFrame, BloomPasses};
 use bytemuck::{Pod, Zeroable};
+use finish::{FinishFrame, FinishPasses};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -81,8 +81,8 @@ pub struct WgpuRenderer {
     vertices: Option<VertexCache>,
     light_vertices: Option<VertexCache>,
     light: Option<LightCache>,
-    /// Passes for scenes with bloom, made when first needed.
-    bloom: Option<BloomPasses>,
+    /// Passes for scenes with bloom or a grade, made when first needed.
+    finish: Option<FinishPasses>,
     textures: HashMap<TextureKey, TextureCacheEntry>,
     texture_bytes: u64,
     /// Target bounds narrowed to what the device was created with.
@@ -459,7 +459,7 @@ impl WgpuRenderer {
             vertices: None,
             light_vertices: None,
             light: None,
-            bloom: None,
+            finish: None,
             textures: HashMap::new(),
             texture_bytes: 0,
             limits,
@@ -649,7 +649,7 @@ impl WgpuRenderer {
         // The stream fits: `check_vertex_stream` applied the same bound.
         let (vertex_buffer, vertex_allocation_bytes) = self.ensure_vertex_buffer(&vertices)?;
         let light = self.ensure_light(request.scene)?;
-        let bloom = self.ensure_bloom(
+        let finish = self.ensure_finish(
             request.scene,
             configuration.format,
             wgpu::ColorWrites::COLOR,
@@ -677,7 +677,7 @@ impl WgpuRenderer {
                 light: light.as_ref(),
                 sprites: &prepared,
             },
-            bloom.as_ref(),
+            finish.as_ref(),
             [red, green, blue, 1.0],
         )?;
         self.submit(encoder);
@@ -706,7 +706,8 @@ impl WgpuRenderer {
                 .ok_or(Error::LimitExceeded)?
         } else {
             0
-        } + bloom.map_or(0, |bloom| bloom.frame.allocated);
+        } + finish
+            .map_or(0, |finish| finish.frame.allocated);
         self.metrics.readback_bytes = 0;
         self.metrics.frame_cpu_micros = started.elapsed_micros();
         Ok(PresentationDescription {
@@ -891,20 +892,20 @@ impl WgpuRenderer {
         }))
     }
 
-    /// What a scene's bloom draws with in a frame that ends in a target of
-    /// `format`. A scene without bloom frees its targets.
-    fn ensure_bloom(
+    /// What a scene's bloom and grade draw with in a frame that ends in a
+    /// target of `format`. A scene without either frees their targets.
+    fn ensure_finish(
         &mut self,
         scene: &SceneBundle,
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
-    ) -> Option<BloomDraws> {
-        let Some(bloom) = scene.bloom() else {
-            if let Some(passes) = &mut self.bloom {
+    ) -> Option<FinishDraws> {
+        if scene.bloom().is_none() && scene.grade().is_none() {
+            if let Some(passes) = &mut self.finish {
                 passes.release();
             }
             return None;
-        };
+        }
         // The world is drawn into a picture of its own first.
         let pipelines = if scene.light().is_some() {
             self.ensure_lit_pipelines(OUTPUT_FORMAT, wgpu::ColorWrites::ALL)
@@ -913,10 +914,10 @@ impl WgpuRenderer {
         };
         let size = target_extent(self.target);
         let passes = self
-            .bloom
-            .get_or_insert_with(|| BloomPasses::new(&self.device));
-        Some(BloomDraws {
-            frame: passes.prepare(&self.device, &self.queue, &bloom, size, format, writes),
+            .finish
+            .get_or_insert_with(|| FinishPasses::new(&self.device));
+        Some(FinishDraws {
+            frame: passes.prepare(&self.device, &self.queue, scene, size, format, writes),
             pipelines,
             world: scene.world_quads(),
         })
@@ -1018,7 +1019,7 @@ impl WgpuRenderer {
         } else {
             self.pipelines.clone()
         };
-        let bloom = self.ensure_bloom(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
+        let finish = self.ensure_finish(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
         let allocated = self.ensure_offscreen_target()?;
         let target = self
             .offscreen
@@ -1039,7 +1040,7 @@ impl WgpuRenderer {
                 light: light.as_ref(),
                 sprites: &prepared,
             },
-            bloom.as_ref(),
+            finish.as_ref(),
             scene.clear_color(),
         )?;
         let uploaded_bytes = prepared
@@ -1063,7 +1064,7 @@ impl WgpuRenderer {
                 pixel_count.checked_mul(12).ok_or(Error::LimitExceeded)?
             } else {
                 0
-            } + bloom.map_or(0, |bloom| bloom.frame.allocated),
+            } + finish.map_or(0, |finish| finish.frame.allocated),
             readback_bytes: 0,
         };
         Ok((encoder, prepared, work))
@@ -1473,7 +1474,7 @@ impl Renderer for WgpuRenderer {
         self.metrics.surface_reconfigurations += 1;
         self.offscreen = None;
         self.surface_depth = None;
-        if let Some(passes) = &mut self.bloom {
+        if let Some(passes) = &mut self.finish {
             passes.release();
         }
         // Counted above, so the next configuration is not a recovery too.
@@ -2165,16 +2166,16 @@ struct SceneDraws<'a> {
     sprites: &'a [PreparedSprite],
 }
 
-/// One frame's bloom.
-struct BloomDraws {
-    frame: BloomFrame,
-    /// Draws the world for the bloom to read.
+/// One frame's bloom and grade.
+struct FinishDraws {
+    frame: FinishFrame,
+    /// Draws the world for the finish to read.
     pipelines: Pipelines,
     /// How many quads, from the first, are the world.
     world: usize,
 }
 
-/// Draws a scene over `clear`. With bloom, its world is drawn into a target
+/// Draws a scene over `clear`. With bloom or a grade, its world is drawn into a target
 /// of its own first, and the interface over the result.
 fn encode_frame(
     encoder: &mut wgpu::CommandEncoder,
@@ -2182,22 +2183,22 @@ fn encode_frame(
     color_view: &wgpu::TextureView,
     depth_view: &wgpu::TextureView,
     draws: &SceneDraws<'_>,
-    bloom: Option<&BloomDraws>,
+    finish: Option<&FinishDraws>,
     clear: [f32; 4],
 ) -> Result<(), Error> {
     let count = draws.sprites.len();
-    let Some(bloom) = bloom else {
+    let Some(finish) = finish else {
         let mut pass = begin_scene_pass(encoder, color_view, depth_view, clear);
         return draws.encode(&mut pass, pipelines, 0..count);
     };
     {
-        let mut pass = begin_scene_pass(encoder, &bloom.frame.world, depth_view, clear);
-        draws.encode(&mut pass, &bloom.pipelines, 0..bloom.world)?;
+        let mut pass = begin_scene_pass(encoder, &finish.frame.world, depth_view, clear);
+        draws.encode(&mut pass, &finish.pipelines, 0..finish.world)?;
     }
-    bloom.frame.encode_blocks(encoder);
+    finish.frame.encode_blocks(encoder);
     let mut pass = begin_scene_pass(encoder, color_view, depth_view, clear);
-    bloom.frame.draw(&mut pass);
-    draws.encode(&mut pass, pipelines, bloom.world..count)
+    finish.frame.draw(&mut pass);
+    draws.encode(&mut pass, pipelines, finish.world..count)
 }
 
 fn begin_scene_pass<'encoder>(
@@ -2709,10 +2710,10 @@ mod tests {
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
-        iso_world_scene, levels_world_scene, lit_water_world_scene, lit_world_scene,
-        offscreen_target, sky_world_scene, storeys_world_scene, synthetic_provider,
-        synthetic_scene, terrain_world_scene, top_down_world_scene, water_world_scene,
-        world_provider,
+        grade_world_scene, graded_bloom_world_scene, iso_world_scene, levels_world_scene,
+        lit_water_world_scene, lit_world_scene, offscreen_target, sky_world_scene,
+        storeys_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
+        top_down_world_scene, water_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -3704,6 +3705,7 @@ mod tests {
             bloom_world_scene(255, 190).unwrap(),
             water_world_scene(192, 128).unwrap(),
             lit_water_world_scene(255, 190).unwrap(),
+            grade_world_scene(256, 192).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;
@@ -3759,6 +3761,57 @@ mod tests {
     }
 
     #[test]
+    fn a_grade_matches_the_reference_with_and_without_bloom() {
+        let bright = graded_bloom_world_scene(255, 190).unwrap();
+        let plain = bright.clone().with_bloom(None).unwrap();
+        let same = bright
+            .clone()
+            .with_grade(Some(tilewright_scene::Grade::default()))
+            .unwrap();
+        // This grade makes a step of difference in the picture up to 3.
+        for (scene, allowed) in [(bright, 4), (plain, 3), (same, 1)] {
+            let resources = world_provider().unwrap();
+            if assert_matches_reference_with_allowance(&scene, &resources, allowed).is_none() {
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn a_grade_gives_the_exact_values_of_the_reference_from_the_same_picture() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(255, 190)) else {
+            eprintln!("skipping GPU comparison: no supported adapter");
+            return;
+        };
+        let bright = bloom_world_scene(255, 190).unwrap();
+        let dull = bright.clone().with_bloom(None).unwrap();
+        for scene in [bright, dull] {
+            let mut draw = |scene: &tilewright_scene::SceneBundle| {
+                let request = RenderRequest {
+                    scene,
+                    resources: world_provider().unwrap(),
+                };
+                renderer.render(request).unwrap()
+            };
+            let plain = draw(&scene);
+            for tint in [[1.0; 3], [2.0; 3], [0.0, 1.0, 2.0], [0.33, 1.7, 0.91]] {
+                for (contrast, saturation) in [(0.0, 1.0), (0.37, 2.0), (1.0, 0.61), (2.0, 0.0)] {
+                    let grade = tilewright_scene::Grade {
+                        tint,
+                        contrast,
+                        saturation,
+                    };
+                    let graded = draw(&scene.clone().with_grade(Some(grade)).unwrap());
+                    let mut wanted = plain.rgba8.clone();
+                    tilewright_render_resources::grade_rgba8(&mut wanted, &grade);
+                    assert!(wanted == graded.rgba8, "{grade:?}");
+                    assert_eq!(plain.semantic_ids, graded.semantic_ids);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn one_renderer_draws_scenes_with_and_without_bloom_in_turn() {
         let target = offscreen_target(255, 190);
         let Ok(mut renderer) = WgpuRenderer::new(target) else {
@@ -3791,7 +3844,7 @@ mod tests {
     }
 
     #[test]
-    fn bloom_follows_new_values_and_new_sizes() {
+    fn bloom_and_grades_follow_new_values_and_new_sizes() {
         let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(255, 190)) else {
             eprintln!("skipping GPU comparison: no supported adapter");
             return;
@@ -3804,7 +3857,13 @@ mod tests {
         };
         let faint = wide.clone().with_bloom(Some(faint)).unwrap();
         let small = bloom_world_scene(130, 170).unwrap();
-        for scene in [&wide, &faint, &small, &wide] {
+        let pale = tilewright_scene::Grade {
+            saturation: 0.2,
+            ..Default::default()
+        };
+        let pale = faint.clone().with_grade(Some(pale)).unwrap();
+        let grey = pale.clone().with_bloom(None).unwrap();
+        for scene in [&wide, &faint, &pale, &grey, &small, &wide] {
             let request = RenderRequest {
                 scene,
                 resources: world_provider().unwrap(),

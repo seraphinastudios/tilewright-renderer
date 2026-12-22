@@ -91,6 +91,17 @@ test('records pack every field little-endian', () => {
   assert.deepEqual([...bytes.slice(156, 160)], [1, 2, 1, 2]);
 });
 
+test('a scene keeps its grade, with defaults, until told otherwise', () => {
+  const scene = new SceneBuilder({ width: 4, height: 4, grade: { contrast: 0.5 } });
+  assert.deepEqual(scene.options.grade, { tint: [1, 1, 1], contrast: 0.5, saturation: 1 });
+  assert.equal(scene.reset({ revision: 2 }).options.grade.contrast, 0.5);
+  assert.equal(scene.reset({ grade: null }).options.grade, null);
+  assert.equal(new SceneBuilder({ width: 4, height: 4 }).options.grade, null);
+  for (const grade of [{ tint: [1, 1] }, { tint: [1, 1, 1, 1] }, { tint: 1 }, 7, { saturation: '1' }]) {
+    assert.equal(code(() => scene.reset({ grade })), 'invalid-argument');
+  }
+});
+
 test('a scene keeps its bloom, with defaults, until told otherwise', () => {
   const scene = new SceneBuilder({ width: 4, height: 4, bloom: { radius: 9 } });
   assert.deepEqual(scene.options.bloom, { threshold: 0.7, strength: 0.6, radius: 9 });

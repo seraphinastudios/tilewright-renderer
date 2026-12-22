@@ -94,6 +94,16 @@ export interface BloomInput {
   readonly radius?: number;
 }
 
+/** Changes the colours of a finished picture. */
+export interface GradeInput {
+  /** Multiplies red, green and blue, each 0 to 2; 1 by default. */
+  readonly tint?: readonly [number, number, number];
+  /** How far colours stand from middle grey, 0 to 2; 1, as drawn, by default. */
+  readonly contrast?: number;
+  /** 0 is greyscale, 1, the default, as drawn, and 2 twice as colourful. */
+  readonly saturation?: number;
+}
+
 export interface SceneOptions {
   /** Viewport size in pixels; it must match the renderer's canvas. */
   readonly width: number;
@@ -101,6 +111,8 @@ export interface SceneOptions {
   readonly clearColor?: Color;
   /** Bloom under the interface layer; none by default. */
   readonly bloom?: BloomInput | null;
+  /** A change of colour under the interface layer; none by default. */
+  readonly grade?: GradeInput | null;
   /** Logical scale in thousandths, 1–8,000. */
   readonly scaleMilli?: number;
   /** Positive scene revision. */
@@ -240,6 +252,23 @@ export function bloomValues(bloom: BloomInput): Required<BloomInput> {
   return { threshold, strength, radius };
 }
 
+/** A grade's values, with defaults filled in; the renderer checks their range. */
+export function gradeValues(grade: GradeInput): Required<GradeInput> {
+  if (typeof grade !== 'object' || grade === null) {
+    throw new TilewrightError('invalid-argument', 'grade must be an object');
+  }
+  const { tint = [1, 1, 1], contrast = 1, saturation = 1 } = grade;
+  if (!Array.isArray(tint)) {
+    throw new TilewrightError('invalid-argument', 'grade tint must be three numbers');
+  }
+  const [red, green, blue] = tint;
+  const values = [red, green, blue, contrast, saturation];
+  if (tint.length !== 3 || !values.every((value) => typeof value === 'number')) {
+    throw new TilewrightError('invalid-argument', 'grade must hold numbers, and three of them in tint');
+  }
+  return { tint: Object.freeze([red, green, blue] as const), contrast, saturation };
+}
+
 /** Builds one scene as packed quad records. */
 export class SceneBuilder {
   #words: Uint32Array;
@@ -268,6 +297,7 @@ export class SceneBuilder {
       // A copy, so later changes to the caller's array have no effect.
       clearColor: colorChannels(options.clearColor ?? [0, 0, 0, 1], 'clearColor'),
       bloom: options.bloom ? Object.freeze(bloomValues(options.bloom)) : null,
+      grade: options.grade ? Object.freeze(gradeValues(options.grade)) : null,
       scaleMilli: integer(options.scaleMilli ?? 1_000, 'scaleMilli', 1, U32_MAX),
       revision: integer(options.revision ?? 1, 'revision', 1, SAFE_MAX),
       clockMillis: integer(options.clockMillis ?? 0, 'clockMillis', 0, SAFE_MAX),

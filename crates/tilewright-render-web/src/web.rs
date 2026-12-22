@@ -34,7 +34,7 @@ use tilewright_render_world::{
     SlopeLight, Stretch, WorldUpdate,
 };
 use tilewright_scene::{
-    Bloom, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
+    Bloom, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
 };
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, OffscreenCanvas};
@@ -347,8 +347,9 @@ impl WebRenderer {
 
     /// Validates and stores the scene that [`WebRenderer::render`] and
     /// [`WebRenderer::read_frame`] draw. `clear` is four colour channels,
-    /// `bloom` its threshold, strength and radius, or empty for none, and
-    /// `quads` holds packed quad records.
+    /// `bloom` its threshold, strength and radius, `grade` its tint, contrast
+    /// and saturation, both or either empty for none, and `quads` holds packed
+    /// quad records.
     ///
     /// # Errors
     /// Throws `invalid-argument`, `invalid-scene`, `unknown-texture`,
@@ -363,6 +364,7 @@ impl WebRenderer {
         scale_milli: u32,
         clear: &[f32],
         bloom: &[f32],
+        grade: &[f32],
         quads: &[u8],
     ) -> Result<(), JsError> {
         self.ready()?;
@@ -387,6 +389,20 @@ impl WebRenderer {
                 )));
             }
         };
+        let grade = match grade {
+            [] => None,
+            [red, green, blue, contrast, saturation] => Some(Grade {
+                tint: [*red, *green, *blue],
+                contrast: *contrast,
+                saturation: *saturation,
+            }),
+            _ => {
+                return Err(js_error(CodedError::new(
+                    "invalid-argument",
+                    "grade must hold five numbers",
+                )));
+            }
+        };
         let header = SceneHeader {
             revision: safe_integer(revision, "revision").map_err(js_error)?,
             clock_millis: safe_integer(clock_millis, "clockMillis").map_err(js_error)?,
@@ -397,6 +413,7 @@ impl WebRenderer {
             },
             clear_color: [*red, *green, *blue, *alpha],
             bloom,
+            grade,
         };
         let scene = decode_scene(header, quads, &self.textures, SceneLimits::default())
             .map_err(|error| js_error(&error))?;
@@ -924,6 +941,22 @@ impl WebWorld {
     #[wasm_bindgen(js_name = removeBloom)]
     pub fn remove_bloom(&self) {
         self.staged.borrow_mut().bloom = Some(None);
+    }
+
+    /// Stages a change of colour; its values are checked with the frame.
+    #[wasm_bindgen(js_name = setGrade)]
+    pub fn set_grade(&self, red: f32, green: f32, blue: f32, contrast: f32, saturation: f32) {
+        self.staged.borrow_mut().grade = Some(Some(Grade {
+            tint: [red, green, blue],
+            contrast,
+            saturation,
+        }));
+    }
+
+    /// Stages turning the change of colour off.
+    #[wasm_bindgen(js_name = removeGrade)]
+    pub fn remove_grade(&self) {
+        self.staged.borrow_mut().grade = Some(None);
     }
 
     /// Stages a light. One whose `flicker_millis` is 0 is steady.

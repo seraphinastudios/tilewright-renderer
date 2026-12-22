@@ -119,6 +119,11 @@ export function addWater(world, tiles = 36) {
   }
 }
 
+/** Turns `litWorld` into testkit's `grade_world_scene`. */
+export function addGrade(world) {
+  world.setGrade({ tint: [0.8, 0.9, 1], contrast: 0.9, saturation: 0.6 });
+}
+
 /** Turns `litWorld` into testkit's `bloom_world_scene`. */
 export function addBloom(world) {
   world.setBloom({ threshold: 0.4, strength: 0.9, radius: 21 });

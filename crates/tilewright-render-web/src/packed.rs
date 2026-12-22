@@ -9,7 +9,7 @@
 
 use crate::textures::WebTextures;
 use tilewright_scene::{
-    Bloom, Glow, Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
+    Bloom, Glow, Grade, Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
     TextureRect, Viewport,
 };
 
@@ -41,6 +41,7 @@ pub struct SceneHeader {
     pub viewport: Viewport,
     pub clear_color: [f32; 4],
     pub bloom: Option<Bloom>,
+    pub grade: Option<Grade>,
 }
 
 /// Why a packed scene was refused.
@@ -107,6 +108,7 @@ pub fn decode_scene(
         limits,
     )
     .and_then(|scene| scene.with_bloom(header.bloom))
+    .and_then(|scene| scene.with_grade(header.grade))
     .map_err(DecodeError::Scene)
 }
 
@@ -271,6 +273,7 @@ mod tests {
             },
             clear_color: [0.1, 0.2, 0.3, 1.0],
             bloom: None,
+            grade: None,
         }
     }
 

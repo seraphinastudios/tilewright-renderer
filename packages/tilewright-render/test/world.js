@@ -18,6 +18,7 @@ import {
 } from './compare.js';
 import {
   addBloom,
+  addGrade,
   addContacts,
   addWater,
   changeIsoWorld,
@@ -208,17 +209,44 @@ async function run() {
   const lake = await comparison(renderer);
   shining.setBloom({ radius: 129 });
   const badBloom = await codeOf(() => renderer.submitWorld(shining));
+  shining.setBloom({ threshold: 0.4, strength: 0.9, radius: 21 });
+  shining.setGrade({ tint: [1.2, 1, 0.8], contrast: 1.3, saturation: 1.4 });
+  renderer.submitWorld(shining, { clockMillis: 700 });
+  const warm = await comparison(renderer);
+  shining.setGrade({ contrast: 2.1 });
+  const badGrade = await codeOf(() => renderer.submitWorld(shining));
+  renderer.resize(256, 192);
+  const cold = litWorld(renderer, textures);
+  addGrade(cold);
+  renderer.submitWorld(cold, { clockMillis: 700 });
+  const grade = await comparison(renderer);
+  renderer.render();
+  grade.presentedDifference = colourDifference(
+    canvasPixels(canvas),
+    renderer.renderReference().rgba,
+  );
+  renderer.resize(255, 190);
 
   // The interface draws over a scene's bloom.
   const glare = renderer.scene({
     clearColor: [0, 0, 0, 1],
     bloom: { threshold: 0.2, strength: 2, radius: 12 },
+    grade: { saturation: 0.5 },
   });
   const lamp = { texture: textures.get(104), y: 90, width: 40, height: 40 };
   glare.sprite({ ...lamp, id: 7, x: 100 });
   glare.sprite({ ...lamp, id: 8, x: 130, layer: 'interface', pickable: false });
   renderer.submit(glare);
   const covered = await comparison(renderer);
+
+  // All five numbers of a scene's grade count, each in its own place.
+  renderer.submit(
+    renderer.scene({
+      clearColor: [200 / 255, 100 / 255, 50 / 255, 1],
+      grade: { tint: [0.5, 1, 1.5], contrast: 0.8, saturation: 0.5 },
+    }),
+  );
+  const mood = [...(await renderer.readFrame()).rgba.subarray(0, 4)];
 
   renderer.resize(224, 192);
   renderer.submitWorld(terrainWorld(renderer, textures));
@@ -276,7 +304,11 @@ async function run() {
     bloom,
     dull,
     badBloom,
+    grade,
+    warm,
+    badGrade,
     covered,
+    mood,
     relit,
     unlit,
     tooWide,

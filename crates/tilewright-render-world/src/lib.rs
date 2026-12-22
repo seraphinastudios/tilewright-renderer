@@ -35,7 +35,7 @@ use std::{
 };
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
-    Bloom, Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_BLOOM_RADIUS,
+    Bloom, Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Grade, Layer, MAXIMUM_BLOOM_RADIUS,
     MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad, QuadLight, QuadWater, ResourceId, Sampling,
     SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport, WATER_REPEAT,
 };
@@ -806,6 +806,8 @@ pub struct WorldView {
     /// radius is in art pixels: it grows and shrinks with the zoom, up to
     /// [`MAXIMUM_BLOOM_RADIUS`] pixels of the view.
     pub bloom: Option<Bloom>,
+    /// Changes the colours of the finished view, after its bloom.
+    pub grade: Option<Grade>,
     /// The lights, by an identity of their own.
     pub lights: BTreeMap<u32, Light>,
     /// Per level, what stops light.
@@ -1034,6 +1036,7 @@ fn emit_scene(
         limits,
     )
     .and_then(|scene| scene.with_bloom(bloom))
+    .and_then(|scene| scene.with_grade(view.grade))
     .map_err(Error::Scene)
 }
 
@@ -1139,6 +1142,7 @@ fn camera_ok(view: &WorldView) -> bool {
         && view.stretch.cliff_threshold.is_none_or(|value| value >= 0)
         && view.slope_light.valid()
         && view.bloom.is_none_or(|bloom| bloom.valid())
+        && view.grade.is_none_or(|grade| grade.valid())
 }
 
 fn coordinate(value: i64) -> bool {
