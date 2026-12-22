@@ -54,6 +54,7 @@ fn quarter_pixel(position: f32) -> (i32, u8) {
     (quarters.div_euclid(4), quarters.rem_euclid(4) as u8)
 }
 
+#[allow(clippy::large_enum_variant)] // Few, and gone once the text is laid out.
 enum PendingQuad {
     Solid(Quad),
     Image(ImageQuad),

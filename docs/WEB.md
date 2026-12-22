@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,151 KB | 312 KB |
-| `full` | WebGPU and WebGL2 | 4,590 KB | 1,238 KB |
+| `webgpu` | WebGPU | 1,163 KB | 316 KB |
+| `full` | WebGPU and WebGL2 | 4,601 KB | 1,242 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -395,6 +395,11 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 - `contact` on a standing object darkens the ground right under it, with or
   without lighting: `contact: { radius: 0.35, strength: 0.5 }`. It moves with
   `offset` and stays on the ground when `z` lifts the object.
+- `water` on ground moves ripples and thin glints over its art, in the light that
+  falls there: `water: { size: 1, speed: 1, flow: [0, 0], ripple: 0.5,
+  glint: 0.5 }`. Give all tiles of a lake or river the same values, and the
+  pattern runs on without seams. It moves with the clock of each submit, and
+  jumps when `size`, `speed` or `flow` changes. Only worlds have it, not `scene`.
 - Lights that reach too many tiles and levels together are refused, but only while there
   is lighting: `setLighting` can then be refused for lights set before it. With
   `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
@@ -424,13 +429,13 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 132-byte head followed by 68 bytes per animation frame. Rust code can
+each a 156-byte head followed by 68 bytes per animation frame. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -445,6 +450,7 @@ use `tilewright_render_web::world::encode_object`.
 | 27 | level (`i32`, within `i16`) |
 | 28–30 | shadow height, radius and strength (`f32`); zero without the shadow flag |
 | 31–32 | contact shadow radius and strength (`f32`); zero without the contact flag |
+| 33–38 | water size, speed, flow x and y, ripple and glint (`f32`); zero without the water flag |
 
 With bit 7, one more frame record with no duration follows the animation's:
 the cliff art.

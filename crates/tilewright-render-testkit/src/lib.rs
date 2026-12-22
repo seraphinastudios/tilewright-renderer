@@ -26,8 +26,9 @@ pub use crowd::{
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
 pub use world::{
     GroundArt, bloom_world_scene, contact_world_scene, ground_grid_provider, ground_grid_scene,
-    ground_grid_view, iso_world_scene, levels_world_scene, lit_world_scene, sky_world_scene,
-    storeys_world_scene, terrain_world_scene, top_down_world_scene, world_provider, world_texture,
+    ground_grid_view, iso_world_scene, levels_world_scene, lit_water_world_scene, lit_world_scene,
+    sky_world_scene, storeys_world_scene, terrain_world_scene, top_down_world_scene,
+    water_world_scene, world_provider, world_texture,
 };
 
 use sha2::{Digest, Sha256};
@@ -42,7 +43,7 @@ use tilewright_render_api::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_SCENE_TEXTURES, ResourceBlob,
     ResourceProvider, ResourceRequest, Rgba8Image, add_working_set_bytes, bloom_rgba8,
-    for_each_quad_pixel, glow_rgba8, light_quad_rgba8, quad_frame, quad_texel_rgba8, sample_light,
+    for_each_quad_pixel, glow_rgba8, light_quad_rgba8, quad_frame, quad_texel, sample_light,
     shade_quad_rgba8,
 };
 use tilewright_scene::{
@@ -325,7 +326,7 @@ fn raster_quad(
             let source = if let Some(glow) = quad.glow {
                 glow_rgba8(image, frame, u, v, &glow, quad.sampling)
             } else {
-                let texel = quad_texel_rgba8(image, frame, u, v, quad);
+                let texel = quad_texel(image, frame, u, v, quad, &surface);
                 match quad.light.zip(field) {
                     Some((light, field)) => light_quad_rgba8(
                         texel,
@@ -657,6 +658,7 @@ mod tests {
                 shade: [1.0; 4],
                 light: None,
                 spot: false,
+                water: None,
                 pickable: true,
                 sampling: Sampling::Nearest,
                 layer: Layer::World,

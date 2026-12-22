@@ -110,6 +110,15 @@ export function addContacts(world) {
   });
 }
 
+/** Floods the ground, which has the first IDs; `isoWorld` becomes testkit's `water_world_scene`. */
+export function addWater(world, tiles = 36) {
+  for (let id = 1; id <= tiles; id += 1) {
+    world.update(id, {
+      water: { size: 1.5, speed: 2, flow: [0.5, -0.25], ripple: 0.75, glint: 1 },
+    });
+  }
+}
+
 /** Turns `litWorld` into testkit's `bloom_world_scene`. */
 export function addBloom(world) {
   world.setBloom({ threshold: 0.4, strength: 0.9, radius: 21 });

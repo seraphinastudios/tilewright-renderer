@@ -1011,6 +1011,7 @@ pub(crate) fn load_within(
             emissive: false,
             shadow: None,
             contact: None,
+            water: None,
             cliff: None,
         });
     }

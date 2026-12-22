@@ -15,6 +15,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 4 | An optional light field, which quads can take their light from. |
 | 5 | Spots: quads that draw a soft round spot instead of their texture. |
 | 6 | Optional bloom around the bright parts of the world. |
+| 7 | Optional water over a quad's texture. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -22,8 +23,8 @@ digests of every version 2 scenario are unchanged. Rust callers that build
 `Quad` or `Sprite` literals add `frame: None` to keep the old behaviour.
 Version 4 is a superset of version 3 in the same way: literals add
 `light: None`, and a scene without a light field renders as before. So is
-version 5, with `spot: false`, and version 6: a scene has no bloom unless
-`SceneBundle::with_bloom` gives it one.
+version 5, with `spot: false`, version 6, as a scene has no bloom unless
+`SceneBundle::with_bloom` gives it one, and version 7, with `water: None`.
 
 ## Quads
 
@@ -75,6 +76,22 @@ outside it and one on a glow quad.
 A field holds at most 2,097,152 samples and 2,048 along a side, so it fits a
 WebGL2 texture. Its samples are whole numbers and both renderers blend them
 with the same arithmetic, so no backend's texture filtering is involved.
+
+## Water
+
+A quad's `QuadWater` changes the colour of its texture before tint, shade and
+light: ripples brighten and darken it, and thin glints add white. It does not
+move the texture, so outlines, coverage and picking stay as they are.
+
+- `at` is where each corner lies in the pattern. Its waves are about 1 unit
+  long, and it repeats every `WATER_REPEAT` units. Between the corners the points
+  blend as `shade` does. Quads that agree along a shared edge join without a seam.
+- `time` runs from 0 to 1, and 1 looks as 0 does. The caller works it out, so a
+  scene looks the same whenever it is drawn.
+- `ripple` and `glint` are how strong the two parts are, from 0 to 1.
+
+Glow quads and spots take no water. Renderers may differ by one step in the
+result, as for any tint.
 
 ## Bloom
 

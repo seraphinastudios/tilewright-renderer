@@ -448,6 +448,28 @@
       }
     },
     {
+      "name": "world-water",
+      "width": 192,
+      "height": 128,
+      "clock_millis": 250,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 505,
+        "resource_requests": 4,
+        "uploaded_bytes": 11792,
+        "vertex_count": 3030,
+        "vertex_allocation_bytes": 339360,
+        "target_allocation_bytes": 270336
+      },
+      "digests": {
+        "rgba8": "758a89d4712513d5bed2610eb284896155b271cf83e8fdbda512d5596a92e2c1",
+        "semantic_u32le": "7f5b6cae5b5514637c52275868875a267e400c5728ebbf9e293ecd3269257732",
+        "depth_i16le": "24b03d80b2abfde5aad4f2bf2e954913cd52279551472780c0ba3d29872aa1ca",
+        "coverage_u8": "6daaef28fa7d55959b80e6d83402fa94efaceea0a468cac92e90d79d5f9d611d"
+      }
+    },
+    {
       "name": "atlas-layered-characters",
       "width": 112,
       "height": 64,

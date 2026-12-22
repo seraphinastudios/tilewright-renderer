@@ -19,6 +19,7 @@ import {
 import {
   addBloom,
   addContacts,
+  addWater,
   changeIsoWorld,
   isoWorld,
   levelsWorld,
@@ -101,6 +102,10 @@ async function run() {
   addContacts(touching);
   renderer.submitWorld(touching, { clockMillis: 250 });
   const contact = await comparison(renderer);
+  const wet = isoWorld(renderer, textures);
+  addWater(wet);
+  renderer.submitWorld(wet, { clockMillis: 250 });
+  const water = await comparison(renderer);
   renderer.submitWorld(world, { clockMillis: 700 });
   const rebuilt = isoWorld(renderer, textures);
   changeIsoWorld(rebuilt, textures);
@@ -198,6 +203,9 @@ async function run() {
   shining.setBloom(null);
   renderer.submitWorld(shining, { clockMillis: 700 });
   const dull = await comparison(renderer);
+  addWater(shining, 81);
+  renderer.submitWorld(shining, { clockMillis: 700 });
+  const lake = await comparison(renderer);
   shining.setBloom({ radius: 129 });
   const badBloom = await codeOf(() => renderer.submitWorld(shining));
 
@@ -263,6 +271,8 @@ async function run() {
     sky,
     skyless,
     contact,
+    water,
+    lake,
     bloom,
     dull,
     badBloom,
