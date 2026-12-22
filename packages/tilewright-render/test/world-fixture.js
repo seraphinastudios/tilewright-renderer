@@ -141,6 +141,52 @@ export function topDownWorld(renderer, textures) {
   return world;
 }
 
+/** Testkit's `levels_world_scene`: two houses, a cutaway and fog. */
+export function levelsWorld(renderer, textures) {
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [3.5, 3] },
+    clearColor: [0.05, 0.05, 0.08, 1],
+    groundRanks: 2,
+  });
+  world.setLevel(1, { elevation: 40 });
+  let id = 0;
+  const put = (tile, level, anchor, texture, more = {}) => {
+    id += 1;
+    const rank = anchor === 'ground' ? 1 : 3;
+    world.put({ id, tile, level, rank, anchor, texture: textures.get(texture), ...more });
+  };
+  for (let row = 0; row < 7; row += 1) {
+    for (let column = 0; column < 7; column += 1) {
+      put([column, row], 0, 'ground', GRASS);
+    }
+  }
+  for (const [left, top] of [
+    [1, 1],
+    [4, 3],
+  ]) {
+    for (const [x, y] of [
+      [0, 0],
+      [1, 0],
+      [0, 1],
+      [1, 1],
+    ]) {
+      put([left + x, top + y], 0, 'standing', PILLAR);
+      put([left + x, top + y], 1, 'ground', SAND);
+    }
+    put([left + 1, top], 1, 'standing', PILLAR);
+  }
+  put([3, 3], 0, 'standing', PILLAR, { scale: [1, 2] });
+  world.setFog(0, {
+    origin: [0, 0],
+    width: 2,
+    height: 7,
+    tiles: Array.from({ length: 14 }, (_, index) => index % 2),
+  });
+  world.setCutaway({ tile: [5, 4], opacity: 0.5 });
+  return world;
+}
+
 /** Changes `isoWorld` as play would: something moves, appears and leaves. */
 export function changeIsoWorld(world, textures) {
   world.update(37, { tile: [2, 5], doubleDraw: false });

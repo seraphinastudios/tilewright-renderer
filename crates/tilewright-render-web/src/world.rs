@@ -8,14 +8,14 @@
 
 use crate::{errors::CodedError, textures::WebTextures};
 use tilewright_render_world::{
-    Anchor, Animation, AnimationFrame, AnimationMode, GlowEffect, HeightField,
+    Anchor, Animation, AnimationFrame, AnimationMode, Cutaway, FogField, GlowEffect, HeightField,
     MAXIMUM_ANIMATION_FRAMES, MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_TILE_COORDINATE, TextureRef,
-    WorldObject,
+    Visibility, WorldObject,
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
-/// Bytes of one object's head: 27 words.
-pub const OBJECT_HEAD_BYTES: usize = 108;
+/// Bytes of one object's head: 28 words.
+pub const OBJECT_HEAD_BYTES: usize = 112;
 /// Bytes of one animation frame: 9 words and the texture's digest.
 pub const OBJECT_FRAME_BYTES: usize = 68;
 const FRAME_DIGEST_OFFSET: usize = 36;
@@ -30,8 +30,10 @@ pub const FLAG_GLOW: u32 = 1 << 2;
 pub const FLAG_STANDING: u32 = 1 << 3;
 /// Bits 4–5 hold the animation mode: 0 loop, 1 ping-pong, 2 once.
 pub const MODE_SHIFT: u32 = 4;
+/// The object covers its own level, as a roof does.
+pub const FLAG_OVERHEAD: u32 = 1 << 6;
 const KNOWN_FLAGS: u32 =
-    FLAG_PICKABLE | FLAG_DOUBLE_DRAW | FLAG_GLOW | FLAG_STANDING | (3 << MODE_SHIFT);
+    FLAG_PICKABLE | FLAG_DOUBLE_DRAW | FLAG_GLOW | FLAG_STANDING | (3 << MODE_SHIFT) | FLAG_OVERHEAD;
 
 fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
@@ -151,6 +153,8 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         tile_coordinate(f64::from_bits(head.long(index)))
             .ok_or_else(|| malformed("tile coordinates must be whole and in range"))
     };
+    let level = i16::try_from(head.word(27).cast_signed())
+        .map_err(|_| malformed("level out of range"))?;
     let [rank, sub_layer] = head.halves(2);
     Ok(WorldObject {
         semantic_id: SemanticId(head.word(0)),
@@ -178,6 +182,8 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         glow,
         double_draw: flags & FLAG_DOUBLE_DRAW != 0,
         pickable: flags & FLAG_PICKABLE != 0,
+        level,
+        overhead: flags & FLAG_OVERHEAD != 0,
     })
 }
 
@@ -248,6 +254,58 @@ pub fn decode_heights(
     })
 }
 
+/// A fog field from row-major tiles: 0 unseen, 1 remembered, 2 visible.
+///
+/// # Errors
+/// Returns `invalid-world` for an unknown value, or an origin or a number of
+/// tiles that does not fit, and `limit-exceeded` for too many.
+pub fn decode_fog(
+    origin: [f64; 2],
+    width: u32,
+    height: u32,
+    tiles: &[u8],
+) -> Result<FogField, CodedError> {
+    if tiles.len() > MAXIMUM_HEIGHT_FIELD_CELLS {
+        return Err(too_many("the fog has too many tiles"));
+    }
+    if u64::from(width) * u64::from(height) != tiles.len() as u64 {
+        return Err(malformed("fog must be width × height tiles"));
+    }
+    let [Some(x), Some(y)] = origin.map(tile_coordinate) else {
+        return Err(malformed("the fog's origin must be whole and in range"));
+    };
+    let tiles = tiles
+        .iter()
+        .map(|tile| match tile {
+            0 => Ok(Visibility::Unseen),
+            1 => Ok(Visibility::Remembered),
+            2 => Ok(Visibility::Visible),
+            _ => Err(malformed("unknown fog value")),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(FogField {
+        origin: [x, y],
+        width,
+        height,
+        tiles,
+    })
+}
+
+/// A cutaway over one tile.
+///
+/// # Errors
+/// Returns `invalid-world` for a tile that is not whole or in range.
+pub fn decode_cutaway(tile: [f64; 2], level: i16, opacity: f32) -> Result<Cutaway, CodedError> {
+    let [Some(x), Some(y)] = tile.map(tile_coordinate) else {
+        return Err(malformed("the cutaway's tile must be whole and in range"));
+    };
+    Ok(Cutaway {
+        tile: [x, y],
+        level,
+        opacity,
+    })
+}
+
 /// Packs one object. The TypeScript `World` writes the same bytes; Rust
 /// callers and tests use this to build buffers.
 #[must_use]
@@ -269,7 +327,8 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
             | flag(object.double_draw, FLAG_DOUBLE_DRAW)
             | flag(object.glow.is_some(), FLAG_GLOW)
             | flag(object.anchor == Anchor::Standing, FLAG_STANDING)
-            | (mode << MODE_SHIFT),
+            | (mode << MODE_SHIFT)
+            | flag(object.overhead, FLAG_OVERHEAD),
     );
     word(halves(object.layer_rank, object.sub_layer.cast_unsigned()));
     word(halves(object.footprint[0], object.footprint[1]));
@@ -303,6 +362,7 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     });
     glow.into_iter().for_each(&mut word);
     word(u32::try_from(frames.len()).unwrap_or(u32::MAX));
+    word(i32::from(object.level).cast_unsigned());
     for frame in frames {
         bytes.extend_from_slice(&frame.texture.id.0.to_le_bytes());
         bytes.extend_from_slice(&frame.texture.revision.to_le_bytes());
@@ -320,11 +380,12 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, decode_heights, decode_objects, encode_object,
+        OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, decode_cutaway, decode_fog, decode_heights, decode_objects, encode_object,
     };
     use crate::textures::WebTextures;
     use tilewright_render_world::{
-        Anchor, Animation, AnimationFrame, AnimationMode, GlowEffect, TextureRef, WorldObject,
+        Anchor, Animation, AnimationFrame, AnimationMode, GlowEffect, TextureRef, Visibility,
+        WorldObject,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -378,6 +439,8 @@ mod tests {
             }),
             double_draw: false,
             pickable: false,
+            level: -3,
+            overhead: true,
         }
     }
 
@@ -418,9 +481,10 @@ mod tests {
                 .unwrap_err()
                 .contains("ends inside an animation")
         );
-        assert!(with_word(1, 1 << 6).contains("unknown object flag"));
+        assert!(with_word(1, 1 << 7).contains("unknown object flag"));
         assert!(with_word(1, 3 << 4).contains("unknown animation mode"));
         assert!(with_word(1, 8).contains("glow values without"));
+        assert!(with_word(27, 1 << 15).contains("level out of range"));
         // The count is checked before frames are read or allocated.
         assert!(with_word(26, u32::MAX).starts_with("limit-exceeded"));
         let tile = |value: f64| {
@@ -445,6 +509,20 @@ mod tests {
             ..SceneLimits::default()
         };
         assert!(decode_objects(&[&record[..], &record].concat(), &textures, limits).is_err());
+    }
+
+    #[test]
+    fn fog_and_cutaways_are_checked() {
+        let fog = decode_fog([-1.0, 2.0], 3, 1, &[0, 1, 2]).unwrap();
+        assert_eq!(fog.get([-1, 2]), Visibility::Unseen);
+        assert_eq!(fog.get([0, 2]), Visibility::Remembered);
+        assert_eq!(fog.get([1, 2]), Visibility::Visible);
+        assert_eq!(fog.get([2, 2]), Visibility::Visible);
+        assert!(decode_fog([0.0, 0.0], 1, 1, &[3]).is_err());
+        assert!(decode_fog([0.0, 0.0], 2, 1, &[0]).is_err());
+        assert!(decode_fog([0.0, 0.5], 1, 1, &[0]).is_err());
+        assert!(decode_cutaway([1.0, 2.0], -1, 0.5).is_ok());
+        assert!(decode_cutaway([1.5, 2.0], 0, 0.5).is_err());
     }
 
     #[test]

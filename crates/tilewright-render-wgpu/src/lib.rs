@@ -2313,7 +2313,7 @@ mod tests {
     use super::WgpuRenderer;
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
-        ReferenceRenderer, atlas_provider, atlas_scene, iso_world_scene, offscreen_target,
+        ReferenceRenderer, atlas_provider, atlas_scene, iso_world_scene, levels_world_scene, offscreen_target,
         synthetic_provider, synthetic_scene, top_down_world_scene, world_provider,
     };
 
@@ -3277,6 +3277,7 @@ mod tests {
         for scene in [
             iso_world_scene(192, 128).unwrap(),
             top_down_world_scene(96, 64).unwrap(),
+            levels_world_scene(224, 160).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;

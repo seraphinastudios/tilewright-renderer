@@ -1024,6 +1024,10 @@ pub(crate) fn load_within(
             stretch,
             ground_layer_ranks: optional(root, "ground_layer_ranks")
                 .map_or(Ok(0), |value| bounded(value, "ground_layer_ranks"))?,
+            levels: std::collections::BTreeMap::new(),
+            cutaway: None,
+            fog: std::collections::BTreeMap::new(),
+            fog_style: tilewright_render_world::FogStyle::default(),
             objects,
         },
         provider,

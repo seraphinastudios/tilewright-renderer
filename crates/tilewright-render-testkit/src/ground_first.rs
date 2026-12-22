@@ -78,6 +78,10 @@ fn view(standing: Option<WorldObject>, heights: HeightField, ground: TextureRef)
             ..Stretch::default()
         },
         ground_layer_ranks: 2,
+        levels: std::collections::BTreeMap::new(),
+        cutaway: None,
+        fog: std::collections::BTreeMap::new(),
+        fog_style: tilewright_render_world::FogStyle::default(),
         objects,
     }
 }

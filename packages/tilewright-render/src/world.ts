@@ -116,6 +116,42 @@ export interface WorldObjectInput {
   readonly doubleDraw?: boolean;
   /** Whether picking reports the object; true by default. */
   readonly pickable?: boolean;
+  /** The level the object is on: 0 (the default) or one set with `setLevel`. */
+  readonly level?: number;
+  /** Covers its own level, as a roof does, so a cutaway there can open it. */
+  readonly overhead?: boolean;
+}
+
+/** A storey above or below level 0. */
+export interface LevelInput {
+  /** Height units added to everything on it; never less than the level below's. */
+  readonly elevation: number;
+  /** Its own terrain, relative to `elevation`; flat when absent. */
+  readonly heights?: HeightsInput;
+}
+
+/** What the viewer knows of a rectangle of tiles. Tiles outside it are visible. */
+export interface FogInput {
+  readonly origin: Point;
+  readonly width: number;
+  readonly height: number;
+  /** Row by row: 0 never seen, 1 seen before, 2 visible. */
+  readonly tiles: ArrayLike<number>;
+}
+
+/** How tiles seen before look. */
+export interface FogStyleInput {
+  readonly tint?: readonly [number, number, number];
+  /** The least greyscale, 0 to 1. */
+  readonly grayscale?: number;
+}
+
+export interface CutawayInput {
+  /** The tile to uncover, usually the player's. */
+  readonly tile: Point;
+  readonly level?: number;
+  /** How much of what covers it still shows; 0 (the default) hides it. */
+  readonly opacity?: number;
 }
 
 export interface WorldOptions {
@@ -127,16 +163,19 @@ export interface WorldOptions {
   readonly groundRanks?: number;
 }
 
-const HEAD_WORDS = 27;
+const HEAD_WORDS = 28;
 const FRAME_WORDS = 17;
 const NO_GROUND = -0x8000_0000;
 const FLAG_PICKABLE = 1;
 const FLAG_DOUBLE_DRAW = 1 << 1;
 const FLAG_GLOW = 1 << 2;
 const FLAG_STANDING = 1 << 3;
+const FLAG_OVERHEAD = 1 << 6;
 const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
+const MAXIMUM_TILES = 1 << 22;
+const FLAT: HeightsInput = { origin: [0, 0], width: 0, height: 0, values: [] };
 const ORIGIN: Point = [0, 0];
 const ONE: Point = [1, 1];
 const NO_TINT = [1, 1, 1] as const;
@@ -146,6 +185,37 @@ function finite(value: unknown, name: string): number {
     throw new TilewrightError('invalid-argument', `${name} must be a finite number`);
   }
   return value;
+}
+
+function levelNumber(value: number): number {
+  return integer(value, 'level', -0x8000, 0x7fff);
+}
+
+/** A height field's origin, size and heights, as the bindings take them. */
+function heightsArguments(heights: HeightsInput): [number, number, number, number, Int32Array] {
+  const [x, y, width, height] = rectangle(heights, heights.values.length, 'values');
+  const values = Int32Array.from(heights.values, (value) =>
+    value === null ? NO_GROUND : integer(value, 'height', NO_GROUND + 1, 0x7fff_ffff),
+  );
+  return [x, y, width, height, values];
+}
+
+/** Checks a rectangle of tiles holding `length` entries. */
+function rectangle(
+  input: { readonly origin: Point; readonly width: number; readonly height: number },
+  length: number,
+  name: string,
+): [number, number, number, number] {
+  const width = integer(input.width, 'width', 0, U32_MAX);
+  const height = integer(input.height, 'height', 0, U32_MAX);
+  const [x, y] = [finite(input.origin[0], 'origin x'), finite(input.origin[1], 'origin y')];
+  if (length !== width * height) {
+    throw new TilewrightError('invalid-argument', `${name} must hold ${width * height} entries`);
+  }
+  if (length > MAXIMUM_TILES) {
+    throw new TilewrightError('limit-exceeded', `${name} holds too many tiles`);
+  }
+  return [x, y, width, height];
 }
 
 function choice<T extends object>(table: T, value: string, name: string): T[keyof T] {
@@ -182,6 +252,7 @@ function encode(object: WorldObjectInput): Uint8Array {
     (object.doubleDraw ? FLAG_DOUBLE_DRAW : 0) |
     (glow ? FLAG_GLOW : 0) |
     (object.anchor === 'standing' ? FLAG_STANDING : 0) |
+    (object.overhead ? FLAG_OVERHEAD : 0) |
     choice(MODES, animation?.mode ?? 'loop', 'animation mode');
   const subLayer = integer(object.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
   words[2] = integer(object.rank ?? 0, 'rank', 0, 0xffff) | (subLayer << 16);
@@ -205,6 +276,7 @@ function encode(object: WorldObjectInput): Uint8Array {
     words[25] = integer(glow.pulseMillis ?? 0, 'pulseMillis', 0, U32_MAX);
   }
   words[26] = frames.length;
+  words[27] = levelNumber(object.level ?? 0);
   const bytes = new Uint8Array(words.buffer);
   frames.forEach((frame, index) => {
     const base = HEAD_WORDS + index * FRAME_WORDS;
@@ -351,19 +423,68 @@ export class World {
 
   /** Replaces the terrain heights. */
   setHeights(heights: HeightsInput): this {
-    const width = integer(heights.width, 'width', 0, U32_MAX);
-    const height = integer(heights.height, 'height', 0, U32_MAX);
-    const [x, y] = [finite(heights.origin[0], 'origin x'), finite(heights.origin[1], 'origin y')];
-    if (heights.values.length !== width * height) {
-      throw new TilewrightError('invalid-argument', `values must hold ${width * height} heights`);
+    const values = heightsArguments(heights);
+    this.#settings.set('heights', (world) => world.setHeights(...values));
+    return this;
+  }
+
+  /**
+   * Adds or replaces a level above (positive) or below (negative) level 0,
+   * or removes it with `null`. Every object's level must exist when the
+   * changes are submitted.
+   */
+  setLevel(level: number, input: LevelInput | null): this {
+    levelNumber(level);
+    if (level === 0) {
+      throw new TilewrightError('invalid-argument', 'level 0 takes its heights from setHeights');
     }
-    if (heights.values.length > 1 << 22) {
-      throw new TilewrightError('limit-exceeded', 'the height field has too many tiles');
+    if (input === null) {
+      this.#settings.set(`level ${level}`, (world) => world.removeLevel(level));
+      return this;
     }
-    const values = Int32Array.from(heights.values, (value) =>
-      value === null ? NO_GROUND : integer(value, 'height', NO_GROUND + 1, 0x7fff_ffff),
-    );
-    this.#settings.set('heights', (world) => world.setHeights(x, y, width, height, values));
+    const elevation = integer(input.elevation, 'elevation', -0x8000_0000, 0x7fff_ffff);
+    const values = heightsArguments(input.heights ?? FLAT);
+    this.#settings.set(`level ${level}`, (world) => world.setLevel(level, elevation, ...values));
+    return this;
+  }
+
+  /** Sets what the viewer knows of a level; `null` makes all of it visible. */
+  setFog(level: number, fog: FogInput | null): this {
+    levelNumber(level);
+    if (fog === null) {
+      this.#settings.set(`fog ${level}`, (world) => world.removeFog(level));
+      return this;
+    }
+    const place = rectangle(fog, fog.tiles.length, 'tiles');
+    const tiles = Uint8Array.from(fog.tiles, (tile) => integer(tile, 'tile', 0, 2));
+    this.#settings.set(`fog ${level}`, (world) => world.setFog(level, ...place, tiles));
+    return this;
+  }
+
+  /** Sets how tiles seen before look: dimmed and partly grey by default. */
+  setFogStyle(style: FogStyleInput): this {
+    const [red, green, blue] = (style.tint ?? [0.5, 0.5, 0.55]).map((value) =>
+      finite(value, 'tint'),
+    ) as [number, number, number];
+    const grayscale = finite(style.grayscale ?? 0.6, 'grayscale');
+    this.#settings.set('fogStyle', (world) => world.setFogStyle(red, green, blue, grayscale));
+    return this;
+  }
+
+  /**
+   * Opens whatever covers a tile: the connected floor or roof above it and
+   * the walls on it. `null` closes it. Nothing opens if nothing covers the
+   * tile, so a page can follow its player with this every step.
+   */
+  setCutaway(cutaway: CutawayInput | null): this {
+    if (cutaway === null) {
+      this.#settings.set('cutaway', (world) => world.removeCutaway());
+      return this;
+    }
+    const [x, y] = [finite(cutaway.tile[0], 'tile x'), finite(cutaway.tile[1], 'tile y')];
+    const level = levelNumber(cutaway.level ?? 0);
+    const opacity = finite(cutaway.opacity ?? 0, 'opacity');
+    this.#settings.set('cutaway', (world) => world.setCutaway(x, y, level, opacity));
     return this;
   }
 

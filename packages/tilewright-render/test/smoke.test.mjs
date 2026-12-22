@@ -142,12 +142,13 @@ for (const backend of ['webgl2', 'webgpu']) {
       return;
     }
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
-    const { iso, flat, changed, resized } = result;
+    const { iso, flat, changed, resized, levels, open } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
     // renders them to the manifest's exact digests.
     assert.deepEqual(iso.digests, corpusCase('world-iso-terrain').digests);
     assert.deepEqual(resized.digests, corpusCase('world-top-down').digests);
-    for (const [name, frame] of Object.entries({ iso, flat, changed, resized })) {
+    assert.deepEqual(levels.digests, corpusCase('world-levels').digests);
+    for (const [name, frame] of Object.entries({ iso, flat, changed, resized, levels, open })) {
       const { shifted, unmatched } = frame;
       context.diagnostic(`${name}: ${shifted} pixels take a neighbouring texel`);
       assert.equal(unmatched, 0, `${name}: ${unmatched} pixels match nothing near them`);
@@ -160,6 +161,10 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(iso.shifted < 192 * 128 * 0.03 && changed.shifted < 192 * 128 * 0.03);
     assert.ok(flat.rgbaDifference <= 1, `RGBA differs by ${flat.rgbaDifference}`);
     assert.ok(resized.rgbaDifference <= 1, `RGBA differs by ${resized.rgbaDifference}`);
+    assert.ok(levels.rgbaDifference <= 1, `RGBA differs by ${levels.rgbaDifference}`);
+    assert.ok(open.rgbaDifference <= 1, `RGBA differs by ${open.rgbaDifference}`);
+    assert.notDeepEqual(open.digests, levels.digests);
+    assert.equal(result.orphaned, 'invalid-world');
     assert.ok(flat.presentedDifference <= 1, `canvas differs by ${flat.presentedDifference}`);
     assert.equal(iso.sizeBefore, 40);
     assert.equal(iso.presented, true);

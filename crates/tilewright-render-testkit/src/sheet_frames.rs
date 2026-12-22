@@ -64,6 +64,10 @@ fn view(mode: AnimationMode, clock_millis: u64) -> WorldView {
             ..Stretch::default()
         },
         ground_layer_ranks: 3,
+        levels: std::collections::BTreeMap::new(),
+        cutaway: None,
+        fog: std::collections::BTreeMap::new(),
+        fog_style: tilewright_render_world::FogStyle::default(),
         objects: vec![ground, walker],
     }
 }

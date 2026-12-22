@@ -14,7 +14,7 @@ use crate::{
     errors::{CodedError, parse_digest, safe_integer},
     packed::{SceneHeader, decode_scene},
     textures::WebTextures,
-    world::{decode_heights, decode_objects},
+    world::{decode_cutaway, decode_fog, decode_heights, decode_objects},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -26,7 +26,7 @@ use tilewright_render_api::{
 };
 use tilewright_render_wgpu::{LossSignal, WgpuRenderer};
 use tilewright_render_world::{
-    Camera, CornerRule, Projection, RetainedWorld, Stretch, WorldUpdate,
+    Camera, CornerRule, FogStyle, Level, Projection, RetainedWorld, Stretch, WorldUpdate,
 };
 use tilewright_scene::{ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport};
 use wasm_bindgen::{JsCast, prelude::*};
@@ -686,6 +686,92 @@ impl WebWorld {
         self.staged.borrow_mut().heights =
             Some(decode_heights([x, y], width, height, heights).map_err(js_error)?);
         Ok(())
+    }
+
+    /// Stages a level other than 0: its elevation, and its heights as
+    /// [`Self::set_heights`] takes them.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`.
+    #[wasm_bindgen(js_name = setLevel)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_level(
+        &self,
+        level: i16,
+        elevation: i32,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+        heights: &[i32],
+    ) -> Result<(), JsError> {
+        let heights = decode_heights([x, y], width, height, heights).map_err(js_error)?;
+        self.staged
+            .borrow_mut()
+            .levels
+            .insert(level, Some(Arc::new(Level { elevation, heights })));
+        Ok(())
+    }
+
+    /// Stages removing a level.
+    #[wasm_bindgen(js_name = removeLevel)]
+    pub fn remove_level(&self, level: i16) {
+        self.staged.borrow_mut().levels.insert(level, None);
+    }
+
+    /// Stages a level's fog: row-major tiles, 0 unseen, 1 remembered and 2
+    /// visible.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`.
+    #[wasm_bindgen(js_name = setFog)]
+    pub fn set_fog(
+        &self,
+        level: i16,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+        tiles: &[u8],
+    ) -> Result<(), JsError> {
+        let fog = decode_fog([x, y], width, height, tiles).map_err(js_error)?;
+        self.staged
+            .borrow_mut()
+            .fog
+            .insert(level, Some(Arc::new(fog)));
+        Ok(())
+    }
+
+    /// Stages clearing a level's fog.
+    #[wasm_bindgen(js_name = removeFog)]
+    pub fn remove_fog(&self, level: i16) {
+        self.staged.borrow_mut().fog.insert(level, None);
+    }
+
+    /// Stages how remembered tiles look.
+    #[wasm_bindgen(js_name = setFogStyle)]
+    pub fn set_fog_style(&self, red: f32, green: f32, blue: f32, grayscale: f32) {
+        self.staged.borrow_mut().fog_style = Some(FogStyle {
+            tint: [red, green, blue],
+            grayscale,
+        });
+    }
+
+    /// Stages opening whatever covers a tile.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`.
+    #[wasm_bindgen(js_name = setCutaway)]
+    pub fn set_cutaway(&self, x: f64, y: f64, level: i16, opacity: f32) -> Result<(), JsError> {
+        let cutaway = decode_cutaway([x, y], level, opacity).map_err(js_error)?;
+        self.staged.borrow_mut().cutaway = Some(Some(cutaway));
+        Ok(())
+    }
+
+    /// Stages closing the cutaway.
+    #[wasm_bindgen(js_name = removeCutaway)]
+    pub fn remove_cutaway(&self) {
+        self.staged.borrow_mut().cutaway = Some(None);
     }
 
     /// Stages terrain stretching. `rule` is 0 for the mean, 1 for the
