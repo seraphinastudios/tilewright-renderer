@@ -220,6 +220,11 @@ async function run() {
   addGrade(cold);
   renderer.submitWorld(cold, { clockMillis: 700 });
   const grade = await comparison(renderer);
+  renderer.render();
+  grade.presentedDifference = colourDifference(
+    canvasPixels(canvas),
+    renderer.renderReference().rgba,
+  );
   renderer.resize(255, 190);
 
   // The interface draws over a scene's bloom.
@@ -233,6 +238,15 @@ async function run() {
   glare.sprite({ ...lamp, id: 8, x: 130, layer: 'interface', pickable: false });
   renderer.submit(glare);
   const covered = await comparison(renderer);
+
+  // All five numbers of a scene's grade count, each in its own place.
+  renderer.submit(
+    renderer.scene({
+      clearColor: [200 / 255, 100 / 255, 50 / 255, 1],
+      grade: { tint: [0.5, 1, 1.5], contrast: 0.8, saturation: 0.5 },
+    }),
+  );
+  const mood = [...(await renderer.readFrame()).rgba.subarray(0, 4)];
 
   renderer.resize(224, 192);
   renderer.submitWorld(terrainWorld(renderer, textures));
@@ -294,6 +308,7 @@ async function run() {
     warm,
     badGrade,
     covered,
+    mood,
     relit,
     unlit,
     tooWide,

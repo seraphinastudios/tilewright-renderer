@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // tilewright_render_resources::bloom_rgba8 in four passes, the last of which
-// also does its grade_rgba8. Everything is in whole numbers, so each pass gives the reference's exact values.
+// also does its grade_rgba8. Everything is in whole numbers, so each pass
+// gives the reference's exact values.
 
 struct Kernel {
     // Threshold, strength, reach.

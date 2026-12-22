@@ -3778,6 +3778,40 @@ mod tests {
     }
 
     #[test]
+    fn a_grade_gives_the_exact_values_of_the_reference_from_the_same_picture() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(255, 190)) else {
+            eprintln!("skipping GPU comparison: no supported adapter");
+            return;
+        };
+        let bright = bloom_world_scene(255, 190).unwrap();
+        let dull = bright.clone().with_bloom(None).unwrap();
+        for scene in [bright, dull] {
+            let mut draw = |scene: &tilewright_scene::SceneBundle| {
+                let request = RenderRequest {
+                    scene,
+                    resources: world_provider().unwrap(),
+                };
+                renderer.render(request).unwrap()
+            };
+            let plain = draw(&scene);
+            for tint in [[1.0; 3], [2.0; 3], [0.0, 1.0, 2.0], [0.33, 1.7, 0.91]] {
+                for (contrast, saturation) in [(0.0, 1.0), (0.37, 2.0), (1.0, 0.61), (2.0, 0.0)] {
+                    let grade = tilewright_scene::Grade {
+                        tint,
+                        contrast,
+                        saturation,
+                    };
+                    let graded = draw(&scene.clone().with_grade(Some(grade)).unwrap());
+                    let mut wanted = plain.rgba8.clone();
+                    tilewright_render_resources::grade_rgba8(&mut wanted, &grade);
+                    assert!(wanted == graded.rgba8, "{grade:?}");
+                    assert_eq!(plain.semantic_ids, graded.semantic_ids);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn one_renderer_draws_scenes_with_and_without_bloom_in_turn() {
         let target = offscreen_target(255, 190);
         let Ok(mut renderer) = WgpuRenderer::new(target) else {
