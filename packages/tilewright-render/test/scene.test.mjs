@@ -98,6 +98,7 @@ test('a scene keeps its bloom, with defaults, until told otherwise', () => {
   assert.equal(scene.reset({ bloom: null }).options.bloom, null);
   assert.equal(new SceneBuilder({ width: 4, height: 4 }).options.bloom, null);
   assert.equal(code(() => scene.reset({ bloom: { radius: '9' } })), 'invalid-argument');
+  assert.equal(code(() => scene.reset({ bloom: true })), 'invalid-argument');
 });
 
 test('a spot is flagged and not pickable', () => {

@@ -230,6 +230,9 @@ function writeCorners(floats: Float32Array, offset: number, value: unknown, name
 
 /** A bloom's values, with defaults filled in; the renderer checks their range. */
 export function bloomValues(bloom: BloomInput): Required<BloomInput> {
+  if (typeof bloom !== 'object' || bloom === null) {
+    throw new TilewrightError('invalid-argument', 'bloom must be an object');
+  }
   const { threshold = 0.7, strength = 0.6, radius = 24 } = bloom;
   if (![threshold, strength, radius].every((value) => typeof value === 'number')) {
     throw new TilewrightError('invalid-argument', 'bloom must hold numbers');

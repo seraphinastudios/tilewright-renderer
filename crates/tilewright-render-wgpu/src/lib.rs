@@ -1473,6 +1473,9 @@ impl Renderer for WgpuRenderer {
         self.metrics.surface_reconfigurations += 1;
         self.offscreen = None;
         self.surface_depth = None;
+        if let Some(passes) = &mut self.bloom {
+            passes.release();
+        }
         // Counted above, so the next configuration is not a recovery too.
         if let Some(owned) = &mut self.owned_surface {
             owned.state = SurfaceState::Unconfigured;
@@ -3744,9 +3747,11 @@ mod tests {
                 .and_then(|scene| scene.with_bloom(Some(bloom)))
                 .unwrap();
                 assert_eq!(scene.world_quads(), count - interface);
-                // One step from the picture, and one from the bloom of it.
+                // One step from the picture, and up to the strength from its bloom.
+                let allowance = if bloom.strength > 1.0 { 3 } else { 2 };
                 let resources = synthetic_provider().unwrap();
-                if assert_matches_reference_with_allowance(&scene, &resources, 2).is_none() {
+                if assert_matches_reference_with_allowance(&scene, &resources, allowance).is_none()
+                {
                     return;
                 }
             }
@@ -3783,6 +3788,39 @@ mod tests {
         assert_eq!(without.metrics.target_allocation_bytes, 0);
         assert_eq!(again.metrics.target_allocation_bytes, targets);
         assert_eq!(kept.metrics.target_allocation_bytes, 0);
+    }
+
+    #[test]
+    fn bloom_follows_new_values_and_new_sizes() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(255, 190)) else {
+            eprintln!("skipping GPU comparison: no supported adapter");
+            return;
+        };
+        let wide = bloom_world_scene(255, 190).unwrap();
+        let faint = tilewright_scene::Bloom {
+            strength: 0.2,
+            radius: 5.0,
+            ..wide.bloom().unwrap()
+        };
+        let faint = wide.clone().with_bloom(Some(faint)).unwrap();
+        let small = bloom_world_scene(130, 170).unwrap();
+        for scene in [&wide, &faint, &small, &wide] {
+            let request = RenderRequest {
+                scene,
+                resources: world_provider().unwrap(),
+            };
+            let size = scene.viewport();
+            if (renderer.target().width, renderer.target().height) != (size.width, size.height) {
+                renderer.resize(size.width, size.height).unwrap();
+            }
+            let expected = ReferenceRenderer::new(offscreen_target(size.width, size.height))
+                .unwrap()
+                .render(request.clone())
+                .unwrap();
+            let shown = renderer.render(request).unwrap();
+            let most = shown.rgba8.iter().zip(&expected.rgba8);
+            assert!(most.map(|(a, b)| a.abs_diff(*b)).max().unwrap() <= 2);
+        }
     }
 
     #[test]

@@ -108,9 +108,10 @@ changes alpha or the picking planes.
 The blur conserves light: a small lamp has a faint halo, a large window a strong
 one. The bright parts are averaged over blocks of 4 × 4 pixels and blurred
 there, in whole numbers, so every renderer computes the same bloom from the same
-picture. As renderers may differ by one step in the picture, they may differ by
-two with its bloom. It reads at most 15 texels a pixel, whatever its values, and is not
-counted in `maximum_raster_samples`.
+picture. Renderers may differ by one step in the picture, and bloom adds at most
+its strength, rounded up, to that: two steps in all for a strength of up to 1. It
+reads at most 15 texels a pixel, whatever its values, and is not counted in
+`maximum_raster_samples`.
 
 ## Texture frames
 
