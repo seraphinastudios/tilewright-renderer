@@ -91,6 +91,15 @@ test('records pack every field little-endian', () => {
   assert.deepEqual([...bytes.slice(156, 160)], [1, 2, 1, 2]);
 });
 
+test('a scene keeps its bloom, with defaults, until told otherwise', () => {
+  const scene = new SceneBuilder({ width: 4, height: 4, bloom: { radius: 9 } });
+  assert.deepEqual(scene.options.bloom, { threshold: 0.7, strength: 0.6, radius: 9 });
+  assert.equal(scene.reset({ revision: 2 }).options.bloom.radius, 9);
+  assert.equal(scene.reset({ bloom: null }).options.bloom, null);
+  assert.equal(new SceneBuilder({ width: 4, height: 4 }).options.bloom, null);
+  assert.equal(code(() => scene.reset({ bloom: { radius: '9' } })), 'invalid-argument');
+});
+
 test('integer fields are checked rather than truncated', () => {
   const scene = new SceneBuilder({ width: 4, height: 4 });
   assert.equal(code(() => scene.sprite({ ...sprite(1.5) })), 'invalid-argument');

@@ -10,8 +10,10 @@
 //! A quad may draw one [`TextureRect`] frame of an atlas or sprite sheet;
 //! [`SpriteSheet`] numbers the frames of a regular grid.
 
+mod bloom;
 mod light;
 
+pub use bloom::{Bloom, MAXIMUM_BLOOM_RADIUS};
 pub use light::{
     LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE,
     QuadLight,
@@ -23,7 +25,8 @@ use std::{collections::HashSet, fmt, sync::Arc};
 /// optional texture frames: a quad can draw one rectangle of an atlas or
 /// sprite sheet, with its texture coordinates relative to that rectangle.
 /// Version 4 added an optional [`LightField`] that quads can take light from.
-pub const SCENE_BUNDLE_VERSION: u32 = 5;
+/// Version 5 added spots, and version 6 an optional [`Bloom`].
+pub const SCENE_BUNDLE_VERSION: u32 = 6;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -366,6 +369,7 @@ pub struct SceneBundle {
     viewport: Viewport,
     clear_color: [f32; 4],
     light: Option<Arc<LightField>>,
+    bloom: Option<Bloom>,
     quads: Vec<Quad>,
 }
 
@@ -498,8 +502,20 @@ impl SceneBundle {
             viewport,
             clear_color,
             light,
+            bloom: None,
             quads: values,
         })
+    }
+
+    /// The scene with bloom, or without it for `None`.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidValue`] for a value outside its range.
+    pub fn with_bloom(self, bloom: Option<Bloom>) -> Result<Self, Error> {
+        if bloom.is_some_and(|bloom| !bloom.valid()) {
+            return Err(Error::InvalidValue);
+        }
+        Ok(Self { bloom, ..self })
     }
 
     #[must_use]
@@ -531,6 +547,20 @@ impl SceneBundle {
     #[must_use]
     pub const fn light(&self) -> Option<&Arc<LightField>> {
         self.light.as_ref()
+    }
+
+    /// The bloom over the scene's world.
+    #[must_use]
+    pub const fn bloom(&self) -> Option<Bloom> {
+        self.bloom
+    }
+
+    /// How many of the quads, from the first, bloom covers: all but the
+    /// interface, which sorts last.
+    #[must_use]
+    pub fn world_quads(&self) -> usize {
+        self.quads
+            .partition_point(|quad| quad.layer != Layer::Interface)
     }
 
     #[must_use]

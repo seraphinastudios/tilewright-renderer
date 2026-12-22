@@ -389,6 +389,9 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   has `floors` in `setWalls` and no objects.
 - `shadow` on an object casts a soft shadow that turns with the sun. Leave it
   out for art that has a shadow painted in.
+- `setBloom({ threshold: 0.7, strength: 0.6, radius: 24 })` lets the bright parts
+  of the world spread over what is around them, with or without lighting. A
+  scene takes `bloom` in its options; its interface layer stays clear of it.
 - `contact` on a standing object darkens the ground right under it, with or
   without lighting: `contact: { radius: 0.35, strength: 0.5 }`. It moves with
   `offset` and stays on the ground when `z` lifts the object.

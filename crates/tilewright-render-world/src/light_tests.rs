@@ -44,6 +44,7 @@ pub(crate) fn dark() -> WorldView {
         fog_style: crate::FogStyle::default(),
         slope_light: crate::SlopeLight::default(),
         sky: None,
+        bloom: None,
         lighting: Some(Lighting {
             ambient: [0.0; 3],
             maximum: 2.0,

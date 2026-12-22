@@ -9,8 +9,8 @@
 
 use crate::textures::WebTextures;
 use tilewright_scene::{
-    Glow, Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
-    Viewport,
+    Bloom, Glow, Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
+    TextureRect, Viewport,
 };
 
 /// Bytes per packed quad: 39 little-endian 32-bit words, then the
@@ -40,6 +40,7 @@ pub struct SceneHeader {
     pub clock_millis: u64,
     pub viewport: Viewport,
     pub clear_color: [f32; 4],
+    pub bloom: Option<Bloom>,
 }
 
 /// Why a packed scene was refused.
@@ -105,6 +106,7 @@ pub fn decode_scene(
         quads,
         limits,
     )
+    .and_then(|scene| scene.with_bloom(header.bloom))
     .map_err(DecodeError::Scene)
 }
 
@@ -267,6 +269,7 @@ mod tests {
                 scale_milli: 1_000,
             },
             clear_color: [0.1, 0.2, 0.3, 1.0],
+            bloom: None,
         }
     }
 

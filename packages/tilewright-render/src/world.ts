@@ -9,6 +9,7 @@
 
 import { TilewrightError } from './errors.js';
 import {
+  type BloomInput,
   type Color,
   MAXIMUM_QUADS,
   type Point,
@@ -16,6 +17,7 @@ import {
   type TextureIdentity,
   type TextureRect,
   U32_MAX,
+  bloomValues,
   colorChannels,
   digestBytes,
   integer,
@@ -302,6 +304,7 @@ export interface WorldOptions {
   readonly slopeLight?: SlopeLightInput;
   readonly lighting?: LightingInput;
   readonly sky?: SkyInput;
+  readonly bloom?: BloomInput;
   /** Ranks below this draw before every other object in top-down views. */
   readonly groundRanks?: number;
 }
@@ -513,6 +516,9 @@ export class World {
     if (options.sky) {
       this.setSky(options.sky);
     }
+    if (options.bloom) {
+      this.setBloom(options.bloom);
+    }
     if (options.groundRanks !== undefined) {
       this.setGroundRanks(options.groundRanks);
     }
@@ -720,6 +726,20 @@ export class World {
       ]),
     );
     this.#settings.set('sky', (world) => world.setSky(...open, wallHeight, lights));
+    return this;
+  }
+
+  /**
+   * Lets the bright parts of the world spread over what is around them; `null`
+   * turns it off. The radius is in art pixels and follows the zoom.
+   */
+  setBloom(bloom: BloomInput | null): this {
+    if (bloom === null) {
+      this.#settings.set('bloom', (world) => world.removeBloom());
+      return this;
+    }
+    const { threshold, strength, radius } = bloomValues(bloom);
+    this.#settings.set('bloom', (world) => world.setBloom(threshold, strength, radius));
     return this;
   }
 

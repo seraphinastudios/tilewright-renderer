@@ -144,6 +144,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
     const { iso, flat, changed, resized, levels, open, terrain } = result;
     const { lit, storeys, sky, skyless, contact, relit, unlit } = result;
+    const { bloom, dull, covered, badBloom } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
     // renders them to the manifest's exact digests.
     assert.deepEqual(iso.digests, corpusCase('world-iso-terrain').digests);
@@ -155,6 +156,12 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual(sky.digests, corpusCase('world-light-sky').digests);
     assert.notDeepEqual(skyless.digests.rgba8, sky.digests.rgba8);
     assert.deepEqual(contact.digests, corpusCase('world-contact').digests);
+    assert.deepEqual(bloom.digests, corpusCase('world-bloom').digests);
+    assert.ok(bloom.presentedDifference <= 1, `canvas differs by ${bloom.presentedDifference}`);
+    assert.notDeepEqual(dull.digests.rgba8, bloom.digests.rgba8);
+    assert.ok(bloom.rgbaDifference <= 1, `RGBA differs by ${bloom.rgbaDifference}`);
+    assert.ok(covered.rgbaDifference <= 2, `RGBA differs by ${covered.rgbaDifference}`);
+    assert.equal(badBloom, 'invalid-world');
     assert.ok(lit.rgbaDifference <= 1, `RGBA differs by ${lit.rgbaDifference}`);
     assert.ok(lit.presentedDifference <= 1, `canvas differs by ${lit.presentedDifference}`);
     assert.notDeepEqual(relit.digests.rgba8, lit.digests.rgba8);
@@ -172,6 +179,9 @@ for (const backend of ['webgl2', 'webgpu']) {
       storeys,
       sky,
       skyless,
+      bloom,
+      dull,
+      covered,
       relit,
       unlit,
     })) {

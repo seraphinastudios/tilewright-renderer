@@ -84,6 +84,7 @@ fn view(standing: Option<WorldObject>, heights: HeightField, ground: TextureRef)
         fog_style: tilewright_render_world::FogStyle::default(),
         lighting: None,
         sky: None,
+        bloom: None,
         lights: std::collections::BTreeMap::new(),
         walls: std::collections::BTreeMap::new(),
         ambient: std::collections::BTreeMap::new(),

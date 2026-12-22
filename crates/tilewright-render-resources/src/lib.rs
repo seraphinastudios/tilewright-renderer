@@ -3,6 +3,9 @@
 
 #![forbid(unsafe_code)]
 
+mod bloom;
+
+pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use tilewright_scene::{

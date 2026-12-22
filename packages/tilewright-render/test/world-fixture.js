@@ -110,6 +110,11 @@ export function addContacts(world) {
   });
 }
 
+/** Turns `litWorld` into testkit's `bloom_world_scene`. */
+export function addBloom(world) {
+  world.setBloom({ threshold: 0.4, strength: 0.9, radius: 21 });
+}
+
 /** Testkit's `top_down_world_scene`: a field with an animated object. */
 export function topDownWorld(renderer, textures) {
   const world = renderer.world({

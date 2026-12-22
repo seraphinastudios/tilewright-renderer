@@ -14,7 +14,7 @@ use tilewright_render_world::{
     SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField, WorldObject, WorldView, compile,
 };
 use tilewright_scene::{
-    Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
+    Bloom, Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
 };
 
 const GRASS: u64 = 101;
@@ -276,6 +276,7 @@ fn iso_world_view(width: u32, height: u32) -> WorldView {
         fog_style: tilewright_render_world::FogStyle::default(),
         lighting: None,
         sky: None,
+        bloom: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -359,6 +360,7 @@ pub fn top_down_world_scene(
         fog_style: tilewright_render_world::FogStyle::default(),
         lighting: None,
         sky: None,
+        bloom: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -440,6 +442,7 @@ pub fn levels_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
         fog_style: FogStyle::default(),
         lighting: None,
         sky: None,
+        bloom: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -533,6 +536,7 @@ pub fn terrain_world_scene(
         fog_style: FogStyle::default(),
         lighting: None,
         sky: None,
+        bloom: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -554,6 +558,20 @@ pub fn terrain_world_scene(
 /// Returns a scene validation error for dimensions outside scene bounds.
 pub fn lit_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
     compiled(&lit_world_view(width, height))
+}
+
+/// [`lit_world_scene`] with bloom around what is bright.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn bloom_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = lit_world_view(width, height);
+    view.bloom = Some(Bloom {
+        threshold: 0.4,
+        strength: 0.9,
+        radius: 21.0,
+    });
+    compiled(&view)
 }
 
 /// [`lit_world_scene`] with light that reaches from level to level: a lamp
@@ -756,6 +774,7 @@ fn lit_world_view(width: u32, height: u32) -> WorldView {
         fog_style: FogStyle::default(),
         slope_light: SlopeLight::default(),
         sky: None,
+        bloom: None,
         lighting: Some(Lighting {
             ambient: [0.3, 0.32, 0.45],
             ..Lighting::default()
@@ -968,6 +987,7 @@ pub fn ground_grid_view(
         fog_style: tilewright_render_world::FogStyle::default(),
         lighting: None,
         sky: None,
+        bloom: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),

@@ -181,6 +181,9 @@ never depends on the order of earlier updates.
     the same in any light. It follows the slope of the ground and the object's
     `offset_px`, but not its `z`. Its radius is at most half the footprint, so
     it stays on the object's own ground.
+  - *Bloom.* A view's `bloom` is the scene's, with its radius scaled by the
+    zoom. It works with or without light; under light, emissive art stands out
+    most.
   - *Moving suns.* The view says where a sun stands `next` and how much of its
     light already comes from there, so shadows blend from one place to the
     next. The caller works out both from its own time of day. While none comes

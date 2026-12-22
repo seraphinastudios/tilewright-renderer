@@ -35,8 +35,9 @@ use std::{
 };
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
-    Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad,
-    QuadLight, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport,
+    Bloom, Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_BLOOM_RADIUS,
+    MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad, QuadLight, ResourceId, Sampling, SceneBundle,
+    SceneLimits, SemanticId, TextureRect, Viewport,
 };
 
 /// Most frames one animation may list.
@@ -766,6 +767,10 @@ pub struct WorldView {
     pub lighting: Option<Lighting>,
     /// The light that comes from the sky; it counts with `lighting`.
     pub sky: Option<Sky>,
+    /// Lets the bright parts of the view spread over what is around them. The
+    /// radius is in art pixels: it grows and shrinks with the zoom, up to
+    /// [`MAXIMUM_BLOOM_RADIUS`] pixels of the view.
+    pub bloom: Option<Bloom>,
     /// The lights, by an identity of their own.
     pub lights: BTreeMap<u32, Light>,
     /// Per level, what stops light.
@@ -979,6 +984,10 @@ fn emit_scene(
         height: view.camera.height,
         scale_milli: scale_milli as u32,
     };
+    let bloom = view.bloom.map(|bloom| Bloom {
+        radius: (bloom.radius * view.camera.zoom).min(MAXIMUM_BLOOM_RADIUS),
+        ..bloom
+    });
     SceneBundle::from_lit_quads(
         view.revision,
         view.clock_millis,
@@ -988,6 +997,7 @@ fn emit_scene(
         quads,
         limits,
     )
+    .and_then(|scene| scene.with_bloom(bloom))
     .map_err(Error::Scene)
 }
 
@@ -1092,6 +1102,7 @@ fn camera_ok(view: &WorldView) -> bool {
         && view.stretch.pixels_per_unit >= 0.0
         && view.stretch.cliff_threshold.is_none_or(|value| value >= 0)
         && view.slope_light.valid()
+        && view.bloom.is_none_or(|bloom| bloom.valid())
 }
 
 fn coordinate(value: i64) -> bool {
