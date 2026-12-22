@@ -135,7 +135,8 @@ export interface WorldObjectInput {
   readonly emissive?: boolean;
   /**
    * Casts a soft shadow in the light of the sky, for art that has none painted
-   * in: an upright column in the middle of its footprint.
+   * in: an upright column in the middle of its footprint. A world may have
+   * about 10,000 slim ones.
    */
   readonly shadow?: {
     /** In art pixels, 0 to 4,096. */

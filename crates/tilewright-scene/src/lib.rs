@@ -709,8 +709,8 @@ fn valid_color(color: [f32; 4]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Digest256, Glow, Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
-        Sprite, SpriteSheet, TextureRect, Viewport,
+        Bloom, Digest256, Glow, Layer, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Sampling,
+        SceneBundle, SceneLimits, SemanticId, Sprite, SpriteSheet, TextureRect, Viewport,
     };
 
     fn sprite(order: u32, depth: i16) -> Sprite {
@@ -754,6 +754,56 @@ mod tests {
         assert_eq!(scene.version(), 6);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
+    }
+
+    #[test]
+    fn bloom_is_checked_and_covers_all_but_the_interface() {
+        let on = |layer, order| Sprite {
+            layer,
+            ..sprite(order, 0)
+        };
+        let scene = SceneBundle::new(
+            1,
+            0,
+            viewport(),
+            [0.0, 0.0, 0.0, 1.0],
+            [
+                on(Layer::Interface, 0),
+                on(Layer::Effect, 1),
+                on(Layer::World, 2),
+            ],
+            SceneLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(scene.world_quads(), 2);
+        let most = Bloom {
+            threshold: 1.0,
+            strength: 2.0,
+            radius: MAXIMUM_BLOOM_RADIUS,
+        };
+        let with = |bloom| {
+            scene
+                .clone()
+                .with_bloom(Some(bloom))
+                .map(|scene| scene.bloom())
+        };
+        assert_eq!(with(most), Ok(Some(most)));
+        for bad in [
+            Bloom {
+                strength: 2.01,
+                ..most
+            },
+            Bloom {
+                threshold: f32::NAN,
+                ..most
+            },
+            Bloom {
+                radius: 129.0,
+                ..most
+            },
+        ] {
+            assert_eq!(with(bad), Err(super::Error::InvalidValue));
+        }
     }
 
     #[test]

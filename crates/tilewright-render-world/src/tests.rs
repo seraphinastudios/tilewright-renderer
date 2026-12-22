@@ -3673,7 +3673,10 @@ fn contact_shadows_lie_on_the_ground_under_the_art() {
     }
     object.contact = contact(1.0, 1.0);
     object.footprint = [2, 3];
-    assert!(accepted(object));
+    assert!(accepted(object.clone()));
+    // The shorter side counts.
+    object.contact = contact(1.5, 1.0);
+    assert!(!accepted(object));
     let mut floor = ground(1, [0, 0]);
     floor.contact = contact(0.2, 0.5);
     assert!(!accepted(floor));
@@ -3795,6 +3798,10 @@ fn contact_shadows_fit_their_footprint_at_any_zoom_and_fade_with_sight() {
         )
     };
     let with = cost(&view);
+    // Out of view, too, so that moving the camera never breaks a budget.
+    let mut away = view.clone();
+    away.camera.center = [500.0; 2];
+    assert_eq!(cost(&away), with);
     view.objects[0].contact = None;
     let without = cost(&view);
     assert_eq!(with.0, without.0 + 1);
