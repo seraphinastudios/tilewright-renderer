@@ -5,15 +5,16 @@ The renderer runs in browsers as the same Rust core compiled to
 unavailable, behind a TypeScript API:
 
 - `crates/tilewright-render-web` holds the `wasm-bindgen` bindings, a texture
-  store and the packed-scene decoder. Its version follows the workspace; it is
+  store and the decoders for packed scenes and world objects. Its version follows the workspace; it is
   not published to crates.io.
 - `packages/tilewright-render` is the TypeScript package
   `@seraphinastudios/tilewright-render`. It is not on the npm registry: every
   source release carries it as an attested tarball (see
   [Release asset](#release-asset)), or build it from this repository.
 
-Pages build scenes, never packs or content files. Consumers turn their state
-into quads, as native consumers do, and the renderer validates every scene
+Pages build scenes or tile worlds, never packs or content files. Consumers turn
+their state into quads, or keep a [world](#worlds) that the renderer projects
+and orders, and the renderer validates every scene
 exactly as the native renderers do.
 
 ## Bundles
@@ -22,15 +23,16 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 654 KB | 157 KB |
-| `full` | WebGPU and WebGL2 | 4,139 KB | 1,090 KB |
+| `webgpu` | WebGPU | 776 KB | 199 KB |
+| `full` | WebGPU and WebGL2 | 4,241 KB | 1,129 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-sizes are for the `web` Cargo profile (size-optimised, link-time optimisation,
-one codegen unit) without a separate `wasm-opt` pass; `tools/build-web.sh`
+world compiler takes about 38 KB gzipped of each. The
+sizes are for the `web` Cargo profile (size-optimised except the world
+compiler, link-time optimisation, one codegen unit) without a separate `wasm-opt` pass; `tools/build-web.sh`
 prints them for every build.
 
 ## Build
@@ -248,6 +250,87 @@ context, on a new canvas), `busy` and
 `destroyed`. Arguments are checked before they reach WebAssembly, so a
 fractional or out-of-range size never wraps.
 
+## Worlds
+
+A page that draws a tile map can keep it in the renderer as a world, and send
+only what changes. The renderer then does what `tilewright-render-world` does
+for native consumers: projection, stretched terrain, draw order, animation
+frames and culling. See [the world compiler](ARCHITECTURE.md#world-compiler)
+for the rules.
+
+```ts
+const world = renderer.world({
+  projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+  camera: { center: [12, 9] },
+  groundRanks: 2,
+});
+world.setHeights({ origin: [0, 0], width: 24, height: 18, values: heights });
+world.put({ id: 1, tile: [0, 0], anchor: 'ground', texture: grass });
+world.put({ id: 900, tile: [12, 9], anchor: 'standing', rank: 5, texture: hero });
+// …then, each frame, only what changed:
+world.update(900, { offset: [stepX, stepY] });
+world.setCamera({ center: [cameraX, cameraY] });
+renderer.submitWorld(world, { clockMillis: Math.floor(time) });
+renderer.render();
+```
+
+- `put` adds an object or replaces the one with its `id`, `update` changes
+  some of its fields, `remove` and `clear` forget objects, and `get` and
+  `size` count changes not yet submitted. Changes to one object between two
+  frames are sent once. `WorldObjectInput` documents every field. Do not
+  change an input's arrays afterwards: a later `update` reads them again.
+- Ground art covers its tile, so a ground object with an `offset`, `z`,
+  `scale`, `rotation` or `glow` is refused, and so is one of several tiles in
+  an isometric world.
+- `submitWorld` applies the changes together, draws at the drawing buffer's
+  size and makes the result the current scene, as `submit` does. If the
+  renderer refuses a change (`invalid-world`, `unknown-texture`,
+  `limit-exceeded`), every change since the last submit is dropped, the
+  camera's and settings' too, and the current scene stays.
+- A world belongs to the renderer that made it. After `device-lost`, make a
+  new one with the new renderer and put the objects again. A texture must be
+  uploaded before an object using it is submitted, and stay until no object
+  uses it.
+- Pages may mix worlds and scenes, but a frame draws one or the other.
+- A world of 3,072 objects on 48 × 48 bent tiles at 1,280 × 720 takes about
+  4.5 ms of CPU time a frame when the camera moves, 5 ms when 20 objects move
+  too, and 10 ms to send whole (Chrome on a Ryzen 9 9950X3D).
+- The texture coordinates of bent ground follow its triangles, whose corners a
+  GPU may round to 1/16 px. Such a GPU, SwiftShader among them, can pick the
+  neighbouring texel where a sample lies almost on a texel's edge: about 2%
+  of the pixels of a hilly view. Which object covers each pixel is not
+  affected, nor is flat ground or standing art.
+
+### Packed objects
+
+`change` on the binding takes the changed objects as little-endian records,
+each a 108-byte head followed by 68 bytes per animation frame. Rust code can
+use `tilewright_render_web::world::encode_object`.
+
+| Word | Field |
+| --- | --- |
+| 0 | semantic ID (`u32`) |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once) |
+| 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
+| 3 | footprint width and height (`u16` each) |
+| 4 | z (`i32`) |
+| 5 | animation phase in milliseconds (`u32`) |
+| 6–9 | tile x and y (`f64` each, whole numbers) |
+| 10–11 | offset (`f32` x/y) |
+| 12–13 | scale (`f32` x/y) |
+| 14–15 | rotation in degrees, alpha (`f32`) |
+| 16–19 | tint (`f32` RGB), greyscale (`f32`) |
+| 20–25 | glow colour (`f32` RGBA), radius (`f32`), pulse in milliseconds (`u32`); zero without the glow flag |
+| 26 | number of frames (`u32`) |
+
+| Word of a frame | Field |
+| --- | --- |
+| 0–1 | resource ID, low and high 32 bits |
+| 2–3 | resource revision, low and high 32 bits |
+| 4–7 | texture rectangle x, y, width, height (`u32`; all zero for the whole texture) |
+| 8 | milliseconds shown (`u32`) |
+| bytes 36–67 | the texture's SHA-256 digest |
+
 ## Packed scenes
 
 A scene crosses into WebAssembly as one buffer of 188-byte little-endian
@@ -311,7 +394,12 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   digests, so the packed records reproduce the Rust scene exactly;
 - checks that the GPU frame's semantic, depth and coverage planes equal the
   reference and that its RGBA is within one 8-bit step;
-- checks the presented canvas pixels, typed errors, and a resize.
+- checks the presented canvas pixels, typed errors, and a resize;
+- builds the corpus world views as [worlds](#worlds) (`test/world-fixture.js`)
+  and checks them the same way, changes one and compares it with a world built
+  afresh, and checks that a refused change leaves the world and scene as they
+  were. In bent terrain a pixel may match a neighbouring pixel of the
+  reference instead.
 
 A third test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;

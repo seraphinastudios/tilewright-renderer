@@ -17,7 +17,9 @@ import {
   type TextureIdentity,
   checkDigest,
   colorChannels,
+  integer,
 } from './scene.js';
+import { World, type WorldOptions } from './world.js';
 
 export { TilewrightError, type TilewrightErrorCode } from './errors.js';
 export {
@@ -37,6 +39,17 @@ export {
   type TextureIdentity,
   type TextureRect,
 } from './scene.js';
+export {
+  type World,
+  type AnimationInput,
+  type CameraInput,
+  type FrameInput,
+  type HeightsInput,
+  type Projection,
+  type StretchInput,
+  type WorldObjectInput,
+  type WorldOptions,
+} from './world.js';
 export type { Bundle } from './bindings.js';
 
 export type Backend = 'webgpu' | 'webgl2';
@@ -204,6 +217,7 @@ function plainBytes(view: unknown, name: string, code: 'invalid-texture' | 'inva
 }
 
 type WebRenderer = Awaited<ReturnType<BindingsModule['WebRenderer']['create']>>;
+type WebWorld = ReturnType<WebRenderer['createWorld']>;
 type WebFrame = ReturnType<WebRenderer['renderReference']>;
 
 async function webgpuAdapterAvailable(): Promise<boolean> {
@@ -344,6 +358,8 @@ export class TilewrightRenderer {
    */
   readonly maximumTextureSide: number;
   #inner: WebRenderer | undefined;
+  /** The bindings of the worlds this renderer made. */
+  readonly #worlds = new WeakMap<World, WebWorld>();
   #width: number;
   #height: number;
 
@@ -587,6 +603,33 @@ export class TilewrightRenderer {
         records,
       ),
     );
+  }
+
+  /** An empty tile world that draws this renderer's textures. */
+  world(options: WorldOptions): World {
+    const world = new World(options);
+    this.#worlds.set(
+      world,
+      this.#call((inner) => inner.createWorld()),
+    );
+    return world;
+  }
+
+  /**
+   * Applies a world's changes since its last submit and makes the result the
+   * scene `render` and `readFrame` draw, at the drawing buffer's size. The
+   * changes apply together: if the renderer rejects them, they are all
+   * dropped, and the world and the current scene stay as they were.
+   */
+  submitWorld(world: World, options: { readonly clockMillis?: number } = {}): void {
+    const binding = this.#worlds.get(world);
+    if (binding === undefined) {
+      throw new TilewrightError('invalid-argument', 'the world belongs to another renderer');
+    }
+    const clock = integer(options.clockMillis ?? 0, 'clockMillis', 0, Number.MAX_SAFE_INTEGER);
+    this.#call((inner) => {
+      World.flush(world, binding, () => inner.submitWorld(binding, clock));
+    });
   }
 
   /**

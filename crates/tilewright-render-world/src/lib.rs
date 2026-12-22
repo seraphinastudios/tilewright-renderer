@@ -9,6 +9,10 @@
 //! top-down), terrain stretching, draw order, animation frame selection and
 //! object effects, and produces textured quads for any renderer backend.
 
+mod retained;
+
+pub use retained::{RetainedWorld, UpdateError, WorldUpdate};
+
 use std::{collections::HashSet, fmt};
 use tilewright_scene::{
     Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_SCENE_TEXTURES, Quad, ResourceId,
@@ -721,10 +725,31 @@ impl std::error::Error for Error {}
 /// frames adds O(n) work for n frames, as validating them already costs,
 /// and O(log n) per choice, with no allocation per object.
 pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Error> {
+    let objects: Vec<&WorldObject> = view.objects.iter().collect();
+    let draws = draw_order(view, &objects, limits)?;
+    emit_scene(view, &objects, &draws, true, limits)
+}
+
+/// One draw of an object, by its index in the view's object list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Draw {
+    object: u32,
+    repeat: bool,
+}
+
+/// Validates a view and returns its draws in painter order. The order does
+/// not depend on the camera centre, the clock or the viewport.
+///
+/// `objects` stands in for `view.objects`, which is not read, so a retained
+/// world can lend its own objects without copying them.
+fn draw_order(
+    view: &WorldView,
+    objects: &[&WorldObject],
+    limits: SceneLimits,
+) -> Result<Vec<Draw>, Error> {
     // Bound ordering and frame work by the scene budget before allocating or
     // traversing anything.
-    let (draws, frame_count) = view
-        .objects
+    let (draws, _) = objects
         .iter()
         .try_fold((0_usize, 0_usize), |(draws, frames), object| {
             let count = object.animation.frames.len();
@@ -737,68 +762,84 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
             (count <= MAXIMUM_ANIMATION_FRAMES).then_some((draws, frames))
         })
         .ok_or(Error::Scene(tilewright_scene::Error::LimitExceeded))?;
-    validate(view, limits)?;
+    validate(view, objects, limits)?;
     let projector = Projector::new(view, limits);
-    check_emission(view, &projector, limits)?;
-    let ground_first = projector.ground_first(view);
-    let mut entries: Vec<Entry<'_>> = Vec::with_capacity(draws);
-    for (index, object) in view.objects.iter().enumerate() {
+    check_emission(view, objects, &projector, limits)?;
+    let ground_first = projector.ground_first(view, objects);
+    let mut entries: Vec<(OrderKey, Draw)> = Vec::with_capacity(draws);
+    for (index, object) in objects.iter().enumerate() {
         let sequence = u32::try_from(index).map_err(|_| Error::InvalidValue)?;
         let first = ground_first.get(index).copied().unwrap_or(false);
-        entries.push(Entry {
-            key: projector.order_key(object, false, view.ground_layer_ranks, first),
-            object,
-            sequence,
-            repeat: false,
-        });
-        if object.double_draw {
-            entries.push(Entry {
-                key: projector.order_key(object, true, view.ground_layer_ranks, first),
-                object,
-                sequence,
-                repeat: true,
-            });
+        for repeat in [false, true] {
+            if repeat && !object.double_draw {
+                continue;
+            }
+            entries.push((
+                projector.order_key(object, repeat, view.ground_layer_ranks, first),
+                Draw {
+                    object: sequence,
+                    repeat,
+                },
+            ));
         }
     }
-    entries.sort_by(|left, right| {
-        left.key
-            .cmp(&right.key)
-            .then(left.sequence.cmp(&right.sequence))
-            .then(left.repeat.cmp(&right.repeat))
-    });
+    entries.sort_by_key(|(key, draw)| (*key, draw.object, draw.repeat));
+    Ok(entries.into_iter().map(|(_, draw)| draw).collect())
+}
+
+/// Projects a view's draws into a scene.
+///
+/// With `check`, every frame of every animation is checked and charged as if
+/// it were in view, as [`compile`] promises. A retained world passes `false`
+/// when only the camera centre or the clock has moved since a checked frame:
+/// neither changes what those checks see.
+fn emit_scene(
+    view: &WorldView,
+    objects: &[&WorldObject],
+    draws: &[Draw],
+    check: bool,
+    limits: SceneLimits,
+) -> Result<SceneBundle, Error> {
+    let projector = Projector::new(view, limits);
     let mut quads = Vec::new();
     // Running sums of one animation's frame durations, reused by every
     // object, so choosing a frame allocates nothing once it has grown.
-    let mut ends: Vec<u64> = Vec::with_capacity(frame_count.min(MAXIMUM_ANIMATION_FRAMES));
+    let mut ends: Vec<u64> = Vec::new();
     // Raster work is charged for every object as if it were in view, for its
     // costliest frame, so panning or the clock cannot push a view over the
     // scene's sample budget.
     let mut raster_samples = 0_u64;
-    for (order, entry) in entries.iter().enumerate() {
+    for (order, draw) in draws.iter().enumerate() {
+        let object = objects
+            .get(draw.object as usize)
+            .copied()
+            .ok_or(Error::InvalidValue)?;
         let painter_order = u32::try_from(order).map_err(|_| Error::InvalidValue)?;
-        let animation = &entry.object.animation;
+        let animation = &object.animation;
         animation.ends_into(&mut ends);
         let shown = animation.frames[animation.locate(&ends, view.clock_millis).0];
         let mut costliest = projector.emit(
             view,
-            entry.object,
+            object,
             shown,
             painter_order,
-            entry.repeat,
+            draw.repeat,
             Some(&mut quads),
         )?;
-        if !entry.repeat {
+        if check && !draw.repeat {
             // Frames of other sizes give other quads at another clock, so
             // check those quads too, without drawing them.
-            let mut sizes = HashSet::from([shown.size()]);
-            for frame in &animation.frames {
-                if sizes.insert(frame.size()) {
-                    let samples =
-                        projector.emit(view, entry.object, *frame, painter_order, false, None)?;
-                    costliest = costliest.max(samples);
+            if animation.frames.len() > 1 {
+                let mut sizes = HashSet::from([shown.size()]);
+                for frame in &animation.frames {
+                    if sizes.insert(frame.size()) {
+                        let samples =
+                            projector.emit(view, object, *frame, painter_order, false, None)?;
+                        costliest = costliest.max(samples);
+                    }
                 }
             }
-            let draws = 1 + u64::from(entry.object.double_draw);
+            let draws = 1 + u64::from(object.double_draw);
             raster_samples = raster_samples.saturating_add(costliest.saturating_mul(draws));
             if raster_samples > limits.maximum_raster_samples {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
@@ -830,12 +871,13 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
 /// the quad budget and that all its frames name few enough textures.
 fn check_emission(
     view: &WorldView,
+    objects: &[&WorldObject],
     projector: &Projector,
     limits: SceneLimits,
 ) -> Result<(), Error> {
     // Every quad each draw will emit is counted before culling, from the
     // view's own geometry, so the budget does not depend on the camera.
-    view.objects
+    objects
         .iter()
         .try_fold(0_usize, |total, object| {
             let repeats = 1 + usize::from(object.double_draw);
@@ -848,11 +890,7 @@ fn check_emission(
     // or the clock cannot change whether the scene fits every renderer.
     // A sheet is one texture however many of its rectangles are frames.
     let mut textures = HashSet::new();
-    for frame in view
-        .objects
-        .iter()
-        .flat_map(|object| &object.animation.frames)
-    {
+    for frame in objects.iter().flat_map(|object| &object.animation.frames) {
         let texture = frame.texture;
         textures.insert((texture.id, texture.revision, texture.digest));
         if textures.len() > MAXIMUM_SCENE_TEXTURES {
@@ -860,13 +898,6 @@ fn check_emission(
         }
     }
     Ok(())
-}
-
-struct Entry<'a> {
-    key: OrderKey,
-    object: &'a WorldObject,
-    sequence: u32,
-    repeat: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -898,34 +929,9 @@ fn unit(values: &[f32]) -> bool {
 /// `f64`.
 pub const MAXIMUM_TILE_COORDINATE: i64 = 1 << 40;
 
-#[allow(clippy::float_cmp)]
-fn validate(view: &WorldView, limits: SceneLimits) -> Result<(), Error> {
+/// Whether the camera, projection and stretch settings are within bounds.
+fn camera_ok(view: &WorldView) -> bool {
     let camera = &view.camera;
-    let isometric = matches!(camera.projection, Projection::Isometric { .. });
-    let heights = &view.heights;
-    let cells = u64::from(heights.width) * u64::from(heights.height);
-    if !usize::try_from(cells).is_ok_and(|cells| cells == heights.heights.len()) {
-        return Err(Error::InvalidValue);
-    }
-    // Bounded before the field is scanned for holes.
-    if heights.heights.len() > MAXIMUM_HEIGHT_FIELD_CELLS {
-        return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
-    }
-    let holes = Holes::new(heights).ok_or(Error::InvalidValue)?;
-    // Ground art ignores placement effects, so it must not request them, and
-    // no tile it covers may be one the height field marks as having no ground.
-    let ground_ok = |object: &WorldObject| {
-        object.anchor != Anchor::Ground
-            || (!holes.cover(object.tile, object.footprint)
-                && object.offset_px == [0.0, 0.0]
-                && object.z == 0
-                && object.scale == [1.0, 1.0]
-                && object.rotation_degrees == 0.0
-                && object.glow.is_none()
-                && (!isometric || object.footprint == [1, 1]))
-    };
-    let coordinate =
-        |value: i64| (-MAXIMUM_TILE_COORDINATE..=MAXIMUM_TILE_COORDINATE).contains(&value);
     // Bent isometric tiles divide by half the tile width less the seam bleed,
     // so that must stay positive.
     let projection_ok = match camera.projection {
@@ -941,7 +947,7 @@ fn validate(view: &WorldView, limits: SceneLimits) -> Result<(), Error> {
     };
     #[allow(clippy::cast_precision_loss)]
     let center_bound = MAXIMUM_TILE_COORDINATE as f64;
-    let valid = projection_ok
+    projection_ok
         && camera
             .center
             .iter()
@@ -952,41 +958,76 @@ fn validate(view: &WorldView, limits: SceneLimits) -> Result<(), Error> {
         && view.stretch.pixels_per_unit.is_finite()
         && view.stretch.pixels_per_unit >= 0.0
         && view.stretch.cliff_threshold.is_none_or(|value| value >= 0)
-        && heights.origin.iter().all(|value| coordinate(*value))
-        && view.objects.iter().all(|object| {
-            let frames = &object.animation.frames;
-            object.semantic_id.0 != 0
-                && object.tile.iter().all(|value| coordinate(*value))
-                && object.footprint[0] >= 1
-                && object.footprint[1] >= 1
-                && object.animation.validate(limits).is_ok()
-                && finite(&object.offset_px)
-                && object
-                    .scale
-                    .iter()
-                    .all(|value| value.is_finite() && *value > 0.0 && *value <= 16.0)
-                && object.rotation_degrees.is_finite()
-                && unit(&[object.alpha, object.grayscale])
-                && unit(&object.tint)
-                && object.glow.is_none_or(|glow| {
-                    unit(&glow.color)
-                        && glow.radius_px.is_finite()
-                        && glow.radius_px >= 0.0
-                        && frames.iter().all(|frame| {
-                            let (width, height) = frame.size();
-                            f64::from(glow.radius_px) <= f64::from(width.min(height))
-                        })
+}
+
+fn coordinate(value: i64) -> bool {
+    (-MAXIMUM_TILE_COORDINATE..=MAXIMUM_TILE_COORDINATE).contains(&value)
+}
+
+/// Whether one object is valid on its own, in the given projection. Whether
+/// its ground covers a hole depends on the height field, and is not checked.
+#[allow(clippy::float_cmp)]
+fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) -> bool {
+    let isometric = matches!(projection, Projection::Isometric { .. });
+    // Ground art ignores placement effects, so it must not request them.
+    let ground_ok = object.anchor != Anchor::Ground
+        || (object.offset_px == [0.0, 0.0]
+            && object.z == 0
+            && object.scale == [1.0, 1.0]
+            && object.rotation_degrees == 0.0
+            && object.glow.is_none()
+            && (!isometric || object.footprint == [1, 1]));
+    object.semantic_id.0 != 0
+        && object.tile.iter().all(|value| coordinate(*value))
+        && object.footprint[0] >= 1
+        && object.footprint[1] >= 1
+        && object.animation.validate(limits).is_ok()
+        && finite(&object.offset_px)
+        && object
+            .scale
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0 && *value <= 16.0)
+        && object.rotation_degrees.is_finite()
+        && unit(&[object.alpha, object.grayscale])
+        && unit(&object.tint)
+        && object.glow.is_none_or(|glow| {
+            unit(&glow.color)
+                && glow.radius_px.is_finite()
+                && glow.radius_px >= 0.0
+                && object.animation.frames.iter().all(|frame| {
+                    let (width, height) = frame.size();
+                    f64::from(glow.radius_px) <= f64::from(width.min(height))
                 })
-                && ground_ok(object)
-                // The repeat would composite translucency over the first copy.
-                && (!object.double_draw || (object.alpha >= 1.0 && object.glow.is_none()))
+        })
+        && ground_ok
+        // The repeat would composite translucency over the first copy.
+        && (!object.double_draw || (object.alpha >= 1.0 && object.glow.is_none()))
+}
+
+fn validate(view: &WorldView, objects: &[&WorldObject], limits: SceneLimits) -> Result<(), Error> {
+    let heights = &view.heights;
+    let cells = u64::from(heights.width) * u64::from(heights.height);
+    if !usize::try_from(cells).is_ok_and(|cells| cells == heights.heights.len()) {
+        return Err(Error::InvalidValue);
+    }
+    // Bounded before the field is scanned for holes.
+    if heights.heights.len() > MAXIMUM_HEIGHT_FIELD_CELLS {
+        return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+    }
+    let holes = Holes::new(heights).ok_or(Error::InvalidValue)?;
+    let valid = camera_ok(view)
+        && heights.origin.iter().all(|value| coordinate(*value))
+        && objects.iter().all(|object| {
+            object_ok(object, view.camera.projection, limits)
+                // No tile ground covers may be one the height field marks as
+                // having no ground.
+                && (object.anchor != Anchor::Ground || !holes.cover(object.tile, object.footprint))
         });
     if !valid {
         return Err(Error::InvalidValue);
     }
-    let mut identities = HashSet::with_capacity(view.objects.len());
-    if view
-        .objects
+    let mut identities = HashSet::with_capacity(objects.len());
+    if objects
         .iter()
         .all(|object| identities.insert(object.semantic_id))
     {
@@ -1247,7 +1288,7 @@ impl Projector {
     /// occupies, so with `n` objects and `g` ground objects the cost is
     /// O(n log g) after one O(g log g) sort, whatever the coordinates, and
     /// the result has no hash or seed in it.
-    fn ground_first(&self, view: &WorldView) -> Vec<bool> {
+    fn ground_first(&self, view: &WorldView, objects: &[&WorldObject]) -> Vec<bool> {
         let Projection::Isometric { tile_width, .. } = self.projection else {
             return Vec::new();
         };
@@ -1256,8 +1297,7 @@ impl Projector {
         // Bent ground maps its art onto a diamond one art pixel larger than
         // its cell, so it can reach this much further than flat ground.
         let bent = half / (half - SEAM_BLEED_PX);
-        let ground_reach = view
-            .objects
+        let ground_reach = objects
             .iter()
             .filter(|object| object.anchor == Anchor::Ground)
             .map(|object| f64::from(widest(object).0) / 2.0 * bent)
@@ -1265,7 +1305,7 @@ impl Projector {
                 Some(reach.map_or(value, |reach| reach.max(value)))
             });
         let Some(ground_reach) = ground_reach else {
-            return vec![false; view.objects.len()];
+            return vec![false; objects.len()];
         };
         let margin = 2.0 / self.zoom;
         // The lowest base, in pixels of lift, that holds back each ground
@@ -1273,11 +1313,11 @@ impl Projector {
         // They are sorted once and hold only keys that ground occupies, so
         // every mark is a binary search and every read a direct index: no
         // hashing, and no input can make them slow.
-        let mut marks = GroundMarks::new(&view.objects);
+        let mut marks = GroundMarks::new(objects);
         // Ground tiles lie within this many half tiles of column 0.
         #[allow(clippy::cast_precision_loss)]
         let bound = (2 * MAXIMUM_TILE_COORDINATE + 2) as f64;
-        for object in &view.objects {
+        for object in objects {
             let Some((targets, base, centre, reach)) = holds_back(view, object, half, ppu, bent)
             else {
                 continue;
@@ -1307,7 +1347,7 @@ impl Projector {
                 marks.lower_columns(target, low..=high, base);
             }
         }
-        view.objects
+        objects
             .iter()
             .enumerate()
             .map(|(index, object)| {
@@ -1696,9 +1736,15 @@ impl Projector {
     /// its box widened by a pixel for sub-pixel placement and capped at the
     /// viewport, twice over for a skewed quad (one box per triangle), times
     /// its samples per pixel. It never undercounts the scene's own charge.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::manual_clamp
+    )]
     fn raster_estimate(&self, span: [f64; 2], skewed: bool, glow: Option<Glow>) -> u64 {
-        let axis = |extent: f64, size: f64| (extent.ceil() + 1.0).clamp(0.0, size) as u64;
+        // Not `clamp`: its panic message formats floats, which adds 17 KB to
+        // the browser bundle.
+        let axis = |extent: f64, size: f64| (extent.ceil() + 1.0).max(0.0).min(size) as u64;
         let pixels = axis(span[0], self.viewport[0]) * axis(span[1], self.viewport[1]);
         let per_pixel = match glow {
             Some(glow) if glow.radius_uv.iter().any(|radius| *radius > 0.0) => {
@@ -1858,7 +1904,7 @@ struct GroundMarks {
 }
 
 impl GroundMarks {
-    fn new(objects: &[WorldObject]) -> Self {
+    fn new(objects: &[&WorldObject]) -> Self {
         let mut keys: Vec<((i64, i64), u32)> = objects
             .iter()
             .enumerate()

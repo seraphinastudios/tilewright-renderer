@@ -1,0 +1,492 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! A world kept between frames, so a frame costs only what changed.
+
+use crate::{
+    Camera, Draw, Error, HeightField, Stretch, WorldObject, WorldView, camera_ok, draw_order,
+    emit_scene, object_ok,
+};
+use std::{collections::BTreeMap, fmt, sync::Arc};
+use tilewright_scene::{SceneBundle, SceneLimits, SemanticId};
+
+/// Changes to a [`RetainedWorld`], applied together or not at all. Fields
+/// left `None` keep their value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorldUpdate {
+    /// Forgets every object before `objects` applies.
+    pub clear: bool,
+    /// Per semantic ID, the object's new state, or `None` to remove it.
+    /// Removing an object the world does not hold does nothing.
+    pub objects: BTreeMap<SemanticId, Option<WorldObject>>,
+    pub heights: Option<HeightField>,
+    pub stretch: Option<Stretch>,
+    pub ground_layer_ranks: Option<u16>,
+    pub clear_color: Option<[f32; 4]>,
+}
+
+impl WorldUpdate {
+    /// Adds or replaces an object, by its semantic ID.
+    pub fn put(&mut self, object: WorldObject) {
+        self.objects.insert(object.semantic_id, Some(object));
+    }
+
+    /// Removes an object.
+    pub fn remove(&mut self, id: SemanticId) {
+        self.objects.insert(id, None);
+    }
+}
+
+/// Why a frame of a [`RetainedWorld`] was refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UpdateError {
+    /// This object is invalid on its own, or is stored under another ID.
+    Object(SemanticId),
+    /// The camera, clear colour, or the world as a whole is invalid.
+    World(Error),
+}
+
+impl fmt::Display for UpdateError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Object(id) => write!(formatter, "object {} is invalid", id.0),
+            Self::World(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for UpdateError {}
+
+/// A tile world kept between frames.
+///
+/// Each [`Self::frame`] applies one [`WorldUpdate`] and returns the scene
+/// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
+/// nothing but the camera centre or the clock moved, the kept draw order is
+/// reused and objects are only projected again.
+///
+/// Objects draw as if listed by ascending semantic ID, so the scene depends
+/// on what the world holds and never on the order of past updates.
+#[derive(Clone, Debug)]
+pub struct RetainedWorld {
+    /// Everything but the objects; its own list stays empty.
+    settings: WorldView,
+    /// Sorted by semantic ID.
+    objects: Vec<Arc<WorldObject>>,
+    /// The last checked draw order, until a change invalidates it.
+    draws: Option<Vec<Draw>>,
+    limits: SceneLimits,
+}
+
+impl RetainedWorld {
+    /// An empty world: no objects, flat terrain and a black background.
+    #[must_use]
+    pub fn new(camera: Camera, limits: SceneLimits) -> Self {
+        Self {
+            settings: WorldView {
+                revision: 0,
+                clock_millis: 0,
+                camera,
+                clear_color: [0.0, 0.0, 0.0, 1.0],
+                heights: HeightField::empty(),
+                stretch: Stretch::default(),
+                ground_layer_ranks: 0,
+                objects: Vec::new(),
+            },
+            objects: Vec::new(),
+            draws: None,
+            limits,
+        }
+    }
+
+    /// The number of objects held.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    /// An object by its semantic ID.
+    #[must_use]
+    pub fn object(&self, id: SemanticId) -> Option<&WorldObject> {
+        self.objects
+            .binary_search_by_key(&id, |object| object.semantic_id)
+            .ok()
+            .map(|index| &*self.objects[index])
+    }
+
+    /// The world as a plain view of the last frame, with its objects in
+    /// ascending semantic ID.
+    #[must_use]
+    pub fn view(&self) -> WorldView {
+        WorldView {
+            objects: self
+                .objects
+                .iter()
+                .map(|object| WorldObject::clone(object))
+                .collect(),
+            ..self.settings.clone()
+        }
+    }
+
+    /// Applies `update` and compiles the world as `camera` sees it at
+    /// `clock_millis`. Each successful frame has the next scene revision.
+    ///
+    /// # Errors
+    /// Returns [`UpdateError::Object`] for a changed object that is invalid
+    /// on its own, and [`UpdateError::World`] wherever
+    /// [`compile`](crate::compile) refuses the whole view. The world then
+    /// stays exactly as it was: the entire update is dropped.
+    pub fn frame(
+        &mut self,
+        update: WorldUpdate,
+        camera: Camera,
+        clock_millis: u64,
+    ) -> Result<SceneBundle, UpdateError> {
+        for (id, object) in &update.objects {
+            if let Some(object) = object
+                && (object.semantic_id != *id || !object_ok(object, camera.projection, self.limits))
+            {
+                return Err(UpdateError::Object(*id));
+            }
+        }
+        let keeps_order = self.keeps_order(&update, camera);
+        let objects = (update.clear || !update.objects.is_empty())
+            .then(|| merged(&self.objects, update.clear, update.objects));
+        let mut settings = WorldView {
+            revision: self.settings.revision + 1,
+            clock_millis,
+            camera,
+            clear_color: update.clear_color.unwrap_or(self.settings.clear_color),
+            stretch: update.stretch.unwrap_or(self.settings.stretch),
+            ground_layer_ranks: update
+                .ground_layer_ranks
+                .unwrap_or(self.settings.ground_layer_ranks),
+            heights: HeightField::empty(),
+            objects: Vec::new(),
+        };
+        // The kept field is lent to the new settings, not copied, and handed
+        // back if the frame fails.
+        let replaces_heights = update.heights.is_some();
+        let kept = std::mem::replace(&mut self.settings.heights, HeightField::empty());
+        let (heights, spare) = match update.heights {
+            Some(heights) => (heights, kept),
+            None => (kept, HeightField::empty()),
+        };
+        settings.heights = heights;
+        let result = {
+            let list: Vec<&WorldObject> = objects
+                .as_ref()
+                .unwrap_or(&self.objects)
+                .iter()
+                .map(|object| &**object)
+                .collect();
+            match self.draws.as_deref().filter(|_| keeps_order) {
+                Some(draws) if camera_ok(&settings) => {
+                    emit_scene(&settings, &list, draws, false, self.limits)
+                        .map(|scene| (scene, None))
+                }
+                Some(_) => Err(Error::InvalidValue),
+                None => draw_order(&settings, &list, self.limits).and_then(|draws| {
+                    emit_scene(&settings, &list, &draws, true, self.limits)
+                        .map(|scene| (scene, Some(draws)))
+                }),
+            }
+        };
+        match result {
+            Ok((scene, draws)) => {
+                self.settings = settings;
+                if let Some(objects) = objects {
+                    self.objects = objects;
+                }
+                if draws.is_some() {
+                    self.draws = draws;
+                }
+                Ok(scene)
+            }
+            Err(error) => {
+                self.settings.heights = if replaces_heights {
+                    spare
+                } else {
+                    settings.heights
+                };
+                Err(UpdateError::World(error))
+            }
+        }
+    }
+
+    /// Whether the kept draw order, and the checks made with it, still hold
+    /// after `update` as `camera` sees it: only the camera centre, the
+    /// sampling, the clear colour and the clock may differ.
+    fn keeps_order(&self, update: &WorldUpdate, camera: Camera) -> bool {
+        let last = self.settings.camera;
+        !update.clear
+            && update.objects.is_empty()
+            && update.heights.is_none()
+            && update.stretch.is_none()
+            && update.ground_layer_ranks.is_none()
+            && camera.projection == last.projection
+            && camera.zoom.to_bits() == last.zoom.to_bits()
+            && (camera.width, camera.height) == (last.width, last.height)
+    }
+}
+
+/// The kept objects with `changes` applied, sorted by semantic ID. Both
+/// inputs are sorted, so this is one merge that shares unchanged objects.
+fn merged(
+    kept: &[Arc<WorldObject>],
+    clear: bool,
+    changes: BTreeMap<SemanticId, Option<WorldObject>>,
+) -> Vec<Arc<WorldObject>> {
+    let kept = if clear { &[] } else { kept };
+    let mut output = Vec::with_capacity(kept.len() + changes.len());
+    let mut kept = kept.iter().peekable();
+    for (id, object) in changes {
+        while let Some(before) = kept.next_if(|object| object.semantic_id < id) {
+            output.push(Arc::clone(before));
+        }
+        kept.next_if(|object| object.semantic_id == id);
+        output.extend(object.map(Arc::new));
+    }
+    output.extend(kept.cloned());
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RetainedWorld, UpdateError, WorldUpdate};
+    use crate::{
+        Anchor, Animation, Camera, Error, HeightField, Projection, TextureRef, WorldObject, compile,
+    };
+    use tilewright_scene::{Digest256, ResourceId, Sampling, SceneLimits, SemanticId};
+
+    fn texture(id: u64, width: u32, height: u32) -> TextureRef {
+        TextureRef {
+            id: ResourceId(id),
+            revision: 1,
+            digest: Digest256([7; 32]),
+            width,
+            height,
+        }
+    }
+
+    fn camera(center: [f64; 2]) -> Camera {
+        Camera {
+            projection: Projection::Isometric {
+                tile_width: 48,
+                tile_height: 24,
+            },
+            center,
+            zoom: 1.0,
+            width: 320,
+            height: 200,
+            sampling: Sampling::Nearest,
+        }
+    }
+
+    fn ground(id: u32, tile: [i64; 2]) -> WorldObject {
+        WorldObject::new(SemanticId(id), tile, 0, Anchor::Ground, texture(1, 48, 23))
+    }
+
+    fn tree(id: u32, tile: [i64; 2]) -> WorldObject {
+        WorldObject {
+            animation: Animation::uniform([texture(2, 40, 90), texture(3, 48, 70)], 100, id),
+            ..WorldObject::new(
+                SemanticId(id),
+                tile,
+                3,
+                Anchor::Standing,
+                texture(2, 40, 90),
+            )
+        }
+    }
+
+    fn filled() -> WorldUpdate {
+        let mut update = WorldUpdate::default();
+        for y in 0..8_i64 {
+            for x in 0..8_i64 {
+                let id = u32::try_from(y * 8 + x + 1).unwrap();
+                update.put(ground(id, [x, y]));
+                if (x + y) % 3 == 0 {
+                    update.put(tree(id + 100, [x, y]));
+                }
+            }
+        }
+        update.heights = Some(HeightField {
+            origin: [0, 0],
+            width: 8,
+            height: 8,
+            heights: (0..64).map(|index| Some((index * 7) % 13)).collect(),
+        });
+        update
+    }
+
+    /// The world matches a fresh compile of its own view.
+    fn assert_matches_compile(world: &RetainedWorld, scene: &tilewright_scene::SceneBundle) {
+        assert_eq!(
+            *scene,
+            compile(&world.view(), SceneLimits::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn every_frame_equals_a_fresh_compile() {
+        let mut world = RetainedWorld::new(camera([4.0, 4.0]), SceneLimits::default());
+        let scene = world.frame(filled(), camera([4.0, 4.0]), 0).unwrap();
+        assert!(scene.quads().len() > 64);
+        assert_matches_compile(&world, &scene);
+
+        // Camera and clock only: the order is kept, the frame is not.
+        for step in 1..12_u32 {
+            let centre = [4.0 + f64::from(step) * 0.3, 4.0 - f64::from(step) * 0.17];
+            let scene = world
+                .frame(WorldUpdate::default(), camera(centre), u64::from(step) * 40)
+                .unwrap();
+            assert_eq!(scene.revision(), u64::from(step) + 1);
+            assert_matches_compile(&world, &scene);
+        }
+
+        // Moves, replacements, removals and additions.
+        let mut update = WorldUpdate::default();
+        update.put(tree(101, [1, 0]));
+        update.remove(SemanticId(1));
+        update.remove(SemanticId(9_999));
+        update.put(tree(50_000, [7, 7]));
+        let scene = world.frame(update, camera([4.0, 4.0]), 500).unwrap();
+        assert_eq!(world.object(SemanticId(101)).unwrap().tile, [1, 0]);
+        assert!(world.object(SemanticId(1)).is_none());
+        assert_matches_compile(&world, &scene);
+
+        // Zoom, viewport and projection changes re-order and re-check.
+        let mut other = camera([4.0, 4.0]);
+        other.zoom = 1.5;
+        other.width = 200;
+        let scene = world.frame(WorldUpdate::default(), other, 500).unwrap();
+        assert_matches_compile(&world, &scene);
+        other.projection = Projection::TopDown { tile_size: 32 };
+        let scene = world.frame(WorldUpdate::default(), other, 500).unwrap();
+        assert_matches_compile(&world, &scene);
+
+        let update = WorldUpdate {
+            clear: true,
+            heights: Some(HeightField::empty()),
+            objects: [(SemanticId(3), Some(ground(3, [0, 0])))].into(),
+            ..WorldUpdate::default()
+        };
+        let scene = world.frame(update, camera([0.0, 0.0]), 0).unwrap();
+        assert_eq!(world.len(), 1);
+        assert_matches_compile(&world, &scene);
+    }
+
+    #[test]
+    fn scenes_do_not_depend_on_update_history() {
+        let mut together = RetainedWorld::new(camera([4.0, 4.0]), SceneLimits::default());
+        let expected = together.frame(filled(), camera([4.0, 4.0]), 0).unwrap();
+        let mut apart = RetainedWorld::new(camera([4.0, 4.0]), SceneLimits::default());
+        let all = filled();
+        apart
+            .frame(
+                WorldUpdate {
+                    heights: all.heights.clone(),
+                    ..WorldUpdate::default()
+                },
+                camera([4.0, 4.0]),
+                0,
+            )
+            .unwrap();
+        let mut last = None;
+        for (id, object) in all.objects.into_iter().rev() {
+            let update = WorldUpdate {
+                objects: [(id, object)].into(),
+                ..WorldUpdate::default()
+            };
+            last = Some(apart.frame(update, camera([4.0, 4.0]), 0).unwrap());
+        }
+        assert_eq!(last.unwrap().quads(), expected.quads());
+    }
+
+    #[test]
+    fn a_failed_update_changes_nothing() {
+        let mut world = RetainedWorld::new(camera([4.0, 4.0]), SceneLimits::default());
+        let before = world.frame(filled(), camera([4.0, 4.0]), 0).unwrap();
+        let view = world.view();
+
+        // An invalid object is named, and the valid change beside it dropped.
+        let mut update = WorldUpdate::default();
+        update.put(ground(70, [20, 20]));
+        update.put(WorldObject {
+            alpha: 2.0,
+            ..tree(71, [0, 0])
+        });
+        assert_eq!(
+            world.frame(update, camera([4.0, 4.0]), 0),
+            Err(UpdateError::Object(SemanticId(71)))
+        );
+        assert_eq!(world.view(), view);
+
+        // An object filed under another ID would break the ordering.
+        let update = WorldUpdate {
+            objects: [(SemanticId(900), Some(ground(70, [20, 20])))].into(),
+            ..WorldUpdate::default()
+        };
+        assert_eq!(
+            world.frame(update, camera([4.0, 4.0]), 0),
+            Err(UpdateError::Object(SemanticId(900)))
+        );
+
+        // New heights that take the ground from under a tile fail as a
+        // whole, and the old field comes back.
+        let update = WorldUpdate {
+            heights: Some(HeightField {
+                origin: [0, 0],
+                width: 1,
+                height: 1,
+                heights: vec![None],
+            }),
+            ..WorldUpdate::default()
+        };
+        assert_eq!(
+            world.frame(update, camera([4.0, 4.0]), 0),
+            Err(UpdateError::World(Error::InvalidValue))
+        );
+        assert_eq!(world.view(), view);
+
+        // So does an invalid camera, on the path that keeps the order.
+        assert_eq!(
+            world.frame(WorldUpdate::default(), camera([f64::NAN, 0.0]), 0),
+            Err(UpdateError::World(Error::InvalidValue))
+        );
+        assert_eq!(world.view(), view);
+
+        let after = world
+            .frame(WorldUpdate::default(), camera([4.0, 4.0]), 0)
+            .unwrap();
+        assert_eq!(after.quads(), before.quads());
+        assert_eq!(after.revision(), before.revision() + 1);
+    }
+
+    #[test]
+    fn limits_apply_to_the_whole_world() {
+        let limits = SceneLimits {
+            maximum_quads: 2,
+            ..SceneLimits::default()
+        };
+        let mut world = RetainedWorld::new(camera([0.0, 0.0]), limits);
+        let mut update = WorldUpdate::default();
+        update.put(ground(1, [0, 0]));
+        update.put(ground(2, [1, 0]));
+        world.frame(update, camera([0.0, 0.0]), 0).unwrap();
+        let mut update = WorldUpdate::default();
+        update.put(ground(3, [90, 90]));
+        assert_eq!(
+            world.frame(update, camera([0.0, 0.0]), 0),
+            Err(UpdateError::World(Error::Scene(
+                tilewright_scene::Error::LimitExceeded
+            )))
+        );
+        assert_eq!(world.len(), 2);
+    }
+}

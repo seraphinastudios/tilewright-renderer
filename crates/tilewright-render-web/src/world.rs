@@ -1,0 +1,460 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! The packed object records a page sends to change its tile world: one
+//! fixed-size head per object, then one record per animation frame, all
+//! little-endian. The TypeScript `World` writes them; `docs/WEB.md`
+//! documents the layout.
+
+use crate::{errors::CodedError, textures::WebTextures};
+use tilewright_render_world::{
+    Anchor, Animation, AnimationFrame, AnimationMode, GlowEffect, HeightField,
+    MAXIMUM_ANIMATION_FRAMES, MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_TILE_COORDINATE, TextureRef,
+    WorldObject,
+};
+use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
+
+/// Bytes of one object's head: 27 words.
+pub const OBJECT_HEAD_BYTES: usize = 108;
+/// Bytes of one animation frame: 9 words and the texture's digest.
+pub const OBJECT_FRAME_BYTES: usize = 68;
+const FRAME_DIGEST_OFFSET: usize = 36;
+
+/// The object is reported by picking.
+pub const FLAG_PICKABLE: u32 = 1;
+/// The object draws again after the next diagonal or row.
+pub const FLAG_DOUBLE_DRAW: u32 = 1 << 1;
+/// The object has a glow.
+pub const FLAG_GLOW: u32 = 1 << 2;
+/// The object stands on its tile; without it, it is ground.
+pub const FLAG_STANDING: u32 = 1 << 3;
+/// Bits 4–5 hold the animation mode: 0 loop, 1 ping-pong, 2 once.
+pub const MODE_SHIFT: u32 = 4;
+const KNOWN_FLAGS: u32 =
+    FLAG_PICKABLE | FLAG_DOUBLE_DRAW | FLAG_GLOW | FLAG_STANDING | (3 << MODE_SHIFT);
+
+fn malformed(detail: &str) -> CodedError {
+    CodedError::new("invalid-world", detail)
+}
+
+fn too_many(detail: &str) -> CodedError {
+    CodedError::new("limit-exceeded", detail)
+}
+
+/// Little-endian words of one record whose length is already checked.
+struct Words<'a>(&'a [u8]);
+
+impl Words<'_> {
+    fn bytes<const N: usize>(&self, start: usize) -> [u8; N] {
+        std::array::from_fn(|index| self.0[start + index])
+    }
+
+    fn word(&self, index: usize) -> u32 {
+        u32::from_le_bytes(self.bytes(index * 4))
+    }
+
+    fn halves(&self, index: usize) -> [u16; 2] {
+        let word = self.bytes::<4>(index * 4);
+        [
+            u16::from_le_bytes([word[0], word[1]]),
+            u16::from_le_bytes([word[2], word[3]]),
+        ]
+    }
+
+    fn float(&self, index: usize) -> f32 {
+        f32::from_bits(self.word(index))
+    }
+
+    fn floats<const N: usize>(&self, start: usize) -> [f32; N] {
+        std::array::from_fn(|index| self.float(start + index))
+    }
+
+    fn long(&self, index: usize) -> u64 {
+        u64::from_le_bytes(self.bytes(index * 4))
+    }
+}
+
+/// A JavaScript number holding a tile coordinate in the compiler's range.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::float_cmp
+)]
+fn tile_coordinate(value: f64) -> Option<i64> {
+    let bound = MAXIMUM_TILE_COORDINATE as f64;
+    (value.trunc() == value && value.abs() <= bound).then_some(value as i64)
+}
+
+/// Decodes packed objects. Each frame names its texture's full identity,
+/// digest included, and the store must hold that exact texture. The compiler
+/// validates every other value when the change is applied.
+///
+/// # Errors
+/// Returns `invalid-world` for malformed records, `unknown-texture`, or
+/// `limit-exceeded` for more objects or frames than a world can hold,
+/// checked before they are decoded.
+pub fn decode_objects(
+    mut records: &[u8],
+    textures: &WebTextures,
+    limits: SceneLimits,
+) -> Result<Vec<WorldObject>, CodedError> {
+    let mut objects = Vec::new();
+    while !records.is_empty() {
+        if objects.len() >= limits.maximum_quads {
+            return Err(too_many("too many objects in one change"));
+        }
+        let (head, rest) = records
+            .split_at_checked(OBJECT_HEAD_BYTES)
+            .ok_or_else(|| malformed("buffer ends inside an object"))?;
+        let head = Words(head);
+        let count = head.word(26) as usize;
+        if count > MAXIMUM_ANIMATION_FRAMES {
+            return Err(too_many("an animation lists too many frames"));
+        }
+        let (frames, rest) = rest
+            .split_at_checked(count * OBJECT_FRAME_BYTES)
+            .ok_or_else(|| malformed("buffer ends inside an animation"))?;
+        records = rest;
+        let frames = frames
+            .chunks_exact(OBJECT_FRAME_BYTES)
+            .map(|frame| decode_frame(&Words(frame), textures))
+            .collect::<Result<Vec<_>, _>>()?;
+        objects.push(decode_object(&head, frames)?);
+    }
+    Ok(objects)
+}
+
+fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldObject, CodedError> {
+    let flags = head.word(1);
+    if flags & !KNOWN_FLAGS != 0 {
+        return Err(malformed("unknown object flag"));
+    }
+    let mode = match (flags >> MODE_SHIFT) & 3 {
+        0 => AnimationMode::Loop,
+        1 => AnimationMode::PingPong,
+        2 => AnimationMode::Once,
+        _ => return Err(malformed("unknown animation mode")),
+    };
+    let glow = if flags & FLAG_GLOW == 0 {
+        if (20..26).any(|index| head.word(index) != 0) {
+            return Err(malformed("glow values without the glow flag"));
+        }
+        None
+    } else {
+        Some(GlowEffect {
+            color: head.floats(20),
+            radius_px: head.float(24),
+            pulse_millis: head.word(25),
+        })
+    };
+    let coordinate = |index| {
+        tile_coordinate(f64::from_bits(head.long(index)))
+            .ok_or_else(|| malformed("tile coordinates must be whole and in range"))
+    };
+    let [rank, sub_layer] = head.halves(2);
+    Ok(WorldObject {
+        semantic_id: SemanticId(head.word(0)),
+        tile: [coordinate(6)?, coordinate(8)?],
+        footprint: head.halves(3),
+        layer_rank: rank,
+        sub_layer: sub_layer.cast_signed(),
+        anchor: if flags & FLAG_STANDING == 0 {
+            Anchor::Ground
+        } else {
+            Anchor::Standing
+        },
+        animation: Animation {
+            frames,
+            mode,
+            phase_millis: head.word(5),
+        },
+        offset_px: head.floats(10),
+        z: head.word(4).cast_signed(),
+        scale: head.floats(12),
+        rotation_degrees: head.float(14),
+        alpha: head.float(15),
+        tint: head.floats(16),
+        grayscale: head.float(19),
+        glow,
+        double_draw: flags & FLAG_DOUBLE_DRAW != 0,
+        pickable: flags & FLAG_PICKABLE != 0,
+    })
+}
+
+fn decode_frame(frame: &Words<'_>, textures: &WebTextures) -> Result<AnimationFrame, CodedError> {
+    let id = ResourceId(frame.long(0));
+    let revision = frame.long(2);
+    let digest = Digest256(frame.bytes(FRAME_DIGEST_OFFSET));
+    let (_, [width, height]) = textures
+        .describe(id, revision)
+        .filter(|(stored, _)| *stored == digest)
+        .ok_or_else(|| {
+            CodedError::new(
+                "unknown-texture",
+                format!("texture {} revision {revision} is not uploaded", id.0),
+            )
+        })?;
+    let [x, y, frame_width, frame_height] = [4, 5, 6, 7].map(|index| frame.word(index));
+    Ok(AnimationFrame {
+        texture: TextureRef {
+            id,
+            revision,
+            digest,
+            width,
+            height,
+        },
+        // An empty rectangle means the whole texture.
+        rect: ([x, y, frame_width, frame_height] != [0; 4]).then_some(TextureRect {
+            x,
+            y,
+            width: frame_width,
+            height: frame_height,
+        }),
+        millis: frame.word(8),
+    })
+}
+
+/// A height field from row-major heights, `i32::MIN` marking tiles without
+/// ground.
+///
+/// # Errors
+/// Returns `invalid-world` for an origin or a number of heights that does
+/// not fit, and `limit-exceeded` for too many.
+pub fn decode_heights(
+    origin: [f64; 2],
+    width: u32,
+    height: u32,
+    heights: &[i32],
+) -> Result<HeightField, CodedError> {
+    if heights.len() > MAXIMUM_HEIGHT_FIELD_CELLS {
+        return Err(too_many("the height field has too many tiles"));
+    }
+    if u64::from(width) * u64::from(height) != heights.len() as u64 {
+        return Err(malformed("heights must be width × height numbers"));
+    }
+    let [Some(x), Some(y)] = origin.map(tile_coordinate) else {
+        return Err(malformed(
+            "the height field's origin must be whole and in range",
+        ));
+    };
+    Ok(HeightField {
+        origin: [x, y],
+        width,
+        height,
+        heights: heights
+            .iter()
+            .map(|height| (*height != i32::MIN).then_some(*height))
+            .collect(),
+    })
+}
+
+/// Packs one object. The TypeScript `World` writes the same bytes; Rust
+/// callers and tests use this to build buffers.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn encode_object(object: &WorldObject) -> Vec<u8> {
+    let frames = &object.animation.frames;
+    let mut bytes = Vec::with_capacity(OBJECT_HEAD_BYTES + frames.len() * OBJECT_FRAME_BYTES);
+    let mode = match object.animation.mode {
+        AnimationMode::Loop => 0,
+        AnimationMode::PingPong => 1,
+        AnimationMode::Once => 2,
+    };
+    let flag = |set: bool, flag: u32| if set { flag } else { 0 };
+    let mut word = |value: u32| bytes.extend_from_slice(&value.to_le_bytes());
+    let halves = |low: u16, high: u16| u32::from(low) | (u32::from(high) << 16);
+    word(object.semantic_id.0);
+    word(
+        flag(object.pickable, FLAG_PICKABLE)
+            | flag(object.double_draw, FLAG_DOUBLE_DRAW)
+            | flag(object.glow.is_some(), FLAG_GLOW)
+            | flag(object.anchor == Anchor::Standing, FLAG_STANDING)
+            | (mode << MODE_SHIFT),
+    );
+    word(halves(object.layer_rank, object.sub_layer.cast_unsigned()));
+    word(halves(object.footprint[0], object.footprint[1]));
+    word(object.z.cast_unsigned());
+    word(object.animation.phase_millis);
+    for value in object.tile {
+        for half in (value as f64).to_le_bytes().chunks_exact(4) {
+            word(u32::from_le_bytes([half[0], half[1], half[2], half[3]]));
+        }
+    }
+    for value in object
+        .offset_px
+        .iter()
+        .chain(&object.scale)
+        .chain([&object.rotation_degrees, &object.alpha])
+        .chain(&object.tint)
+        .chain([&object.grayscale])
+    {
+        word(value.to_bits());
+    }
+    let glow = object.glow.map_or([0; 6], |glow| {
+        let [red, green, blue, alpha] = glow.color.map(f32::to_bits);
+        [
+            red,
+            green,
+            blue,
+            alpha,
+            glow.radius_px.to_bits(),
+            glow.pulse_millis,
+        ]
+    });
+    glow.into_iter().for_each(&mut word);
+    word(u32::try_from(frames.len()).unwrap_or(u32::MAX));
+    for frame in frames {
+        bytes.extend_from_slice(&frame.texture.id.0.to_le_bytes());
+        bytes.extend_from_slice(&frame.texture.revision.to_le_bytes());
+        let rect = frame
+            .rect
+            .map_or([0; 4], |rect| [rect.x, rect.y, rect.width, rect.height]);
+        for value in rect.into_iter().chain([frame.millis]) {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&frame.texture.digest.0);
+    }
+    bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, decode_heights, decode_objects, encode_object,
+    };
+    use crate::textures::WebTextures;
+    use tilewright_render_world::{
+        Anchor, Animation, AnimationFrame, AnimationMode, GlowEffect, TextureRef, WorldObject,
+    };
+    use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
+
+    fn store() -> (WebTextures, TextureRef) {
+        let textures = WebTextures::default();
+        let id = ResourceId((1 << 40) + 5);
+        let digest = textures.insert(id, 1 << 33, 4, 2, &[255; 32]).unwrap();
+        let texture = TextureRef {
+            id,
+            revision: 1 << 33,
+            digest,
+            width: 4,
+            height: 2,
+        };
+        (textures, texture)
+    }
+
+    fn object(texture: TextureRef) -> WorldObject {
+        let part = |x: u32, millis: u32| {
+            let rect = TextureRect {
+                x,
+                y: 0,
+                width: 2,
+                height: 2,
+            };
+            AnimationFrame::part(texture, rect, millis)
+        };
+        WorldObject {
+            semantic_id: SemanticId(9),
+            tile: [-(1 << 40), 12],
+            footprint: [2, 3],
+            layer_rank: 60_000,
+            sub_layer: -4,
+            anchor: Anchor::Standing,
+            animation: Animation {
+                frames: vec![part(0, 120), part(2, 80), AnimationFrame::whole(texture, 7)],
+                mode: AnimationMode::PingPong,
+                phase_millis: 33,
+            },
+            offset_px: [1.5, -2.0],
+            z: -17,
+            scale: [2.0, 0.5],
+            rotation_degrees: 45.0,
+            alpha: 0.75,
+            tint: [0.25, 0.5, 1.0],
+            grayscale: 0.125,
+            glow: Some(GlowEffect {
+                color: [1.0, 0.5, 0.0, 0.5],
+                radius_px: 1.5,
+                pulse_millis: 900,
+            }),
+            double_draw: false,
+            pickable: false,
+        }
+    }
+
+    fn decode(bytes: &[u8], textures: &WebTextures) -> Result<Vec<WorldObject>, String> {
+        decode_objects(bytes, textures, SceneLimits::default()).map_err(|error| error.message())
+    }
+
+    #[test]
+    fn records_round_trip_every_object_field() {
+        let (textures, texture) = store();
+        let plain = WorldObject {
+            double_draw: true,
+            ..WorldObject::new(SemanticId(10), [3, -4], 1, Anchor::Ground, texture)
+        };
+        let objects = vec![object(texture), plain];
+        let bytes: Vec<u8> = objects.iter().flat_map(encode_object).collect();
+        assert_eq!(bytes.len(), 2 * OBJECT_HEAD_BYTES + 4 * OBJECT_FRAME_BYTES);
+        assert_eq!(decode(&bytes, &textures), Ok(objects));
+        assert_eq!(decode(&[], &textures), Ok(vec![]));
+    }
+
+    #[test]
+    fn malformed_records_are_refused() {
+        let (textures, texture) = store();
+        let record = encode_object(&object(texture));
+        let with_word = |index: usize, value: u32| {
+            let mut bytes = record.clone();
+            bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            decode(&bytes, &textures).unwrap_err()
+        };
+        assert!(
+            decode(&record[..OBJECT_HEAD_BYTES - 1], &textures)
+                .unwrap_err()
+                .contains("ends inside an object")
+        );
+        assert!(
+            decode(&record[..record.len() - 1], &textures)
+                .unwrap_err()
+                .contains("ends inside an animation")
+        );
+        assert!(with_word(1, 1 << 6).contains("unknown object flag"));
+        assert!(with_word(1, 3 << 4).contains("unknown animation mode"));
+        assert!(with_word(1, 8).contains("glow values without"));
+        // The count is checked before frames are read or allocated.
+        assert!(with_word(26, u32::MAX).starts_with("limit-exceeded"));
+        let tile = |value: f64| {
+            let mut bytes = record.clone();
+            bytes[24..32].copy_from_slice(&value.to_le_bytes());
+            decode(&bytes, &textures)
+        };
+        for value in [0.5, f64::NAN, f64::INFINITY, 1.0e300] {
+            assert!(tile(value).unwrap_err().contains("tile coordinates"));
+        }
+        assert_eq!(tile(-0.0).unwrap()[0].tile[0], 0);
+        // A stale digest under a stored identity is refused.
+        let mut stale = record.clone();
+        *stale.last_mut().unwrap() ^= 1;
+        assert!(
+            decode(&stale, &textures)
+                .unwrap_err()
+                .starts_with("unknown-texture")
+        );
+        let limits = SceneLimits {
+            maximum_quads: 1,
+            ..SceneLimits::default()
+        };
+        assert!(decode_objects(&[&record[..], &record].concat(), &textures, limits).is_err());
+    }
+
+    #[test]
+    fn heights_keep_their_holes_and_shape() {
+        let field = decode_heights([-2.0, 3.0], 3, 1, &[4, i32::MIN, -1]).unwrap();
+        assert_eq!(field.get(-2, 3), Some(4));
+        assert_eq!(field.get(-1, 3), None);
+        assert_eq!(field.get(0, 3), Some(-1));
+        assert!(decode_heights([0.0, 0.0], 2, 2, &[0; 3]).is_err());
+        assert!(decode_heights([0.5, 0.0], 1, 1, &[0]).is_err());
+        assert!(decode_heights([0.0, 0.0], u32::MAX, u32::MAX, &[]).is_err());
+    }
+}

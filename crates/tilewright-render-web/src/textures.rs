@@ -46,6 +46,8 @@ pub enum TextureError {
 
 struct StoredTexture {
     digest: Digest256,
+    width: u32,
+    height: u32,
     envelope: Arc<[u8]>,
 }
 
@@ -151,6 +153,8 @@ impl WebTextures {
             (id, revision),
             StoredTexture {
                 digest,
+                width,
+                height,
                 envelope: envelope.into(),
             },
         );
@@ -191,6 +195,16 @@ impl WebTextures {
             .textures
             .get(&(id, revision))
             .map(|texture| texture.digest)
+    }
+
+    /// The digest and size of a stored texture.
+    #[must_use]
+    pub fn describe(&self, id: ResourceId, revision: u64) -> Option<(Digest256, [u32; 2])> {
+        let store = self.store.read().ok()?;
+        store
+            .textures
+            .get(&(id, revision))
+            .map(|texture| (texture.digest, [texture.width, texture.height]))
     }
 
     /// Envelope bytes currently stored.

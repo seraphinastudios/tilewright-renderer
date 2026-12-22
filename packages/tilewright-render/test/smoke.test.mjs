@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // Headless Chromium smoke tests: the corpus atlas scene, built with the
-// TypeScript API, rendered with WebGPU and with WebGL2, against the CPU
-// reference; lost WebGL2 contexts; and traps. Both backends are required:
+// TypeScript API, and world views kept in the renderer, rendered with WebGPU
+// and with WebGL2, against the CPU reference; lost WebGL2 contexts; and traps. Both backends are required:
 // set TILEWRIGHT_REQUIRE_WEBGPU=0 to skip, rather than fail, WebGPU where the
 // browser offers no adapter. The trap tests need a full bundle built with
 // TILEWRIGHT_WEB_TEST_HOOKS=1, as tools/validate-web.sh builds it; with that
@@ -18,7 +18,8 @@ import { serve } from './server.mjs';
 const manifest = JSON.parse(
   await readFile(new URL('../../../corpus/manifest.json', import.meta.url), 'utf8'),
 );
-const corpus = manifest.cases.find((entry) => entry.name === 'atlas-layered-characters');
+const corpusCase = (name) => manifest.cases.find((entry) => entry.name === name);
+const corpus = corpusCase('atlas-layered-characters');
 // A hung page fails its test with a diagnostic instead of stalling CI.
 const TIMEOUT = { timeout: 120_000 };
 
@@ -126,6 +127,59 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(result.resized.rgbaDifference <= 1);
     assert.ok(result.resized.semanticEqual);
     assert.ok(result.resized.presentedDifference <= 1);
+  });
+}
+
+for (const backend of ['webgl2', 'webgpu']) {
+  test(`${backend} draws a kept world like the CPU reference`, TIMEOUT, async (context) => {
+    const { result, messages } = await visit(`world.html?backend=${backend}`, 'worldResult');
+    if (
+      result.unavailable &&
+      backend === 'webgpu' &&
+      process.env.TILEWRIGHT_REQUIRE_WEBGPU === '0'
+    ) {
+      context.skip(`no WebGPU adapter: ${result.error}`);
+      return;
+    }
+    assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
+    const { iso, flat, changed, resized } = result;
+    // Worlds built in TypeScript are the corpus worlds: the reference
+    // renders them to the manifest's exact digests.
+    assert.deepEqual(iso.digests, corpusCase('world-iso-terrain').digests);
+    assert.deepEqual(resized.digests, corpusCase('world-top-down').digests);
+    for (const [name, frame] of Object.entries({ iso, flat, changed, resized })) {
+      const { shifted, unmatched } = frame;
+      context.diagnostic(`${name}: ${shifted} pixels take a neighbouring texel`);
+      assert.equal(unmatched, 0, `${name}: ${unmatched} pixels match nothing near them`);
+      assert.ok(frame.semanticEqual, `${name}: semantic plane differs`);
+      assert.ok(frame.depthEqual, `${name}: depth plane differs`);
+      assert.ok(frame.coverageEqual, `${name}: coverage plane differs`);
+    }
+    // Only bent ground may shift by a texel, and only where a sample lies
+    // almost on a texel's edge.
+    assert.ok(iso.shifted < 192 * 128 * 0.03 && changed.shifted < 192 * 128 * 0.03);
+    assert.ok(flat.rgbaDifference <= 1, `RGBA differs by ${flat.rgbaDifference}`);
+    assert.ok(resized.rgbaDifference <= 1, `RGBA differs by ${resized.rgbaDifference}`);
+    assert.ok(flat.presentedDifference <= 1, `canvas differs by ${flat.presentedDifference}`);
+    assert.equal(iso.sizeBefore, 40);
+    assert.equal(iso.presented, true);
+    assert.equal(iso.screenChanged, true);
+    assert.equal(changed.size, 40);
+    assert.deepEqual(changed.moved, [2, 5]);
+    assert.notDeepEqual(changed.digests, iso.digests);
+    assert.deepEqual(changed.digests, changed.rebuiltDigests);
+    assert.deepEqual(
+      result.refused.map(({ code }) => code),
+      ['unknown-texture', 'invalid-world', 'invalid-world', 'invalid-world'],
+    );
+    for (const { kept, size, moved } of result.refused) {
+      assert.deepEqual({ kept, size, moved }, { kept: changed.digests, size: 40, moved: [2, 5] });
+    }
+    assert.deepEqual(result.afterRefusals, changed.digests);
+    assert.deepEqual(result.cleared, { size: 0, picked: false });
+    assert.equal(result.otherRenderer, 'invalid-argument');
+    assert.equal(result.busy, 'busy');
+    assert.deepEqual(result.destroyed, ['destroyed', 'destroyed']);
   });
 }
 

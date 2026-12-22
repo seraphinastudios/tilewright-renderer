@@ -79,6 +79,14 @@ weights before the legacy effect swap.
 settings, and objects) into a scene. It depends only on `tilewright-scene` and
 knows nothing about any game or content format.
 
+`compile` turns one whole view into a scene. `RetainedWorld` keeps a view
+between frames instead: each `frame` applies a `WorldUpdate` (objects put or
+removed by semantic ID, heights, settings) and returns exactly the scene
+`compile` gives for the resulting view. An update applies whole or not at all.
+Draw order is kept while only the camera centre, sampling, clear colour and
+clock change. Objects count as listed in ascending semantic ID, so a scene
+never depends on the order of earlier updates.
+
 - **Projection.** Isometric tiles step by half the tile size along each axis;
   top-down tiles step by the tile size. Switching projection changes only the
   camera.
