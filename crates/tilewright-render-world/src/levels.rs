@@ -94,7 +94,12 @@ impl Default for FogStyle {
     }
 }
 
-fn cells_ok(origin: [i64; 2], width: u32, height: u32, cells: usize) -> Result<(), Error> {
+pub(crate) fn cells_ok(
+    origin: [i64; 2],
+    width: u32,
+    height: u32,
+    cells: usize,
+) -> Result<(), Error> {
     if !usize::try_from(u64::from(width) * u64::from(height)).is_ok_and(|count| count == cells)
         || !origin.into_iter().all(coordinate)
     {

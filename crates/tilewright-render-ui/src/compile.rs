@@ -521,6 +521,7 @@ fn unsupported_reason(font: &BitmapFont<'_>, character: char) -> Option<Unsuppor
     }
 }
 
+#[allow(clippy::large_types_passed_by_value)]
 fn emit_quad(
     quad: Quad,
     count: &mut usize,
@@ -581,6 +582,7 @@ pub(crate) fn clipped_quad(
         grayscale: 0.0,
         glow: None,
         shade: [1.0; 4],
+        light: None,
         pickable,
         sampling: Sampling::Linear,
         layer: Layer::Interface,

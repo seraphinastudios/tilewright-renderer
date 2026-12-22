@@ -10,13 +10,20 @@
 //! A quad may draw one [`TextureRect`] frame of an atlas or sprite sheet;
 //! [`SpriteSheet`] numbers the frames of a regular grid.
 
-use std::{collections::HashSet, fmt};
+mod light;
+
+pub use light::{
+    LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE,
+    QuadLight,
+};
+use std::{collections::HashSet, fmt, sync::Arc};
 
 /// Version of the logical scene contract. Version 2 replaced sprites with
 /// arbitrary textured quads carrying effect parameters. Version 3 added
 /// optional texture frames: a quad can draw one rectangle of an atlas or
 /// sprite sheet, with its texture coordinates relative to that rectangle.
-pub const SCENE_BUNDLE_VERSION: u32 = 3;
+/// Version 4 added an optional [`LightField`] that quads can take light from.
+pub const SCENE_BUNDLE_VERSION: u32 = 4;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -232,6 +239,10 @@ pub struct Quad {
     /// linearly across the triangles (0, 1, 2) and (0, 2, 3) and multiplied
     /// with the colour. 1 leaves it as it is. Glow quads take no shade.
     pub shade: [f32; 4],
+    /// Where the quad takes light from the scene's [`LightField`]; `None`
+    /// leaves it as it is. Light multiplies the shaded colour, and its
+    /// greyscale applies where it is above `grayscale`. Glow quads take none.
+    pub light: Option<QuadLight>,
     /// Whether this quad writes the semantic, depth and coverage planes.
     /// Glow quads must not be pickable.
     pub pickable: bool,
@@ -260,6 +271,7 @@ impl From<Sprite> for Quad {
             grayscale: 0.0,
             glow: None,
             shade: [1.0; 4],
+            light: None,
             pickable: true,
             sampling: sprite.sampling,
             layer: sprite.layer,
@@ -347,6 +359,7 @@ pub struct SceneBundle {
     clock_millis: u64,
     viewport: Viewport,
     clear_color: [f32; 4],
+    light: Option<Arc<LightField>>,
     quads: Vec<Quad>,
 }
 
@@ -398,6 +411,31 @@ impl SceneBundle {
         quads: impl IntoIterator<Item = Quad>,
         limits: SceneLimits,
     ) -> Result<Self, Error> {
+        Self::from_lit_quads(
+            revision,
+            clock_millis,
+            viewport,
+            clear_color,
+            None,
+            quads,
+            limits,
+        )
+    }
+
+    /// [`SceneBundle::from_quads`] with a light field its quads may use.
+    ///
+    /// # Errors
+    /// As [`SceneBundle::from_quads`], and [`Error::InvalidValue`] for a quad
+    /// that takes light the field does not have.
+    pub fn from_lit_quads(
+        revision: u64,
+        clock_millis: u64,
+        viewport: Viewport,
+        clear_color: [f32; 4],
+        light: Option<Arc<LightField>>,
+        quads: impl IntoIterator<Item = Quad>,
+        limits: SceneLimits,
+    ) -> Result<Self, Error> {
         if revision == 0
             || viewport.width == 0
             || viewport.height == 0
@@ -419,7 +457,7 @@ impl SceneBundle {
             if values.len() >= limits.maximum_quads {
                 return Err(Error::LimitExceeded);
             }
-            validate_quad(&quad, limits.maximum_dimension)?;
+            validate_quad(&quad, light.as_deref(), limits.maximum_dimension)?;
             samples = samples.saturating_add(raster_samples(&quad, viewport));
             textures.insert((
                 quad.resource_id,
@@ -453,6 +491,7 @@ impl SceneBundle {
             clock_millis,
             viewport,
             clear_color,
+            light,
             quads: values,
         })
     }
@@ -482,6 +521,12 @@ impl SceneBundle {
         self.clear_color
     }
 
+    /// The light the scene's quads may use.
+    #[must_use]
+    pub const fn light(&self) -> Option<&Arc<LightField>> {
+        self.light.as_ref()
+    }
+
     #[must_use]
     pub fn quads(&self) -> &[Quad] {
         &self.quads
@@ -504,7 +549,11 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 #[allow(clippy::float_cmp)]
-fn validate_quad(quad: &Quad, maximum_dimension: u32) -> Result<(), Error> {
+fn validate_quad(
+    quad: &Quad,
+    light: Option<&LightField>,
+    maximum_dimension: u32,
+) -> Result<(), Error> {
     let maximum = maximum_dimension as f32;
     let position_ok = |point: &[f32; 2]| {
         point
@@ -520,12 +569,16 @@ fn validate_quad(quad: &Quad, maximum_dimension: u32) -> Result<(), Error> {
     let glow_ok = quad.glow.is_none_or(|glow| {
         !quad.pickable
             && !shaded
+            && quad.light.is_none()
             && valid_color(glow.color)
             && glow
                 .radius_uv
                 .iter()
                 .all(|radius| radius.is_finite() && (0.0..=1.0).contains(radius))
     });
+    let light_ok = quad
+        .light
+        .is_none_or(|quad| light.is_some_and(|field| quad.fits(field)));
     // A frame must fit the largest texture any renderer accepts; renderers
     // check it against the decoded texture itself.
     let frame_ok = quad
@@ -545,6 +598,7 @@ fn validate_quad(quad: &Quad, maximum_dimension: u32) -> Result<(), Error> {
             .iter()
             .all(|shade| (0.0..=MAXIMUM_SHADE).contains(shade))
         || !glow_ok
+        || !light_ok
         || !frame_ok
     {
         return Err(Error::InvalidValue);
@@ -660,7 +714,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 3);
+        assert_eq!(scene.version(), 4);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }
@@ -1075,6 +1129,7 @@ mod tests {
         };
         let shaded = |shade| Quad {
             shade: [1.0, shade, 1.0, 1.0],
+            light: None,
             ..Quad::from(sprite(1, 1))
         };
         for shade in [0.0, 1.0, super::MAXIMUM_SHADE] {

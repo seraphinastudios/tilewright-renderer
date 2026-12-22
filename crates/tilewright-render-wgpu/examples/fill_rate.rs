@@ -68,6 +68,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             radius_uv: [0.2, 0.2],
         }),
         shade: [1.0; 4],
+        light: None,
         // Picking planes are CPU work; leave them out of a fill benchmark.
         pickable: false,
         sampling,

@@ -1008,6 +1008,7 @@ pub(crate) fn load_within(
                 .ok_or_else(|| format!("{context}: pickable must be a boolean"))?,
             level: 0,
             overhead: false,
+            emissive: false,
             cliff: None,
         });
     }
@@ -1031,6 +1032,10 @@ pub(crate) fn load_within(
             cutaway: None,
             fog: std::collections::BTreeMap::new(),
             fog_style: tilewright_render_world::FogStyle::default(),
+            lighting: None,
+            lights: std::collections::BTreeMap::new(),
+            walls: std::collections::BTreeMap::new(),
+            ambient: std::collections::BTreeMap::new(),
             slope_light: tilewright_render_world::SlopeLight::default(),
             objects,
         },

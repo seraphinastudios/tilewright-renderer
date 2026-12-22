@@ -5,7 +5,10 @@
 
 use sha2::{Digest, Sha256};
 use std::fmt;
-use tilewright_scene::{Digest256, Glow, Layer, Quad, ResourceId, Sampling, TextureRect};
+use tilewright_scene::{
+    Digest256, Glow, LIGHT_STEPS, Layer, LightField, Quad, QuadLight, ResourceId, Sampling,
+    TextureRect,
+};
 
 pub const DEFAULT_MAXIMUM_RESOURCE_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES: u64 = 256 * 1024 * 1024;
@@ -240,7 +243,7 @@ pub fn for_each_quad_pixel(
     quad: &Quad,
     width: u32,
     height: u32,
-    visit: impl FnMut(u32, u32, usize, f32, f32, f32),
+    visit: impl FnMut(u32, u32, usize, f32, f32, Surface),
 ) {
     let target = PixelBounds {
         left: 0,
@@ -263,12 +266,13 @@ fn rasterize(
     quad: &Quad,
     clip: PixelBounds,
     width: u32,
-    mut visit: impl FnMut(u32, u32, usize, f32, f32, f32),
+    mut visit: impl FnMut(u32, u32, usize, f32, f32, Surface),
 ) {
     let quad = &snapped(quad);
     let shades = quad
         .shade
         .map(|shade| f32::from(packed_shade(shade)) / SHADE_STEPS);
+    let lights = quad.light.map(|light| light.at);
     let even = shades.iter().all(|shade| *shade == shades[0]);
     if let Some(rect) = quad.aligned_rect() {
         let rect_width = rect.right - rect.left;
@@ -281,12 +285,16 @@ fn rasterize(
                 let vertical = (y as f32 + 0.5 - rect.top) / rect_height;
                 let u = rect.uv_min[0] + horizontal * (rect.uv_max[0] - rect.uv_min[0]);
                 let v = rect.uv_min[1] + vertical * (rect.uv_max[1] - rect.uv_min[1]);
+                let point = [x as f32 + 0.5, y as f32 + 0.5];
                 let shade = if even {
                     shades[0]
                 } else {
-                    rect_shade(quad, shades, [x as f32 + 0.5, y as f32 + 0.5])
+                    rect_blend(quad, shades, point)
                 };
-                visit(x, y, index, u, v, shade);
+                let light = lights.map_or([0.0; 3], |at| {
+                    std::array::from_fn(|axis| rect_blend(quad, at.map(|at| at[axis]), point))
+                });
+                visit(x, y, index, u, v, Surface { shade, light });
             }
         }
         return;
@@ -298,7 +306,8 @@ fn rasterize(
         });
         let mut uvs = triangle.map(|corner| {
             let [u, v] = quad.uvs[corner];
-            [u, v, shades[corner]]
+            let [x, y, lift] = lights.map_or([0.0; 3], |lights| lights[corner]);
+            [u, v, shades[corner], x, y, lift]
         });
         let mut area = edge(points[0], points[1], points[2]);
         if area == 0 {
@@ -344,7 +353,12 @@ fn rasterize(
                     let index = y as usize * width as usize + x as usize;
                     let shade = if even { shades[0] } else { interpolate(2) };
                     let (u, v) = (interpolate(0), interpolate(1));
-                    visit(x as u32, y as u32, index, u, v, shade);
+                    let light = if lights.is_some() {
+                        [interpolate(3), interpolate(4), interpolate(5)]
+                    } else {
+                        [0.0; 3]
+                    };
+                    visit(x as u32, y as u32, index, u, v, Surface { shade, light });
                 }
             }
         }
@@ -362,9 +376,18 @@ pub fn packed_shade(shade: f32) -> u16 {
     (shade * SHADE_STEPS).round() as u16
 }
 
-/// The shade at a point of an axis-aligned rectangle: linear across the two
-/// triangles GPUs draw it as.
-fn rect_shade(quad: &Quad, shades: [f32; 4], point: [f32; 2]) -> f32 {
+/// What a quad's corners give at one pixel, besides texture coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    /// The blend of [`Quad::shade`].
+    pub shade: f32,
+    /// The blend of [`QuadLight::at`]; zeros for a quad without light.
+    pub light: [f32; 3],
+}
+
+/// A corner value at a point of an axis-aligned rectangle: linear across the
+/// two triangles GPUs draw it as.
+fn rect_blend(quad: &Quad, corners: [f32; 4], point: [f32; 2]) -> f32 {
     let [origin, across, _, down] = quad.positions;
     let along = |corner: [f32; 2]| {
         let side = [corner[0] - origin[0], corner[1] - origin[1]];
@@ -373,9 +396,9 @@ fn rect_shade(quad: &Quad, shades: [f32; 4], point: [f32; 2]) -> f32 {
     };
     let (a, b) = (along(across), along(down));
     if a >= b {
-        shades[0] + a * (shades[1] - shades[0]) + b * (shades[2] - shades[1])
+        corners[0] + a * (corners[1] - corners[0]) + b * (corners[2] - corners[1])
     } else {
-        shades[0] + b * (shades[3] - shades[0]) + a * (shades[2] - shades[3])
+        corners[0] + b * (corners[3] - corners[0]) + a * (corners[2] - corners[3])
     }
 }
 
@@ -438,8 +461,9 @@ pub fn quad_coverage_at<T: Texels>(
     };
     // A self-crossing quad can cover a pixel twice.
     let mut points = [None; 2];
-    rasterize(quad, clip, 0, |_, _, _, u, v, shade| {
-        points[usize::from(points[0].is_some())] = Some((u, v, shade));
+    // Neither shade nor light changes coverage.
+    rasterize(quad, clip, 0, |_, _, _, u, v, _| {
+        points[usize::from(points[0].is_some())] = Some((u, v));
     });
     if points[0].is_none() {
         return Ok(0);
@@ -447,9 +471,9 @@ pub fn quad_coverage_at<T: Texels>(
     let texels = texels()?;
     let frame = frame_in_image(quad.frame, texels.width(), texels.height())?;
     let mut coverage = 0;
-    for (u, v, shade) in points.into_iter().flatten() {
+    for (u, v) in points.into_iter().flatten() {
         let texel = sample_quad_rgba8(&texels, frame, u, v, quad.sampling);
-        let alpha = shade_quad_rgba8(texel, quad, shade, clock_millis)[3];
+        let alpha = shade_quad_rgba8(texel, quad, 1.0, clock_millis)[3];
         if alpha != 0 {
             coverage = alpha;
         }
@@ -629,6 +653,77 @@ pub fn shade_quad_rgba8(texel: [u8; 4], quad: &Quad, shade: f32, clock_millis: u
     }
     let shaded = channels.map(|channel| channel.round().clamp(0.0, 255.0) as u8);
     shade_rgba8(shaded, [1.0; 4], quad.layer, clock_millis)
+}
+
+/// [`shade_quad_rgba8`] with the scene's light, as [`sample_light`] gives it,
+/// between the shade and the greyscale.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn light_quad_rgba8(
+    texel: [u8; 4],
+    quad: &Quad,
+    shade: f32,
+    light: [f32; 4],
+    clock_millis: u64,
+) -> [u8; 4] {
+    let mut channels: [f32; 4] =
+        std::array::from_fn(|channel| f32::from(texel[channel]) * quad.color[channel]);
+    for (channel, light) in channels.iter_mut().zip(&light[..3]) {
+        *channel = *channel * shade * light;
+    }
+    let gray = channels[0] * GRAYSCALE_WEIGHTS[0]
+        + channels[1] * GRAYSCALE_WEIGHTS[1]
+        + channels[2] * GRAYSCALE_WEIGHTS[2];
+    let grayscale = quad.grayscale.max(light[3]);
+    for channel in channels.iter_mut().take(3) {
+        *channel += (gray - *channel) * grayscale;
+    }
+    let shaded = channels.map(|channel| channel.round().clamp(0.0, 255.0) as u8);
+    shade_rgba8(shaded, [1.0; 4], quad.layer, clock_millis)
+}
+
+/// The light a quad shows where its [`QuadLight::at`] blends to `at`: red,
+/// green and blue brightness and greyscale. The four samples around the point
+/// blend, all from one tile, on each plane.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+pub fn sample_light(field: &LightField, light: &QuadLight, at: [f32; 3]) -> [f32; 4] {
+    let steps = field.steps();
+    let [first_x, first_y, end_x, end_y] = light.tiles.map(f32::from);
+    // The first of the two samples along an axis, and the way to the second.
+    let along = |value: f32, first: f32, end: f32| {
+        // `clamp` would bring in the code that prints its bounds.
+        let tile = value.floor().min(end - 1.0).max(first);
+        let point = (value - tile).clamp(0.0, 1.0) * (steps - 1) as f32;
+        let low = point.floor().min((steps - 2) as f32);
+        (tile as u32 * steps + low as u32, point - low)
+    };
+    let (column, right) = along(at[0], first_x, end_x);
+    let (row, below) = along(at[1], first_y, end_y);
+    let [width, height] = field.size().map(|side| (side * steps) as usize);
+    let plane = |raised: usize| -> [f32; 4] {
+        let first = ((usize::from(light.level) * 2 + raised) * height + row as usize) * width
+            + column as usize;
+        let sample = |offset: usize| field.samples()[first + offset].map(f32::from);
+        let (top, bottom) = ([0, 1].map(sample), [width, width + 1].map(sample));
+        std::array::from_fn(|channel| {
+            let across = |pair: [[f32; 4]; 2]| {
+                pair[0][channel] + (pair[1][channel] - pair[0][channel]) * right
+            };
+            let (top, bottom) = (across(top), across(bottom));
+            (top + (bottom - top) * below) / LIGHT_STEPS
+        })
+    };
+    let (ground, raised) = (plane(0), plane(1));
+    let lift = at[2].clamp(0.0, 1.0);
+    let mut output: [f32; 4] =
+        std::array::from_fn(|index| ground[index] + (raised[index] - ground[index]) * lift);
+    output[3] = output[3].min(1.0);
+    output
 }
 
 /// The sixteen unit directions a glow halo samples, at 22.5° steps.
@@ -926,6 +1021,7 @@ mod tests {
             grayscale: 0.0,
             glow: None,
             shade: [1.0; 4],
+            light: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -950,7 +1046,7 @@ mod tests {
         let shades = |quad: &Quad| {
             let mut found = vec![0.0; 64];
             super::for_each_quad_pixel(quad, 8, 8, |_, _, index, _, _, shade| {
-                found[index] = shade;
+                found[index] = shade.shade;
             });
             found
         };

@@ -4,9 +4,9 @@
 //! A world kept between frames, so a frame costs only what changed.
 
 use crate::{
-    Anchor, Camera, Cutaway, Draw, Error, FogField, FogStyle, HeightField, Level, Projector,
-    SlopeLight, Stretch, WorldObject, WorldView, camera_ok, cut_away, draw_order, emit_scene,
-    object_ok, sight_ok,
+    AmbientField, Anchor, Camera, Cutaway, Draw, Error, FogField, FogStyle, HeightField, Level,
+    Light, LightCache, Lighting, Projector, SlopeLight, Stretch, WallField, WorldObject, WorldView,
+    camera_ok, cut_away, draw_order, emit_scene, light_ok, object_ok, sight_ok,
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
 use tilewright_scene::{SceneBundle, SceneLimits, SemanticId};
@@ -32,6 +32,15 @@ pub struct WorldUpdate {
     pub fog: BTreeMap<i16, Option<Arc<FogField>>>,
     pub fog_style: Option<FogStyle>,
     pub slope_light: Option<SlopeLight>,
+    /// The new light; `Some(None)` turns it off.
+    pub lighting: Option<Option<Lighting>>,
+    /// Per identity, the light's new state, or `None` to remove it.
+    pub lights: BTreeMap<u32, Option<Light>>,
+    /// Per level number, its new walls, or `None` for none.
+    pub walls: BTreeMap<i16, Option<Arc<WallField>>>,
+    /// Per level number, its new share of ambient light, or `None` for all
+    /// of it.
+    pub ambient: BTreeMap<i16, Option<Arc<AmbientField>>>,
 }
 
 impl WorldUpdate {
@@ -77,8 +86,8 @@ impl std::error::Error for UpdateError {}
 ///
 /// Each [`Self::frame`] applies one [`WorldUpdate`] and returns the scene
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
-/// nothing but the camera centre, the clock, the cutaway or the fog
-/// changed, the kept draw order is
+/// nothing but the camera centre, the clock, the cutaway, the fog or the
+/// light changed, the kept draw order is
 /// reused and objects are only projected again.
 ///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
@@ -93,6 +102,8 @@ pub struct RetainedWorld {
     draws: Option<Vec<Draw>>,
     /// The objects the last frame's cutaway cut.
     cut: Vec<bool>,
+    /// Light worked out for earlier frames.
+    light: LightCache,
     limits: SceneLimits,
 }
 
@@ -114,11 +125,16 @@ impl RetainedWorld {
                 fog: BTreeMap::new(),
                 fog_style: FogStyle::default(),
                 slope_light: crate::SlopeLight::default(),
+                lighting: None,
+                lights: BTreeMap::new(),
+                walls: BTreeMap::new(),
+                ambient: BTreeMap::new(),
                 objects: Vec::new(),
             },
             objects: Vec::new(),
             draws: None,
             cut: Vec::new(),
+            light: LightCache::default(),
             limits,
         }
     }
@@ -218,6 +234,10 @@ impl RetainedWorld {
             fog: replaced(&self.settings.fog, update.fog),
             slope_light: update.slope_light.unwrap_or(self.settings.slope_light),
             fog_style: update.fog_style.unwrap_or(self.settings.fog_style),
+            lighting: update.lighting.unwrap_or(self.settings.lighting),
+            lights: replaced(&self.settings.lights, update.lights),
+            walls: replaced(&self.settings.walls, update.walls),
+            ambient: replaced(&self.settings.ambient, update.ambient),
             objects: Vec::new(),
         };
         let opens = |view: &WorldView| view.cutaway.map(|cutaway| (cutaway.tile, cutaway.level));
@@ -231,6 +251,7 @@ impl RetainedWorld {
             None => (kept, HeightField::empty()),
         };
         settings.heights = heights;
+        let mut light = std::mem::take(&mut self.light);
         let result = {
             let list: Vec<&WorldObject> = objects
                 .as_ref()
@@ -238,8 +259,9 @@ impl RetainedWorld {
                 .iter()
                 .map(|object| &**object)
                 .collect();
-            self.compiled(&settings, &list, keeps_order, keeps_cut)
+            self.compiled(&settings, &list, keeps_order, keeps_cut, &mut light)
         };
+        self.light = light;
         match result {
             Ok((scene, draws, cut)) => {
                 self.settings = settings;
@@ -274,10 +296,12 @@ impl RetainedWorld {
         objects: &[&WorldObject],
         keeps_order: bool,
         keeps_cut: bool,
+        light: &mut LightCache,
     ) -> Result<(SceneBundle, Option<Vec<Draw>>, Option<Vec<bool>>), Error> {
         let kept = self.draws.as_deref().filter(|_| keeps_order);
         let draws = if kept.is_some() {
             sight_ok(view)?;
+            light_ok(view)?;
             if !camera_ok(view) {
                 return Err(Error::InvalidValue);
             }
@@ -296,6 +320,7 @@ impl RetainedWorld {
             draws.as_deref().or(kept).unwrap_or_default(),
             cut.as_deref().unwrap_or(&self.cut),
             draws.is_some(),
+            light,
             self.limits,
         )?;
         Ok((scene, draws, cut))
@@ -303,8 +328,8 @@ impl RetainedWorld {
 
     /// Whether the kept draw order, and the checks made with it, still hold
     /// after `update` as `camera` sees it: only the camera centre, the
-    /// sampling, the clear colour, the clock, the cutaway and the fog may
-    /// differ.
+    /// sampling, the clear colour, the clock, the cutaway, the fog and the
+    /// light may differ.
     fn keeps_order(&self, update: &WorldUpdate, camera: Camera) -> bool {
         let last = self.settings.camera;
         !update.clear
@@ -321,15 +346,15 @@ impl RetainedWorld {
 }
 
 /// `kept` with `changes` applied; unchanged entries are shared.
-fn replaced<T>(
-    kept: &BTreeMap<i16, Arc<T>>,
-    changes: BTreeMap<i16, Option<Arc<T>>>,
-) -> BTreeMap<i16, Arc<T>> {
+fn replaced<K: Copy + Ord, T: Clone>(
+    kept: &BTreeMap<K, T>,
+    changes: BTreeMap<K, Option<T>>,
+) -> BTreeMap<K, T> {
     let mut output = kept.clone();
-    for (level, change) in changes {
+    for (key, change) in changes {
         match change {
-            Some(change) => output.insert(level, change),
-            None => output.remove(&level),
+            Some(change) => output.insert(key, change),
+            None => output.remove(&key),
         };
     }
     output

@@ -25,7 +25,9 @@ use tilewright_render_resources::{
     add_working_set_bytes, for_each_quad_pixel, frame_in_image, packed_shade, sample_quad_rgba8,
     shade_quad_rgba8, subpixel_position,
 };
-use tilewright_scene::{Digest256, Layer, Quad, ResourceId, Sampling, SceneBundle, TextureRect};
+use tilewright_scene::{
+    Digest256, Layer, LightField, Quad, ResourceId, Sampling, SceneBundle, TextureRect,
+};
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The cache holds at most one scene's distinct textures.
@@ -62,6 +64,9 @@ pub struct WgpuRenderer {
     queue: wgpu::Queue,
     pipelines: Pipelines,
     surface_pipelines: HashMap<wgpu::TextureFormat, Pipelines>,
+    /// Pipelines for scenes with light, made when first needed.
+    lit_pipelines: HashMap<(wgpu::TextureFormat, wgpu::ColorWrites), Pipelines>,
+    light_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     /// Nearest and linear samplers shared by every texture's bindings.
     samplers: [wgpu::Sampler; 2],
@@ -70,6 +75,8 @@ pub struct WgpuRenderer {
     offscreen: Option<OffscreenTarget>,
     surface_depth: Option<SurfaceDepthTarget>,
     vertices: Option<VertexCache>,
+    light_vertices: Option<VertexCache>,
+    light: Option<LightCache>,
     textures: HashMap<TextureKey, TextureCacheEntry>,
     texture_bytes: u64,
     /// Target bounds narrowed to what the device was created with.
@@ -291,6 +298,21 @@ struct SurfaceDepthTarget {
     view: wgpu::TextureView,
 }
 
+/// The last scene's light field on the GPU.
+struct LightCache {
+    field: Arc<LightField>,
+    texture: wgpu::Texture,
+    binding: wgpu::BindGroup,
+}
+
+/// What a scene with light draws with besides an unlit one.
+struct LightBinding {
+    field: wgpu::BindGroup,
+    vertices: wgpu::Buffer,
+    /// Bytes allocated for `vertices` this frame.
+    allocated: u64,
+}
+
 struct VertexCache {
     buffer: wgpu::Buffer,
     capacity: u64,
@@ -396,6 +418,7 @@ impl WgpuRenderer {
         };
         let target = target.validate(limits)?;
         let texture_layout = create_texture_layout(&device);
+        let light_layout = create_light_layout(&device);
         let samplers = [
             create_sampler(&device, wgpu::FilterMode::Nearest),
             create_sampler(&device, wgpu::FilterMode::Linear),
@@ -403,6 +426,7 @@ impl WgpuRenderer {
         let pipelines = create_pipelines(
             &device,
             &texture_layout,
+            None,
             OUTPUT_FORMAT,
             wgpu::ColorWrites::ALL,
         );
@@ -416,6 +440,8 @@ impl WgpuRenderer {
             queue,
             pipelines,
             surface_pipelines: HashMap::new(),
+            lit_pipelines: HashMap::new(),
+            light_layout,
             texture_layout,
             samplers,
             adapter,
@@ -423,6 +449,8 @@ impl WgpuRenderer {
             offscreen: None,
             surface_depth: None,
             vertices: None,
+            light_vertices: None,
+            light: None,
             textures: HashMap::new(),
             texture_bytes: 0,
             limits,
@@ -600,13 +628,18 @@ impl WgpuRenderer {
         self.check_vertex_stream(request.scene)?;
         let prepared = self.prepare_sprites(request.scene, request.resources.as_ref())?;
         let vertices = vertices(request.scene, &prepared)?;
-        let pipelines = self.ensure_surface_pipelines(configuration.format);
+        let pipelines = if request.scene.light().is_some() {
+            self.ensure_lit_pipelines(configuration.format, wgpu::ColorWrites::COLOR)
+        } else {
+            self.ensure_surface_pipelines(configuration.format)
+        };
         let (frame, reconfigured, suboptimal) =
             self.acquire_surface_frame(surface, configuration)?;
         // Uploaded only for a frame that draws: a skipped frame submits
         // nothing, and wgpu frees staged writes only at the next submission.
         // The stream fits: `check_vertex_stream` applied the same bound.
         let (vertex_buffer, vertex_allocation_bytes) = self.ensure_vertex_buffer(&vertices)?;
+        let light = self.ensure_light(request.scene)?;
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -626,6 +659,7 @@ impl WgpuRenderer {
             &view,
             &depth_view,
             &vertex_buffer,
+            light.as_ref(),
             &prepared,
             [red, green, blue, 1.0],
         )?;
@@ -645,7 +679,8 @@ impl WgpuRenderer {
             })
             .ok_or(Error::LimitExceeded)?;
         self.metrics.vertex_count = vertices.len() as u64;
-        self.metrics.vertex_allocation_bytes = vertex_allocation_bytes;
+        self.metrics.vertex_allocation_bytes =
+            vertex_allocation_bytes + light.as_ref().map_or(0, |light| light.allocated);
         self.metrics.target_allocation_bytes = if depth_allocated {
             u64::from(self.target.width)
                 .checked_mul(u64::from(self.target.height))
@@ -742,11 +777,93 @@ impl WgpuRenderer {
                 create_pipelines(
                     &self.device,
                     &self.texture_layout,
+                    None,
                     format,
                     wgpu::ColorWrites::COLOR,
                 )
             })
             .clone()
+    }
+
+    fn ensure_lit_pipelines(
+        &mut self,
+        format: wgpu::TextureFormat,
+        writes: wgpu::ColorWrites,
+    ) -> Pipelines {
+        self.lit_pipelines
+            .entry((format, writes))
+            .or_insert_with(|| {
+                create_pipelines(
+                    &self.device,
+                    &self.texture_layout,
+                    Some(&self.light_layout),
+                    format,
+                    writes,
+                )
+            })
+            .clone()
+    }
+
+    /// Puts the scene's light field and its quads' light on the GPU. The
+    /// field is written only when it differs from the last one.
+    fn ensure_light(&mut self, scene: &SceneBundle) -> Result<Option<LightBinding>, Error> {
+        let Some(field) = scene.light() else {
+            return Ok(None);
+        };
+        let [width, height] = field.size().map(|side| side * field.steps());
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: field.levels() * 2,
+        };
+        let kept = self
+            .light
+            .as_ref()
+            .is_some_and(|light| Arc::ptr_eq(&light.field, field));
+        if !kept {
+            let cached = self
+                .light
+                .take()
+                .filter(|light| light.texture.size() == size);
+            let (texture, binding) = cached.map_or_else(
+                || create_light_texture(&self.device, &self.light_layout, size),
+                |light| (light.texture, light.binding),
+            );
+            self.queue.write_texture(
+                texture.as_image_copy(),
+                bytemuck::cast_slice(field.samples()),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 8),
+                    rows_per_image: Some(height),
+                },
+                size,
+            );
+            self.light = Some(LightCache {
+                field: Arc::clone(field),
+                texture,
+                binding,
+            });
+        }
+        let binding = self
+            .light
+            .as_ref()
+            .map(|light| light.binding.clone())
+            .ok_or_else(|| Error::Internal("light cache insertion failed".to_owned()))?;
+        let vertices = light_vertices(scene, field);
+        let limit = self.device.limits().max_buffer_size;
+        let (buffer, allocated) = fill_vertex_buffer(
+            &self.device,
+            &self.queue,
+            &mut self.light_vertices,
+            bytemuck::cast_slice(&vertices),
+            limit,
+        )?;
+        Ok(Some(LightBinding {
+            field: binding,
+            vertices: buffer,
+            allocated,
+        }))
     }
 
     fn ensure_surface_depth(&mut self) -> (wgpu::TextureView, bool) {
@@ -839,6 +956,12 @@ impl WgpuRenderer {
         let prepared = self.prepare_sprites(scene, resources)?;
         let vertices = vertices(scene, &prepared)?;
         let (vertex_buffer, vertex_allocation_bytes) = self.ensure_vertex_buffer(&vertices)?;
+        let light = self.ensure_light(scene)?;
+        let pipelines = if light.is_some() {
+            self.ensure_lit_pipelines(OUTPUT_FORMAT, wgpu::ColorWrites::ALL)
+        } else {
+            self.pipelines.clone()
+        };
         let allocated = self.ensure_offscreen_target()?;
         let target = self
             .offscreen
@@ -851,10 +974,11 @@ impl WgpuRenderer {
             });
         encode_scene(
             &mut encoder,
-            &self.pipelines,
+            &pipelines,
             &target.color_view,
             &target.depth_view,
             &vertex_buffer,
+            light.as_ref(),
             &prepared,
             scene.clear_color(),
         )?;
@@ -872,7 +996,8 @@ impl WgpuRenderer {
                 .count() as u64,
             uploaded_bytes,
             vertex_count: vertices.len() as u64,
-            vertex_allocation_bytes,
+            vertex_allocation_bytes: vertex_allocation_bytes
+                + light.as_ref().map_or(0, |light| light.allocated),
             target_allocation_bytes: if allocated {
                 pixel_count.checked_mul(12).ok_or(Error::LimitExceeded)?
             } else {
@@ -1036,35 +1161,14 @@ impl WgpuRenderer {
     }
 
     fn ensure_vertex_buffer(&mut self, vertices: &[Vertex]) -> Result<(wgpu::Buffer, u64), Error> {
-        let contents = bytemuck::cast_slice(vertices);
-        let required = u64::try_from(contents.len().max(4)).map_err(|_| Error::LimitExceeded)?;
-        let allocated = if self
-            .vertices
-            .as_ref()
-            .is_none_or(|cache| cache.capacity < required)
-        {
-            let capacity = vertex_buffer_capacity(required, self.device.limits().max_buffer_size)?;
-            self.vertices = Some(VertexCache {
-                buffer: self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Tilewright shared frame vertices"),
-                    size: capacity,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }),
-                capacity,
-            });
-            capacity
-        } else {
-            0
-        };
-        let cache = self
-            .vertices
-            .as_ref()
-            .ok_or_else(|| Error::Internal("vertex cache insertion failed".to_owned()))?;
-        if !contents.is_empty() {
-            self.queue.write_buffer(&cache.buffer, 0, contents);
-        }
-        Ok((cache.buffer.clone(), allocated))
+        let limit = self.device.limits().max_buffer_size;
+        fill_vertex_buffer(
+            &self.device,
+            &self.queue,
+            &mut self.vertices,
+            bytemuck::cast_slice(vertices),
+            limit,
+        )
     }
 
     fn prepare_sprites(
@@ -1764,6 +1868,53 @@ fn create_texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+fn create_light_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Tilewright light field layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    })
+}
+
+/// A light field has at least two layers, so WebGL2 always makes it an array.
+fn create_light_texture(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    size: wgpu::Extent3d,
+) -> (wgpu::Texture, wgpu::BindGroup) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Tilewright light field"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..wgpu::TextureViewDescriptor::default()
+    });
+    let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Tilewright light field binding"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    });
+    (texture, binding)
+}
+
 fn create_sampler(device: &wgpu::Device, filter: wgpu::FilterMode) -> wgpu::Sampler {
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("Tilewright sprite sampler"),
@@ -1836,11 +1987,13 @@ impl Pipelines {
     }
 }
 
-/// The scene pipelines for one output format. Offscreen targets write
+/// The scene pipelines for one output format, for scenes with light if given
+/// its layout. Offscreen targets write
 /// every channel; presented surfaces write colour only.
 fn create_pipelines(
     device: &wgpu::Device,
     texture_layout: &wgpu::BindGroupLayout,
+    light_layout: Option<&wgpu::BindGroupLayout>,
     format: wgpu::TextureFormat,
     writes: wgpu::ColorWrites,
 ) -> Pipelines {
@@ -1848,14 +2001,33 @@ fn create_pipelines(
         label: Some("Tilewright sprite shader"),
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shader.wgsl"))),
     });
+    let lit = light_layout.is_some();
+    let layouts = [Some(texture_layout), light_layout];
+    let layouts = &layouts[..=usize::from(lit)];
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Tilewright sprite pipeline layout"),
-        bind_group_layouts: &[Some(texture_layout)],
+        bind_group_layouts: layouts,
         immediate_size: 0,
     });
     Pipelines {
-        nearest: create_pipeline(device, &shader, &layout, format, writes, Sampling::Nearest),
-        linear: create_pipeline(device, &shader, &layout, format, writes, Sampling::Linear),
+        nearest: create_pipeline(
+            device,
+            &shader,
+            &layout,
+            format,
+            writes,
+            Sampling::Nearest,
+            lit,
+        ),
+        linear: create_pipeline(
+            device,
+            &shader,
+            &layout,
+            format,
+            writes,
+            Sampling::Linear,
+            lit,
+        ),
     }
 }
 
@@ -1866,7 +2038,17 @@ fn create_pipeline(
     format: wgpu::TextureFormat,
     writes: wgpu::ColorWrites,
     sampling: Sampling,
+    lit: bool,
 ) -> wgpu::RenderPipeline {
+    let (vertex_entry, fragment_entry, buffers) = if lit {
+        (
+            "vertex_lit",
+            "fragment_lit",
+            vec![Some(Vertex::layout()), Some(LightVertex::layout())],
+        )
+    } else {
+        ("vertex_main", "fragment_main", vec![Some(Vertex::layout())])
+    };
     let constants = [(
         "NEAREST",
         if sampling == Sampling::Nearest {
@@ -1884,13 +2066,13 @@ fn create_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vertex_main"),
+            entry_point: Some(vertex_entry),
             compilation_options: compilation_options.clone(),
-            buffers: &[Some(Vertex::layout())],
+            buffers: &buffers,
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fragment_main"),
+            entry_point: Some(fragment_entry),
             compilation_options,
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -1912,12 +2094,14 @@ fn create_pipeline(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_scene(
     encoder: &mut wgpu::CommandEncoder,
     pipelines: &Pipelines,
     color_view: &wgpu::TextureView,
     depth_view: &wgpu::TextureView,
     vertex_buffer: &wgpu::Buffer,
+    light: Option<&LightBinding>,
     sprites: &[PreparedSprite],
     clear: [f32; 4],
 ) -> Result<(), Error> {
@@ -1953,6 +2137,10 @@ fn encode_scene(
         multiview_mask: None,
     });
     pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+    if let Some(light) = light {
+        pass.set_vertex_buffer(1, light.vertices.slice(..));
+        pass.set_bind_group(1, &light.field, &[]);
+    }
     // Consecutive quads that sample the same texture the same way share one
     // draw call; order is unchanged.
     let mut current = None;
@@ -2124,6 +2312,80 @@ fn vertices(scene: &SceneBundle, prepared: &[PreparedSprite]) -> Result<Vec<Vert
         ]);
     }
     Ok(output)
+}
+
+/// What a lit scene's vertices carry besides [`Vertex`], in the same order.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LightVertex {
+    at: [f32; 3],
+    tiles: [u16; 4],
+    /// The ground plane's layer and the samples along a tile's side, which
+    /// are 0 for a quad without light.
+    layer: [u16; 2],
+}
+
+impl LightVertex {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![11 => Float32x3, 12 => Uint16x4, 13 => Uint16x2];
+
+    fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &Self::ATTRIBUTES,
+        }
+    }
+}
+
+fn light_vertices(scene: &SceneBundle, field: &LightField) -> Vec<LightVertex> {
+    // A field has at most 4 steps.
+    let steps = u16::try_from(field.steps()).unwrap_or(0);
+    scene
+        .quads()
+        .iter()
+        .flat_map(|quad| {
+            [0, 1, 2, 0, 2, 3].map(|corner| {
+                quad.light
+                    .map_or_else(LightVertex::zeroed, |light| LightVertex {
+                        at: light.at[corner],
+                        tiles: light.tiles,
+                        layer: [light.level * 2, steps],
+                    })
+            })
+        })
+        .collect()
+}
+
+/// Writes `contents` into the cached vertex buffer, first replacing it if it
+/// is too small. Returns the buffer and the bytes allocated for it.
+fn fill_vertex_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    cache: &mut Option<VertexCache>,
+    contents: &[u8],
+    limit: u64,
+) -> Result<(wgpu::Buffer, u64), Error> {
+    let required = u64::try_from(contents.len().max(4)).map_err(|_| Error::LimitExceeded)?;
+    let kept = cache.take().filter(|cache| cache.capacity >= required);
+    let (cached, allocated) = if let Some(kept) = kept {
+        (kept, 0)
+    } else {
+        let capacity = vertex_buffer_capacity(required, limit)?;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Tilewright shared frame vertices"),
+            size: capacity,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        (VertexCache { buffer, capacity }, capacity)
+    };
+    if !contents.is_empty() {
+        queue.write_buffer(&cached.buffer, 0, contents);
+    }
+    let buffer = cached.buffer.clone();
+    *cache = Some(cached);
+    Ok((buffer, allocated))
 }
 
 /// The texture identity a quad names.
@@ -2324,8 +2586,8 @@ mod tests {
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, iso_world_scene, levels_world_scene,
-        offscreen_target, synthetic_provider, synthetic_scene, terrain_world_scene,
-        top_down_world_scene, world_provider,
+        lit_world_scene, offscreen_target, synthetic_provider, synthetic_scene,
+        terrain_world_scene, top_down_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -2472,6 +2734,7 @@ mod tests {
             grayscale: 0.0,
             glow: None,
             shade: [1.0; 4],
+            light: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -2830,6 +3093,7 @@ mod tests {
             grayscale: 0.0,
             glow: None,
             shade: [1.0; 4],
+            light: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -2958,6 +3222,7 @@ mod tests {
             grayscale: 0.0,
             glow: None,
             shade: [1.0; 4],
+            light: None,
             pickable: true,
             sampling,
             layer: Layer::World,
@@ -3035,6 +3300,7 @@ mod tests {
                 grayscale: 0.0,
                 glow: None,
                 shade: [1.0; 4],
+                light: None,
                 pickable: true,
                 sampling: tilewright_scene::Sampling::Nearest,
                 layer: tilewright_scene::Layer::World,
@@ -3204,6 +3470,7 @@ mod tests {
             grayscale: 0.0,
             glow: None,
             shade: [1.0; 4],
+            light: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3295,10 +3562,67 @@ mod tests {
             top_down_world_scene(96, 64).unwrap(),
             levels_world_scene(224, 160).unwrap(),
             terrain_world_scene(224, 192).unwrap(),
+            lit_world_scene(256, 192).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;
             }
+        }
+    }
+
+    #[test]
+    fn one_renderer_draws_lit_and_unlit_scenes_in_turn() {
+        // The light field's texture and vertices are kept between scenes.
+        let target = offscreen_target(256, 192);
+        let Ok(mut renderer) = WgpuRenderer::new(target) else {
+            return;
+        };
+        let lit = lit_world_scene(256, 192).unwrap();
+        // The same field again, then another of its size, then none.
+        let divided = |scene: &tilewright_scene::SceneBundle, scale: u16| {
+            let field = scene.light().unwrap();
+            let samples = field.samples().iter();
+            let field = tilewright_scene::LightField::new(
+                field.size()[0],
+                field.size()[1],
+                field.levels(),
+                field.steps(),
+                samples
+                    .map(|sample| sample.map(|value| value / scale))
+                    .collect(),
+            )
+            .unwrap();
+            tilewright_scene::SceneBundle::from_lit_quads(
+                scene.revision(),
+                scene.clock_millis(),
+                scene.viewport(),
+                scene.clear_color(),
+                Some(std::sync::Arc::new(field)),
+                scene.quads().to_vec(),
+                tilewright_scene::SceneLimits::default(),
+            )
+            .unwrap()
+        };
+        let dimmed = divided(&lit, 2);
+        let unlit = terrain_world_scene(256, 192).unwrap();
+        for scene in [&lit, &lit, &dimmed, &unlit, &lit] {
+            let request = RenderRequest {
+                scene,
+                resources: world_provider().unwrap(),
+            };
+            let frame = renderer.render(request.clone()).unwrap();
+            let reference = ReferenceRenderer::new(target)
+                .unwrap()
+                .render(request)
+                .unwrap();
+            assert_eq!(frame.semantic_ids, reference.semantic_ids);
+            let difference = frame
+                .rgba8
+                .iter()
+                .zip(&reference.rgba8)
+                .map(|(actual, expected)| actual.abs_diff(*expected))
+                .max();
+            assert!(difference <= Some(1), "{difference:?}");
         }
     }
 
@@ -3327,6 +3651,7 @@ mod tests {
             grayscale: 0.0,
             glow: None,
             shade: [1.0; 4],
+            light: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,

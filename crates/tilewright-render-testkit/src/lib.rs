@@ -26,7 +26,8 @@ pub use crowd::{
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
 pub use world::{
     GroundArt, ground_grid_provider, ground_grid_scene, ground_grid_view, iso_world_scene,
-    levels_world_scene, terrain_world_scene, top_down_world_scene, world_provider, world_texture,
+    levels_world_scene, lit_world_scene, terrain_world_scene, top_down_world_scene, world_provider,
+    world_texture,
 };
 
 use sha2::{Digest, Sha256};
@@ -41,17 +42,20 @@ use tilewright_render_api::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_SCENE_TEXTURES, ResourceBlob,
     ResourceProvider, ResourceRequest, Rgba8Image, add_working_set_bytes, for_each_quad_pixel,
-    glow_rgba8, quad_frame, sample_quad_rgba8, shade_quad_rgba8,
+    glow_rgba8, light_quad_rgba8, quad_frame, sample_light, sample_quad_rgba8, shade_quad_rgba8,
 };
 use tilewright_scene::{
-    Digest256, Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Sprite,
-    TextureRect, Viewport,
+    Digest256, Layer, LightField, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
+    Sprite, TextureRect, Viewport,
 };
 
 /// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
 /// glow colour (4) and glow radius (2) as `f32`, a `u32` of flags, the
 /// texture frame as four `u16`, and physical/UV rectangles as eight `f32`.
 pub const VERTEX_BYTES: u64 = 112;
+
+/// Bytes of light the shared WGPU vertex layout adds in scenes with light.
+pub const LIGHT_VERTEX_BYTES: u64 = 24;
 
 #[derive(Default)]
 pub struct FakeResourceProvider {
@@ -253,6 +257,7 @@ impl Renderer for ReferenceRenderer {
                 quad,
                 &image,
                 frame,
+                request.scene.light().map(Arc::as_ref),
                 request.scene.clock_millis(),
             );
         }
@@ -260,7 +265,9 @@ impl Renderer for ReferenceRenderer {
         output.metrics.resource_requests = resource_requests;
         output.metrics.uploaded_bytes = uploaded_bytes;
         output.metrics.vertex_count = (request.scene.quads().len() as u64) * 6;
-        output.metrics.vertex_allocation_bytes = output.metrics.vertex_count * VERTEX_BYTES;
+        let light_bytes = request.scene.light().map_or(0, |_| LIGHT_VERTEX_BYTES);
+        output.metrics.vertex_allocation_bytes =
+            output.metrics.vertex_count * (VERTEX_BYTES + light_bytes);
         output.metrics.target_allocation_bytes = (pixel_count as u64) * 11;
         output.validate()?;
         Ok(output)
@@ -292,21 +299,28 @@ fn raster_quad(
     quad: &Quad,
     image: &Rgba8Image,
     frame: TextureRect,
+    field: Option<&LightField>,
     clock_millis: u64,
 ) {
     for_each_quad_pixel(
         quad,
         output.width,
         output.height,
-        |_x, _y, index, u, v, shade| {
-            let source = match quad.glow {
-                Some(glow) => glow_rgba8(image, frame, u, v, &glow, quad.sampling),
-                None => shade_quad_rgba8(
-                    sample_quad_rgba8(image, frame, u, v, quad.sampling),
-                    quad,
-                    shade,
-                    clock_millis,
-                ),
+        |_x, _y, index, u, v, surface| {
+            let source = if let Some(glow) = quad.glow {
+                glow_rgba8(image, frame, u, v, &glow, quad.sampling)
+            } else {
+                let texel = sample_quad_rgba8(image, frame, u, v, quad.sampling);
+                match quad.light.zip(field) {
+                    Some((light, field)) => light_quad_rgba8(
+                        texel,
+                        quad,
+                        surface.shade,
+                        sample_light(field, &light, surface.light),
+                        clock_millis,
+                    ),
+                    None => shade_quad_rgba8(texel, quad, surface.shade, clock_millis),
+                }
             };
             if source[3] != 0 {
                 blend(&mut output.rgba8[index * 4..index * 4 + 4], source);
@@ -626,6 +640,7 @@ mod tests {
                 grayscale: 0.0,
                 glow: None,
                 shade: [1.0; 4],
+                light: None,
                 pickable: true,
                 sampling: Sampling::Nearest,
                 layer: Layer::World,

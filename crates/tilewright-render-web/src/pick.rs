@@ -95,7 +95,7 @@ mod tests {
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_resources::{ResourceProvider, ResourceRequest};
     use tilewright_render_testkit::{
-        ReferenceRenderer, iso_world_scene, levels_world_scene, offscreen_target,
+        ReferenceRenderer, iso_world_scene, levels_world_scene, lit_world_scene, offscreen_target,
         terrain_world_scene, top_down_world_scene, world_provider, world_texture,
     };
     use tilewright_render_world::{
@@ -163,6 +163,7 @@ mod tests {
             top_down_world_scene(96, 64).unwrap(),
             levels_world_scene(224, 160).unwrap(),
             terrain_world_scene(224, 192).unwrap(),
+            lit_world_scene(256, 192).unwrap(),
         ] {
             let frame = reference(&scene);
             for pixel in pixels(frame.width, frame.height) {

@@ -41,6 +41,7 @@ export {
 } from './scene.js';
 export {
   type World,
+  type AmbientInput,
   type AnimationInput,
   type CameraInput,
   type CutawayInput,
@@ -49,9 +50,12 @@ export {
   type FrameInput,
   type HeightsInput,
   type LevelInput,
+  type LightInput,
+  type LightingInput,
   type Projection,
   type SlopeLightInput,
   type StretchInput,
+  type WallsInput,
   type WorldObjectInput,
   type WorldOptions,
 } from './world.js';
@@ -66,7 +70,7 @@ export interface RendererOptions {
    */
   readonly backend?: Backend | 'auto';
   /**
-   * The bundle to load: `webgpu` (WebGPU only, about a seventh of the size)
+   * The bundle to load: `webgpu` (WebGPU only, about a quarter of the size)
    * or `full` (WebGPU and WebGL2). By default WebGPU loads `webgpu` and
    * WebGL2 loads `full`.
    */
