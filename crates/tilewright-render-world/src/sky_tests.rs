@@ -431,8 +431,15 @@ fn shadows_end_and_blur_within_their_reach() {
     // An object too far up for its shadow casts none, rather than one where
     // the reach ends.
     let (mut view, place) = casting(sun([-1.0, 0.0, 0.1]));
-    view.objects[place].z = 16;
+    view.objects[place].z = 32;
+    view.objects[place].tile = [-10, 6];
     assert_eq!(row(&view, 6), [1.0; 10]);
+    // From the edge of its reach, it still gets here.
+    let post = &mut view.objects[place];
+    (post.tile, post.z) = ([-16, 6], 0);
+    post.shadow.as_mut().unwrap().height = 4_096.0;
+    let near_end = row(&view, 6);
+    assert!(near_end[0] < 0.1 && near_end[1] > 0.99);
     // Soft light spreads a shadow, by two tiles at most.
     let tall = |softness| {
         let (mut view, place) = casting(SkyLight {
@@ -551,4 +558,81 @@ fn a_cache_keeps_what_is_in_view_and_works_ahead_in_time() {
             assert!((a + (d - a) / 3.0 - b).abs() < 1e-5);
         }
     }
+}
+
+#[test]
+fn shadows_of_slanted_and_several_suns_are_whole() {
+    // Along the diagonal, a shadow is its own mirror image.
+    let (mut view, place) = casting(SkyLight {
+        softness: 0.1,
+        ..sun([-1.0, -1.0, 1.0])
+    });
+    let post = &mut view.objects[place];
+    post.tile = [-2, -2];
+    post.shadow.as_mut().unwrap().height = 160.0;
+    let lit = scene(&view);
+    assert!(sample(&lit, [3, 3], [1, 1], 0)[0] < 0.75);
+    let mut partly = 0;
+    for tile in [[2, 3], [3, 4], [4, 5], [5, 6], [3, 5], [6, 6]] {
+        for (x, y) in (0..16).map(|index| (index % 4, index / 4)) {
+            let here = sample(&lit, tile, [x, y], 0)[0];
+            let there = sample(&lit, [tile[1], tile[0]], [y, x], 0)[0];
+            assert!((here - there).abs() < 1e-3, "{tile:?} {x} {y}");
+            partly += i32::from(here > 0.35 && here < 0.95);
+        }
+    }
+    assert!(partly > 10);
+
+    // Two suns throw two shadows, each lit by the other sun.
+    let (mut view, _) = casting(sun([-1.0, 0.0, 1.0]));
+    let half = |toward| SkyLight {
+        color: [0.5; 3],
+        ..sun(toward)
+    };
+    let mut at = |lights: &[SkyLight]| {
+        view.sky = Some(sky(lights));
+        let lit = scene(&view);
+        [[5, 6], [4, 7], [7, 7]].map(|tile| sample(&lit, tile, [1, 1], 0)[0])
+    };
+    let (west, north) = (half([-1.0, 0.0, 1.0]), half([0.0, -1.0, 1.0]));
+    let (one, other, both) = (at(&[west]), at(&[north]), at(&[west, north]));
+    assert!(one[0] < 0.1 && one[1] > 0.4 && other[0] > 0.4 && other[1] < 0.1);
+    near(both[0], other[0]);
+    near(both[1], one[1]);
+    near(both[2], 0.5_f32.sqrt());
+    // On the same ground, both shadows count.
+    near(at(&[west, west])[0], 0.0);
+}
+
+#[test]
+fn how_fine_the_light_is_does_not_depend_on_the_levels_in_view() {
+    // A view of 64 levels must not overflow, not even in 32 bits.
+    let mut inputs = SkyInputs {
+        sky: sky(&[sun([-0.4, 0.9, 0.3])]),
+        tile_height: 16.0,
+        fade_height: 16.0,
+        steps: 4,
+        front: &[],
+        origin: [0, 0],
+        size: [8, 8],
+        view_tiles: 1 << 21,
+        levels: vec![0],
+        storeys: (0..64)
+            .map(|level| (level, f64::from(level) * 32.0))
+            .collect(),
+        walls: BTreeMap::new(),
+    };
+    let wall = Wall {
+        sides: [OPAQUE, 0, 0, 0],
+        ..Wall::default()
+    };
+    inputs.walls = BTreeMap::from([(0, field(&[([5, 5], wall)]))]);
+    let mut lit = |tiles| {
+        inputs.view_tiles = tiles;
+        SkyCache::default().levels(&inputs, Vec::new())[0].planes[0].clone()
+    };
+    let coarse = lit(1 << 21);
+    // The limit with 64 levels, though one shows.
+    assert_ne!(lit(512), coarse);
+    assert_eq!(lit(513), coarse);
 }

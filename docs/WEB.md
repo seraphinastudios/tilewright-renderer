@@ -24,7 +24,7 @@ The package ships two WebAssembly bundles with the same API:
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
 | `webgpu` | WebGPU | 1,122 KB | 303 KB |
-| `full` | WebGPU and WebGL2 | 4,560 KB | 1,229 KB |
+| `full` | WebGPU and WebGL2 | 4,560 KB | 1,228 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -388,7 +388,8 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   cave or a house whose upper levels the page does not have, add a level that
   has `floors` in `setWalls` and no objects.
 - `shadow` on an object casts a soft shadow that turns with the sun. Leave it
-  out for art that has a shadow painted in.
+  out for art that has a shadow painted in. A world with a sky and light
+  refuses more than about 10,000 slim ones with `limit-exceeded`.
 - Lights that reach too many tiles and levels together are refused, but only while there
   is lighting: `setLighting` can then be refused for lights set before it. With
   `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels

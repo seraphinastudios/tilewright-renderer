@@ -264,7 +264,11 @@ impl Space {
                 planes: [bottom + low, bottom + raise.max(low).min(room - low)],
             }
         });
-        let samples = inputs.view_tiles * inputs.levels.len() * 2 * inputs.steps * inputs.steps;
+        // Over all levels of the view, not just those that show, so that this
+        // does not change while the camera moves.
+        let samples = [inputs.storeys.len(), 2, inputs.steps, inputs.steps]
+            .into_iter()
+            .fold(inputs.view_tiles, usize::saturating_mul);
         Self {
             floors: floors.collect(),
             front: inputs.front,
