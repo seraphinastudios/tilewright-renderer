@@ -184,9 +184,11 @@ never depends on the order of earlier updates.
     `offset_px`, but not its `z`. Its radius is at most half the footprint, so
     on level ground it stays on the object's own tiles until the object is moved
     off them. It draws with its object, after the ground in front, so a step
-    towards the viewer does not cut it. In return it also darkens the foot of
-    art drawn earlier that it touches, such as a wall right behind, and shows
-    over higher ground in front of a lifted object or beside a larger footprint.
+    along either axis does not cut it. For a step along both at once, put the
+    object on the tile nearer the viewer and move it back with `offset_px`. In
+    return it also darkens the foot of art drawn earlier that it touches, such
+    as a wall right behind, and shows over higher ground in front of a lifted
+    object or beside a larger footprint.
     Like all art, it must span less than the largest viewport side, which counts
     on slopes of thousands of pixels.
   - *Water.* An object's `water` lays moving ripples and glints over ground art,
@@ -217,24 +219,27 @@ never depends on the order of earlier updates.
     side it ends there. The middle of a visible tile always shows clearly.
     Emissive art keeps its tile's fog style.
   - *Cost.* A light's shadows are kept until it, or a wall near it, changes, or
-    with `tile_height` the height of a level in its reach. The
-    field covers the tiles in view, in steps of 4 so that a moving camera
-    mostly keeps it, and is worked out again when a light, its flicker or the
-    fog changes. A view too wide for its samples uses fewer a tile, and past
-    that lights only the tiles around the camera, giving the rest the light of
-    the nearest edge. It holds at most 1,024 lights, of radius 32 or less, that
-    reach 2,097,152 samples together; between storeys, each further level in
-    reach counts twice. The sky's light is kept in squares of 4 × 4 tiles until
-    a wall that can shade one changes. Ways to a sun end after 32 tiles, and
-    with more than 1,048,576 samples in view its shadows are worked out at the
-    tiles' corners only. Objects that move with their shadows cost only those
-    shadows and the encoding of the field, as a flickering light does; ones out
-    of reach cost nothing. All of that bounds the work but does not make it
-    cheap: with wide, soft lights among many walls it is about a second,
-    and with four soft suns over 160,000 tiles under two storeys nearly
-    three. Low suns, suns that blend into their next place, many levels and
-    walls that let most light through multiply that: views made to be slow take
-    more than a minute to open.
+    with `tile_height` the height of a level in its reach. The field covers the
+    tiles in view, in steps of 4 so that a moving camera mostly keeps it, and
+    is worked out again when a light, its flicker or the fog changes. A view
+    too wide for its samples uses fewer a tile, and past that lights only the
+    tiles around the camera, giving the rest the light of the nearest edge. It
+    holds at most 1,024 lights, of radius 32 or less, that reach 2,097,152
+    samples together; between storeys, each further level in reach counts
+    twice. The sky's light is kept in squares of 4 × 4 tiles until a wall that
+    can shade one changes. Ways to a sun end after 32 tiles, and with more than
+    2,097,152 samples in view, counted over all of the view's levels, its
+    shadows are worked out at the tiles' corners only. Objects that move with
+    their shadows cost only those shadows and the encoding of the field, as a
+    flickering light does; ones out of reach cost nothing. All of that bounds
+    the work but does not make it cheap: with wide, soft lights among many
+    walls it is about a second, and with four soft suns over 160,000 tiles
+    under two storeys nearly three. Low suns, suns that blend into their next
+    place, many levels and walls that let most light through multiply that:
+    views made to be slow take more than a minute to open. So do object
+    shadows: moving 10,000 tall ones, all in view, takes about 0.4 s a frame
+    with one soft sun and 3 s with four soft ones that blend, and more on
+    several levels.
 - **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
   front edges end higher than the neighbours in front, a face covers the drop:
   both front sides in isometric views, the lower one in top-down views. The
@@ -398,7 +403,7 @@ never depends on the order of earlier updates.
   as walls built from segments.
 - **Validation.** Every quad the objects and their double-draw repeats will
   emit (16 for a bent or unevenly shaded isometric tile, 2 for a glowing
-  object, up to 65 for a cliff face) is counted
+  object, 1 more for a contact shadow, up to 65 for a cliff face) is counted
   against the scene's quad budget before anything is ordered or culled,
   animations list at most 1,024 frames each and twice that budget together,
   naming at most 4,096 distinct textures across every frame (a sheet counts

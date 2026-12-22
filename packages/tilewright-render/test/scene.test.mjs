@@ -97,7 +97,7 @@ test('a scene keeps its grade, with defaults, until told otherwise', () => {
   assert.equal(scene.reset({ revision: 2 }).options.grade.contrast, 0.5);
   assert.equal(scene.reset({ grade: null }).options.grade, null);
   assert.equal(new SceneBuilder({ width: 4, height: 4 }).options.grade, null);
-  for (const grade of [{ tint: [1, 1] }, { tint: [1, 1, 1, 1] }, { saturation: '1' }]) {
+  for (const grade of [{ tint: [1, 1] }, { tint: [1, 1, 1, 1] }, { tint: 1 }, 7, { saturation: '1' }]) {
     assert.equal(code(() => scene.reset({ grade })), 'invalid-argument');
   }
 });
@@ -109,6 +109,7 @@ test('a scene keeps its bloom, with defaults, until told otherwise', () => {
   assert.equal(scene.reset({ bloom: null }).options.bloom, null);
   assert.equal(new SceneBuilder({ width: 4, height: 4 }).options.bloom, null);
   assert.equal(code(() => scene.reset({ bloom: { radius: '9' } })), 'invalid-argument');
+  assert.equal(code(() => scene.reset({ bloom: true })), 'invalid-argument');
 });
 
 test('a spot is flagged and not pickable', () => {

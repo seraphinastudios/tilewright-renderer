@@ -3674,7 +3674,10 @@ fn contact_shadows_lie_on_the_ground_under_the_art() {
     }
     object.contact = contact(1.0, 1.0);
     object.footprint = [2, 3];
-    assert!(accepted(object));
+    assert!(accepted(object.clone()));
+    // The shorter side counts.
+    object.contact = contact(1.5, 1.0);
+    assert!(!accepted(object));
     let mut floor = ground(1, [0, 0]);
     floor.contact = contact(0.2, 0.5);
     assert!(!accepted(floor));
@@ -3796,6 +3799,10 @@ fn contact_shadows_fit_their_footprint_at_any_zoom_and_fade_with_sight() {
         )
     };
     let with = cost(&view);
+    // Out of view, too, so that moving the camera never breaks a budget.
+    let mut away = view.clone();
+    away.camera.center = [500.0; 2];
+    assert_eq!(cost(&away), with);
     view.objects[0].contact = None;
     let without = cost(&view);
     assert_eq!(with.0, without.0 + 1);
@@ -4002,4 +4009,58 @@ fn a_grade_reaches_the_scene_and_changes_with_a_kept_world() {
     );
     assert_eq!(frame(None), Ok(Some(grade)));
     assert_eq!(frame(Some(None)), Ok(None));
+}
+
+#[test]
+fn water_has_no_seams_on_level_and_bent_ground() {
+    let water = Water {
+        size: 1.5,
+        ..Water::default()
+    };
+    let objects = (0..6)
+        .flat_map(|y| (0..6).map(move |x| [x, y]))
+        .zip(1..)
+        .map(|(tile, id)| {
+            let mut object = ground(id, tile);
+            object.water = Some(water);
+            object
+        })
+        .collect();
+    // Level on one side, a slope on the other.
+    let heights: Vec<_> = (0..36)
+        .map(|index| Some((index % 6 - 2).max(0) * 7))
+        .collect();
+    let mut view = iso_view(objects, field([0, 0], 6, 6, &heights));
+    view.camera.center = [3.0, 3.0];
+    [view.camera.width, view.camera.height] = [384, 256];
+    // Half a tile, and the middle of the view.
+    let [half_w, half_h] = [24.0, 12.0];
+    let middle = [192.0, 128.0];
+    let mut kinds = [0; 2];
+    for id in 1..=36 {
+        let quads = quads_of(&view, id);
+        let level = quads.len() == 1;
+        assert!(level || quads.len() == 16);
+        kinds[usize::from(level)] += 1;
+        for quad in quads {
+            for (position, at) in quad.positions.iter().zip(quad.water.unwrap().at) {
+                // Heights move ground up and down but never sideways.
+                let [x, y] = at.map(|value| value * water.size);
+                let off = |shown: f32, expected: f32, half: f32| {
+                    let repeat = WATER_REPEAT * water.size * half;
+                    let apart = (shown - expected).rem_euclid(repeat);
+                    apart.min(repeat - apart)
+                };
+                let across = off(position[0] - middle[0], (x - y) * half_w, half_w);
+                assert!(across < 0.02, "tile {id}: {across} px across");
+                if level {
+                    // Level art moves to whole pixels, all of it alike.
+                    let lattice = middle[1] + 0.5 + (x + y - 6.0) * half_h;
+                    let down = off(position[1], lattice, half_h);
+                    assert!(down < 0.02, "tile {id}: {down} px down");
+                }
+            }
+        }
+    }
+    assert!(kinds[0] > 5 && kinds[1] > 5, "{kinds:?}");
 }

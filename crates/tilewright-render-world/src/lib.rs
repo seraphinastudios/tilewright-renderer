@@ -1999,10 +1999,22 @@ impl Projector {
                     // hairline gaps where the art's stepped edges no longer interlock.
                     let half_w = f64::from(tile_width) / 2.0 - SEAM_BLEED_PX;
                     let half_h = f64::from(diamond_height) / 2.0 - SEAM_BLEED_PX / 2.0;
-                    let inside = |image: [f64; 2]| {
+                    let place = |image: [f64; 2], [half_w, half_h]: [f64; 2]| {
                         let across = (image[0] - center_x) / half_w;
                         let down = (image[1] - center_y) / half_h + 1.0;
                         [f64::midpoint(across, down), (down - across) / 2.0]
+                    };
+                    let inside = |image| place(image, [half_w, half_h]);
+                    // Where art lands on the tile. Level tiles draw theirs
+                    // unstretched, which light may ignore but not the sharp
+                    // lines of water.
+                    let lands = |image| {
+                        if flat(&heights) {
+                            let halves = [tile_width, diamond_height];
+                            place(image, halves.map(|size| f64::from(size) / 2.0))
+                        } else {
+                            inside(image)
+                        }
                     };
                     let weights = |[east, south]: [f64; 2]| {
                         [
@@ -2040,10 +2052,14 @@ impl Projector {
                     // The quad of these texture coordinates, with its light
                     // and water.
                     let laid = |uvs: [[f64; 2]; 4]| {
-                        let at = uvs.map(|[u, v]| inside([u * art_w, v * art_h]));
+                        let images = uvs.map(|[u, v]| [u * art_w, v * art_h]);
+                        let lit = images.map(|image| {
+                            let [x, y] = inside(image);
+                            [x, y, 0.0]
+                        });
                         Quad {
-                            light: self.light(object, at.map(|[x, y]| [x, y, 0.0])),
-                            water: self.water(object, at),
+                            light: self.light(object, lit),
+                            water: self.water(object, images.map(lands)),
                             ..base
                         }
                     };

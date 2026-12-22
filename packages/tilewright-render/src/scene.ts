@@ -242,6 +242,9 @@ function writeCorners(floats: Float32Array, offset: number, value: unknown, name
 
 /** A bloom's values, with defaults filled in; the renderer checks their range. */
 export function bloomValues(bloom: BloomInput): Required<BloomInput> {
+  if (typeof bloom !== 'object' || bloom === null) {
+    throw new TilewrightError('invalid-argument', 'bloom must be an object');
+  }
   const { threshold = 0.7, strength = 0.6, radius = 24 } = bloom;
   if (![threshold, strength, radius].every((value) => typeof value === 'number')) {
     throw new TilewrightError('invalid-argument', 'bloom must hold numbers');
@@ -251,7 +254,13 @@ export function bloomValues(bloom: BloomInput): Required<BloomInput> {
 
 /** A grade's values, with defaults filled in; the renderer checks their range. */
 export function gradeValues(grade: GradeInput): Required<GradeInput> {
+  if (typeof grade !== 'object' || grade === null) {
+    throw new TilewrightError('invalid-argument', 'grade must be an object');
+  }
   const { tint = [1, 1, 1], contrast = 1, saturation = 1 } = grade;
+  if (!Array.isArray(tint)) {
+    throw new TilewrightError('invalid-argument', 'grade tint must be three numbers');
+  }
   const [red, green, blue] = tint;
   const values = [red, green, blue, contrast, saturation];
   if (tint.length !== 3 || !values.every((value) => typeof value === 'number')) {

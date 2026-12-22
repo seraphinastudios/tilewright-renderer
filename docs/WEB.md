@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,168 KB | 318 KB |
-| `full` | WebGPU and WebGL2 | 4,607 KB | 1,244 KB |
+| `webgpu` | WebGPU | 1,169 KB | 318 KB |
+| `full` | WebGPU and WebGL2 | 4,609 KB | 1,244 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -388,7 +388,8 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   cave or a house whose upper levels the page does not have, add a level that
   has `floors` in `setWalls` and no objects.
 - `shadow` on an object casts a soft shadow that turns with the sun. Leave it
-  out for art that has a shadow painted in.
+  out for art that has a shadow painted in. A world with a sky and light
+  refuses more than about 10,000 slim ones with `limit-exceeded`.
 - `setBloom({ threshold: 0.7, strength: 0.6, radius: 24 })` lets the bright parts
   of the world spread over what is around them, with or without lighting. A
   scene takes `bloom` in its options; its interface layer stays clear of it.

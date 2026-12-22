@@ -451,7 +451,9 @@ mod tests {
         for y in 0..8_i64 {
             for x in 0..8_i64 {
                 let id = u32::try_from(y * 8 + x + 1).unwrap();
-                update.put(ground(id, [x, y]));
+                let mut tile = ground(id, [x, y]);
+                tile.water = (x > y).then(crate::Water::default);
+                update.put(tile);
                 if (x + y) % 3 == 0 {
                     update.put(tree(id + 100, [x, y]));
                 }

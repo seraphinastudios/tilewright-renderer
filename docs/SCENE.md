@@ -93,7 +93,8 @@ move the texture, so outlines, coverage and picking stay as they are.
 - `ripple` and `glint` are how strong the two parts are, from 0 to 1.
 
 Glow quads and spots take no water. Renderers may differ by one step in the
-result, as for any tint.
+result, as for any tint, while points stay within about 500 units of 0. Further out
+they hold too few digits for that.
 
 ## Bloom
 
@@ -109,9 +110,10 @@ changes alpha or the picking planes.
 The blur conserves light: a small lamp has a faint halo, a large window a strong
 one. The bright parts are averaged over blocks of 4 × 4 pixels and blurred
 there, in whole numbers, so every renderer computes the same bloom from the same
-picture. As renderers may differ by one step in the picture, they may differ by
-two with its bloom. It reads at most 15 texels a pixel, whatever its values, and is not
-counted in `maximum_raster_samples`.
+picture. Renderers may differ by one step in the picture, and bloom adds at most
+its strength, rounded up, to that: two steps in all for a strength of up to 1. It
+reads at most 15 texels a pixel, whatever its values, and is not counted in
+`maximum_raster_samples`.
 
 ## Grading
 
