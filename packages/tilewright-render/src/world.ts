@@ -144,6 +144,19 @@ export interface WorldObjectInput {
     /** How much of the light it stops, 0 to 1; 1 by default. */
     readonly strength?: number;
   };
+  /**
+   * Darkens the ground right under standing art, whatever the light, so that it
+   * does not seem to float.
+   */
+  readonly contact?: {
+    /**
+     * Where the shadow fades out, in tiles: above 0, to half the footprint's
+     * shorter side; 0.35 by default.
+     */
+    readonly radius?: number;
+    /** How dark its middle is, 0 to 1; 0.5 by default. */
+    readonly strength?: number;
+  };
 }
 
 /**
@@ -294,7 +307,7 @@ export interface WorldOptions {
   readonly groundRanks?: number;
 }
 
-const HEAD_WORDS = 31;
+const HEAD_WORDS = 33;
 const FRAME_WORDS = 17;
 const NO_GROUND = -0x8000_0000;
 const FLAG_PICKABLE = 1;
@@ -305,6 +318,7 @@ const FLAG_OVERHEAD = 1 << 6;
 const FLAG_CLIFF = 1 << 7;
 const FLAG_EMISSIVE = 1 << 8;
 const FLAG_SHADOW = 1 << 9;
+const FLAG_CONTACT = 1 << 10;
 const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
@@ -397,6 +411,7 @@ function encode(object: WorldObjectInput): Uint8Array {
     (object.cliff ? FLAG_CLIFF : 0) |
     (object.emissive ? FLAG_EMISSIVE : 0) |
     (object.shadow ? FLAG_SHADOW : 0) |
+    (object.contact ? FLAG_CONTACT : 0) |
     choice(MODES, animation?.mode ?? 'loop', 'animation mode');
   const subLayer = integer(object.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
   words[2] = integer(object.rank ?? 0, 'rank', 0, 0xffff) | (subLayer << 16);
@@ -425,6 +440,10 @@ function encode(object: WorldObjectInput): Uint8Array {
     floats[28] = finite(object.shadow.height, 'shadow height');
     floats[29] = finite(object.shadow.radius ?? 0.35, 'shadow radius');
     floats[30] = finite(object.shadow.strength ?? 1, 'shadow strength');
+  }
+  if (object.contact) {
+    floats[31] = finite(object.contact.radius ?? 0.35, 'contact radius');
+    floats[32] = finite(object.contact.strength ?? 0.5, 'contact strength');
   }
   const bytes = new Uint8Array(words.buffer);
   records.forEach((frame, index) => {

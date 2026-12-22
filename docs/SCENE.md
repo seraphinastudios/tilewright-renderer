@@ -13,13 +13,15 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 2 | Arbitrary textured quads with tint, greyscale, glow, pickability and sampling. |
 | 3 | Optional texture frames: a quad can draw one rectangle of an atlas or sprite sheet. |
 | 4 | An optional light field, which quads can take their light from. |
+| 5 | Spots: quads that draw a soft round spot instead of their texture. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
 digests of every version 2 scenario are unchanged. Rust callers that build
 `Quad` or `Sprite` literals add `frame: None` to keep the old behaviour.
 Version 4 is a superset of version 3 in the same way: literals add
-`light: None`, and a scene without a light field renders as before.
+`light: None`, and a scene without a light field renders as before. So is
+version 5, with `spot: false`.
 
 ## Quads
 
@@ -37,7 +39,13 @@ carries:
   quad is drawn as. 1 everywhere, the default, changes nothing. Glow quads
   take none, and the browser's packed scenes always use 1;
 - `light`: optionally, where the quad lies in the scene's light field
-  (version 4).
+  (version 4);
+- `spot`: whether it draws a soft round spot instead of its texture
+  (version 5). At texture coordinates (u, v), the spot is white with an alpha
+  of (1 − d²)², where d is the distance from (½, ½) in halves, and 0 from
+  d = 1. Tint, shade, light and greyscale apply as they do to art. The quad
+  still names a texture, which is not sampled, so spots draw in the same batch
+  as the art they belong to. A spot cannot glow or be pickable.
 
 See [architecture](ARCHITECTURE.md#quads-rasterisation-and-effects) for
 rasterisation, ordering and limits.

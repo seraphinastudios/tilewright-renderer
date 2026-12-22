@@ -65,7 +65,12 @@ export interface QuadInput {
   /** 0 keeps colour, 1 is fully grey. */
   readonly grayscale?: number;
   readonly glow?: GlowInput;
-  /** Whether the quad is reported by picking; true unless it glows. */
+  /**
+   * Draws a soft round spot of the colour instead of the texture, opaque in the
+   * middle. A spot cannot glow or be pickable.
+   */
+  readonly spot?: boolean;
+  /** Whether the quad is reported by picking; true unless it glows or is a spot. */
   readonly pickable?: boolean;
   readonly sampling?: Sampling;
   readonly layer?: Layer;
@@ -132,6 +137,7 @@ const FLAG_PICKABLE = 1;
 const FLAG_LINEAR = 1 << 1;
 const FLAG_GLOW = 1 << 2;
 const FLAG_FRAME = 1 << 3;
+const FLAG_SPOT = 1 << 4;
 const LAYER_SHIFT = 8;
 const LAYERS: Record<Layer, number> = { world: 0, effect: 1, interface: 2 };
 const WHOLE_UVS: readonly [Point, Point, Point, Point] = [
@@ -319,7 +325,7 @@ export class SceneBuilder {
     if (sampling !== 'nearest' && sampling !== 'linear') {
       throw new TilewrightError('invalid-argument', `unknown sampling ${String(sampling)}`);
     }
-    const pickable = quad.pickable ?? quad.glow === undefined;
+    const pickable = quad.pickable ?? (quad.glow === undefined && !quad.spot);
     words[base] = integer(quad.id, 'id', 1, U32_MAX);
     words[base + 1] = (part | ((depth & 0xffff) << 16)) >>> 0;
     words[base + 2] = integer(quad.order ?? 0, 'order', 0, U32_MAX);
@@ -328,7 +334,8 @@ export class SceneBuilder {
       (pickable ? FLAG_PICKABLE : 0) |
       (sampling === 'linear' ? FLAG_LINEAR : 0) |
       (quad.glow ? FLAG_GLOW : 0) |
-      (quad.frame ? FLAG_FRAME : 0);
+      (quad.frame ? FLAG_FRAME : 0) |
+      (quad.spot ? FLAG_SPOT : 0);
     const id = integer(quad.texture.id, 'texture id', 1, SAFE_MAX);
     const revision = integer(quad.texture.revision, 'texture revision', 1, SAFE_MAX);
     const digest = digestBytes(quad.texture);

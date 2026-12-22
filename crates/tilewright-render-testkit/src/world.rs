@@ -9,9 +9,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
-    AmbientField, Anchor, Animation, Camera, CliffArt, Cutaway, Flicker, FogField, FogStyle,
-    GlowEffect, HeightField, Level, Light, Lighting, Projection, Shadow, Sky, SkyLight, SlopeLight,
-    Stretch, TextureRef, Visibility, Wall, WallField, WorldObject, WorldView, compile,
+    AmbientField, Anchor, Animation, Camera, CliffArt, ContactShadow, Cutaway, Flicker, FogField,
+    FogStyle, GlowEffect, HeightField, Level, Light, Lighting, Projection, Shadow, Sky, SkyLight,
+    SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField, WorldObject, WorldView, compile,
 };
 use tilewright_scene::{
     Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
@@ -155,6 +155,34 @@ fn compiled(view: &WorldView) -> Result<SceneBundle, tilewright_scene::Error> {
 /// # Errors
 /// Returns a scene validation error for dimensions outside scene bounds.
 pub fn iso_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    compiled(&iso_world_view(width, height))
+}
+
+/// [`iso_world_scene`] with contact shadows under its standing objects, on
+/// slopes and level ground.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn contact_world_scene(
+    width: u32,
+    height: u32,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = iso_world_view(width, height);
+    for (object, radius) in view
+        .objects
+        .iter_mut()
+        .filter(|object| object.anchor == Anchor::Standing)
+        .zip([0.5, 0.25, 0.4, 0.35])
+    {
+        object.contact = Some(ContactShadow {
+            radius,
+            strength: 0.75,
+        });
+    }
+    compiled(&view)
+}
+
+fn iso_world_view(width: u32, height: u32) -> WorldView {
     let size = 6_i64;
     let mut heights = Vec::new();
     for row in 0..size {
@@ -219,7 +247,7 @@ pub fn iso_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
     spun.rotation_degrees = 30.0;
     spun.scale = [2.0, 1.5];
     objects.extend([tall, lamp, summit, spun]);
-    compiled(&WorldView {
+    WorldView {
         revision: 1,
         clock_millis: 250,
         camera: Camera {
@@ -253,7 +281,7 @@ pub fn iso_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
         ambient: BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
-    })
+    }
 }
 
 /// A top-down 6 × 4 field with standing art, an animated object and a glow.

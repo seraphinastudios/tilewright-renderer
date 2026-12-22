@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
 
-const HEAD = 31 * 4;
+const HEAD = 33 * 4;
 const FRAME = 17 * 4;
 const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
 const tree = (id, more = {}) => ({ id, tile: [1, 2], anchor: 'standing', texture, ...more });
@@ -88,6 +88,18 @@ test('a submit sends each changed object once, then nothing but the camera', () 
     submit(41).map(([name]) => name),
     ['setCamera', 'submit'],
   );
+});
+
+test('a contact shadow has a default size and strength', () => {
+  const { world, submit } = subject();
+  world.put(tree(1, { contact: {} })).put(tree(2)).put(tree(3, { contact: { radius: 0.2, strength: 1 } }));
+  const records = submit(0).find(([name]) => name === 'change')[1].slice();
+  const size = HEAD + FRAME;
+  const floats = new Float32Array(records.buffer);
+  const contact = (index) => [31, 32].map((word) => floats[(index * size) / 4 + word]);
+  assert.deepEqual(contact(0), [Math.fround(0.35), 0.5]);
+  assert.deepEqual(contact(1), [0, 0]);
+  assert.deepEqual(contact(2), [Math.fround(0.2), 1]);
 });
 
 test('a refused submit drops its changes', () => {

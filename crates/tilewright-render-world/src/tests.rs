@@ -4,8 +4,8 @@
 #![allow(clippy::float_cmp)]
 
 use super::{
-    Anchor, Animation, AnimationFrame, AnimationMode, Camera, CornerRule, Error, GlowEffect,
-    HeightField, Projection, Stretch, TextureRef, WorldObject, WorldView, compile,
+    Anchor, Animation, AnimationFrame, AnimationMode, Camera, ContactShadow, CornerRule, Error,
+    GlowEffect, HeightField, Projection, Stretch, TextureRef, WorldObject, WorldView, compile,
 };
 use tilewright_scene::{
     Digest256, Quad, ResourceId, Sampling, SceneLimits, SemanticId, TextureRect,
@@ -3610,4 +3610,184 @@ mod terrain {
         world.frame(filled(&hill), hill.camera, 0).unwrap();
         assert!(world.frame(light(LIGHT), hill.camera, 0).is_err());
     }
+}
+
+#[test]
+fn contact_shadows_lie_on_the_ground_under_the_art() {
+    let contact = |radius, strength| Some(ContactShadow { radius, strength });
+    let mut object = tall(10, [0, 0]);
+    object.contact = contact(0.25, 0.5);
+    let shadow = |object: &WorldObject, heights: HeightField| {
+        let quads = quads_of(&iso_view(vec![object.clone()], heights), 10);
+        assert!(quads[0].spot && !quads[0].pickable && quads[0].light.is_none());
+        assert!(quads[1..].iter().all(|quad| !quad.spot));
+        quads[0]
+    };
+    // Tile (0, 0) has its middle in the middle of the view, at (48, 32).
+    let level = shadow(&object, HeightField::empty());
+    let around = [[48.0, 26.0], [60.0, 32.0], [48.0, 38.0], [36.0, 32.0]];
+    assert_eq!(level.positions, around);
+    assert_eq!(level.color, [0.0, 0.0, 0.0, 0.5]);
+    // It moves and fades with the object, but does not rise with it.
+    object.offset_px = [6.0, -3.0];
+    object.z = 20;
+    object.alpha = 0.5;
+    let moved = shadow(&object, HeightField::empty());
+    assert_eq!(moved.positions, around.map(|[x, y]| [x + 6.0, y - 3.0]));
+    assert_eq!(moved.color[3], 0.25);
+    // On a slope that is 4 high along its edge towards x, a quarter and
+    // three quarters of the way there.
+    (object.offset_px, object.z, object.alpha) = ([0.0; 2], 0, 1.0);
+    let slope = field([0, 0], 2, 1, &[Some(0), Some(8)]);
+    let bent = shadow(&object, slope);
+    assert_eq!(
+        bent.positions,
+        [[48.0, 25.0], [60.0, 29.0], [48.0, 35.0], [36.0, 31.0]]
+    );
+    // A repeat adds no second shadow.
+    object.double_draw = true;
+    let quads = quads_of(&iso_view(vec![object.clone()], HeightField::empty()), 10);
+    assert_eq!(quads.iter().filter(|quad| quad.spot).count(), 1);
+    object.double_draw = false;
+
+    let accepted = |object: WorldObject| {
+        compile(
+            &iso_view(vec![object], HeightField::empty()),
+            SceneLimits::default(),
+        )
+        .is_ok()
+    };
+    for (radius, strength, fits) in [
+        (0.5, 1.0, true),
+        (0.51, 1.0, false),
+        (0.0, 1.0, false),
+        (f32::NAN, 1.0, false),
+        (0.2, 1.1, false),
+        (0.2, f32::NAN, false),
+    ] {
+        object.contact = contact(radius, strength);
+        assert_eq!(accepted(object.clone()), fits, "{radius} {strength}");
+    }
+    object.contact = contact(1.0, 1.0);
+    object.footprint = [2, 3];
+    assert!(accepted(object.clone()));
+    // The shorter side counts.
+    object.contact = contact(1.5, 1.0);
+    assert!(!accepted(object));
+    let mut floor = ground(1, [0, 0]);
+    floor.contact = contact(0.2, 0.5);
+    assert!(!accepted(floor));
+}
+
+#[test]
+fn contact_shadows_fit_their_footprint_at_any_zoom_and_fade_with_sight() {
+    let mut object = tall(10, [0, 0]);
+    object.contact = Some(ContactShadow {
+        radius: 1.0,
+        strength: 0.5,
+    });
+    object.footprint = [2, 3];
+    object.offset_px = [4.0, 2.0];
+    let raised = field([0, 0], 1, 1, &[Some(6)]);
+    let mut view = iso_view(vec![object.clone()], raised);
+    view.camera.zoom = 2.0;
+    // Its middle is tile point (1, 1.5) on ground 6 high, and the view's
+    // middle is (0.5, 0.5), all at twice the size.
+    let shadow = quads_of(&view, 10)[0];
+    assert!(shadow.spot);
+    let [x, y] = [
+        48.0 + 2.0 * (-0.5 * 24.0 + 4.0),
+        32.0 + 2.0 * (1.5 * 12.0 - 6.0 + 2.0),
+    ];
+    assert_eq!(
+        shadow.positions,
+        [[x, y - 48.0], [x + 96.0, y], [x, y + 48.0], [x - 96.0, y]]
+    );
+
+    // The budgets count it: one quad and the whole view, twice as it is skewed.
+    let accepted = |view: &WorldView, limits| compile(view, limits).is_ok();
+    let cost = |view: &WorldView| {
+        let quads = |count| SceneLimits {
+            maximum_quads: count,
+            ..SceneLimits::default()
+        };
+        let samples = |count| SceneLimits {
+            maximum_raster_samples: count,
+            ..SceneLimits::default()
+        };
+        let fewest = |accepts: &dyn Fn(u32) -> bool| {
+            let (mut low, mut high) = (0, 1 << 20);
+            while low < high {
+                let middle = u32::midpoint(low, high);
+                if accepts(middle) {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            low
+        };
+        (
+            fewest(&|count| accepted(view, quads(count as usize))),
+            fewest(&|count| accepted(view, samples(u64::from(count)))),
+        )
+    };
+    let with = cost(&view);
+    // Out of view, too, so that moving the camera never breaks a budget.
+    let mut away = view.clone();
+    away.camera.center = [500.0; 2];
+    assert_eq!(cost(&away), with);
+    view.objects[0].contact = None;
+    let without = cost(&view);
+    assert_eq!(with.0, without.0 + 1);
+    assert_eq!(with.1, without.1 + 2 * 96 * 64);
+
+    // One that stops nothing draws nothing.
+    let mut view = iso_view(vec![object], HeightField::empty());
+    view.objects[0].contact.as_mut().unwrap().strength = 0.0;
+    assert!(quads_of(&view, 10).iter().all(|quad| !quad.spot));
+
+    // It is only as visible as the art of a storey cut away.
+    view.objects[0].contact.as_mut().unwrap().strength = 0.5;
+    view.levels.insert(
+        1,
+        std::sync::Arc::new(crate::Level {
+            elevation: 40,
+            heights: HeightField::empty(),
+        }),
+    );
+    let post = &mut view.objects[0];
+    post.level = 1;
+    post.footprint = [1, 1];
+    post.contact.as_mut().unwrap().radius = 0.5;
+    let mut roof = ground(2, [0, 0]);
+    roof.level = 1;
+    view.objects.extend([ground(1, [0, 0]), roof]);
+    view.cutaway = Some(crate::Cutaway {
+        tile: [0, 0],
+        level: 0,
+        opacity: 0.5,
+    });
+    assert_eq!(quads_of(&view, 10)[0].color[3], 0.25);
+}
+
+#[test]
+fn raised_ground_in_front_covers_a_wide_contact_shadow() {
+    // Thin art moved away from the ground in front, which is 8 high.
+    let mut object = tall(10, [0, 0]);
+    object.scale[0] = 0.1;
+    object.offset_px[0] = -6.0;
+    let front = field([1, 0], 1, 1, &[Some(8)]);
+    let mut view = iso_view(vec![ground(1, [0, 0]), ground(2, [1, 0]), object], front);
+    view.stretch.enabled = false;
+    let after = |view: &WorldView| {
+        let ids = painter_ids(view);
+        ids.iter().position(|id| *id == 2) > ids.iter().position(|id| *id == 10)
+    };
+    assert!(!after(&view));
+    view.objects[2].contact = Some(ContactShadow {
+        radius: 0.5,
+        strength: 0.5,
+    });
+    assert!(after(&view));
 }

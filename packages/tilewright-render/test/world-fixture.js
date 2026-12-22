@@ -103,6 +103,13 @@ export function isoWorld(renderer, textures) {
   return world;
 }
 
+/** Turns `isoWorld` into testkit's `contact_world_scene`. */
+export function addContacts(world) {
+  [0.5, 0.25, 0.4, 0.35].forEach((radius, index) => {
+    world.update(37 + index, { contact: { radius, strength: 0.75 } });
+  });
+}
+
 /** Testkit's `top_down_world_scene`: a field with an animated object. */
 export function topDownWorld(renderer, textures) {
   const world = renderer.world({

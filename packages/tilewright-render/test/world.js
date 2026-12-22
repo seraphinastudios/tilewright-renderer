@@ -17,6 +17,7 @@ import {
   shiftedPixels,
 } from './compare.js';
 import {
+  addContacts,
   changeIsoWorld,
   isoWorld,
   levelsWorld,
@@ -95,6 +96,11 @@ async function run() {
   const changed = await comparison(renderer);
   changed.size = world.size;
   changed.moved = world.get(37).tile;
+  const touching = isoWorld(renderer, textures);
+  addContacts(touching);
+  renderer.submitWorld(touching, { clockMillis: 250 });
+  const contact = await comparison(renderer);
+  renderer.submitWorld(world, { clockMillis: 700 });
   const rebuilt = isoWorld(renderer, textures);
   changeIsoWorld(rebuilt, textures);
   renderer.submitWorld(rebuilt, { clockMillis: 700 });
@@ -227,6 +233,7 @@ async function run() {
     storeys,
     sky,
     skyless,
+    contact,
     relit,
     unlit,
     tooWide,

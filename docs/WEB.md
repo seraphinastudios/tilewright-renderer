@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,122 KB | 303 KB |
-| `full` | WebGPU and WebGL2 | 4,560 KB | 1,228 KB |
+| `webgpu` | WebGPU | 1,125 KB | 305 KB |
+| `full` | WebGPU and WebGL2 | 4,564 KB | 1,229 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -390,6 +390,9 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 - `shadow` on an object casts a soft shadow that turns with the sun. Leave it
   out for art that has a shadow painted in. A world with a sky and light
   refuses more than about 10,000 slim ones with `limit-exceeded`.
+- `contact` on a standing object darkens the ground right under it, with or
+  without lighting: `contact: { radius: 0.35, strength: 0.5 }`. It moves with
+  `offset` and stays on the ground when `z` lifts the object.
 - Lights that reach too many tiles and levels together are refused, but only while there
   is lighting: `setLighting` can then be refused for lights set before it. With
   `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
@@ -419,13 +422,13 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 124-byte head followed by 68 bytes per animation frame. Rust code can
+each a 132-byte head followed by 68 bytes per animation frame. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -439,6 +442,7 @@ use `tilewright_render_web::world::encode_object`.
 | 26 | number of frames (`u32`) |
 | 27 | level (`i32`, within `i16`) |
 | 28–30 | shadow height, radius and strength (`f32`); zero without the shadow flag |
+| 31–32 | contact shadow radius and strength (`f32`); zero without the contact flag |
 
 With bit 7, one more frame record with no duration follows the animation's:
 the cliff art.
@@ -464,7 +468,7 @@ beside it. `SceneBuilder` writes the records; Rust code can use
 | 0 | semantic ID (`u32`) |
 | 1 | part (`u16`, low half) and depth (`i16`, high half) |
 | 2 | painter order (`u32`) |
-| 3 | flags: bit 0 pickable, bit 1 linear, bit 2 glow, bit 3 frame; bits 8–9 layer (0 world, 1 effect, 2 interface) |
+| 3 | flags: bit 0 pickable, bit 1 linear, bit 2 glow, bit 3 frame, bit 4 spot; bits 8–9 layer (0 world, 1 effect, 2 interface) |
 | 4–5 | resource ID, low and high 32 bits |
 | 6–7 | resource revision, low and high 32 bits |
 | 8–11 | frame x, y, width, height (`u32`; zero without the frame flag) |

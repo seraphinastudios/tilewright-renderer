@@ -8,15 +8,15 @@
 
 use crate::{errors::CodedError, textures::WebTextures};
 use tilewright_render_world::{
-    AmbientField, Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, Cutaway, FogField,
-    GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES, MAXIMUM_HEIGHT_FIELD_CELLS,
-    MAXIMUM_TILE_COORDINATE, Shadow, Sky, SkyLight, TextureRef, Visibility, Wall, WallField,
-    WorldObject,
+    AmbientField, Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow,
+    Cutaway, FogField, GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES,
+    MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_TILE_COORDINATE, Shadow, Sky, SkyLight, TextureRef,
+    Visibility, Wall, WallField, WorldObject,
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
-/// Bytes of one object's head: 31 words.
-pub const OBJECT_HEAD_BYTES: usize = 124;
+/// Bytes of one object's head: 33 words.
+pub const OBJECT_HEAD_BYTES: usize = 132;
 /// Bytes of one animation frame: 9 words and the texture's digest.
 pub const OBJECT_FRAME_BYTES: usize = 68;
 const FRAME_DIGEST_OFFSET: usize = 36;
@@ -40,6 +40,8 @@ pub const FLAG_CLIFF: u32 = 1 << 7;
 pub const FLAG_EMISSIVE: u32 = 1 << 8;
 /// The object casts a shadow in the light of the sky.
 pub const FLAG_SHADOW: u32 = 1 << 9;
+/// The object darkens the ground under it.
+pub const FLAG_CONTACT: u32 = 1 << 10;
 const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_DOUBLE_DRAW
     | FLAG_GLOW
@@ -48,7 +50,8 @@ const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_OVERHEAD
     | FLAG_CLIFF
     | FLAG_EMISSIVE
-    | FLAG_SHADOW;
+    | FLAG_SHADOW
+    | FLAG_CONTACT;
 
 fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
@@ -187,6 +190,17 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
             strength: head.float(30),
         })
     };
+    let contact = if flags & FLAG_CONTACT == 0 {
+        if (31..33).any(|index| head.word(index) != 0) {
+            return Err(malformed("contact values without the contact flag"));
+        }
+        None
+    } else {
+        Some(ContactShadow {
+            radius: head.float(31),
+            strength: head.float(32),
+        })
+    };
     let coordinate = |index| {
         tile_coordinate(f64::from_bits(head.long(index)))
             .ok_or_else(|| malformed("tile coordinates must be whole and in range"))
@@ -225,6 +239,7 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         cliff: None,
         emissive: flags & FLAG_EMISSIVE != 0,
         shadow,
+        contact,
     })
 }
 
@@ -489,7 +504,8 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
             | flag(object.overhead, FLAG_OVERHEAD)
             | flag(object.cliff.is_some(), FLAG_CLIFF)
             | flag(object.emissive, FLAG_EMISSIVE)
-            | flag(object.shadow.is_some(), FLAG_SHADOW),
+            | flag(object.shadow.is_some(), FLAG_SHADOW)
+            | flag(object.contact.is_some(), FLAG_CONTACT),
     );
     word(halves(object.layer_rank, object.sub_layer.cast_unsigned()));
     word(halves(object.footprint[0], object.footprint[1]));
@@ -528,6 +544,10 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
         [shadow.height, shadow.radius, shadow.strength].map(f32::to_bits)
     });
     shadow.into_iter().for_each(&mut word);
+    let contact = object.contact.map_or([0; 2], |contact| {
+        [contact.radius, contact.strength].map(f32::to_bits)
+    });
+    contact.into_iter().for_each(&mut word);
     let cliff = object.cliff.map(|art| AnimationFrame {
         texture: art.texture,
         rect: art.rect,
@@ -555,8 +575,8 @@ mod tests {
     };
     use crate::textures::WebTextures;
     use tilewright_render_world::{
-        Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, GlowEffect, Shadow, TextureRef,
-        Visibility, WorldObject,
+        Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow, GlowEffect,
+        Shadow, TextureRef, Visibility, WorldObject,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -617,6 +637,10 @@ mod tests {
                 height: 48.0,
                 radius: 0.5,
                 strength: 0.75,
+            }),
+            contact: Some(ContactShadow {
+                radius: 0.25,
+                strength: 0.5,
             }),
             cliff: Some(CliffArt {
                 texture,
@@ -688,10 +712,11 @@ mod tests {
                 .unwrap_err()
                 .contains("ends inside an animation")
         );
-        assert!(with_word(1, 1 << 10).contains("unknown object flag"));
+        assert!(with_word(1, 1 << 11).contains("unknown object flag"));
         assert!(with_word(1, 3 << 4).contains("unknown animation mode"));
         assert!(with_word(1, 8).contains("glow values without"));
         assert!(with_word(1, 4).contains("shadow values without"));
+        assert!(with_word(1, 4 | 1 << 9).contains("contact values without"));
         assert!(with_word(27, 1 << 15).contains("level out of range"));
         // The count is checked before frames are read or allocated.
         assert!(with_word(26, u32::MAX).starts_with("limit-exceeded"));

@@ -178,6 +178,19 @@ never depends on the order of earlier updates.
     ground were level, up to 16 tiles far, spread by at most 2 tiles, and pass
     through walls. `MAXIMUM_SHADOW_TILES` bounds how many a view may have, about
     10,000 slim ones. Art with a shadow painted in should have none.
+  - *Contact shadows.* An object's `contact` is not part of the light: it is a
+    dark spot on the ground under standing art, drawn right before the art and
+    the same in any light. It follows the slope of the ground and the object's
+    `offset_px`, but not its `z`. Its radius is at most half the footprint, so
+    on level ground it stays on the object's own tiles until the object is moved
+    off them. It draws with its object, after the ground in front, so a step
+    along either axis does not cut it. For a step along both at once, put the
+    object on the tile nearer the viewer and move it back with `offset_px`. In
+    return it also darkens the foot of art drawn earlier that it touches, such
+    as a wall right behind, and shows over higher ground in front of a lifted
+    object or beside a larger footprint.
+    Like all art, it must span less than the largest viewport side, which counts
+    on slopes of thousands of pixels.
   - *Moving suns.* The view says where a sun stands `next` and how much of its
     light already comes from there, so shadows blend from one place to the
     next. The caller works out both from its own time of day. While none comes
@@ -379,7 +392,7 @@ never depends on the order of earlier updates.
   as walls built from segments.
 - **Validation.** Every quad the objects and their double-draw repeats will
   emit (16 for a bent or unevenly shaded isometric tile, 2 for a glowing
-  object, up to 65 for a cliff face) is counted
+  object, 1 more for a contact shadow, up to 65 for a cliff face) is counted
   against the scene's quad budget before anything is ordered or culled,
   animations list at most 1,024 frames each and twice that budget together,
   naming at most 4,096 distinct textures across every frame (a sheet counts
@@ -471,7 +484,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 4; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 5; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change
