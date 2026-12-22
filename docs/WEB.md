@@ -369,7 +369,9 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   near it, works out its shadows again. Its colour and `flicker` do not, but a changed
   colour or a flicker updates the light in view on that frame.
 - Lights that reach too many tiles and levels together are refused, but only while there
-  is lighting: `setLighting` can then be refused for lights set before it.
+  is lighting: `setLighting` can then be refused for lights set before it. With
+  `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
+  within reach.
 
 ### Levels, cutaways and fog
 

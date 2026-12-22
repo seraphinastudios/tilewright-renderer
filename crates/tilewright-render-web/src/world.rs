@@ -338,7 +338,7 @@ fn byte_field<const N: usize>(
 }
 
 /// A wall field from row-major tiles of 6 bytes: how opaque the body, the
-/// sides towards lower y, higher x, higher y and lower x are.
+/// sides towards lower y, higher x, higher y and lower x, and the floor are.
 ///
 /// # Errors
 /// Returns `invalid-world` for an origin or a number of bytes that does not
