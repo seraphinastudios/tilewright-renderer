@@ -12,7 +12,9 @@
 mod levels;
 mod retained;
 
-pub use levels::{Cutaway, FogField, FogStyle, Level, MAXIMUM_LEVELS, Visibility};
+pub use levels::{
+    Cutaway, FogField, FogStyle, Level, MAXIMUM_CUTAWAY_TILES, MAXIMUM_LEVELS, Visibility,
+};
 pub use retained::{RetainedWorld, UpdateError, WorldUpdate};
 
 use levels::{cut_away, levels_ok, sight_ok};
@@ -786,17 +788,17 @@ fn draw_order(
     validate(view, objects, limits)?;
     let projector = Projector::new(view, limits);
     check_emission(view, objects, &projector, limits)?;
-    let places = projector.ground_places(view, objects);
+    let places = projector.ground_first(view, objects);
     let mut entries: Vec<(OrderKey, Draw)> = Vec::with_capacity(draws);
     for (index, object) in objects.iter().enumerate() {
         let sequence = u32::try_from(index).map_err(|_| Error::InvalidValue)?;
-        let place = places.get(index).copied().unwrap_or(GroundPlace::Last);
+        let first = places.get(index).copied().unwrap_or(false);
         for repeat in [false, true] {
-            if repeat && !object.double_draw {
+            if repeat && !projector.repeats(object) {
                 continue;
             }
             entries.push((
-                projector.order_key(object, repeat, view.ground_layer_ranks, place),
+                projector.order_key(object, repeat, view.ground_layer_ranks, first),
                 Draw {
                     object: sequence,
                     repeat,
@@ -872,7 +874,7 @@ fn emit_scene(
                     }
                 }
             }
-            let draws = 1 + u64::from(object.double_draw);
+            let draws = 1 + u64::from(projector.repeats(object));
             raster_samples = raster_samples.saturating_add(costliest.saturating_mul(draws));
             if raster_samples > limits.maximum_raster_samples {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
@@ -913,7 +915,7 @@ fn check_emission(
     objects
         .iter()
         .try_fold(0_usize, |total, object| {
-            let repeats = 1 + usize::from(object.double_draw);
+            let repeats = 1 + usize::from(projector.repeats(object));
             total
                 .checked_add(projector.quads_per_draw(view, object) * repeats)
                 .filter(|total| *total <= limits.maximum_quads)
@@ -939,14 +941,12 @@ struct OrderKey {
     storey: i16,
     group: u8,
     primary: i64,
-    /// Within an isometric diagonal slot: ground that draws first (0), the
-    /// standing art of the diagonal before (1), then other ground (2).
-    phase: u8,
-    /// The level, in isometric views.
+    /// The level, in isometric views, which draw a slot level by level.
     level: i16,
-    /// Upper ground waiting for the art below it still draws before the
-    /// standing art of its own level.
-    stands: bool,
+    /// Within a level's part of an isometric diagonal slot: ground that
+    /// draws first (0), the standing art of the diagonal before (1), then
+    /// other ground (2).
+    phase: u8,
     rank: u32,
     sub_layer: i16,
     row: i64,
@@ -1094,8 +1094,8 @@ struct Projector {
     sampling: Sampling,
     /// Largest span a quad may have on either axis, checked before culling.
     maximum_span: f64,
-    /// The levels in the view, lowest first.
-    levels: Vec<i16>,
+    /// The highest level in the view.
+    top_level: i16,
 }
 
 /// Pixels a quad's span must stay below the scene's dimension limit, so the
@@ -1146,7 +1146,7 @@ impl Projector {
             clock_millis: view.clock_millis,
             sampling: view.camera.sampling,
             maximum_span: f64::from(limits.maximum_dimension) - SPAN_MARGIN_PX,
-            levels: view.levels.keys().copied().chain([0]).collect(),
+            top_level: view.levels.keys().copied().fold(0, i16::max),
         };
         projector.camera_world = projector.world(view.camera.center[0], view.camera.center[1], 0.0);
         projector
@@ -1248,10 +1248,18 @@ impl Projector {
         )
     }
 
+    /// Whether an object draws its second copy. Under another level of an
+    /// isometric view it does not: the copy would cover that level's floors.
+    fn repeats(&self, object: &WorldObject) -> bool {
+        let covered = matches!(self.projection, Projection::Isometric { .. })
+            && object.level < self.top_level;
+        object.double_draw && !covered
+    }
+
     /// The painter-order key of one draw.
     ///
     /// Isometric scenes walk diagonal slots. Slot `k` draws, in order: the
-    /// ground of diagonal `k` that goes first (see [`Self::ground_places`]),
+    /// ground of diagonal `k` that goes first (see [`Self::ground_first`]),
     /// the standing art whose front tile is on diagonal `k - 1`, then the
     /// rest of the ground of diagonal `k`. Standing art therefore draws over
     /// flat ground on the next diagonal, which its lower corners overlap,
@@ -1262,7 +1270,7 @@ impl Projector {
         object: &WorldObject,
         repeat: bool,
         ground_ranks: u16,
-        place: GroundPlace,
+        first: bool,
     ) -> OrderKey {
         let front_x = object.tile[0] + i64::from(object.footprint[0]) - 1;
         let front_y = object.tile[1] + i64::from(object.footprint[1]) - 1;
@@ -1275,23 +1283,18 @@ impl Projector {
         match self.projection {
             Projection::Isometric { .. } => {
                 let diagonal = front_x + front_y;
-                let (primary, phase, stands) = match (object.anchor, repeat) {
-                    (_, true) => (diagonal + 2, 1, true),
-                    (Anchor::Standing, false) => (diagonal + 1, 1, true),
-                    (Anchor::Ground, false) => match place {
-                        GroundPlace::First => (diagonal, 0, false),
-                        GroundPlace::OverLower => (diagonal, 1, false),
-                        GroundPlace::Last => (diagonal, 2, false),
-                        GroundPlace::NextSlot => (diagonal + 1, 1, false),
-                    },
+                let (primary, phase) = match (object.anchor, repeat) {
+                    (_, true) => (diagonal + 2, 1),
+                    (Anchor::Standing, false) => (diagonal + 1, 1),
+                    (Anchor::Ground, false) if first => (diagonal, 0),
+                    (Anchor::Ground, false) => (diagonal, 2),
                 };
                 OrderKey {
                     storey: 0,
                     group: 1,
                     primary,
-                    phase,
                     level: object.level,
-                    stands,
+                    phase,
                     rank,
                     sub_layer: object.sub_layer,
                     row: 0,
@@ -1302,9 +1305,8 @@ impl Projector {
                 storey: object.level,
                 group: 0,
                 primary: i64::from(object.layer_rank),
-                phase: 0,
                 level: 0,
-                stands: false,
+                phase: 0,
                 rank: 0,
                 sub_layer: object.sub_layer,
                 row: object.tile[1],
@@ -1314,9 +1316,8 @@ impl Projector {
                 storey: object.level,
                 group: 1,
                 primary: front_y + bump,
-                phase: 0,
                 level: 0,
-                stands: false,
+                phase: 0,
                 rank,
                 sub_layer: object.sub_layer,
                 row: 0,
@@ -1351,17 +1352,11 @@ impl Projector {
     /// O(n log g) after one O(g log g) sort, whatever the coordinates, and
     /// the result has no hash or seed in it.
     ///
-    /// Those rules hold within a level. Ground also draws after the
-    /// standing art of lower levels that can reach it on screen: art on the
-    /// diagonal behind ([`GroundPlace::OverLower`]) or on its own diagonal
-    /// ([`GroundPlace::NextSlot`]). Art further in front draws over it, as a
-    /// tree in front of a house covers its upper floor.
-    fn ground_places(&self, view: &WorldView, objects: &[&WorldObject]) -> Vec<GroundPlace> {
-        let Projection::Isometric {
-            tile_width,
-            tile_height,
-        } = self.projection
-        else {
+    /// Those rules hold within a level. Within a slot, a level draws after
+    /// every level below it, so upper ground covers lower art on the
+    /// diagonals behind it.
+    fn ground_first(&self, view: &WorldView, objects: &[&WorldObject]) -> Vec<bool> {
+        let Projection::Isometric { tile_width, .. } = self.projection else {
             return Vec::new();
         };
         let half = f64::from(tile_width) / 2.0;
@@ -1377,7 +1372,7 @@ impl Projector {
                 Some(reach.map_or(value, |reach| reach.max(value)))
             });
         let Some(ground_reach) = ground_reach else {
-            return vec![GroundPlace::Last; objects.len()];
+            return vec![false; objects.len()];
         };
         let margin = 2.0 / self.zoom;
         // The lowest base, in pixels of lift, that holds back each ground
@@ -1390,7 +1385,9 @@ impl Projector {
         #[allow(clippy::cast_precision_loss)]
         let bound = (2 * MAXIMUM_TILE_COORDINATE + 2) as f64;
         for object in objects {
-            let Some((targets, base, centre, reach)) = holds_back(view, object, half, ppu, bent)
+            let repeats = self.repeats(object);
+            let Some((targets, base, centre, reach)) =
+                holds_back(view, object, repeats, half, ppu, bent)
             else {
                 continue;
             };
@@ -1413,51 +1410,18 @@ impl Projector {
             let (low, high) = (low as i64, high as i64);
             let columns = (!wide).then_some(low..=high);
             for target in targets {
-                marks.each((object.level, target), columns.clone(), |mark| {
-                    mark.base = mark.base.min(base);
-                });
-            }
-            if object.anchor == Anchor::Standing {
-                let front = object.tile[0]
-                    + object.tile[1]
-                    + i64::from(object.footprint[0])
-                    + i64::from(object.footprint[1])
-                    - 2;
-                // No margin: a wall exactly one storey high must not
-                // delay the floor above it, whose next tile would then
-                // cut the feet of art standing there.
-                let top = art_top(object, base);
-                for level in self.levels.iter().filter(|level| **level > object.level) {
-                    marks.each((*level, front), columns.clone(), |mark| {
-                        mark.top_here = mark.top_here.max(top);
-                    });
-                    marks.each((*level, front + 1), columns.clone(), |mark| {
-                        mark.top_behind = mark.top_behind.max(top);
-                    });
-                }
+                marks.hold((object.level, target), columns.clone(), base);
             }
         }
         objects
             .iter()
             .enumerate()
             .map(|(index, object)| {
-                let Some(mark) = marks.read(index) else {
-                    return GroundPlace::Last;
-                };
-                let corners = self.ground_corners(view, object).map(|corner| corner * ppu);
-                let top = corners.into_iter().fold(f64::NEG_INFINITY, f64::max);
-                let bottom = corners.into_iter().fold(f64::INFINITY, f64::min);
-                // The ground's front corner is one half tile further down the
-                // screen than the foot of art on the diagonal behind it.
-                if mark.top_here > bottom {
-                    GroundPlace::NextSlot
-                } else if top > mark.base {
-                    GroundPlace::Last
-                } else if mark.top_behind > bottom - f64::from(tile_height) / 2.0 {
-                    GroundPlace::OverLower
-                } else {
-                    GroundPlace::First
-                }
+                marks.base(index).is_some_and(|base| {
+                    self.ground_corners(view, object)
+                        .iter()
+                        .all(|height| height * ppu <= base)
+                })
             })
             .collect()
     }
@@ -1957,14 +1921,15 @@ fn widest(object: &WorldObject) -> (u32, u32) {
         })
 }
 
-/// For [`Projector::ground_places`]: the diagonals whose ground an object's
+/// For [`Projector::ground_first`]: the diagonals whose ground an object's
 /// draws precede, the base in pixels of lift that ground must not rise
 /// above to draw first, and the centre and half width in art pixels of
-/// what the object can cover on screen. `None` for ground that is not
-/// double-drawn.
+/// what the object can cover on screen. `None` for ground that does not
+/// draw twice.
 fn holds_back(
     view: &WorldView,
     object: &WorldObject,
+    repeats: bool,
     half: f64,
     ppu: f64,
     bent: f64,
@@ -1990,7 +1955,7 @@ fn holds_back(
             // The first draw precedes diagonal + 1; a repeat also
             // precedes the ground of diagonal + 2.
             Some((
-                diagonal + 1..=diagonal + 1 + i64::from(object.double_draw),
+                diagonal + 1..=diagonal + 1 + i64::from(repeats),
                 base,
                 column + f64::from(object.offset_px[0]),
                 span[0] / 2.0,
@@ -1998,7 +1963,7 @@ fn holds_back(
         }
         // A ground repeat precedes the ground of diagonal + 2 it
         // can reach, as in 0.8, whatever that ground's height.
-        Anchor::Ground if object.double_draw => Some((
+        Anchor::Ground if repeats => Some((
             diagonal + 2..=diagonal + 2,
             f64::NEG_INFINITY,
             column,
@@ -2006,20 +1971,6 @@ fn holds_back(
         )),
         Anchor::Ground => None,
     }
-}
-
-/// Where isometric ground draws in the walk over diagonal slots.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GroundPlace {
-    /// Before the standing art of the diagonal behind.
-    First,
-    /// After that art on lower levels, before that art on its own.
-    OverLower,
-    /// After all of that art.
-    Last,
-    /// In the next slot, after the lower levels' standing art of its own
-    /// diagonal, before its own level's.
-    NextSlot,
 }
 
 /// How a view's cutaway and fog change one object.
@@ -2055,55 +2006,20 @@ impl Sight {
     }
 }
 
-/// The highest a standing object's art can reach, in pixels of lift at zoom
-/// 1, given its foot's.
-fn art_top(object: &WorldObject, base: f64) -> f64 {
-    let (width, height) = widest(object);
-    let [scale_x, scale_y] = object.scale.map(f64::from);
-    let height = f64::from(height) * scale_y;
-    // Art turns about its centre.
-    let turned = rotated_span(
-        f64::from(width) * scale_x,
-        height,
-        f64::from(object.rotation_degrees).to_radians(),
-    )[1];
-    base - f64::from(object.offset_px[1]) + f64::midpoint(height, turned)
-}
-
-/// What standing art asks of the ground it can reach, in pixels of lift.
-#[derive(Clone, Copy, Debug)]
-struct Mark {
-    /// The lowest foot of the art of the ground's own level that draws
-    /// after it if it goes first.
-    base: f64,
-    /// The highest top of lower levels' art on the ground's own diagonal.
-    top_here: f64,
-    /// The same, on the diagonal behind it.
-    top_behind: f64,
-}
-
-impl Mark {
-    const NONE: Self = Self {
-        base: f64::INFINITY,
-        top_here: f64::NEG_INFINITY,
-        top_behind: f64::NEG_INFINITY,
-    };
-}
-
 /// A level and one of its diagonals.
 type DiagonalKey = (i16, i64);
 /// A diagonal and a column on it.
 type GroundKey = (DiagonalKey, i64);
 
 /// The marks on each ground tile key and on each diagonal of a level holding
-/// ground, for [`Projector::ground_places`]. The
+/// ground, for [`Projector::ground_first`]. The
 /// keys are sorted once, so marking is a binary search and reading an
 /// object's mark an index, whatever the keys.
 struct GroundMarks {
     /// Unique keys in order, and their marks.
-    columns: Vec<(GroundKey, Mark)>,
+    columns: Vec<(GroundKey, f64)>,
     /// Unique levels and diagonals in order, and their marks.
-    diagonals: Vec<(DiagonalKey, Mark)>,
+    diagonals: Vec<(DiagonalKey, f64)>,
     /// Per object, its column and diagonal slots if it is ground.
     slots: Vec<Option<(u32, u32)>>,
 }
@@ -2127,10 +2043,10 @@ impl GroundMarks {
         };
         for (key, index) in keys {
             if marks.columns.last().is_none_or(|last| last.0 != key) {
-                marks.columns.push((key, Mark::NONE));
+                marks.columns.push((key, f64::INFINITY));
             }
             if marks.diagonals.last().is_none_or(|last| last.0 != key.0) {
-                marks.diagonals.push((key.0, Mark::NONE));
+                marks.diagonals.push((key.0, f64::INFINITY));
             }
             // Slots count fewer entries than objects, which fit `u32`.
             #[allow(clippy::cast_possible_truncation)]
@@ -2143,44 +2059,42 @@ impl GroundMarks {
         marks
     }
 
-    /// Marks the ground of a level's `diagonal` in `columns`, or all of it.
-    fn each(
+    /// Holds back the ground of a level's `diagonal` in `columns`, or all of
+    /// it, unless it stays at or below `base`.
+    fn hold(
         &mut self,
         diagonal: DiagonalKey,
         columns: Option<std::ops::RangeInclusive<i64>>,
-        mark: impl Fn(&mut Mark),
+        base: f64,
     ) {
         let Some(columns) = columns else {
             if let Ok(slot) = self
                 .diagonals
                 .binary_search_by_key(&diagonal, |entry| entry.0)
             {
-                mark(&mut self.diagonals[slot].1);
+                let mark = &mut self.diagonals[slot].1;
+                *mark = mark.min(base);
             }
             return;
         };
         let (low, high) = ((diagonal, *columns.start()), (diagonal, *columns.end()));
         let start = self.columns.partition_point(|entry| entry.0 < low);
-        for entry in &mut self.columns[start..] {
-            if entry.0 > high {
+        for (key, mark) in &mut self.columns[start..] {
+            if *key > high {
                 break;
             }
-            mark(&mut entry.1);
+            *mark = mark.min(base);
         }
     }
 
-    /// Everything marked on object `index`, if it is ground.
-    fn read(&self, index: usize) -> Option<Mark> {
-        let (column, diagonal) = self.slots.get(index).copied().flatten()?;
-        let (column, diagonal) = (
-            self.columns[column as usize].1,
-            self.diagonals[diagonal as usize].1,
-        );
-        Some(Mark {
-            base: column.base.min(diagonal.base),
-            top_here: column.top_here.max(diagonal.top_here),
-            top_behind: column.top_behind.max(diagonal.top_behind),
-        })
+    /// The lowest base that holds back an object, if it is ground.
+    fn base(&self, index: usize) -> Option<f64> {
+        let (column, diagonal) = self.slots[index]?;
+        Some(
+            self.columns[column as usize]
+                .1
+                .min(self.diagonals[diagonal as usize].1),
+        )
     }
 }
 

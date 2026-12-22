@@ -23,14 +23,14 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 847 KB | 218 KB |
-| `full` | WebGPU and WebGL2 | 4,313 KB | 1,149 KB |
+| `webgpu` | WebGPU | 844 KB | 217 KB |
+| `full` | WebGPU and WebGL2 | 4,311 KB | 1,148 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 57 KB gzipped of each. The
+world compiler takes about 56 KB gzipped of each. The
 sizes are for the `web` Cargo profile (size-optimised except the world
 compiler, link-time optimisation, one codegen unit) without a separate `wasm-opt` pass; `tools/build-web.sh`
 prints them for every build.
@@ -317,8 +317,9 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 - `setLevel` adds or replaces a level above or below 0, `null` removes it, and
   an object's `level` must exist when the changes are submitted.
 - `setCutaway` hides the roof or floor connected over a tile and the walls on
-  it, or fades them with `opacity`. Moving it costs no more than moving the
-  camera.
+  it, or fades them with `opacity`. Moving it to a tile nothing covers costs
+  about as much as moving the camera; opening a surface also takes time for
+  the tiles that could open.
 - `setFog` takes 0 (never seen, not drawn), 1 (seen before) or 2 (visible) per
   tile, and `setFogStyle` sets how tiles seen before look.
 

@@ -102,7 +102,8 @@ never depends on the order of earlier updates.
   it or on the tiles around it, such as a storey's walls. Its opacity scales
   what was cut away, which cannot be picked either way; 0 leaves it out.
   Double-drawn art that is faded draws once. A page can name its player's
-  tile every frame: where nothing covers it, nothing opens.
+  tile every frame: where nothing covers it, nothing opens. The art that could open may cover
+  at most 2¹⁸ tiles (512 × 512) together.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least
@@ -161,14 +162,13 @@ never depends on the order of earlier updates.
   centre or the clock.
 
   Levels change this only between levels. Top-down scenes draw level by
-  level. Isometric scenes walk all levels together, so art in front of a house
-  covers its upper floor and art behind it does not. Standing art on one
-  diagonal draws lowest level first. Upper ground also draws
-  after the lower levels' standing art on its own diagonal and the one behind
-  it where that art reaches up to the ground, so a floor covers what stands
-  under it. Art further in front draws over the floor. The test uses the art's
-  base and height, not its texels. Marking costs as above for each higher
-  level.
+  level. Isometric scenes walk all levels together: within a slot each level
+  draws its three parts, lowest level first. Upper ground therefore covers
+  lower art and ground on the diagonals behind it, and art in front of a house
+  covers its upper floor. Art on the tile under an upper floor draws after
+  that floor, so the part of it taller than its storey shows above the floor.
+  Double-drawn isometric art draws once if the view has a level above its own,
+  since the repeat would cover that level's floors.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches

@@ -1580,10 +1580,7 @@ fn ground_first_reach_stays_bounded_at_tiny_zooms() {
     view.objects[0].z = -1;
     view.camera.zoom = 1e-12;
     let first = super::Projector::new(&view, SceneLimits::default())
-        .ground_places(&view, &view.objects.iter().collect::<Vec<_>>())
-        .into_iter()
-        .map(|place| place == super::GroundPlace::First)
-        .collect::<Vec<_>>();
+        .ground_first(&view, &view.objects.iter().collect::<Vec<_>>());
     // Objects: the tall one, then ground (0, 0), (1, 0), (0, 1), (1, 1).
     assert_eq!(first, [false, true, false, false, true]);
 }
@@ -1670,10 +1667,7 @@ fn huge_offsets_cannot_overflow_the_ground_first_columns() {
                 HeightField::empty(),
             );
             let first = super::Projector::new(&view, SceneLimits::default())
-                .ground_places(&view, &view.objects.iter().collect::<Vec<_>>())
-                .into_iter()
-                .map(|place| place == super::GroundPlace::First)
-                .collect::<Vec<_>>();
+                .ground_first(&view, &view.objects.iter().collect::<Vec<_>>());
             assert_eq!(first.len(), 3);
             // Emission may reject the view; ordering must not panic first.
             let _ = compile(&view, SceneLimits::default());
@@ -1697,10 +1691,7 @@ fn reached(object: WorldObject, zoom: f32, heights: HeightField) -> Vec<bool> {
     );
     view.camera.zoom = zoom;
     super::Projector::new(&view, SceneLimits::default())
-        .ground_places(&view, &view.objects.iter().collect::<Vec<_>>())
-        .into_iter()
-        .map(|place| place == super::GroundPlace::First)
-        .collect::<Vec<_>>()
+        .ground_first(&view, &view.objects.iter().collect::<Vec<_>>())
 }
 
 fn sunk(width: u32, height: u32) -> WorldObject {
@@ -1834,10 +1825,7 @@ fn wide_double_drawn_art_holds_back_raised_ground_two_diagonals_ahead() {
     );
     view.stretch.enabled = false;
     let first = super::Projector::new(&view, SceneLimits::default())
-        .ground_places(&view, &view.objects.iter().collect::<Vec<_>>())
-        .into_iter()
-        .map(|place| place == super::GroundPlace::First)
-        .collect::<Vec<_>>();
+        .ground_first(&view, &view.objects.iter().collect::<Vec<_>>());
     assert_eq!(first, [false, true, true, false]);
 }
 
@@ -2708,16 +2696,67 @@ mod levels {
     }
 
     #[test]
-    fn walls_taller_than_a_storey_stay_under_the_floor_above_them() {
-        let view = stacked(vec![
+    fn art_taller_than_its_storey_shows_above_the_floor_but_not_in_front() {
+        for height in [20, 48, 60, 90] {
+            let view = stacked(vec![
+                post(1, [0, 0], 0, height),
+                floor(2, [0, 0], 1),
+                floor(3, [1, 0], 1),
+                post(4, [0, 0], 1, 40),
+            ]);
+            assert_eq!(order(&view), [2, 1, 3, 4], "{height}");
+        }
+    }
+
+    #[test]
+    fn upper_floors_cover_raised_ground_whoever_stands_behind_it() {
+        // Steps up to the floor, with and without someone behind the last,
+        // who holds that ground back until after them.
+        let mut view = stacked(vec![
+            floor(1, [0, 0], 0),
+            floor(2, [1, 0], 0),
+            floor(3, [1, 0], 1),
+            post(4, [0, 0], 1, 40),
+        ]);
+        view.stretch.enabled = false;
+        view.heights = field([0, 0], 2, 1, &[Some(0), Some(STOREY)]);
+        assert_eq!(order(&view), [1, 2, 3, 4]);
+        view.objects.push(post(5, [0, 0], 0, 40));
+        assert_eq!(order(&view), [1, 5, 2, 3, 4]);
+    }
+
+    #[test]
+    fn higher_levels_cover_lower_ones_however_close_they_are() {
+        let mut view = stacked(vec![
             post(1, [0, 0], 0, 60),
             floor(2, [0, 0], 1),
-            post(3, [0, 0], 1, 40),
+            floor(3, [0, 0], 2),
         ]);
+        for elevation in [STOREY, STOREY + 12, 2 * STOREY] {
+            view.levels.insert(2, storey(elevation));
+            assert_eq!(order(&view), [2, 3, 1]);
+        }
+    }
+
+    #[test]
+    fn art_under_another_level_never_repeats_over_it() {
+        let mut wall = post(1, [0, 0], 0, 48);
+        wall.double_draw = true;
+        let copies = |view: &WorldView| {
+            let scene = compile(view, SceneLimits::default()).unwrap();
+            let quads = scene.quads().iter();
+            quads.filter(|quad| quad.semantic_id.0 == 1).count()
+        };
+        let mut view = stacked(vec![wall, floor(2, [1, 0], 1), floor(3, [1, 1], 1)]);
         assert_eq!(order(&view), [1, 2, 3]);
-        // Without the reach, the floor needs no delay.
-        let view = stacked(vec![post(1, [0, 0], 0, 20), floor(2, [0, 0], 1)]);
-        assert_eq!(order(&view), [2, 1]);
+        assert_eq!(copies(&view), 1);
+        // Nothing covers the highest level, nor any in top-down views,
+        // where levels draw one after another.
+        view.objects[0].level = 1;
+        assert_eq!(copies(&view), 2);
+        view.objects[0].level = 0;
+        view.camera.projection = Projection::TopDown { tile_size: 16 };
+        assert_eq!(copies(&view), 2);
     }
 
     #[test]
@@ -2805,6 +2844,35 @@ mod levels {
             }
         });
         assert_eq!(many, Error::Scene(tilewright_scene::Error::LimitExceeded));
+        // 63 more levels than the base one fit.
+        let mut most = good.clone();
+        most.levels.remove(&-1);
+        for level in 1..=63 {
+            most.levels.insert(level, storey(STOREY));
+        }
+        assert!(compile(&most, SceneLimits::default()).is_ok());
+        // Terrain and fog are each bounded over all levels together.
+        let wide = |_: i16| {
+            let heights = vec![Some(0); 1_500 * 1_500];
+            Arc::new(Level {
+                elevation: STOREY,
+                heights: field([0, 0], 1_500, 1_500, &heights),
+            })
+        };
+        let cells = refused(&|view| {
+            view.levels = [1, 2].map(|level| (level, wide(level))).into();
+        });
+        assert_eq!(cells, Error::Scene(tilewright_scene::Error::LimitExceeded));
+        let fog = Arc::new(FogField {
+            origin: [0, 0],
+            width: 1_500,
+            height: 1_500,
+            tiles: vec![Visibility::Visible; 1_500 * 1_500],
+        });
+        let fogs = refused(&|view| {
+            view.fog = [0, 1].map(|level| (level, fog.clone())).into();
+        });
+        assert_eq!(fogs, Error::Scene(tilewright_scene::Error::LimitExceeded));
         let hole = Arc::new(Level {
             elevation: STOREY,
             heights: HeightField {
@@ -2861,7 +2929,9 @@ mod levels {
             cut(&mut view, tile, level, 0.0);
             assert_eq!(shown(&view), [1, 2, 3, 4, 5, 6, 7, 8]);
         }
-        // A roof covers its own level.
+        // A roof covers its own level, not the ones above it.
+        cut(&mut view, [3, 3], 1, 0.0);
+        assert_eq!(shown(&view), [1, 2, 3, 4, 5, 6, 7, 8]);
         cut(&mut view, [3, 3], 0, 0.0);
         assert_eq!(shown(&view), [1, 2, 3, 4, 6, 7]);
 
@@ -2892,6 +2962,44 @@ mod levels {
             super::super::cut_away(&view, &view.objects.iter().collect::<Vec<_>>()),
             Err(Error::Scene(tilewright_scene::Error::LimitExceeded))
         );
+    }
+
+    #[test]
+    fn glows_and_large_footprints_follow_cutaways_and_fog() {
+        let mut lamp = post(1, [1, 1], 1, 40);
+        lamp.glow = Some(GlowEffect {
+            color: [1.0, 0.5, 0.25, 0.5],
+            radius_px: 2.0,
+            pulse_millis: 0,
+        });
+        let mut view = stacked(vec![lamp, floor(2, [1, 1], 1), post(3, [0, 0], 0, 40)]);
+        view.objects[2].footprint = [2, 1];
+        view.cutaway = Some(Cutaway {
+            tile: [1, 1],
+            level: 0,
+            opacity: 0.5,
+        });
+        let fog = |width, tiles: Vec<Visibility>| {
+            Arc::new(FogField {
+                origin: [0, 0],
+                width,
+                height: u32::try_from(tiles.len()).unwrap() / width,
+                tiles,
+            })
+        };
+        view.fog = [
+            (0, fog(2, vec![Visibility::Visible, Visibility::Unseen])),
+            (1, fog(2, vec![Visibility::Remembered; 4])),
+        ]
+        .into();
+        view.fog_style.tint = [0.5, 1.0, 0.5];
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        let glow = scene.quads().iter().find_map(|quad| quad.glow).unwrap();
+        assert_eq!(glow.color, [0.5, 0.5, 0.125, 0.25]);
+        // The front tile of a footprint decides.
+        assert!(scene.quads().iter().all(|quad| quad.semantic_id.0 != 3));
+        view.fog.remove(&0);
+        assert_eq!(shown(&view), [1, 2, 3]);
     }
 
     #[test]
@@ -2978,6 +3086,9 @@ mod levels {
         };
         let mut moved = WorldUpdate::default();
         moved.put(floor(3, [0, 1], 1));
+        // A floor that leaves the surface stays when the surface opens.
+        let mut apart = WorldUpdate::default();
+        apart.put(floor(3, [7, 7], 1));
         let mut lowered = WorldUpdate::default();
         lowered.levels.insert(1, Some(storey(20)));
         let mut seen = std::collections::HashSet::new();
@@ -2986,6 +3097,7 @@ mod levels {
             cutaway([0, 0], 0.0),
             cutaway([0, 0], 0.5),
             moved,
+            apart,
             cutaway([4, 0], 0.5),
             fog(0, Some(vec![Visibility::Remembered, Visibility::Unseen])),
             fog(1, Some(vec![Visibility::Unseen; 2])),
@@ -3000,7 +3112,7 @@ mod levels {
             assert_eq!(scene, compile(&world.view(), limits).unwrap());
             seen.insert(format!("{:?}", scene.quads()));
         }
-        assert_eq!(seen.len(), 10, "every update changes the picture");
+        assert_eq!(seen.len(), 11, "every update changes the picture");
         // Refused changes to sight keep the world.
         let before = world.view();
         for update in [

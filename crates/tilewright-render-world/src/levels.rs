@@ -165,6 +165,10 @@ pub(crate) fn sight_ok(view: &WorldView) -> Result<(), Error> {
 /// Most levels a view may have, the base level included.
 pub const MAXIMUM_LEVELS: usize = 64;
 
+/// Most tiles the objects a cutaway may open can cover together (512 × 512),
+/// so moving it stays quick.
+pub const MAXIMUM_CUTAWAY_TILES: u64 = 1 << 18;
+
 /// The tiles an object stands on or covers.
 fn tiles(object: &WorldObject) -> impl Iterator<Item = [i64; 2]> + '_ {
     let [x, y] = object.tile;
@@ -175,12 +179,13 @@ fn tiles(object: &WorldObject) -> impl Iterator<Item = [i64; 2]> + '_ {
 
 /// Which objects `view.cutaway` cuts away, or nothing if it cuts none.
 ///
-/// Each covering object's tiles are listed once and sorted, so the work is
-/// O(t log t) for t tiles, whatever the coordinates.
+/// If nothing covers the tile, one look at each object finds that out.
+/// Otherwise each covering object's tiles are listed once and sorted, so the
+/// work is O(t log t) for t tiles, whatever the coordinates.
 ///
 /// # Errors
 /// Returns a limit error if the covering objects' footprints hold more than
-/// [`MAXIMUM_HEIGHT_FIELD_CELLS`] tiles together.
+/// [`MAXIMUM_CUTAWAY_TILES`] tiles together.
 pub(crate) fn cut_away(view: &WorldView, objects: &[&WorldObject]) -> Result<Vec<bool>, Error> {
     let Some(cutaway) = view.cutaway else {
         return Ok(Vec::new());
@@ -189,13 +194,25 @@ pub(crate) fn cut_away(view: &WorldView, objects: &[&WorldObject]) -> Result<Vec
         object.level > cutaway.level || (object.overhead && object.level == cutaway.level)
     };
     let is_surface = |object: &WorldObject| object.overhead || object.anchor == Anchor::Ground;
+    let is_over = |object: &WorldObject| {
+        [0, 1].into_iter().all(|axis| {
+            let offset = cutaway.tile[axis] - object.tile[axis];
+            (0..i64::from(object.footprint[axis])).contains(&offset)
+        })
+    };
+    if !objects
+        .iter()
+        .any(|object| covers(object) && is_surface(object) && is_over(object))
+    {
+        return Ok(Vec::new());
+    }
     let mut area = 0_u64;
     // The shape `GroundMarks` sorts, so the two share one sort's code.
     let key = |[x, y]: [i64; 2]| -> (GroundKey, u32) { (((0, x), y), 0) };
     let mut surface = Vec::new();
     for object in objects.iter().filter(|object| covers(object)) {
         area += u64::from(object.footprint[0]) * u64::from(object.footprint[1]);
-        if area > MAXIMUM_HEIGHT_FIELD_CELLS as u64 {
+        if area > MAXIMUM_CUTAWAY_TILES {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
         if is_surface(object) {
