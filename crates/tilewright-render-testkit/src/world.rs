@@ -804,6 +804,7 @@ pub fn sky_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
 ///
 /// # Errors
 /// Returns a scene validation error for dimensions outside scene bounds.
+#[allow(clippy::too_many_lines)] // Mostly literals.
 pub fn faces_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
     const UPRIGHT: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
     let mut view = lit_world_view(width, height);
@@ -854,6 +855,19 @@ pub fn faces_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewri
             [[1.0, 0.0, 0.0]; 4],
         )
     };
+    // Two courses that meet between whole pixels, where a pixel centre can lie
+    // right on the line.
+    let courses = |face: ObjectFace| {
+        let part = |low: f32, high: f32| {
+            let mut part = face;
+            for (corner, height) in part.corners.iter_mut().zip([low, low, high, high]) {
+                corner[2] = height;
+            }
+            part
+        };
+        [part(0.0, 13.25), part(13.25, 37.0)]
+    };
+    let both = [courses(south), courses(east)].concat();
     let pane = ObjectFace {
         texture: world_texture(MEADOW),
         alpha: 0.5,
@@ -884,10 +898,10 @@ pub fn faces_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewri
         })
         .collect();
     for (id, tile, faces) in [
-        (200, [2, 4], vec![south]),
-        (201, [3, 4], vec![south]),
-        (202, [4, 4], vec![south, east]),
-        (203, [4, 2], vec![east]),
+        (200, [2, 4], courses(south).to_vec()),
+        (201, [3, 4], courses(south).to_vec()),
+        (202, [4, 4], both),
+        (203, [4, 2], courses(east).to_vec()),
         (204, [4, 3], vec![pane]),
         (205, [7, 3], roof),
     ] {

@@ -4,10 +4,11 @@
 #![allow(clippy::float_cmp)]
 
 use super::{
-    Anchor, Animation, Camera, ContactShadow, Error, GlowEffect, HeightField, Lighting,
+    Anchor, Animation, Camera, ContactShadow, Error, FogField, GlowEffect, HeightField, Lighting,
     MAXIMUM_OBJECT_FACES, ObjectFace, Projection, RetainedWorld, SlopeLight, TextureRef,
-    WorldObject, WorldUpdate, WorldView, compile,
+    Visibility, WorldObject, WorldUpdate, WorldView, compile,
 };
+use std::sync::Arc;
 use tilewright_scene::{
     Digest256, MAXIMUM_SCENE_TEXTURES, Quad, ResourceId, Sampling, SceneLimits, SemanticId,
     TextureRect,
@@ -266,8 +267,68 @@ fn a_face_shows_the_light_of_the_tile_it_names() {
     assert_eq!(inside.tiles[0], outside.tiles[0]);
     assert_eq!(inside.tiles[1] + 1, outside.tiles[1]);
     assert_eq!(inside.tiles[3], outside.tiles[1]);
+    // Light rises and moves with the object, as it does for a sprite.
+    view.stretch.pixels_per_unit = 2.0;
+    view.objects[0].z = 12;
+    view.objects[0].offset_px = [12.0, -8.0];
+    let moved = quads(&view)[0].light.unwrap();
+    let full = f64::from(Lighting::default().fade_height);
+    for (from, to) in inside.at.iter().zip(moved.at) {
+        assert_eq!(to[0] - from[0], 0.25);
+        assert_eq!(to[1] - from[1], -0.25);
+        assert!((f64::from(to[2] - from[2]) - 32.0 / full).abs() < 1e-6);
+    }
+    let sprite = |z: i32| {
+        let mut view = view.clone();
+        view.objects[0].faces.clear();
+        view.objects[0].z = z;
+        quads(&view)[0].light.unwrap().at[0][2]
+    };
+    let raised = f64::from(sprite(12) - sprite(0));
+    assert!((raised - 24.0 / full).abs() < 1e-6);
     view.objects[0].emissive = true;
     assert!(quads(&view).iter().all(|quad| quad.light.is_none()));
+}
+
+/// Coordinates on the art's edge move inside it, so that no pixel on the line
+/// where two faces meet falls outside both; those beyond stay transparent.
+#[test]
+fn art_reaches_the_edges_of_its_face() {
+    let mut face = south(40.0);
+    face.uvs = [[0.0, 1.0], [0.5, 1.25], [-0.25, 0.0], [1.0, 0.75]];
+    let margin = 1.0 / 65_536.0;
+    assert_eq!(
+        quads(&view(vec![object(1, [2, 2], vec![face])]))[0].uvs,
+        [
+            [margin, 1.0 - margin],
+            [0.5, 1.25],
+            [-0.25, margin],
+            [1.0 - margin, 0.75]
+        ]
+    );
+}
+
+/// The object's own tile hides it, whatever tiles its faces take light from.
+#[test]
+fn an_unseen_object_shows_none_of_its_faces() {
+    let outside = ObjectFace {
+        light_tile: [0, 1],
+        ..south(40.0)
+    };
+    let mut view = view(vec![object(1, [2, 2], vec![outside])]);
+    view.lighting = Some(Lighting::default());
+    let mut drawn = |tiles: [Visibility; 2]| {
+        let fog = FogField {
+            origin: [2, 2],
+            width: 1,
+            height: 2,
+            tiles: tiles.to_vec(),
+        };
+        view.fog = [(0, Arc::new(fog))].into();
+        quads(&view).len()
+    };
+    assert_eq!(drawn([Visibility::Unseen, Visibility::Visible]), 0);
+    assert_eq!(drawn([Visibility::Visible, Visibility::Unseen]), 1);
 }
 
 /// Ground in front draws first only where it rises above no covered face.
@@ -377,7 +438,7 @@ fn what_faces_do_not_do_is_refused() {
         vec![south(1.0); MAXIMUM_OBJECT_FACES + 1],
     ));
 
-    let changes: [fn(&mut ObjectFace); 14] = [
+    let changes: [fn(&mut ObjectFace); 16] = [
         |face| face.texture.id = ResourceId(0),
         |face| {
             face.rect = Some(TextureRect {
@@ -399,6 +460,8 @@ fn what_faces_do_not_do_is_refused() {
         |face| face.shade[2] = f32::NAN,
         |face| face.alpha = 1.5,
         |face| face.alpha = f32::NAN,
+        |face| face.light_tile[0] = 9,
+        |face| face.light_tile[1] = i8::MIN,
     ];
     for change in changes {
         let mut bad = wall();

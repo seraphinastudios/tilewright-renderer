@@ -223,9 +223,9 @@ export interface FaceInput {
   /** Opacity, times the object's own; 1 by default. */
   readonly alpha?: number;
   /**
-   * The tile whose light and fog it shows in a lit world, from the object's
-   * tile, −128 to 127; its own by default. A wall on the line between two tiles
-   * shows those of the one it faces.
+   * The tile whose light it shows in a lit world, from the object's tile, −8 to
+   * 8; its own by default. A wall on the line between two tiles shows the light
+   * of the one it faces. An object on an unseen tile still shows no face.
    */
   readonly lightTile?: Point;
 }
@@ -384,6 +384,7 @@ const HEAD_WORDS = 41;
 const FRAME_WORDS = 17;
 const FACE_WORDS = 38 + FRAME_WORDS;
 const MAXIMUM_FACES = 1_024;
+const MAXIMUM_LIGHT_TILE = 8;
 const NO_GROUND = -0x8000_0000;
 const FLAG_PICKABLE = 1;
 const FLAG_DOUBLE_DRAW = 1 << 1;
@@ -580,8 +581,8 @@ function encode(object: WorldObjectInput): Uint8Array {
     writeNumbers(floats, base + 32, face.shade ?? NO_SHADE, 4, 'shade');
     floats[base + 36] = finite(face.alpha ?? 1, 'face alpha');
     const [east, south] = face.lightTile ?? ORIGIN;
-    view.setInt8((base + 37) * 4, integer(east, 'lightTile x', -128, 127));
-    view.setInt8((base + 37) * 4 + 1, integer(south, 'lightTile y', -128, 127));
+    view.setInt8((base + 37) * 4, integer(east, 'lightTile x', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
+    view.setInt8((base + 37) * 4 + 1, integer(south, 'lightTile y', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
     writeFrame({ texture: face.texture, ...(face.frame && { frame: face.frame }) }, base + 38);
   });
   return bytes;

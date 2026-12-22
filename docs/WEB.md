@@ -462,7 +462,9 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   the world has no depth buffer. The object as a whole draws where a sprite on
   its tile would, so make a long wall one object a tile. `slopeLight` shades a
   face by its `normal`, or by `normals`, one a corner, to look round. In a lit
-  world it shows the light and fog of its `lightTile`. Faces do not block light
+  world it shows the light of its `lightTile`, at most 8 tiles away. The object
+  is hidden while its own front tile is unseen, so mark a wall's tile as seen
+  when either side of it is. Faces do not block light
   (`setWalls` does), and textures do not repeat inside one. `pick` finds
   the object wherever one of its faces shows.
 - `setFog` takes 0 (never seen, not drawn), 1 (seen before) or 2 (visible) per

@@ -16,7 +16,7 @@ mod retained;
 mod sky;
 mod terrain;
 
-pub use faces::{MAXIMUM_OBJECT_FACES, ObjectFace};
+pub use faces::{MAXIMUM_LIGHT_TILE_DISTANCE, MAXIMUM_OBJECT_FACES, ObjectFace};
 use faces::{faces_ok, faces_reach};
 pub use levels::{
     Cutaway, FogField, FogStyle, Level, MAXIMUM_CUTAWAY_TILES, MAXIMUM_LEVELS, Visibility,
@@ -872,13 +872,13 @@ impl std::error::Error for Error {}
 /// [`MAXIMUM_HEIGHT_FIELD_CELLS`] cells. Every quad the view's objects and
 /// double-draw repeats would emit, counted before culling (a bent or
 /// unevenly shaded isometric tile emits 16, a glowing object 2,
-/// a contact shadow one more and a cliff
-/// face up to 65, all of it once more with [`WorldObject::show_through`]),
+/// a contact shadow one more, a cliff
+/// face up to 65 and each of [`WorldObject::faces`] one, all of it once more with [`WorldObject::show_through`]),
 /// must fit
 /// [`SceneLimits::maximum_quads`]. An animation lists at most
 /// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
-/// [`SceneLimits::maximum_quads`] together, naming at most
-/// [`MAXIMUM_SCENE_TEXTURES`] distinct textures across every frame; frames
+/// [`SceneLimits::maximum_quads`] together, faces included, naming at most
+/// [`MAXIMUM_SCENE_TEXTURES`] distinct textures across every frame and face; frames
 /// that are rectangles of one texture name it once. A frame rectangle that
 /// is empty or leaves its texture, frame durations summing past
 /// [`MAXIMUM_ANIMATION_PERIOD_MILLIS`], or a 0 ms frame in a multi-frame

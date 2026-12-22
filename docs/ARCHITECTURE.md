@@ -124,7 +124,9 @@ never depends on the order of earlier updates.
   order; there is no depth buffer. The slope light shades a face by its normal at
   each corner, falling evenly to nothing right opposite the light, so upright
   faces keep their texture where terrain would turn black. In a lit view a face shows the light
-  and fog of a tile it names, so the two sides of a wall can differ. Faces
+  of a tile it names, at most 8 tiles away, so the two sides of a wall can differ.
+  That light carries the tile's fog, which fades at its edges as on the ground;
+  the object as a whole is hidden while its own front tile is unseen. Faces
   block no light themselves. What sprites have and faces do not (scale,
   rotation, glow, contact shadow, showing through, double draw and animation)
   is rejected, not ignored.

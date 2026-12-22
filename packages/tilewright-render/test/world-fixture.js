@@ -136,6 +136,15 @@ export function addFaces(world, textures) {
     texture: stone, frame, uvs, normal: [1, 0, 0], lightTile: [1, 0], shade: [0.5, 0.5, 1, 1],
     corners: [[1, 1, 0], [1, 0, 0], [1, 0, 37], [1, 1, 37]],
   };
+  // Two courses that meet between whole pixels.
+  const courses = (face) =>
+    [
+      [0, 13.25],
+      [13.25, 37],
+    ].map(([low, high]) => ({
+      ...face,
+      corners: face.corners.map(([x, y, z]) => [x, y, z === 0 ? low : high]),
+    }));
   const pane = { ...east, texture: meadow, alpha: 0.5 };
   // prettier-ignore
   const rim = [[0, 0], [1, 0], [1, 1], [0, 1]];
@@ -154,10 +163,10 @@ export function addFaces(world, textures) {
     };
   });
   for (const [id, tile, faces] of [
-    [200, [2, 4], [south]],
-    [201, [3, 4], [south]],
-    [202, [4, 4], [south, east]],
-    [203, [4, 2], [east]],
+    [200, [2, 4], courses(south)],
+    [201, [3, 4], courses(south)],
+    [202, [4, 4], [...courses(south), ...courses(east)]],
+    [203, [4, 2], courses(east)],
     [204, [4, 3], [pane]],
     [205, [7, 3], roof],
   ]) {

@@ -5,8 +5,8 @@
 //! instead of one upright picture.
 
 use crate::{
-    Anchor, AnimationFrame, Error, Projector, Sight, SlopeLight, TextureRef, WorldObject,
-    WorldView, finite, span_of,
+    Anchor, AnimationFrame, Error, GROUND_UV_MARGIN, Projection, Projector, Sight, SlopeLight,
+    TextureRef, WorldObject, WorldView, finite, span_of,
 };
 use tilewright_scene::{MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, SceneLimits, TextureRect};
 
@@ -18,6 +18,10 @@ const MAXIMUM_REACH: f32 = 64.0;
 
 /// How far a face's corners may lie above or below its object, in art pixels.
 const MAXIMUM_FACE_HEIGHT: f32 = 8_192.0;
+
+/// How far the tile whose light a face shows may lie from its object's head
+/// tile, so that one face cannot stretch a view's light over far tiles.
+pub const MAXIMUM_LIGHT_TILE_DISTANCE: i8 = 8;
 
 /// One flat face of an object, drawn from either side.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,9 +45,13 @@ pub struct ObjectFace {
     pub shade: [f32; 4],
     /// Opacity, times the object's own.
     pub alpha: f32,
-    /// The tile whose light and fog a lit view's face shows, from the head
-    /// tile. A wall on the line between two tiles shows those of the one it
-    /// faces.
+    /// The tile whose light the face shows in a lit view, from the head tile,
+    /// at most [`MAXIMUM_LIGHT_TILE_DISTANCE`] away along each axis. A wall on
+    /// the line between two tiles shows the light of the one it faces.
+    ///
+    /// That light carries the tile's fog, which fades at its edges towards
+    /// tiles less known, as it does on the ground there. The object as a whole
+    /// is still hidden while its own front tile is unseen.
     pub light_tile: [i8; 2],
 }
 
@@ -75,6 +83,10 @@ impl ObjectFace {
                 .iter()
                 .all(|shade| (0.0..=MAXIMUM_SHADE).contains(shade))
             && (0.0..=1.0).contains(&self.alpha)
+            && self
+                .light_tile
+                .iter()
+                .all(|away| away.unsigned_abs() <= MAXIMUM_LIGHT_TILE_DISTANCE.unsigned_abs())
     }
 }
 
@@ -136,6 +148,16 @@ impl Projector {
         ];
         let offset = object.offset_px.map(|value| f64::from(value) * self.zoom);
         let head = object.tile.map(|value| value as f64);
+        // Light follows the object's offset and rise, as it does for sprites.
+        let [aside, down] = object.offset_px.map(f64::from);
+        let moved = match self.projection {
+            Projection::Isometric { tile_width, .. } => {
+                let aside = aside / f64::from(tile_width);
+                [aside, -aside]
+            }
+            Projection::TopDown { tile_size } => [aside / f64::from(tile_size), 0.0],
+        };
+        let lift = f64::from(object.z) * f64::from(self.stretch.pixels_per_unit) - down;
         for (part, face) in (0_u16..).zip(&object.faces) {
             let base = self.base_quad(object, face.frame(), painter_order, repeat, sight);
             let points = face.corners.map(|corner| corner.map(f64::from));
@@ -158,11 +180,17 @@ impl Projector {
                 [1, 1],
                 object.level,
                 object.emissive,
-                points.map(|[x, y, z]| [x - east as f64, y - south as f64, z]),
+                points.map(|[x, y, z]| {
+                    [
+                        x + moved[0] - east as f64,
+                        y + moved[1] - south as f64,
+                        z + lift,
+                    ]
+                }),
             );
             let quad = Quad {
                 part: base.part + part,
-                uvs: face.uvs,
+                uvs: face.uvs.map(|uv| uv.map(inside)),
                 color: [
                     base.color[0],
                     base.color[1],
@@ -186,6 +214,19 @@ impl Projector {
             )?);
         }
         Ok(samples)
+    }
+}
+
+/// Moves a texture coordinate on or right beside the art's edge just inside
+/// it, as [`GROUND_UV_MARGIN`] does for ground: a pixel centre on the line
+/// where two faces meet must not fall outside both. One beyond the edge stays.
+#[allow(clippy::cast_possible_truncation, clippy::manual_clamp)]
+fn inside(value: f32) -> f32 {
+    const MARGIN: f32 = GROUND_UV_MARGIN as f32;
+    if (0.0..=1.0).contains(&value) {
+        value.max(MARGIN).min(1.0 - MARGIN)
+    } else {
+        value
     }
 }
 
