@@ -25,7 +25,8 @@ pub const MAXIMUM_LIGHT_RADIUS: f32 = 32.0;
 ///
 /// Working out the shadows of that many takes from tens of milliseconds to
 /// about a second, the most with wide, soft lights among many walls, so
-/// lights that move should stay far below it.
+/// lights that move should stay far below it. A view without lighting does no
+/// such work, so there they are not counted.
 pub const MAXIMUM_LIT_SAMPLES: u64 = 1 << 21;
 
 /// Lights a view. Without it, art shows as it was drawn.
@@ -402,12 +403,13 @@ impl Mask {
         });
         let home = |point: [f32; 2]| point.map(|value| value.floor() as i64);
         // A light on the edge of a solid tile hangs outside it.
-        let mut lamp = center;
-        for axis in 0..2 {
-            if lamp[axis] == lamp[axis].floor() && solid(self.wall(home(lamp))) {
-                lamp[axis] -= NUDGE;
-            }
-        }
+        let on_edge = center.map(|value| value == value.floor());
+        let lamp = [[false, false], [true, false], [false, true], [true, true]]
+            .into_iter()
+            .filter(|moved| [0, 1].iter().all(|axis| on_edge[*axis] || !moved[*axis]))
+            .map(|moved| [0, 1].map(|axis| center[axis] - if moved[axis] { NUDGE } else { 0.0 }))
+            .find(|point| !solid(self.wall(home(*point))))
+            .unwrap_or(center);
         // The source keeps to its own side of anything beside it that stops
         // light, whose own body would not count for a point inside it.
         let source = SOURCE.map(|[x, y]| {

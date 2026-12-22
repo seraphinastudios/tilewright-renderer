@@ -329,7 +329,7 @@ impl RetainedWorld {
     /// Whether the kept draw order, and the checks made with it, still hold
     /// after `update` as `camera` sees it: only the camera centre, the
     /// sampling, the clear colour, the clock, the cutaway, the fog and the
-    /// light may differ.
+    /// light may differ, but light may not begin or end.
     fn keeps_order(&self, update: &WorldUpdate, camera: Camera) -> bool {
         let last = self.settings.camera;
         !update.clear
@@ -339,6 +339,10 @@ impl RetainedWorld {
             && update.stretch.is_none()
             && update.slope_light.is_none()
             && update.ground_layer_ranks.is_none()
+            // Wide art takes two quads in light and one without.
+            && update
+                .lighting
+                .is_none_or(|lighting| lighting.is_some() == self.settings.lighting.is_some())
             && camera.projection == last.projection
             && camera.zoom.to_bits() == last.zoom.to_bits()
             && (camera.width, camera.height) == (last.width, last.height)

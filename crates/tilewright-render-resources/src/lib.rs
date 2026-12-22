@@ -683,8 +683,9 @@ pub fn light_quad_rgba8(
 }
 
 /// A point this close below a tile's edge already shows the tile past it, so
-/// edges that fall on pixel centres go the same way on every machine.
-pub const LIGHT_NUDGE: f32 = 1.0 / 1_024.0;
+/// edges that fall on pixel centres go the same way on every machine. Not a
+/// power of two, which pixel centres can lie away from an edge themselves.
+pub const LIGHT_NUDGE: f32 = 0.001;
 
 /// The light a quad shows where its [`QuadLight::at`] blends to `at`: red,
 /// green and blue brightness and greyscale. The four samples around the point

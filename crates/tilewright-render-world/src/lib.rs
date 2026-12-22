@@ -2187,7 +2187,8 @@ impl Projector {
             )?;
             return Ok(samples);
         }
-        // One quad a side, cut along a whole pixel so no texel moves.
+        // One quad a side, cut along a whole pixel. The bend stays
+        // upright, so in turned art it only roughly follows the sides.
         let cut = snap(anchor[0]).max(left).min(left + width);
         #[allow(clippy::cast_possible_truncation)]
         let along = ((cut - left) / width) as f32;

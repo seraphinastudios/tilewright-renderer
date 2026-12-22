@@ -676,6 +676,21 @@ fn nearly_opaque_tiles_and_wall_lamps_let_no_light_through() {
     // A lamp right on the face of solid tiles hangs outside them, whichever
     // side they are on.
     assert_eq!(behind(4.0, OPAQUE), 0.0);
+    // On a corner between three solid tiles, it hangs in the fourth.
+    for open in [[3, 3], [4, 3], [3, 4], [4, 4]] {
+        let mut view = with_light(Light::new([4.0, 4.0], 8.0, [1.0; 3]));
+        let corner: Vec<_> = [[3, 3], [4, 3], [3, 4], [4, 4]]
+            .into_iter()
+            .filter(|tile| *tile != open)
+            .map(|tile| (tile, solid()))
+            .collect();
+        view.walls = walls(&corner);
+        let lit = scene(&view);
+        for [x, y] in [[2, 2], [5, 2], [2, 5], [5, 5]] {
+            let beyond = [x, y].map(|value| if value == 2 { 3 } else { 4 }) == open;
+            assert_eq!(sample(&lit, [x, y], [1, 1], 0)[0] > 0.0, beyond);
+        }
+    }
     let mut view = with_light(Light::new([5.0, 6.5], 8.0, [1.0; 3]));
     let column: Vec<_> = (0..SIDE).map(|y| ([4, y], solid())).collect();
     view.walls = walls(&column);
@@ -757,4 +772,45 @@ fn wide_standing_art_takes_the_light_along_its_front() {
             assert!(f32::from(red) / LIGHT_STEPS > 0.2, "{at:?}");
         }
     }
+}
+
+#[test]
+fn turning_light_on_counts_the_quads_it_adds() {
+    let mut view = dark();
+    view.lighting = None;
+    view.camera.projection = Projection::Isometric {
+        tile_width: 32,
+        tile_height: 16,
+    };
+    view.objects = (0..60)
+        .map(|index| WorldObject {
+            footprint: [2, 2],
+            ..WorldObject::new(
+                SemanticId(u32::try_from(index + 1).unwrap()),
+                [index * 2, 0],
+                5,
+                Anchor::Standing,
+                texture(16, 16),
+            )
+        })
+        .collect();
+    let limits = SceneLimits {
+        maximum_quads: 100,
+        ..SceneLimits::default()
+    };
+    let mut world = RetainedWorld::new(view.camera, limits);
+    let mut update = changes(&view);
+    update.lighting = Some(None);
+    world.frame(update, view.camera, 0).unwrap();
+    let light = |lighting| WorldUpdate {
+        lighting: Some(lighting),
+        ..WorldUpdate::default()
+    };
+    assert!(
+        world
+            .frame(light(Some(Lighting::default())), view.camera, 0)
+            .is_err()
+    );
+    // The world stays as it was.
+    world.frame(light(None), view.camera, 0).unwrap();
 }

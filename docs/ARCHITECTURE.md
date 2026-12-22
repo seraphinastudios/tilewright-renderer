@@ -151,7 +151,8 @@ never depends on the order of earlier updates.
     a cliff face that of its edge. Standing art takes it across its width: in
     isometric views along the diagonal of its tile, or along both front sides
     of a larger footprint, which takes two quads, and from above along its
-    front row. Up the art, lights fade to the chosen share at the chosen
+    front row. Turned art on a larger footprint only roughly follows those
+    sides, and where the two quads meet a texel can fall the other way. Up the art, lights fade to the chosen share at the chosen
     height. Emissive art and glows take none, so they stay bright.
   - *Fog* moves into the field: what is remembered or unseen fades in over the
     samples beside its border instead of ending at it; with two samples a
