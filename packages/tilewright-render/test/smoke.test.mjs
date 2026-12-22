@@ -179,6 +179,8 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual(result.cleared, { size: 0, picked: false });
     assert.equal(result.otherRenderer, 'invalid-argument');
     assert.equal(result.busy, 'busy');
+    assert.deepEqual(result.keptWhileBusy, [4, 4]);
+    assert.equal(result.afterBusy, 'none');
     assert.deepEqual(result.destroyed, ['destroyed', 'destroyed']);
   });
 }

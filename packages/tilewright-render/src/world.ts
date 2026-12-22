@@ -137,6 +137,7 @@ const FLAG_STANDING = 1 << 3;
 const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
+const MAXIMUM_TILE = 2 ** 40;
 const ORIGIN: Point = [0, 0];
 const ONE: Point = [1, 1];
 const NO_TINT = [1, 1, 1] as const;
@@ -191,8 +192,8 @@ function encode(object: WorldObjectInput): Uint8Array {
     (integer(footprint[1], 'footprint height', 1, 0xffff) << 16);
   words[4] = integer(object.z ?? 0, 'z', -0x8000_0000, 0x7fff_ffff);
   words[5] = integer(animation?.phaseMillis ?? 0, 'phaseMillis', 0, U32_MAX);
-  view.setFloat64(24, finite(object.tile[0], 'tile x'), true);
-  view.setFloat64(32, finite(object.tile[1], 'tile y'), true);
+  view.setFloat64(24, integer(object.tile[0], 'tile x', -MAXIMUM_TILE, MAXIMUM_TILE), true);
+  view.setFloat64(32, integer(object.tile[1], 'tile y', -MAXIMUM_TILE, MAXIMUM_TILE), true);
   writeNumbers(floats, 10, object.offset ?? ORIGIN, 2, 'offset');
   writeNumbers(floats, 12, object.scale ?? ONE, 2, 'scale');
   floats[14] = finite(object.rotation ?? 0, 'rotation');
@@ -235,8 +236,9 @@ interface Changed {
  * A tile world kept between frames, made by `TilewrightRenderer.world`.
  *
  * Changes collect here until `TilewrightRenderer.submitWorld` applies them
- * together. If that fails, all of them are dropped and the world is as it
- * was after the last successful submit.
+ * together. If they are refused, all of them are dropped and the world is as
+ * it was after the last successful submit, or as it was made. A `busy`
+ * renderer refuses nothing: the changes wait for the next submit.
  */
 export class World {
   #camera: Required<CameraInput> = { center: ORIGIN, zoom: 1, sampling: 'nearest' };
@@ -248,6 +250,8 @@ export class World {
   #size = 0;
   /** Settings to send, by name, so the last of each wins. */
   #settings = new Map<string, (world: WebWorld) => void>();
+  /** The settings the world was made with, until a submit has sent them. */
+  #initial: ReadonlyMap<string, (world: WebWorld) => void>;
   #sent: { camera: Required<CameraInput>; projection: Projection };
 
   /** Use `TilewrightRenderer.world`; a world made here belongs to no renderer. */
@@ -265,6 +269,7 @@ export class World {
     if (options.groundRanks !== undefined) {
       this.setGroundRanks(options.groundRanks);
     }
+    this.#initial = new Map(this.#settings);
   }
 
   /** The number of objects, counting changes not yet submitted. */
@@ -281,7 +286,7 @@ export class World {
     return this.#cleared ? undefined : this.#objects.get(id);
   }
 
-  /** Adds an object, or replaces the one with its ID. The world keeps the values it has now. */
+  /** Adds an object, or replaces the one with its ID. Do not change its arrays afterwards. */
   put(object: WorldObjectInput): this {
     const input = Object.freeze({ ...object });
     const record = encode(input);
@@ -393,7 +398,7 @@ export class World {
 
   /**
    * Stages every change on `world`, submits them with `submit` and keeps
-   * them. On failure every change is dropped. Not part of the public API:
+   * them. If they are refused, every change is dropped. Not part of the public API:
    * only `TilewrightRenderer.submitWorld` calls it.
    */
   static flush(self: World, world: WebWorld, submit: () => void): void {
@@ -420,9 +425,16 @@ export class World {
       }
       submit();
     } catch (error) {
-      self.#camera = self.#sent.camera;
-      self.#projection = self.#sent.projection;
-      self.#size = self.#objects.size;
+      if (TilewrightError.from(error).code === 'busy') {
+        self.#changes = changes;
+        self.#cleared = cleared;
+        self.#settings = settings;
+      } else {
+        self.#settings = new Map(self.#initial);
+        self.#camera = self.#sent.camera;
+        self.#projection = self.#sent.projection;
+        self.#size = self.#objects.size;
+      }
       // After a trap nothing can be called, and the first error is the one
       // to report.
       if (!(error instanceof WebAssembly.RuntimeError)) {
@@ -431,6 +443,7 @@ export class World {
       throw error;
     }
     self.#sent = { camera: self.#camera, projection: self.#projection };
+    self.#initial = new Map();
     if (cleared) {
       self.#objects.clear();
     }

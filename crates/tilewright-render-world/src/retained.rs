@@ -360,7 +360,7 @@ mod tests {
         assert!(world.object(SemanticId(1)).is_none());
         assert_matches_compile(&world, &scene);
 
-        // Zoom, viewport and projection changes re-order and re-check.
+        // Zoom, viewport and projection changes, together or apart, re-order.
         let mut other = camera([4.0, 4.0]);
         other.zoom = 1.5;
         other.width = 200;
@@ -379,6 +379,75 @@ mod tests {
         let scene = world.frame(update, camera([0.0, 0.0]), 0).unwrap();
         assert_eq!(world.len(), 1);
         assert_matches_compile(&world, &scene);
+    }
+
+    /// Settings that change the order or its checks are never passed over.
+    #[test]
+    fn settings_drop_the_kept_order() {
+        let top_down = Camera {
+            projection: Projection::TopDown { tile_size: 32 },
+            ..camera([4.0, 4.0])
+        };
+        for (camera, update) in [
+            (
+                top_down,
+                WorldUpdate {
+                    ground_layer_ranks: Some(4),
+                    ..WorldUpdate::default()
+                },
+            ),
+            (
+                camera([4.0, 4.0]),
+                WorldUpdate {
+                    stretch: Some(crate::Stretch {
+                        pixels_per_unit: 0.0,
+                        ..crate::Stretch::default()
+                    }),
+                    ..WorldUpdate::default()
+                },
+            ),
+        ] {
+            let mut world = RetainedWorld::new(camera, SceneLimits::default());
+            world.frame(filled(), camera, 0).unwrap();
+            let kept = world.draws.clone();
+            let scene = world.frame(update, camera, 0).unwrap();
+            assert_matches_compile(&world, &scene);
+            assert_ne!(world.draws, kept);
+        }
+        // The raster budget depends on the zoom and the viewport, and
+        // charges art out of view, which the scene itself never sees.
+        let small = Camera {
+            width: 40,
+            height: 40,
+            ..camera([4.0, 4.0])
+        };
+        let limits = SceneLimits {
+            maximum_raster_samples: 2_500,
+            ..SceneLimits::default()
+        };
+        let mut update = WorldUpdate::default();
+        update.put(tree(1, [90, 90]));
+        let mut world = RetainedWorld::new(small, limits);
+        world.frame(update, small, 0).unwrap();
+        let wider = Camera {
+            width: 200,
+            height: 200,
+            ..small
+        };
+        assert!(world.frame(WorldUpdate::default(), wider, 0).is_err());
+        let limits = SceneLimits {
+            maximum_raster_samples: 900,
+            ..SceneLimits::default()
+        };
+        let far = Camera {
+            zoom: 0.25,
+            ..small
+        };
+        let mut update = WorldUpdate::default();
+        update.put(tree(1, [90, 90]));
+        let mut world = RetainedWorld::new(far, limits);
+        world.frame(update, far, 0).unwrap();
+        assert!(world.frame(WorldUpdate::default(), small, 0).is_err());
     }
 
     #[test]

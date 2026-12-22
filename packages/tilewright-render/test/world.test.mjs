@@ -14,9 +14,9 @@ const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
 const tree = (id, more = {}) => ({ id, tile: [1, 2], anchor: 'standing', texture, ...more });
 
 /** A world whose binding logs its calls; `fail` makes submits throw. */
-function subject(options = {}) {
+function subject(options = {}, bundle = 'world') {
   const calls = [];
-  const state = { calls, fail: false };
+  const state = { calls, fail: undefined };
   const log =
     (name) =>
     (...values) =>
@@ -41,12 +41,12 @@ function subject(options = {}) {
       createWorld: () => binding,
       submitWorld(_world, clock) {
         if (state.fail) {
-          throw Object.assign(new Error('refused'), { name: 'invalid-world' });
+          throw state.fail;
         }
         calls.push(['submit', clock]);
       },
     },
-    'world',
+    bundle,
     8,
     8,
   );
@@ -59,6 +59,8 @@ function subject(options = {}) {
   };
   return state;
 }
+
+const failure = (code) => new Error(`${code}: refused`);
 
 const refused = (action, code = 'invalid-argument') =>
   assert.throws(action, (error) => error instanceof TilewrightError && error.code === code);
@@ -93,7 +95,7 @@ test('a refused submit drops its changes', () => {
   const { world, submit, renderer, calls } = state;
   world.put(tree(1)).put(tree(2));
   submit(0);
-  state.fail = true;
+  state.fail = failure('invalid-world');
   world.clear().put(tree(9)).setCamera({ center: [5, 5] });
   assert.equal(world.size, 1);
   assert.throws(() => renderer.submitWorld(world));
@@ -101,11 +103,61 @@ test('a refused submit drops its changes', () => {
   assert.equal(world.size, 2);
   assert.equal(world.get(9), undefined);
   assert.deepEqual(world.get(1).tile, [1, 2]);
-  state.fail = false;
+  state.fail = undefined;
   assert.deepEqual(submit(1), [
     ['setCamera', 16, 0, 0, 0, 1, false],
     ['submit', 1],
   ]);
+});
+
+test('a world keeps the settings it was made with until a submit sends them', () => {
+  const state = subject({ clearColor: [1, 0, 0, 1], stretch: { enabled: false }, groundRanks: 3 });
+  const { world, submit, renderer } = state;
+  state.fail = failure('unknown-texture');
+  world.put(tree(1)).setGroundRanks(5);
+  assert.throws(() => renderer.submitWorld(world));
+  state.fail = undefined;
+  assert.deepEqual(submit(0), [
+    ['setClearColor', 1, 0, 0, 1],
+    ['setStretch', false, 0, -1, 1],
+    ['setGroundRanks', 3],
+    ['setCamera', 16, 0, 0, 0, 1, false],
+    ['submit', 0],
+  ]);
+  // Sent once: a later refusal does not send them again.
+  state.fail = failure('invalid-world');
+  assert.throws(() => renderer.submitWorld(world));
+  state.fail = undefined;
+  assert.equal(submit(1).length, 2);
+});
+
+test('a busy renderer keeps the changes for the next submit', () => {
+  const state = subject();
+  const { world, submit, renderer, calls } = state;
+  world.put(tree(1));
+  submit(0);
+  state.fail = failure('busy');
+  world.clear().put(tree(2)).setCamera({ center: [3, 4] }).setGroundRanks(1);
+  refused(() => renderer.submitWorld(world), 'busy');
+  assert.equal(calls.at(-1)[0], 'discard');
+  assert.equal(world.size, 1);
+  assert.equal(world.get(1), undefined);
+  state.fail = undefined;
+  assert.deepEqual(
+    submit(1).map(([name]) => name),
+    ['setGroundRanks', 'setCamera', 'clear', 'change', 'submit'],
+  );
+});
+
+test('a trap in a submit stops the bundle without touching the world again', () => {
+  const state = subject({}, 'world trap');
+  const { world, renderer, calls } = state;
+  state.fail = new WebAssembly.RuntimeError('unreachable');
+  world.put(tree(1));
+  refused(() => renderer.submitWorld(world), 'internal');
+  assert.notEqual(calls.at(-1)[0], 'discard');
+  state.fail = undefined;
+  refused(() => renderer.submitWorld(world), 'internal');
 });
 
 test('clearing counts and sends only what follows it', () => {
@@ -139,6 +191,8 @@ test('arguments are checked before they are staged', () => {
     tree(1, { footprint: [0, 1] }),
     tree(1, { z: 0.5 }),
     tree(1, { tile: [Number.NaN, 0] }),
+    tree(1, { tile: [0.5, 0] }),
+    tree(1, { tile: [0, 2 ** 40 + 1] }),
     tree(1, { offset: [1] }),
     tree(1, { rotation: Number.POSITIVE_INFINITY }),
     tree(1, { texture: undefined, animation: { frames: [{ texture }], mode: 'toString' } }),
