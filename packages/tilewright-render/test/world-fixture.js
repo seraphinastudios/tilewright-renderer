@@ -352,6 +352,20 @@ export function lightStoreys(world) {
   });
 }
 
+/**
+ * Gives `litWorld`, which has two levels, a tile of ground on each further
+ * one. Without fog all 9 × 9 tiles show, so the light field is square.
+ */
+export function addLevels(world, textures, levels) {
+  world.setFog(0, null);
+  for (let level = 2; level < levels; level += 1) {
+    world.setLevel(level, { elevation: 32 + 8 * level });
+    const tile = [7, 8 - level];
+    const texture = textures.get(SAND);
+    world.put({ id: 1_000 + level, tile, level, rank: 1, anchor: 'ground', texture });
+  }
+}
+
 /** Turns `litWorld` into testkit's `sky_world_scene`. */
 export function lightFromSky(world) {
   world.setLighting({ ambient: [0.1, 0.1, 0.1], tileHeight: 29 });

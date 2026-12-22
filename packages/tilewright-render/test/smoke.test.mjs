@@ -187,6 +187,19 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual(mood, [78, 115, 143, 255]);
     assert.ok(lit.rgbaDifference <= 1, `RGBA differs by ${lit.rgbaDifference}`);
     assert.ok(lit.presentedDifference <= 1, `canvas differs by ${lit.presentedDifference}`);
+    for (const [index, tower] of result.towers.entries()) {
+      const name = `light on ${[3, 3, 4, 4, 6, 6][index]} levels`;
+      assert.ok(tower.rgbaDifference <= 1, `${name}: RGBA differs by ${tower.rgbaDifference}`);
+      assert.ok(tower.semanticEqual && tower.depthEqual && tower.coverageEqual, name);
+    }
+    for (const index of [0, 2, 4]) {
+      const [first, second] = result.towers.slice(index);
+      assert.notDeepEqual(second.digests.rgba8, first.digests.rgba8);
+    }
+    if (backend === 'webgl2') {
+      // The fields are square, and a spare layer keeps two from being cube maps.
+      assert.deepEqual(result.lightTextures, [[48, 48, 7], [48, 48, 8], [48, 48, 13]]);
+    }
     assert.notDeepEqual(relit.digests.rgba8, lit.digests.rgba8);
     assert.notDeepEqual(unlit.digests.rgba8, relit.digests.rgba8);
     assert.equal(result.tooWide, 'invalid-world');

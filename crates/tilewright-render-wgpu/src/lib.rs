@@ -904,7 +904,7 @@ impl WgpuRenderer {
             let cached = self
                 .light
                 .take()
-                .filter(|light| light.texture.size() == size);
+                .filter(|light| light.texture.size() == light_texture_size(size));
             let (texture, binding) = cached.map_or_else(
                 || create_light_texture(&self.device, &self.light_layout, size),
                 |light| (light.texture, light.binding),
@@ -2001,15 +2001,32 @@ fn create_light_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-/// A light field has at least two layers, so WebGL2 always makes it an array.
+/// The size of the texture for a light field of `field` samples and layers.
+///
+/// On WebGL2, wgpu makes every square texture whose layers are a multiple of
+/// 6 a cube map, which the shader cannot read as an array. Such a field gets
+/// a spare layer that no light is put in or read from. Any other field has at
+/// least two layers, so it is an array as it is. The most layers a field can
+/// have, 256, are not a multiple of 6, so a spare one never passes a device's
+/// limit.
+fn light_texture_size(field: wgpu::Extent3d) -> wgpu::Extent3d {
+    let layers = field.depth_or_array_layers;
+    let cube = field.width == field.height && layers.is_multiple_of(6);
+    wgpu::Extent3d {
+        depth_or_array_layers: layers + u32::from(cube),
+        ..field
+    }
+}
+
+/// The texture for a light field of `field` samples and layers.
 fn create_light_texture(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    size: wgpu::Extent3d,
+    field: wgpu::Extent3d,
 ) -> (wgpu::Texture, wgpu::BindGroup) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Tilewright light field"),
-        size,
+        size: light_texture_size(field),
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -4028,6 +4045,27 @@ mod tests {
             let shown = renderer.render(request).unwrap();
             let most = shown.rgba8.iter().zip(&expected.rgba8);
             assert!(most.map(|(a, b)| a.abs_diff(*b)).max().unwrap() <= 2);
+        }
+    }
+
+    #[test]
+    fn light_textures_are_never_cube_maps_and_fit_every_device() {
+        let most = wgpu::Limits::downlevel_webgl2_defaults().max_texture_array_layers;
+        for levels in 1..=tilewright_scene::MAXIMUM_LIGHT_LEVELS {
+            for (width, height) in [(80, 80), (80, 48)] {
+                let field = wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: levels * 2,
+                };
+                let size = super::light_texture_size(field);
+                let layers = size.depth_or_array_layers;
+                assert!(width != height || !layers.is_multiple_of(6), "{size:?}");
+                assert!((2..=most).contains(&layers), "{size:?}");
+                let spare = u32::from(width == height && levels.is_multiple_of(3));
+                assert_eq!(layers, levels * 2 + spare);
+                assert_eq!((size.width, size.height), (width, height));
+            }
         }
     }
 
