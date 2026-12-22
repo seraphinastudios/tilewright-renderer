@@ -16,7 +16,8 @@ use crate::{
     pick::pick,
     textures::WebTextures,
     world::{
-        decode_ambient, decode_cutaway, decode_fog, decode_heights, decode_objects, decode_walls,
+        decode_ambient, decode_cutaway, decode_fog, decode_heights, decode_objects, decode_sky,
+        decode_walls,
     },
 };
 use std::{
@@ -863,6 +864,31 @@ impl WebWorld {
     #[wasm_bindgen(js_name = removeLighting)]
     pub fn remove_lighting(&self) {
         self.staged.borrow_mut().lighting = Some(None);
+    }
+
+    /// Stages the sky: the light of all of it, the height of the highest
+    /// walls, and 12 numbers a light, which `decode_sky` lists.
+    ///
+    /// # Errors
+    /// Throws `invalid-world` or `limit-exceeded`.
+    #[wasm_bindgen(js_name = setSky)]
+    pub fn set_sky(
+        &self,
+        red: f32,
+        green: f32,
+        blue: f32,
+        wall_height: f32,
+        lights: &[f32],
+    ) -> Result<(), JsError> {
+        let sky = decode_sky([red, green, blue], wall_height, lights).map_err(js_error)?;
+        self.staged.borrow_mut().sky = Some(Some(sky));
+        Ok(())
+    }
+
+    /// Stages taking the sky away.
+    #[wasm_bindgen(js_name = removeSky)]
+    pub fn remove_sky(&self) {
+        self.staged.borrow_mut().sky = Some(None);
     }
 
     /// Stages a light. One whose `flicker_millis` is 0 is steady.

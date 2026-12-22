@@ -1009,6 +1009,7 @@ pub(crate) fn load_within(
             level: 0,
             overhead: false,
             emissive: false,
+            shadow: None,
             cliff: None,
         });
     }
@@ -1033,6 +1034,7 @@ pub(crate) fn load_within(
             fog: std::collections::BTreeMap::new(),
             fog_style: tilewright_render_world::FogStyle::default(),
             lighting: None,
+            sky: None,
             lights: std::collections::BTreeMap::new(),
             walls: std::collections::BTreeMap::new(),
             ambient: std::collections::BTreeMap::new(),

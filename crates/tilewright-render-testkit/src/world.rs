@@ -10,8 +10,8 @@ use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, Camera, CliffArt, Cutaway, Flicker, FogField, FogStyle,
-    GlowEffect, HeightField, Level, Light, Lighting, Projection, SlopeLight, Stretch, TextureRef,
-    Visibility, Wall, WallField, WorldObject, WorldView, compile,
+    GlowEffect, HeightField, Level, Light, Lighting, Projection, Shadow, Sky, SkyLight, SlopeLight,
+    Stretch, TextureRef, Visibility, Wall, WallField, WorldObject, WorldView, compile,
 };
 use tilewright_scene::{
     Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
@@ -247,6 +247,7 @@ pub fn iso_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
         lighting: None,
+        sky: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -329,6 +330,7 @@ pub fn top_down_world_scene(
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
         lighting: None,
+        sky: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -409,6 +411,7 @@ pub fn levels_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
         fog: BTreeMap::from([(0, Arc::new(fog))]),
         fog_style: FogStyle::default(),
         lighting: None,
+        sky: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -501,6 +504,7 @@ pub fn terrain_world_scene(
         fog: BTreeMap::new(),
         fog_style: FogStyle::default(),
         lighting: None,
+        sky: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -559,6 +563,55 @@ pub fn storeys_world_scene(
         ..Light::new([8.0, 6.0], 4.0, [0.9, 0.9, 0.3])
     };
     view.lights.extend([(2, tall), (3, upstairs)]);
+    compiled(&view)
+}
+
+/// [`lit_world_scene`] by day: a low sun on its way down, whose shadows the
+/// room, the stone, the platform and the pillars cast, under a pale sky.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn sky_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = lit_world_view(width, height);
+    if let Some(lighting) = &mut view.lighting {
+        lighting.ambient = [0.1; 3];
+        lighting.tile_height = 29.0;
+    }
+    let platform = WallField {
+        origin: [7, 5],
+        width: 2,
+        height: 2,
+        tiles: vec![
+            Wall {
+                floor: u8::MAX,
+                ..Wall::default()
+            };
+            4
+        ],
+    };
+    view.walls.insert(1, Arc::new(platform));
+    let sun = SkyLight {
+        next: Some([-1.0, 0.25, 0.75]),
+        blend: 0.25,
+        softness: 0.1,
+        ..SkyLight::new([-1.0, 0.25, 1.0], [0.95, 0.85, 0.7])
+    };
+    view.sky = Some(Sky {
+        open: [0.4, 0.45, 0.6],
+        lights: [Some(sun), None, None, None],
+        wall_height: 40.0,
+    });
+    for object in &mut view.objects {
+        let pillar = object.scale[0].to_bits() == 1.0_f32.to_bits();
+        if object.anchor == Anchor::Standing && pillar {
+            object.shadow = Some(Shadow {
+                height: 38.0,
+                radius: 0.2,
+                strength: 0.9,
+            });
+        }
+    }
+    view.lights.clear();
     compiled(&view)
 }
 
@@ -674,6 +727,7 @@ fn lit_world_view(width: u32, height: u32) -> WorldView {
         )]),
         fog_style: FogStyle::default(),
         slope_light: SlopeLight::default(),
+        sky: None,
         lighting: Some(Lighting {
             ambient: [0.3, 0.32, 0.45],
             ..Lighting::default()
@@ -885,6 +939,7 @@ pub fn ground_grid_view(
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
         lighting: None,
+        sky: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),

@@ -23,14 +23,14 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,029 KB | 269 KB |
-| `full` | WebGPU and WebGL2 | 4,493 KB | 1,203 KB |
+| `webgpu` | WebGPU | 1,122 KB | 303 KB |
+| `full` | WebGPU and WebGL2 | 4,560 KB | 1,228 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 100 KB gzipped of each. The
+world compiler takes about 130 KB gzipped of each. The
 sizes are for the `web` Cargo profile (size-optimised except the world
 compiler, link-time optimisation, one codegen unit) without a separate `wasm-opt` pass; `tools/build-web.sh`
 prints them for every build.
@@ -368,6 +368,28 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 - Moving or resizing a light, or changing its softness or the walls or floors
   near it, works out its shadows again. Its colour and `flicker` do not, but a changed
   colour or a flicker updates the light in view on that frame.
+- `setSky` lights the world from above, through whatever the walls and floors of
+  all levels leave open. It needs `tileHeight`, and adds to `ambient`:
+
+  ```ts
+  world.setLighting({ ambient: [0.2, 0.2, 0.25], tileHeight: 29 });
+  world.setSky({
+    open: [0.45, 0.5, 0.6], // the whole sky: light in the shade, or starlight
+    lights: [{ toward: sun(now), next: sun(now + step), blend, color: [0.85, 0.8, 0.7] }],
+  });
+  ```
+
+  `toward` points at the sun along tile x, tile y and up; below the horizon it
+  lights nothing. For a sun that moves, set `next` to its next place a step
+  ahead, keep `blend` at 0 for at least 120 frames while its shadows are worked
+  out, then raise it to 1. At the end of the step `next` becomes
+  `toward`. The page works out the time of day.
+- Tiles are under the open sky unless a level above has a floor there. For a
+  cave or a house whose upper levels the page does not have, add a level that
+  has `floors` in `setWalls` and no objects.
+- `shadow` on an object casts a soft shadow that turns with the sun. Leave it
+  out for art that has a shadow painted in. A world with a sky and light
+  refuses more than about 10,000 slim ones with `limit-exceeded`.
 - Lights that reach too many tiles and levels together are refused, but only while there
   is lighting: `setLighting` can then be refused for lights set before it. With
   `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
@@ -397,13 +419,13 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 112-byte head followed by 68 bytes per animation frame. Rust code can
+each a 124-byte head followed by 68 bytes per animation frame. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -416,6 +438,7 @@ use `tilewright_render_web::world::encode_object`.
 | 20–25 | glow colour (`f32` RGBA), radius (`f32`), pulse in milliseconds (`u32`); zero without the glow flag |
 | 26 | number of frames (`u32`) |
 | 27 | level (`i32`, within `i16`) |
+| 28–30 | shadow height, radius and strength (`f32`); zero without the shadow flag |
 
 With bit 7, one more frame record with no duration follows the animation's:
 the cliff art.

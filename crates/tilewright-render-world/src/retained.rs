@@ -5,8 +5,8 @@
 
 use crate::{
     AmbientField, Anchor, Camera, Cutaway, Draw, Error, FogField, FogStyle, HeightField, Level,
-    Light, LightCache, Lighting, Projector, SlopeLight, Stretch, WallField, WorldObject, WorldView,
-    camera_ok, cut_away, draw_order, emit_scene, light_ok, object_ok, sight_ok,
+    Light, LightCache, Lighting, Projector, Sky, SlopeLight, Stretch, WallField, WorldObject,
+    WorldView, camera_ok, cut_away, draw_order, emit_scene, light_ok, object_ok, sight_ok,
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
 use tilewright_scene::{SceneBundle, SceneLimits, SemanticId};
@@ -34,6 +34,8 @@ pub struct WorldUpdate {
     pub slope_light: Option<SlopeLight>,
     /// The new light; `Some(None)` turns it off.
     pub lighting: Option<Option<Lighting>>,
+    /// The new sky; `Some(None)` takes it away.
+    pub sky: Option<Option<Sky>>,
     /// Per identity, the light's new state, or `None` to remove it.
     pub lights: BTreeMap<u32, Option<Light>>,
     /// Per level number, its new walls, or `None` for none.
@@ -126,6 +128,7 @@ impl RetainedWorld {
                 fog_style: FogStyle::default(),
                 slope_light: crate::SlopeLight::default(),
                 lighting: None,
+                sky: None,
                 lights: BTreeMap::new(),
                 walls: BTreeMap::new(),
                 ambient: BTreeMap::new(),
@@ -235,6 +238,7 @@ impl RetainedWorld {
             slope_light: update.slope_light.unwrap_or(self.settings.slope_light),
             fog_style: update.fog_style.unwrap_or(self.settings.fog_style),
             lighting: update.lighting.unwrap_or(self.settings.lighting),
+            sky: update.sky.unwrap_or(self.settings.sky),
             lights: replaced(&self.settings.lights, update.lights),
             walls: replaced(&self.settings.walls, update.walls),
             ambient: replaced(&self.settings.ambient, update.ambient),

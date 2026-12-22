@@ -53,6 +53,8 @@ export {
   type LightInput,
   type LightingInput,
   type Projection,
+  type SkyInput,
+  type SkyLightInput,
   type SlopeLightInput,
   type StretchInput,
   type WallsInput,

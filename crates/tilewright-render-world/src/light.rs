@@ -8,8 +8,10 @@
 #![allow(clippy::cast_possible_wrap)]
 
 use crate::{
-    Error, FogField, FogStyle, Level, MAXIMUM_HEIGHT_FIELD_CELLS, Projection, Visibility,
-    WorldView, coordinate, levels::cells_ok,
+    Camera, Error, FogField, FogStyle, Level, MAXIMUM_HEIGHT_FIELD_CELLS, Projection, Visibility,
+    WorldObject, WorldView, coordinate,
+    levels::cells_ok,
+    sky::{SkyCache, SkyInputs, SkyLevel, casters, sky_ok, too_many_shadows},
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{LIGHT_STEPS, LightField, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad};
@@ -231,7 +233,14 @@ pub(crate) fn light_ok(view: &WorldView) -> Result<(), Error> {
             && lighting.maximum > 0.0
             && lighting.maximum <= 2.0
     });
-    if !lights_ok || !lighting_ok {
+    let sky_ok = view.sky.is_none_or(|sky| {
+        // Without heights there is no down.
+        let deep = view
+            .lighting
+            .is_none_or(|lighting| lighting.tile_height > 0.0);
+        sky_ok(&sky) && deep
+    });
+    if !lights_ok || !lighting_ok || !sky_ok {
         return Err(Error::InvalidValue);
     }
     let storeys = storeys(view);
@@ -366,10 +375,10 @@ const LIFT: f32 = 0.5;
 
 /// How far from a tile's edge its light is looked up, so a point on the edge
 /// belongs to its own side of a wall there.
-const NUDGE: f32 = 1.0 / 256.0;
+pub(crate) const NUDGE: f32 = 1.0 / 256.0;
 
 /// Points around a light's source, a radius out.
-const SOURCE: [[f32; 2]; 8] = [
+pub(crate) const SOURCE: [[f32; 2]; 8] = [
     [0.980_785_25, 0.195_090_32],
     [0.195_090_32, 0.980_785_25],
     [-0.195_090_32, 0.980_785_25],
@@ -387,7 +396,7 @@ fn solid(wall: Wall) -> bool {
     wall.body == u8::MAX
 }
 
-fn beside(tile: [i64; 2], side: usize) -> [i64; 2] {
+pub(crate) fn beside(tile: [i64; 2], side: usize) -> [i64; 2] {
     [tile[0] + SIDES[side][0], tile[1] + SIDES[side][1]]
 }
 
@@ -402,7 +411,7 @@ const fn front(projection: Projection) -> &'static [usize] {
 /// Where the light at a point of a tile is looked up: at the point itself,
 /// or for a solid tile at the points of its open sides beside it, of which
 /// the brightest counts. Sides towards the viewer count first.
-fn lookups(
+pub(crate) fn lookups(
     wall: impl Fn([i64; 2]) -> Wall,
     front: &[usize],
     tile: [i64; 2],
@@ -773,6 +782,17 @@ struct Inputs {
     ambient: BTreeMap<i16, Arc<AmbientField>>,
     fog: BTreeMap<i16, Arc<FogField>>,
     fog_style: FogStyle,
+    sky: Option<SkyShown>,
+}
+
+/// The sky's light in a field, the same only if it was not worked out again.
+#[derive(Clone, Debug)]
+struct SkyShown(Arc<Vec<SkyLevel>>);
+
+impl PartialEq for SkyShown {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// What a world keeps of its light between frames. It only saves work: a
@@ -782,6 +802,7 @@ pub(crate) struct LightCache {
     /// By the lights' identities, ascending.
     masks: Vec<(u32, Mask)>,
     last: Option<(Inputs, Arc<LightField>)>,
+    sky: SkyCache,
 }
 
 /// Tiles by which a field grows in steps, so a moving camera changes it only
@@ -801,6 +822,7 @@ pub(crate) const TILE_OFFSET: i64 = 1 << 15;
 )]
 pub(crate) fn light_quads(
     view: &WorldView,
+    objects: &[&WorldObject],
     camera_tile: [i64; 2],
     quads: &mut [Quad],
     cache: &mut LightCache,
@@ -809,6 +831,9 @@ pub(crate) fn light_quads(
         *cache = LightCache::default();
         return Ok(None);
     };
+    if view.sky.is_some() && too_many_shadows(objects) {
+        return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+    }
     let mut levels: Vec<i16> = Vec::new();
     let (mut first, mut end) = ([i64::MAX; 2], [i64::MIN; 2]);
     for light in quads.iter().filter_map(|quad| quad.light) {
@@ -872,13 +897,15 @@ pub(crate) fn light_quads(
             }
         }
     }
-    let inputs = Inputs {
+    let (front, size) = (front(view.camera.projection), span.map(|side| side as u32));
+    let storeys = storeys(view);
+    let mut inputs = Inputs {
         lighting,
-        front: front(view.camera.projection),
+        front,
         origin: first,
-        size: span.map(|side| side as u32),
+        size,
         levels,
-        storeys: storeys(view),
+        storeys,
         lights: view.lights.clone(),
         brightness: view
             .lights
@@ -889,7 +916,9 @@ pub(crate) fn light_quads(
         ambient: view.ambient.clone(),
         fog: view.fog.clone(),
         fog_style: view.fog_style,
+        sky: None,
     };
+    inputs.sky = sky(view, objects, &inputs, &mut cache.sky);
     if let Some((last, field)) = &cache.last
         && *last == inputs
     {
@@ -898,6 +927,59 @@ pub(crate) fn light_quads(
     let field = Arc::new(field(&inputs, &mut cache.masks).map_err(Error::Scene)?);
     cache.last = Some((inputs, Arc::clone(&field)));
     Ok(Some(field))
+}
+
+/// The light of a view's sky in the field `inputs` describe.
+fn sky(
+    view: &WorldView,
+    objects: &[&WorldObject],
+    inputs: &Inputs,
+    cache: &mut SkyCache,
+) -> Option<SkyShown> {
+    let Some(sky) = view.sky else {
+        *cache = SkyCache::default();
+        return None;
+    };
+    let tile_height = inputs.lighting.tile_height;
+    let casters = casters(
+        objects,
+        &inputs.storeys,
+        view.stretch.pixels_per_unit,
+        tile_height,
+        view.camera.projection,
+    );
+    let inputs = SkyInputs {
+        sky,
+        tile_height,
+        fade_height: inputs.lighting.fade_height,
+        steps: inputs.lighting.steps as usize,
+        front: inputs.front,
+        origin: inputs.origin,
+        size: inputs.size,
+        view_tiles: view_tiles(&view.camera),
+        levels: inputs.levels.clone(),
+        storeys: inputs.storeys.clone(),
+        walls: view.walls.clone(),
+    };
+    Some(SkyShown(cache.levels(&inputs, casters)))
+}
+
+/// About how many tiles a camera has in view, wherever it is.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn view_tiles(camera: &Camera) -> usize {
+    let [width, height] =
+        [camera.width, camera.height].map(|side| f64::from(side) / f64::from(camera.zoom));
+    let tiles = match camera.projection {
+        Projection::Isometric {
+            tile_width,
+            tile_height,
+        } => (width / f64::from(tile_width) + height / f64::from(tile_height)).powi(2),
+        Projection::TopDown { tile_size } => {
+            width * height / (f64::from(tile_size) * f64::from(tile_size))
+        }
+    };
+    // No view has more tiles than light has samples.
+    tiles.min(f64::from(MAXIMUM_LIGHT_SAMPLES as u32)) as usize
 }
 
 /// Refreshes the masks of the lights in reach and lays out every level.
@@ -939,8 +1021,9 @@ fn field(
     }
     let [width, height] = inputs.size.map(|side| side as usize * steps as usize);
     let mut samples = Vec::with_capacity(width * height * 2 * inputs.levels.len());
-    for level in &inputs.levels {
-        Plane::new(inputs, *level, masks).append(&mut samples);
+    for (index, level) in inputs.levels.iter().enumerate() {
+        let sky = inputs.sky.as_ref().map(|levels| &levels.0[index]);
+        Plane::new(inputs, *level, sky, masks).append(&mut samples);
     }
     LightField::new(
         inputs.size[0],
@@ -957,6 +1040,7 @@ struct Plane<'a> {
     walls: Option<&'a WallField>,
     ambient: Option<&'a AmbientField>,
     fog: Option<&'a FogField>,
+    sky: Option<&'a SkyLevel>,
     /// The sum of the lights at each sample, as light adds up.
     local: Vec<[f32; 3]>,
     /// The same high above the ground; empty if heights do not count.
@@ -967,7 +1051,12 @@ struct Plane<'a> {
 
 impl<'a> Plane<'a> {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn new(inputs: &'a Inputs, level: i16, masks: &[(u32, Mask)]) -> Self {
+    fn new(
+        inputs: &'a Inputs,
+        level: i16,
+        sky: Option<&'a SkyLevel>,
+        masks: &[(u32, Mask)],
+    ) -> Self {
         let steps = inputs.lighting.steps as usize;
         let [across, down] = inputs.size.map(|side| side as usize);
         let width = across * steps;
@@ -1034,6 +1123,7 @@ impl<'a> Plane<'a> {
             walls: inputs.walls.get(&level).map(Arc::as_ref),
             ambient: inputs.ambient.get(&level).map(Arc::as_ref),
             fog: inputs.fog.get(&level).map(Arc::as_ref),
+            sky,
             local,
             raised,
             touched,
@@ -1062,11 +1152,27 @@ impl<'a> Plane<'a> {
                 let sight = self.sight(tile);
                 let plain =
                     !self.touched[row * across + column] && shares.is_none() && sight.is_none();
+                // A tile with the same light all over is worked out once.
+                let even = match self.sky {
+                    _ if !plain => None,
+                    None => Some([open; 2]),
+                    Some(sky) if !sky.even[row * across + column] => None,
+                    Some(sky) => {
+                        let index = row * steps * width + column * steps;
+                        Some([0, 1].map(|plane| {
+                            let sky = sky.planes[plane][index];
+                            let light = std::array::from_fn(|channel| {
+                                ambient[channel] * ambient[channel] + sky[channel]
+                            });
+                            self.encode(light, Seen::CLEAR)
+                        }))
+                    }
+                };
                 for (y, x) in (0..steps).flat_map(|y| (0..steps).map(move |x| (y, x))) {
                     let index = (row * steps + y) * width + column * steps + x;
-                    if plain {
-                        samples[first + index] = open;
-                        samples[first + plane + index] = open;
+                    if let Some(open) = even {
+                        samples[first + index] = open[0];
+                        samples[first + plane + index] = open[1];
                         continue;
                     }
                     let at = [x, y].map(|step| step as f32 / (steps - 1) as f32);
@@ -1076,14 +1182,15 @@ impl<'a> Plane<'a> {
                     let seen = sight.map_or(Seen::CLEAR, |sight| self.seen(sight, at));
                     let local = self.local[index];
                     let raised = self.raised.get(index).copied().unwrap_or(local);
-                    let light = |local: [f32; 3], keep: f32| {
+                    let light = |local: [f32; 3], keep: f32, plane: usize| {
+                        let sky = self.sky.map_or([0.0; 3], |sky| sky.planes[plane][index]);
                         std::array::from_fn(|channel| {
                             let ambient = ambient[channel] * share[channel];
-                            ambient * ambient + local[channel] * keep
+                            ambient * ambient + sky[channel] + local[channel] * keep
                         })
                     };
-                    samples[first + index] = self.encode(light(local, 1.0), seen);
-                    samples[first + plane + index] = self.encode(light(raised, keep), seen);
+                    samples[first + index] = self.encode(light(local, 1.0, 0), seen);
+                    samples[first + plane + index] = self.encode(light(raised, keep, 1), seen);
                 }
             }
         }

@@ -17,11 +17,11 @@ use tilewright_scene::{
     Digest256, LIGHT_STEPS, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
 };
 
-const SIDE: i64 = 12;
-const OPAQUE: u8 = u8::MAX;
+pub(crate) const SIDE: i64 = 12;
+pub(crate) const OPAQUE: u8 = u8::MAX;
 
 /// Flat ground from above, tile (0, 0) at the view's corner, in the dark.
-fn dark() -> WorldView {
+pub(crate) fn dark() -> WorldView {
     let side = u32::try_from(SIDE).unwrap();
     WorldView {
         revision: 1,
@@ -43,6 +43,7 @@ fn dark() -> WorldView {
         fog: BTreeMap::new(),
         fog_style: crate::FogStyle::default(),
         slope_light: crate::SlopeLight::default(),
+        sky: None,
         lighting: Some(Lighting {
             ambient: [0.0; 3],
             maximum: 2.0,
@@ -76,7 +77,7 @@ fn texture(width: u32, height: u32) -> TextureRef {
 }
 
 /// The light and objects of a view, for a kept world.
-fn changes(view: &WorldView) -> WorldUpdate {
+pub(crate) fn changes(view: &WorldView) -> WorldUpdate {
     let mut update = WorldUpdate {
         lighting: Some(view.lighting),
         stretch: Some(view.stretch),
@@ -96,7 +97,7 @@ fn with_light(light: Light) -> WorldView {
     view
 }
 
-fn walls(tiles: &[([i64; 2], Wall)]) -> BTreeMap<i16, Arc<WallField>> {
+pub(crate) fn walls(tiles: &[([i64; 2], Wall)]) -> BTreeMap<i16, Arc<WallField>> {
     let side = u32::try_from(SIDE).unwrap();
     let mut field = vec![Wall::default(); usize::try_from(SIDE * SIDE).unwrap()];
     for ([x, y], wall) in tiles {
@@ -115,7 +116,7 @@ fn walls(tiles: &[([i64; 2], Wall)]) -> BTreeMap<i16, Arc<WallField>> {
 
 /// Adds level 1, 2 tiles up at a `tile_height` of 16, with ground and an
 /// opaque floor on some tiles.
-fn add_storey(view: &mut WorldView, there: impl Fn([i64; 2]) -> bool) {
+pub(crate) fn add_storey(view: &mut WorldView, there: impl Fn([i64; 2]) -> bool) {
     let level = Level {
         elevation: 32,
         heights: HeightField::empty(),
@@ -143,7 +144,7 @@ fn add_storey(view: &mut WorldView, there: impl Fn([i64; 2]) -> bool) {
 }
 
 /// As [`sample`], on level 1's ground.
-fn upstairs(scene: &SceneBundle, tile: [i64; 2], at: [u32; 2], plane: usize) -> f32 {
+pub(crate) fn upstairs(scene: &SceneBundle, tile: [i64; 2], at: [u32; 2], plane: usize) -> f32 {
     ground(scene, 1_000 + tile[1] * SIDE + tile[0], at, plane)[0]
 }
 
@@ -155,13 +156,13 @@ fn solid() -> Wall {
     }
 }
 
-fn scene(view: &WorldView) -> SceneBundle {
+pub(crate) fn scene(view: &WorldView) -> SceneBundle {
     compile(view, SceneLimits::default()).unwrap()
 }
 
 /// The light at sample (`x`, `y`) of a ground tile, on a plane: 0 the
 /// ground's and 1 the raised one's.
-fn sample(scene: &SceneBundle, tile: [i64; 2], at: [u32; 2], plane: usize) -> [f32; 4] {
+pub(crate) fn sample(scene: &SceneBundle, tile: [i64; 2], at: [u32; 2], plane: usize) -> [f32; 4] {
     ground(scene, tile[1] * SIDE + tile[0] + 1, at, plane)
 }
 
@@ -182,7 +183,7 @@ fn ground(scene: &SceneBundle, id: i64, [x, y]: [u32; 2], plane: usize) -> [f32;
     field.samples()[index as usize].map(|value| f32::from(value) / LIGHT_STEPS)
 }
 
-fn near(value: f32, expected: f32) {
+pub(crate) fn near(value: f32, expected: f32) {
     assert!((value - expected).abs() < 1e-3, "{value} is not {expected}");
 }
 
