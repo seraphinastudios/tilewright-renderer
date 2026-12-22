@@ -29,7 +29,7 @@ use tilewright_render_resources::{
     shade_quad_rgba8, subpixel_position,
 };
 use tilewright_scene::{
-    Digest256, Layer, LightField, Quad, ResourceId, Sampling, SceneBundle, TextureRect,
+    Digest256, Layer, LightField, Quad, ResourceId, Reveal, Sampling, SceneBundle, TextureRect,
 };
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -70,6 +70,9 @@ pub struct WgpuRenderer {
     surface_pipelines: HashMap<wgpu::TextureFormat, Pipelines>,
     /// Pipelines for scenes with light, made when first needed.
     lit_pipelines: HashMap<(wgpu::TextureFormat, wgpu::ColorWrites), Pipelines>,
+    /// Pipelines for scenes that show art through what covers it, with or
+    /// without light, made when first needed.
+    marking_pipelines: HashMap<(wgpu::TextureFormat, wgpu::ColorWrites, bool), MarkingPipelines>,
     light_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     /// Nearest and linear samplers shared by every texture's bindings.
@@ -437,6 +440,7 @@ impl WgpuRenderer {
             None,
             OUTPUT_FORMAT,
             wgpu::ColorWrites::ALL,
+            Marks::Keep,
         );
         // wgpu-core reports pipeline-creation errors as uncaptured errors.
         health.check()?;
@@ -449,6 +453,7 @@ impl WgpuRenderer {
             pipelines,
             surface_pipelines: HashMap::new(),
             lit_pipelines: HashMap::new(),
+            marking_pipelines: HashMap::new(),
             light_layout,
             texture_layout,
             samplers,
@@ -637,11 +642,11 @@ impl WgpuRenderer {
         self.check_vertex_stream(request.scene)?;
         let prepared = self.prepare_sprites(request.scene, request.resources.as_ref())?;
         let vertices = vertices(request.scene, &prepared)?;
-        let pipelines = if request.scene.light().is_some() {
-            self.ensure_lit_pipelines(configuration.format, wgpu::ColorWrites::COLOR)
-        } else {
-            self.ensure_surface_pipelines(configuration.format)
-        };
+        let pipelines = self.scene_pipelines(
+            request.scene,
+            configuration.format,
+            wgpu::ColorWrites::COLOR,
+        );
         let (frame, reconfigured, suboptimal) =
             self.acquire_surface_frame(surface, configuration)?;
         // Uploaded only for a frame that draws: a skipped frame submits
@@ -789,6 +794,58 @@ impl WgpuRenderer {
         }
     }
 
+    /// What a scene draws with into a target of `format`: the offscreen
+    /// format if it writes every channel. With bloom or a grade, a surface
+    /// takes only the interface, which needs no marks.
+    fn scene_pipelines(
+        &mut self,
+        scene: &SceneBundle,
+        format: wgpu::TextureFormat,
+        writes: wgpu::ColorWrites,
+    ) -> ScenePipelines {
+        let lit = scene.light().is_some();
+        let draws_world = writes == wgpu::ColorWrites::ALL
+            || (scene.bloom().is_none() && scene.grade().is_none());
+        ScenePipelines {
+            plain: if lit {
+                self.ensure_lit_pipelines(format, writes)
+            } else if writes == wgpu::ColorWrites::ALL {
+                self.pipelines.clone()
+            } else {
+                self.ensure_surface_pipelines(format)
+            },
+            marking: (scene.reveals() && draws_world)
+                .then(|| self.ensure_marking_pipelines(format, writes, lit)),
+        }
+    }
+
+    fn ensure_marking_pipelines(
+        &mut self,
+        format: wgpu::TextureFormat,
+        writes: wgpu::ColorWrites,
+        lit: bool,
+    ) -> MarkingPipelines {
+        self.marking_pipelines
+            .entry((format, writes, lit))
+            .or_insert_with(|| {
+                let create = |marks| {
+                    create_pipelines(
+                        &self.device,
+                        &self.texture_layout,
+                        lit.then_some(&self.light_layout),
+                        format,
+                        writes,
+                        marks,
+                    )
+                };
+                MarkingPipelines {
+                    write: create(Marks::Write),
+                    copy: create(Marks::Copy),
+                }
+            })
+            .clone()
+    }
+
     fn ensure_surface_pipelines(&mut self, format: wgpu::TextureFormat) -> Pipelines {
         self.surface_pipelines
             .entry(format)
@@ -799,6 +856,7 @@ impl WgpuRenderer {
                     None,
                     format,
                     wgpu::ColorWrites::COLOR,
+                    Marks::Keep,
                 )
             })
             .clone()
@@ -818,6 +876,7 @@ impl WgpuRenderer {
                     Some(&self.light_layout),
                     format,
                     writes,
+                    Marks::Keep,
                 )
             })
             .clone()
@@ -907,11 +966,7 @@ impl WgpuRenderer {
             return None;
         }
         // The world is drawn into a picture of its own first.
-        let pipelines = if scene.light().is_some() {
-            self.ensure_lit_pipelines(OUTPUT_FORMAT, wgpu::ColorWrites::ALL)
-        } else {
-            self.pipelines.clone()
-        };
+        let pipelines = self.scene_pipelines(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
         let size = target_extent(self.target);
         let passes = self
             .finish
@@ -1014,11 +1069,7 @@ impl WgpuRenderer {
         let vertices = vertices(scene, &prepared)?;
         let (vertex_buffer, vertex_allocation_bytes) = self.ensure_vertex_buffer(&vertices)?;
         let light = self.ensure_light(scene)?;
-        let pipelines = if light.is_some() {
-            self.ensure_lit_pipelines(OUTPUT_FORMAT, wgpu::ColorWrites::ALL)
-        } else {
-            self.pipelines.clone()
-        };
+        let pipelines = self.scene_pipelines(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
         let finish = self.ensure_finish(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
         let allocated = self.ensure_offscreen_target()?;
         let target = self
@@ -1391,6 +1442,7 @@ impl WgpuRenderer {
                 uploaded_bytes: uploads.remove(&key).unwrap_or(0),
                 key,
                 sampling: quad.sampling,
+                marks: marks_of(quad),
                 frame,
             });
         }
@@ -2052,6 +2104,42 @@ impl Pipelines {
     }
 }
 
+/// How a pipeline treats the marks of [`Reveal`], which are in the stencil:
+/// 1 where art that may show through is in sight, else 0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Marks {
+    /// Leaves them alone.
+    Keep,
+    /// Writes the stencil reference wherever it draws.
+    Write,
+    /// Draws only where the stencil differs from the reference, and writes it.
+    Copy,
+}
+
+/// How a quad treats the marks, and its stencil reference.
+fn marks_of(quad: &Quad) -> (Marks, u32) {
+    if quad.leaves_marks() {
+        return (Marks::Keep, 0);
+    }
+    match quad.reveal {
+        Reveal::None => (Marks::Write, 0),
+        Reveal::Seen => (Marks::Write, 1),
+        Reveal::Copy => (Marks::Copy, 1),
+    }
+}
+
+#[derive(Clone)]
+struct MarkingPipelines {
+    write: Pipelines,
+    copy: Pipelines,
+}
+
+/// What one scene draws with. Without `marking`, marks do not matter.
+struct ScenePipelines {
+    plain: Pipelines,
+    marking: Option<MarkingPipelines>,
+}
+
 /// The scene pipelines for one output format, for scenes with light if given
 /// its layout. Offscreen targets write
 /// every channel; presented surfaces write colour only.
@@ -2061,6 +2149,7 @@ fn create_pipelines(
     light_layout: Option<&wgpu::BindGroupLayout>,
     format: wgpu::TextureFormat,
     writes: wgpu::ColorWrites,
+    marks: Marks,
 ) -> Pipelines {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Tilewright sprite shader"),
@@ -2074,25 +2163,16 @@ fn create_pipelines(
         bind_group_layouts: layouts,
         immediate_size: 0,
     });
+    let target = wgpu::ColorTargetState {
+        format,
+        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+        write_mask: writes,
+    };
+    let create =
+        |sampling| create_pipeline(device, &shader, &layout, &target, sampling, lit, marks);
     Pipelines {
-        nearest: create_pipeline(
-            device,
-            &shader,
-            &layout,
-            format,
-            writes,
-            Sampling::Nearest,
-            lit,
-        ),
-        linear: create_pipeline(
-            device,
-            &shader,
-            &layout,
-            format,
-            writes,
-            Sampling::Linear,
-            lit,
-        ),
+        nearest: create(Sampling::Nearest),
+        linear: create(Sampling::Linear),
     }
 }
 
@@ -2100,10 +2180,10 @@ fn create_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
-    format: wgpu::TextureFormat,
-    writes: wgpu::ColorWrites,
+    target: &wgpu::ColorTargetState,
     sampling: Sampling,
     lit: bool,
+    marks: Marks,
 ) -> wgpu::RenderPipeline {
     let (vertex_entry, fragment_entry, buffers) = if lit {
         (
@@ -2114,14 +2194,30 @@ fn create_pipeline(
     } else {
         ("vertex_main", "fragment_main", vec![Some(Vertex::layout())])
     };
-    let constants = [(
-        "NEAREST",
-        if sampling == Sampling::Nearest {
-            1.0
-        } else {
-            0.0
-        },
-    )];
+    let switch = |on: bool| if on { 1.0 } else { 0.0 };
+    let constants = [
+        ("NEAREST", switch(sampling == Sampling::Nearest)),
+        ("MARKS", switch(marks != Marks::Keep)),
+    ];
+    let stencil = if marks == Marks::Keep {
+        wgpu::StencilState::default()
+    } else {
+        let face = wgpu::StencilFaceState {
+            compare: if marks == Marks::Copy {
+                wgpu::CompareFunction::NotEqual
+            } else {
+                wgpu::CompareFunction::Always
+            },
+            pass_op: wgpu::StencilOperation::Replace,
+            ..wgpu::StencilFaceState::IGNORE
+        };
+        wgpu::StencilState {
+            front: face,
+            back: face,
+            read_mask: 1,
+            write_mask: 1,
+        }
+    };
     let compilation_options = wgpu::PipelineCompilationOptions {
         constants: &constants,
         ..wgpu::PipelineCompilationOptions::default()
@@ -2139,18 +2235,14 @@ fn create_pipeline(
             module: shader,
             entry_point: Some(fragment_entry),
             compilation_options,
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: writes,
-            })],
+            targets: &[Some(target.clone())],
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            stencil: wgpu::StencilState::default(),
+            stencil,
             bias: wgpu::DepthBiasState::default(),
         }),
         multisample: wgpu::MultisampleState::default(),
@@ -2170,7 +2262,7 @@ struct SceneDraws<'a> {
 struct FinishDraws {
     frame: FinishFrame,
     /// Draws the world for the finish to read.
-    pipelines: Pipelines,
+    pipelines: ScenePipelines,
     /// How many quads, from the first, are the world.
     world: usize,
 }
@@ -2179,7 +2271,7 @@ struct FinishDraws {
 /// of its own first, and the interface over the result.
 fn encode_frame(
     encoder: &mut wgpu::CommandEncoder,
-    pipelines: &Pipelines,
+    pipelines: &ScenePipelines,
     color_view: &wgpu::TextureView,
     depth_view: &wgpu::TextureView,
     draws: &SceneDraws<'_>,
@@ -2245,7 +2337,7 @@ impl SceneDraws<'_> {
     fn encode(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        pipelines: &Pipelines,
+        pipelines: &ScenePipelines,
         range: std::ops::Range<usize>,
     ) -> Result<(), Error> {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
@@ -2254,6 +2346,11 @@ impl SceneDraws<'_> {
             pass.set_bind_group(1, &light.field, &[]);
         }
         let sprites = &self.sprites[..range.end];
+        // Without copies nothing reads the marks, so no quad writes them.
+        let marks_of = |sprite: &PreparedSprite| match pipelines.marking {
+            Some(_) => sprite.marks,
+            None => (Marks::Keep, 0),
+        };
         // Consecutive quads that sample the same texture the same way share one
         // draw call; order is unchanged.
         let mut current = None;
@@ -2263,13 +2360,23 @@ impl SceneDraws<'_> {
             while end < sprites.len()
                 && sprites[end].key == sprites[start].key
                 && sprites[end].sampling == sprites[start].sampling
+                && marks_of(&sprites[end]) == marks_of(&sprites[start])
             {
                 end += 1;
             }
-            let pipeline = sprites[start].sampling;
-            if current != Some(pipeline) {
-                pass.set_pipeline(pipelines.get(pipeline));
-                current = Some(pipeline);
+            let (marks, mark) = marks_of(&sprites[start]);
+            let sampling = sprites[start].sampling;
+            if current != Some((sampling, marks, mark)) {
+                let set = match (&pipelines.marking, marks) {
+                    (None, _) | (_, Marks::Keep) => &pipelines.plain,
+                    (Some(marking), Marks::Write) => &marking.write,
+                    (Some(marking), Marks::Copy) => &marking.copy,
+                };
+                pass.set_pipeline(set.get(sampling));
+                if marks != Marks::Keep {
+                    pass.set_stencil_reference(mark);
+                }
+                current = Some((sampling, marks, mark));
             }
             let first = u32::try_from(start)
                 .ok()
@@ -2337,6 +2444,8 @@ struct PreparedSprite {
     uploaded_bytes: u64,
     key: TextureKey,
     sampling: Sampling,
+    /// How it treats the marks, and the mark it leaves.
+    marks: (Marks, u32),
     /// The quad's frame, checked against its texture.
     frame: TextureRect,
 }
@@ -2711,9 +2820,10 @@ mod tests {
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
         grade_world_scene, graded_bloom_world_scene, iso_world_scene, levels_world_scene,
-        lit_water_world_scene, lit_world_scene, offscreen_target, sky_world_scene,
-        storeys_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
-        top_down_world_scene, water_world_scene, world_provider,
+        lit_show_through_world_scene, lit_water_world_scene, lit_world_scene, offscreen_target,
+        show_through_world_scene, sky_world_scene, storeys_world_scene, synthetic_provider,
+        synthetic_scene, terrain_world_scene, top_down_world_scene, water_world_scene,
+        world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -2863,6 +2973,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3224,6 +3335,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3355,6 +3467,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling,
             layer: Layer::World,
@@ -3435,6 +3548,7 @@ mod tests {
                 light: None,
                 spot: false,
                 water: None,
+                reveal: tilewright_scene::Reveal::None,
                 pickable: true,
                 sampling: tilewright_scene::Sampling::Nearest,
                 layer: tilewright_scene::Layer::World,
@@ -3607,6 +3721,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3705,6 +3820,7 @@ mod tests {
             bloom_world_scene(255, 190).unwrap(),
             water_world_scene(192, 128).unwrap(),
             lit_water_world_scene(255, 190).unwrap(),
+            show_through_world_scene(224, 160).unwrap(),
             grade_world_scene(256, 192).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
@@ -3757,6 +3873,39 @@ mod tests {
                     return;
                 }
             }
+        }
+    }
+
+    /// The marks start anew in every frame, in light and in bloom's own target.
+    #[test]
+    fn one_renderer_shows_art_through_others_in_turn() {
+        let target = offscreen_target(255, 190);
+        let Ok(mut renderer) = WgpuRenderer::new(target) else {
+            return;
+        };
+        let lit = lit_show_through_world_scene(255, 190).unwrap();
+        let day = show_through_world_scene(255, 190).unwrap();
+        assert!(lit.reveals() && day.reveals());
+        let plain = levels_world_scene(255, 190).unwrap();
+        for scene in [&day, &lit, &plain, &day, &day, &lit] {
+            let request = RenderRequest {
+                scene,
+                resources: world_provider().unwrap(),
+            };
+            let frame = renderer.render(request.clone()).unwrap();
+            let reference = ReferenceRenderer::new(target)
+                .unwrap()
+                .render(request)
+                .unwrap();
+            assert_eq!(frame.semantic_ids, reference.semantic_ids);
+            let difference = frame
+                .rgba8
+                .iter()
+                .zip(&reference.rgba8)
+                .map(|(actual, expected)| actual.abs_diff(*expected))
+                .max();
+            let allowed = if scene.bloom().is_some() { 2 } else { 1 };
+            assert!(difference <= Some(allowed), "{difference:?}");
         }
     }
 
@@ -4007,6 +4156,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,

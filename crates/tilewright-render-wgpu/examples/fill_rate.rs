@@ -71,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         light: None,
         spot: false,
         water: None,
+        reveal: tilewright_scene::Reveal::None,
         // Picking planes are CPU work; leave them out of a fill benchmark.
         pickable: false,
         sampling,

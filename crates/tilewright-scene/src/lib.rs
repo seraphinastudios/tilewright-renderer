@@ -13,6 +13,7 @@
 mod bloom;
 mod grade;
 mod light;
+mod reveal;
 mod water;
 
 pub use bloom::{Bloom, MAXIMUM_BLOOM_RADIUS};
@@ -21,6 +22,7 @@ pub use light::{
     LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE,
     QuadLight,
 };
+pub use reveal::Reveal;
 use std::{collections::HashSet, fmt, sync::Arc};
 pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 
@@ -30,8 +32,8 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// sprite sheet, with its texture coordinates relative to that rectangle.
 /// Version 4 added an optional [`LightField`] that quads can take light from.
 /// Version 5 added spots, version 6 an optional [`Bloom`], version 7 water,
-/// and version 8 an optional [`Grade`].
-pub const SCENE_BUNDLE_VERSION: u32 = 8;
+/// version 8 an optional [`Grade`], and version 9 [`Reveal`].
+pub const SCENE_BUNDLE_VERSION: u32 = 9;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -259,6 +261,9 @@ pub struct Quad {
     /// Moves ripples and glints over the texture, before `color` and the rest
     /// apply. Water cannot glow or be a spot.
     pub water: Option<QuadWater>,
+    /// Whether it shows through what is drawn over it. Only quads below
+    /// [`Layer::Interface`] can, and neither glows nor spots.
+    pub reveal: Reveal,
     /// Whether this quad writes the semantic, depth and coverage planes.
     /// Glow quads must not be pickable.
     pub pickable: bool,
@@ -290,6 +295,7 @@ impl From<Sprite> for Quad {
             light: None,
             spot: false,
             water: None,
+            reveal: Reveal::None,
             pickable: true,
             sampling: sprite.sampling,
             layer: sprite.layer,
@@ -607,6 +613,12 @@ impl SceneBundle {
             .partition_point(|quad| quad.layer != Layer::Interface)
     }
 
+    /// Whether any quad is a [`Reveal::Copy`], so that marks matter.
+    #[must_use]
+    pub fn reveals(&self) -> bool {
+        self.quads.iter().any(|quad| quad.reveal == Reveal::Copy)
+    }
+
     #[must_use]
     pub fn quads(&self) -> &[Quad] {
         &self.quads
@@ -682,6 +694,7 @@ fn validate_quad(
         || quad
             .water
             .is_some_and(|water| quad.spot || quad.glow.is_some() || !water.valid())
+        || !reveal_ok(quad)
         || !light_ok
         || !frame_ok
     {
@@ -696,6 +709,14 @@ fn validate_quad(
         return Err(Error::InvalidValue);
     }
     Ok(())
+}
+
+fn reveal_ok(quad: &Quad) -> bool {
+    quad.reveal == Reveal::None
+        || (quad.glow.is_none()
+            && !quad.spot
+            && quad.layer != Layer::Interface
+            && !(quad.pickable && quad.reveal == Reveal::Copy))
 }
 
 fn bounds(quad: &Quad) -> (f32, f32, f32, f32) {
@@ -756,8 +777,8 @@ fn valid_color(color: [f32; 4]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bloom, Digest256, Glow, Grade, Layer, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Sampling,
-        SceneBundle, SceneLimits, SemanticId, Sprite, SpriteSheet, TextureRect, Viewport,
+        Bloom, Digest256, Glow, Grade, Layer, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Reveal,
+        Sampling, SceneBundle, SceneLimits, SemanticId, Sprite, SpriteSheet, TextureRect, Viewport,
     };
 
     fn sprite(order: u32, depth: i16) -> Sprite {
@@ -798,7 +819,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 8);
+        assert_eq!(scene.version(), 9);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }
@@ -1343,5 +1364,54 @@ mod tests {
         };
         assert!(render(halo(1.0)).is_ok());
         assert_eq!(render(halo(0.5)), Err(super::Error::InvalidValue));
+    }
+    #[test]
+    fn only_art_below_the_interface_shows_through() {
+        let art = Quad {
+            pickable: false,
+            reveal: Reveal::Copy,
+            ..Quad::from(sprite(0, 0))
+        };
+        let scene = |quad| {
+            SceneBundle::from_quads(
+                1,
+                0,
+                Viewport {
+                    width: 4,
+                    height: 4,
+                    scale_milli: 1_000,
+                },
+                [0.0; 4],
+                [quad],
+                SceneLimits::default(),
+            )
+        };
+        assert!(scene(art).unwrap().reveals());
+        let seen = Quad {
+            pickable: true,
+            reveal: Reveal::Seen,
+            ..art
+        };
+        assert!(!scene(seen).unwrap().reveals());
+        for bad in [
+            Quad {
+                pickable: true,
+                ..art
+            },
+            Quad { spot: true, ..art },
+            Quad {
+                layer: Layer::Interface,
+                ..art
+            },
+            Quad {
+                glow: Some(Glow {
+                    color: [1.0; 4],
+                    radius_uv: [0.0; 2],
+                }),
+                ..art
+            },
+        ] {
+            assert_eq!(scene(bad), Err(super::Error::InvalidValue));
+        }
     }
 }

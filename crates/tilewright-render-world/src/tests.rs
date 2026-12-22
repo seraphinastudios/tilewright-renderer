@@ -9,7 +9,7 @@ use super::{
     WorldObject, WorldUpdate, WorldView, compile,
 };
 use tilewright_scene::{
-    Bloom, Digest256, Grade, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Sampling, SceneLimits,
+    Bloom, Digest256, Grade, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Reveal, Sampling, SceneLimits,
     SemanticId, TextureRect, WATER_REPEAT,
 };
 
@@ -3098,6 +3098,133 @@ mod levels {
     }
 
     #[test]
+    fn covered_art_gets_copies_that_draw_last_front_ones_first() {
+        let mut view = houses();
+        view.cutaway = None;
+        view.objects = vec![
+            floor(1, [0, 0], 1),
+            WorldObject {
+                show_through: 0.5,
+                alpha: 0.5,
+                glow: Some(crate::GlowEffect {
+                    color: [1.0; 4],
+                    radius_px: 2.0,
+                    pulse_millis: 0,
+                }),
+                contact: Some(crate::ContactShadow {
+                    radius: 0.25,
+                    strength: 0.5,
+                }),
+                ..post(2, [0, 0], 0, 40)
+            },
+            WorldObject {
+                show_through: 0.25,
+                ..post(3, [1, 0], 0, 40)
+            },
+            post(4, [1, 1], 0, 40),
+        ];
+        let limits = SceneLimits::default();
+        let scene = compile(&view, limits).unwrap();
+        let copies: Vec<_> = scene
+            .quads()
+            .iter()
+            .filter(|quad| quad.reveal == Reveal::Copy)
+            .map(|quad| (quad.semantic_id.0, quad.color[3], quad.pickable))
+            .collect();
+        assert_eq!(copies, [(3, 0.25, false), (2, 0.25, false)]);
+        let quads = scene.quads();
+        assert!(
+            quads[quads.len() - 2..]
+                .iter()
+                .all(|quad| quad.reveal == Reveal::Copy)
+        );
+        // The art is marked, and neither its glow nor its contact shadow.
+        let seen: Vec<u32> = quads
+            .iter()
+            .filter(|quad| quad.reveal == Reveal::Seen)
+            .map(|quad| quad.semantic_id.0)
+            .collect();
+        assert_eq!(seen, [2, 3]);
+
+        // Copies count towards the quad limit: 1 floor, 2 × 3 with a glow and
+        // a contact shadow, 2 and 1.
+        let limited = |maximum_quads| {
+            compile(
+                &view,
+                SceneLimits {
+                    maximum_quads,
+                    ..limits
+                },
+            )
+        };
+        assert!(limited(10).is_ok());
+        assert!(limited(9).is_err());
+
+        // What the fog hides stays hidden.
+        view.fog = BTreeMap::from([(
+            0,
+            Arc::new(FogField {
+                origin: [0, 0],
+                width: 2,
+                height: 1,
+                tiles: vec![Visibility::Unseen, Visibility::Visible],
+            }),
+        )]);
+        let scene = compile(&view, limits).unwrap();
+        assert!(scene.reveals());
+        assert!(scene.quads().iter().all(|quad| quad.semantic_id.0 != 2));
+
+        for bad in [-0.1, 1.1, f32::NAN] {
+            let mut view = view.clone();
+            view.objects[1].show_through = bad;
+            assert_eq!(compile(&view, limits), Err(Error::InvalidValue));
+        }
+        view.objects[0].show_through = 0.5;
+        assert_eq!(compile(&view, limits), Err(Error::InvalidValue));
+    }
+
+    /// Art the cutaway opens is in the way itself, so it gets no copy.
+    #[test]
+    fn opened_art_does_not_show_through() {
+        let mut view = houses();
+        for object in &mut view.objects {
+            if object.anchor == Anchor::Standing {
+                object.show_through = 0.5;
+            }
+        }
+        let copies = |view: &WorldView| -> Vec<u32> {
+            let scene = compile(view, SceneLimits::default()).unwrap();
+            let copies = scene
+                .quads()
+                .iter()
+                .filter(|quad| quad.reveal == Reveal::Copy);
+            copies.map(|quad| quad.semantic_id.0).collect()
+        };
+        view.cutaway = None;
+        let closed = copies(&view);
+        view.cutaway = Some(Cutaway {
+            tile: [0, 0],
+            level: 0,
+            opacity: 0.5,
+        });
+        let open = copies(&view);
+        let cut = crate::cut_away(&view, &view.objects.iter().collect::<Vec<_>>()).unwrap();
+        let kept: Vec<u32> = closed
+            .iter()
+            .copied()
+            .filter(|id| {
+                let index = view
+                    .objects
+                    .iter()
+                    .position(|object| object.semantic_id.0 == *id);
+                !cut[index.unwrap()]
+            })
+            .collect();
+        assert!(kept.len() < closed.len());
+        assert_eq!(open, kept);
+    }
+
+    #[test]
     fn a_kept_world_follows_levels_cutaways_and_fog() {
         let houses = houses();
         let limits = SceneLimits::default();
@@ -3140,6 +3267,15 @@ mod levels {
         // A floor that leaves the surface stays when the surface opens.
         let mut apart = WorldUpdate::default();
         apart.put(floor(3, [7, 7], 1));
+        let mut shown = WorldUpdate::default();
+        for object in &houses.objects {
+            if object.anchor == Anchor::Standing {
+                shown.put(WorldObject {
+                    show_through: 0.5,
+                    ..object.clone()
+                });
+            }
+        }
         let mut lowered = WorldUpdate::default();
         lowered.levels.insert(1, Some(storey(20)));
         let mut seen = std::collections::HashSet::new();
@@ -3147,6 +3283,7 @@ mod levels {
             first,
             cutaway([0, 0], 0.0),
             cutaway([0, 0], 0.5),
+            shown,
             moved,
             apart,
             cutaway([4, 0], 0.5),
@@ -3163,7 +3300,7 @@ mod levels {
             assert_eq!(scene, compile(&world.view(), limits).unwrap());
             seen.insert(format!("{:?}", scene.quads()));
         }
-        assert_eq!(seen.len(), 11, "every update changes the picture");
+        assert_eq!(seen.len(), 12, "every update changes the picture");
         // Refused changes to sight keep the world.
         let before = world.view();
         for update in [

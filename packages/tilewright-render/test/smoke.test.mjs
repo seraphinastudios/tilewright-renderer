@@ -146,11 +146,19 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { lit, storeys, sky, skyless, contact, water, lake, relit, unlit } = result;
     const { bloom, dull, covered, badBloom } = result;
     const { grade, warm, badGrade, mood } = result;
+    const { through, litThrough, groundThrough } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
     // renders them to the manifest's exact digests.
     assert.deepEqual(iso.digests, corpusCase('world-iso-terrain').digests);
     assert.deepEqual(resized.digests, corpusCase('world-top-down').digests);
     assert.deepEqual(levels.digests, corpusCase('world-levels').digests);
+    assert.deepEqual(through.digests, corpusCase('world-show-through').digests);
+    assert.ok(through.rgbaDifference <= 1, `RGBA differs by ${through.rgbaDifference}`);
+    assert.ok(through.presentedDifference <= 1, `canvas differs by ${through.presentedDifference}`);
+    assert.ok(litThrough.rgbaDifference <= 2, `RGBA differs by ${litThrough.rgbaDifference}`);
+    assert.ok(litThrough.presentedDifference <= 2, `canvas differs by ${litThrough.presentedDifference}`);
+    assert.notDeepEqual(litThrough.digests.rgba8, through.digests.rgba8);
+    assert.equal(groundThrough, 'invalid-world');
     assert.deepEqual(terrain.digests, corpusCase('world-terrain').digests);
     assert.deepEqual(lit.digests, corpusCase('world-light').digests);
     assert.deepEqual(storeys.digests, corpusCase('world-light-storeys').digests);
@@ -189,6 +197,8 @@ for (const backend of ['webgl2', 'webgpu']) {
       resized,
       levels,
       open,
+      through,
+      litThrough,
       terrain,
       lit,
       storeys,

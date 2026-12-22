@@ -34,6 +34,9 @@ const FLAG_WATER: u32 = 16u;
 // Must match tilewright_render_resources::SHADE_STEPS.
 const SHADE_STEPS: f32 = 32767.0;
 override NEAREST: bool = true;
+// Whether the pipeline marks where quads draw, in the stencil. Only discarded
+// fragments leave a mark as it is.
+override MARKS: bool = false;
 const BELOW_ONE: f32 = 0.99999988;
 
 // Must match tilewright_render_resources::GLOW_DIRECTIONS.
@@ -222,9 +225,17 @@ fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     return output / 255.0;
 }
 
+// Drops a pixel that draws nothing, if it would leave a mark.
+fn marked(color: vec4<f32>) -> vec4<f32> {
+    if (MARKS && color.a == 0.0) {
+        discard;
+    }
+    return color;
+}
+
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    return colored(input, vec4<f32>(1.0, 1.0, 1.0, 0.0));
+    return marked(colored(input, vec4<f32>(1.0, 1.0, 1.0, 0.0)));
 }
 
 // Scenes with a light field draw through the entry points below, which add a
@@ -324,7 +335,7 @@ fn fragment_lit(input: LitVertexOutput) -> @location(0) vec4<f32> {
     plain.uv_rect = input.uv_rect;
     plain.shade = input.shade;
     if (input.light_layer.y == 0u) {
-        return colored(plain, vec4<f32>(1.0, 1.0, 1.0, 0.0));
+        return marked(colored(plain, vec4<f32>(1.0, 1.0, 1.0, 0.0)));
     }
     let steps = f32(input.light_layer.y);
     let tile = clamp(floor(input.light_at.xy + LIGHT_NUDGE), input.light_tiles.xy,
@@ -336,5 +347,5 @@ fn fragment_lit(input: LitVertexOutput) -> @location(0) vec4<f32> {
     let ground = light_plane(texel, point - low, layer);
     let raised = light_plane(texel, point - low, layer + 1);
     let light = ground + (raised - ground) * clamp(input.light_at.z, 0.0, 1.0);
-    return colored(plain, vec4<f32>(light.rgb, min(light.a, 1.0)));
+    return marked(colored(plain, vec4<f32>(light.rgb, min(light.a, 1.0))));
 }

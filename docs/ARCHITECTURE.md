@@ -104,6 +104,17 @@ never depends on the order of earlier updates.
   Double-drawn art that is faded draws once. A page can name its player's
   tile every frame: where nothing covers it, nothing opens. The art that could open may cover
   at most 2¹⁸ tiles (512 × 512) together.
+- **Showing through.** Standing art with a `show_through` above 0 also shows
+  where other art covers it on the screen, such as a walkway some levels up and
+  nearer the viewer, which a cutaway leaves alone. It shows its own art, in its
+  own light, at that share of its opacity. Parts in sight stay exactly as they
+  are, and picking still finds what covers it. Art that the object's `alpha` or
+  the cutaway's opacity draws at less than half does not count as a cover, but
+  the translucent parts of a texture do. Where several such objects are
+  covered, the front one shows, and none shows through another in sight. A
+  glow and a contact shadow do not show through, nor does an object that the
+  cutaway opens or the fog hides. The object's quads count once more towards
+  the view's limits.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least
@@ -406,7 +417,8 @@ never depends on the order of earlier updates.
   as walls built from segments.
 - **Validation.** Every quad the objects and their double-draw repeats will
   emit (16 for a bent or unevenly shaded isometric tile, 2 for a glowing
-  object, 1 more for a contact shadow, up to 65 for a cliff face) is counted
+  object, 1 more for a contact shadow, up to 65 for a cliff face, and all of an
+  object's once more if it shows through) is counted
   against the scene's quad budget before anything is ordered or culled,
   animations list at most 1,024 frames each and twice that budget together,
   naming at most 4,096 distinct textures across every frame (a sheet counts
@@ -498,7 +510,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 8; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 9; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change
