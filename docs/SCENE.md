@@ -17,6 +17,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 6 | Optional bloom around the bright parts of the world. |
 | 7 | Optional water over a quad's texture. |
 | 8 | Optional grading of the world's colours. |
+| 9 | Quads that show through what is drawn over them. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -25,8 +26,9 @@ digests of every version 2 scenario are unchanged. Rust callers that build
 Version 4 is a superset of version 3 in the same way: literals add
 `light: None`, and a scene without a light field renders as before. So is
 version 5, with `spot: false`, version 6, as a scene has no bloom unless
-`SceneBundle::with_bloom` gives it one, version 7, with `water: None`, and
-version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one.
+`SceneBundle::with_bloom` gives it one, version 7, with `water: None`,
+version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one,
+and version 9, with `reveal: Reveal::None`.
 
 ## Quads
 
@@ -95,6 +97,28 @@ move the texture, so outlines, coverage and picking stay as they are.
 Glow quads and spots take no water. Renderers may differ by one step in the
 result, as for any tint, while points stay within about 500 units of 0. Further out
 they hold too few digits for that.
+
+## Showing through
+
+Art can show faintly where something covers it. Each pixel has a mark, clear at
+the start of a frame, and a quad's `reveal` says what it does to the marks of the
+pixels where it draws anything at all:
+
+- `None`, the default, clears them: the quad covers what is behind it.
+- `Seen` sets them: the art can be seen there.
+- `Copy` draws only where the mark is clear, and sets it. It is a second quad
+  of the same art, with less alpha, ordered after everything that may cover it.
+
+So a copy leaves the parts in sight exactly as they are. Copies drawn front ones
+first do not add up: a pixel shows one at most. A `None` quad whose colour alpha
+is below 0.5 leaves the marks alone, since what is behind it is still in sight.
+Only the quad's alpha counts, so a texture's own translucent parts still cover.
+Each quad is judged alone, so several faint ones together do not cover either.
+Glow quads and spots also leave the marks alone, and like interface quads they
+cannot be `Seen` or `Copy`. A copy
+cannot be pickable, so picking stays as it is. Copies count as quads and in
+`maximum_raster_samples` like any other. A scene without copies costs nothing
+extra. In one with copies, the GPU keeps the marks in the stencil buffer.
 
 ## Bloom
 

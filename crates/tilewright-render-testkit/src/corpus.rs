@@ -39,6 +39,7 @@ mod tests {
             "world-bloom",
             "world-water",
             "world-grade",
+            "world-show-through",
             "atlas-layered-characters",
             "shared-ui-dpi-150",
             "shared-ui-dpi-126",

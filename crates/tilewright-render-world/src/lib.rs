@@ -36,8 +36,8 @@ use std::{
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
     Bloom, Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Grade, Layer, MAXIMUM_BLOOM_RADIUS,
-    MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad, QuadLight, QuadWater, ResourceId, Sampling,
-    SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport, WATER_REPEAT,
+    MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad, QuadLight, QuadWater, ResourceId, Reveal,
+    Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport, WATER_REPEAT,
 };
 
 /// Most frames one animation may list.
@@ -540,6 +540,15 @@ pub struct WorldObject {
     pub contact: Option<ContactShadow>,
     /// Moves ripples and glints over the art of ground, in its light.
     pub water: Option<Water>,
+    /// How strongly standing art shows where other art covers it, from 0, not
+    /// at all, to 1. The parts in sight stay as they are. The object's glow
+    /// and contact shadow do not show through, and neither do objects that
+    /// the [`Cutaway`] opens or the fog hides. Where several such objects are
+    /// covered, only the front one shows, and none shows through another in
+    /// sight. Clicks still pick what covers it. Art whose `alpha`, times the
+    /// opacity of its cutaway, is below 0.5 does not count as a cover, but the
+    /// translucent parts of a texture do.
+    pub show_through: f32,
 }
 
 /// Water on ground. Its pattern lies over the tiles and runs on from one to
@@ -634,6 +643,7 @@ impl WorldObject {
             shadow: None,
             contact: None,
             water: None,
+            show_through: 0.0,
         }
     }
 }
@@ -850,7 +860,8 @@ impl std::error::Error for Error {}
 /// double-draw repeats would emit, counted before culling (a bent or
 /// unevenly shaded isometric tile emits 16, a glowing object 2,
 /// a contact shadow one more and a cliff
-/// face up to 65), must fit
+/// face up to 65, all of it once more with [`WorldObject::show_through`]),
+/// must fit
 /// [`SceneLimits::maximum_quads`]. An animation lists at most
 /// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
 /// [`SceneLimits::maximum_quads`] together, naming at most
@@ -946,6 +957,8 @@ fn emit_scene(
 ) -> Result<SceneBundle, Error> {
     let projector = Projector::new(view, limits);
     let mut quads = Vec::new();
+    // Copies of art that shows through what covers it.
+    let mut copies = Vec::new();
     // Running sums of one animation's frame durations, reused by every
     // object, so choosing a frame allocates nothing once it has grown.
     let mut ends: Vec<u64> = Vec::new();
@@ -974,6 +987,7 @@ fn emit_scene(
             sight,
             visible.then_some(&mut quads),
         )?;
+        let first = quads.len();
         let mut costliest = projector.emit(
             view,
             object,
@@ -983,6 +997,15 @@ fn emit_scene(
             sight,
             visible.then_some(&mut quads),
         )?;
+        // Art the cutaway opens is itself in the way.
+        if object.show_through > 0.0 && !draw.repeat && !sight.cut {
+            copies.extend(
+                quads[first..]
+                    .iter()
+                    .filter(|quad| quad.reveal == Reveal::Seen)
+                    .map(|quad| shown_through(quad, object.show_through, draws.len())),
+            );
+        }
         if check && !draw.repeat {
             // Frames of other sizes give other quads at another clock, so
             // check those quads too, without drawing them.
@@ -1003,17 +1026,18 @@ fn emit_scene(
                     }
                 }
             }
-            let draws = 1 + u64::from(projector.repeats(object));
+            let draws = projector.draws(object) as u64;
             raster_samples = raster_samples
                 .saturating_add(costliest.saturating_add(faces).saturating_mul(draws));
             if raster_samples > limits.maximum_raster_samples {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }
         }
-        if quads.len() > limits.maximum_quads {
+        if quads.len() + copies.len() > limits.maximum_quads {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
     }
+    quads.append(&mut copies);
     let light = light_quads(view, objects, projector.light_origin, &mut quads, light)?;
     let scale_milli = (view.camera.zoom * 1000.0).round().clamp(1.0, 8000.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1040,6 +1064,23 @@ fn emit_scene(
     .map_err(Error::Scene)
 }
 
+/// The copy of a quad that shows where other art covers it. Copies draw after
+/// all of a view's `draws`, front ones first: the first one at a pixel keeps
+/// the others out.
+fn shown_through(quad: &Quad, strength: f32, draws: usize) -> Quad {
+    let [red, green, blue, alpha] = quad.color;
+    // Draws count at most twice the quad limit, which fits.
+    let last = u32::try_from(draws.saturating_mul(2)).unwrap_or(u32::MAX);
+    Quad {
+        part: quad.part | COPY_PARTS,
+        painter_order: last - quad.painter_order,
+        color: [red, green, blue, alpha * strength],
+        reveal: Reveal::Copy,
+        pickable: false,
+        ..*quad
+    }
+}
+
 /// Checks, before culling, that every quad the view's draws will emit fits
 /// the quad budget and that all its frames name few enough textures.
 fn check_emission(
@@ -1053,9 +1094,9 @@ fn check_emission(
     objects
         .iter()
         .try_fold(0_usize, |total, object| {
-            let repeats = 1 + usize::from(projector.repeats(object));
+            let draws = projector.draws(object);
             total
-                .checked_add(projector.quads_per_draw(view, object) * repeats)
+                .checked_add(projector.quads_per_draw(view, object) * draws)
                 .filter(|total| *total <= limits.maximum_quads)
         })
         .ok_or(Error::Scene(tilewright_scene::Error::LimitExceeded))?;
@@ -1205,6 +1246,8 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
                 && water.flow.iter().all(|flow| flow.abs() <= 16.0)
                 && unit(&[water.ripple, water.glint])
         })
+        && unit(&[object.show_through])
+        && (object.show_through == 0.0 || object.anchor == Anchor::Standing)
         && object.cliff.is_none_or(|cliff| {
             object.anchor == Anchor::Ground
                 && object.footprint == [1, 1]
@@ -1748,10 +1791,21 @@ impl Projector {
             light: None,
             spot: false,
             water: None,
+            reveal: if object.show_through > 0.0 {
+                Reveal::Seen
+            } else {
+                Reveal::None
+            },
             pickable: object.pickable && !repeat && !sight.cut,
             sampling: self.sampling,
             layer: Layer::World,
         }
+    }
+
+    /// How often an object's quads count towards a view's limits: once for
+    /// each draw, and once for a copy that shows through what covers it.
+    fn draws(&self, object: &WorldObject) -> usize {
+        1 + usize::from(self.repeats(object)) + usize::from(object.show_through > 0.0)
     }
 
     /// Whether standing art takes its light along two sides of its tiles,
@@ -2205,6 +2259,7 @@ impl Projector {
                     ],
                     grayscale: 0.0,
                     spot: true,
+                    reveal: Reveal::None,
                     pickable: false,
                     ..base
                 },
@@ -2300,6 +2355,7 @@ impl Projector {
                     radius_uv: [extend_u as f32, extend_v as f32],
                 }),
                 light: None,
+                reveal: Reveal::None,
                 pickable: false,
                 ..base
             };
@@ -2735,6 +2791,10 @@ const MESH_STEPS: u16 = 4;
 /// Part numbers a tile's cliff faces take. An object's parts draw in order,
 /// so its ground, which covers their edges, is numbered after them.
 const FACE_PARTS: u16 = 2 * MAXIMUM_FACE_PARTS;
+
+/// Marks the part numbers of copies that show through what covers them. Standing
+/// art has only a few parts, and a repeat has 0x8000 and no copy.
+const COPY_PARTS: u16 = 0x4000;
 
 /// Whether a tile's corners differ in shade.
 #[allow(clippy::float_cmp)]
