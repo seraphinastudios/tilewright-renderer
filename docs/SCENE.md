@@ -91,7 +91,8 @@ move the texture, so outlines, coverage and picking stay as they are.
 - `ripple` and `glint` are how strong the two parts are, from 0 to 1.
 
 Glow quads and spots take no water. Renderers may differ by one step in the
-result, as for any tint.
+result, as for any tint, while points stay within about 500 units of 0. Further out
+they hold too few digits for that.
 
 ## Bloom
 
