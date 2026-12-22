@@ -1056,15 +1056,17 @@ fn validate(view: &WorldView, objects: &[&WorldObject], limits: SceneLimits) -> 
                 .map(|(level, terrain)| (*level, &terrain.heights)),
         )
         .map(|(level, heights)| Holes::new(heights).map(|holes| (level, holes)))
-        .collect::<Option<BTreeMap<i16, Holes>>>()
+        .collect::<Option<Vec<(i16, Holes)>>>()
         .ok_or(Error::InvalidValue)?;
     let valid = camera_ok(view)
         && objects.iter().all(|object| {
             object_ok(object, view.camera.projection, limits)
                 // No tile ground covers may be one its level marks as having
                 // no ground.
-                && holes.get(&object.level).is_some_and(|holes| {
-                    object.anchor != Anchor::Ground || !holes.cover(object.tile, object.footprint)
+                && holes.iter().any(|(level, holes)| {
+                    *level == object.level
+                        && (
+                    object.anchor != Anchor::Ground || !holes.cover(object.tile, object.footprint))
                 })
         });
     if !valid {
@@ -2093,8 +2095,8 @@ type DiagonalKey = (i16, i64);
 /// A diagonal and a column on it.
 type GroundKey = (DiagonalKey, i64);
 
-/// The marks on each ground tile key and on each
-/// diagonal of a level holding ground, for [`Projector::ground_places`]. The
+/// The marks on each ground tile key and on each diagonal of a level holding
+/// ground, for [`Projector::ground_places`]. The
 /// keys are sorted once, so marking is a binary search and reading an
 /// object's mark an index, whatever the keys.
 struct GroundMarks {

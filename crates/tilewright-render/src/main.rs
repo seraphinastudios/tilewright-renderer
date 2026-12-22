@@ -151,8 +151,17 @@ fn render_window() -> Result<(), String> {
     Err("window support is not compiled; rebuild with --features sdl3".to_owned())
 }
 
-fn render_corpus() -> Result<(), String> {
-    let cases = [
+type CorpusCase = (
+    &'static str,
+    Result<tilewright_scene::SceneBundle, tilewright_scene::Error>,
+    Result<
+        std::sync::Arc<tilewright_render_testkit::FakeResourceProvider>,
+        tilewright_render_resources::Error,
+    >,
+);
+
+fn corpus_cases() -> [CorpusCase; 10] {
+    [
         (
             "overlap-square",
             synthetic_scene(16, 16),
@@ -203,9 +212,12 @@ fn render_corpus() -> Result<(), String> {
             shared_ui_scene(480, 288),
             shared_ui_provider(),
         ),
-    ];
+    ]
+}
+
+fn render_corpus() -> Result<(), String> {
     let mut failures = Vec::new();
-    for (name, scene, resources) in cases {
+    for (name, scene, resources) in corpus_cases() {
         let scene = scene.map_err(|error| error.to_string())?;
         let viewport = scene.viewport();
         let mut renderer = WgpuRenderer::new(target(viewport.width, viewport.height))
