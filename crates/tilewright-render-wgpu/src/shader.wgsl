@@ -193,7 +193,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
 // Must match tilewright_scene::LIGHT_STEPS.
 const LIGHT_STEPS: f32 = 32767.0;
 // Must match tilewright_render_resources::LIGHT_NUDGE.
-const LIGHT_NUDGE: f32 = 0.001;
+const LIGHT_NUDGE: f32 = 1.0 / 1023.0;
 
 struct LitVertexOutput {
     @builtin(position) position: vec4<f32>,
