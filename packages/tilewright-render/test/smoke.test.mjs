@@ -195,7 +195,16 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.equal(result.busy, 'busy');
     assert.deepEqual(result.keptWhileBusy, [4, 4]);
     assert.equal(result.afterBusy, 'none');
-    assert.deepEqual(result.destroyed, ['destroyed', 'destroyed']);
+    assert.deepEqual(result.destroyed, ['destroyed', 'destroyed', 'destroyed']);
+    const { picking } = result;
+    assert.equal(picking.terrain.wrong, 0);
+    assert.ok(picking.terrain.objects > 300 && picking.terrain.ground > 300);
+    assert.deepEqual(picking.hill, { object: 100, ground: { object: 25, tile: [3, 3], level: 0 } });
+    assert.deepEqual(picking.outside, [{}, {}, {}]);
+    assert.equal(picking.invalid, 'invalid-argument');
+    assert.equal(picking.resized, 'invalid-target');
+    assert.deepEqual(picking.scene, { object: 7 });
+    assert.equal(result.busyPick, 'busy');
   });
 }
 

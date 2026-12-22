@@ -95,6 +95,26 @@ export interface TextureHandle extends TextureIdentity {
 /** An image `uploadImage` can read. */
 export type ImageSource = CanvasImageSource | ImageData;
 
+/** What a point of the scene shows, from `TilewrightRenderer.pick`. */
+export interface Picked {
+  /**
+   * The ID of the topmost pickable object: the one `readFrame` reports in
+   * `semanticIds` there. Transparent texels let what is behind them through.
+   */
+  readonly object?: number;
+  /**
+   * The topmost ground of a submitted world, pickable or not, whatever stands
+   * in front of it: its object, tile and level. A double-drawn tile counts
+   * where its second copy shows. Ground opened by the cutaway
+   * does not count.
+   */
+  readonly ground?: {
+    readonly object: number;
+    readonly tile: readonly [number, number];
+    readonly level: number;
+  };
+}
+
 /** One frame read back: colour plus the exact picking planes. */
 export interface Frame {
   readonly width: number;
@@ -685,6 +705,33 @@ export class TilewrightRenderer {
    */
   renderReference(): Frame {
     return this.#call((inner) => frameFrom(inner.renderReference()));
+  }
+
+  /**
+   * What the submitted scene shows at a point of the drawing buffer, without
+   * drawing or reading back a frame. For a pointer event over the canvas:
+   *
+   * ```ts
+   * const scale = canvas.width / canvas.clientWidth;
+   * renderer.pick(event.offsetX * scale, event.offsetY * scale);
+   * ```
+   */
+  pick(x: number, y: number): Picked {
+    const [column, row] = [x, y].map((value) => {
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new TilewrightError('invalid-argument', 'the point must be finite');
+      }
+      return Math.floor(value);
+    }) as [number, number];
+    const outside = column < 0 || row < 0 || column >= this.#width || row >= this.#height;
+    // Asked outside the scene too, so errors do not depend on the point.
+    const [object = 0, ground = 0, tileX = 0, tileY = 0, level = 0] = this.#call((inner) =>
+      outside ? inner.pick(0xffff_ffff, 0xffff_ffff) : inner.pick(column, row),
+    );
+    return {
+      ...(object === 0 ? {} : { object }),
+      ...(ground === 0 ? {} : { ground: { object: ground, tile: [tileX, tileY], level } }),
+    };
   }
 
   /** Work counts from the most recent frame. */

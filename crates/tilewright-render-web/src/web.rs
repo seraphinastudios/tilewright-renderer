@@ -13,6 +13,7 @@
 use crate::{
     errors::{CodedError, parse_digest, safe_integer},
     packed::{SceneHeader, decode_scene},
+    pick::pick,
     textures::WebTextures,
     world::{decode_cutaway, decode_fog, decode_heights, decode_objects},
 };
@@ -132,6 +133,8 @@ struct Inner {
     /// `None` once destroyed: the device and its caches are released.
     renderer: Option<WgpuRenderer>,
     scene: Option<SceneBundle>,
+    /// The world `scene` is the last frame of, if it is one's.
+    world: Option<Rc<RefCell<RetainedWorld>>>,
 }
 
 impl Inner {
@@ -143,6 +146,7 @@ impl Inner {
     fn release(&mut self) {
         self.renderer = None;
         self.scene = None;
+        self.world = None;
     }
 }
 
@@ -252,6 +256,7 @@ impl WebRenderer {
             inner: Rc::new(RefCell::new(Inner {
                 renderer: Some(renderer),
                 scene: None,
+                world: None,
             })),
             state: Rc::new(State::default()),
             textures: Arc::new(textures),
@@ -387,6 +392,7 @@ impl WebRenderer {
             )));
         }
         inner.scene = Some(scene);
+        inner.world = None;
         Ok(())
     }
 
@@ -407,7 +413,10 @@ impl WebRenderer {
             sampling: Sampling::Nearest,
         };
         Ok(WebWorld {
-            world: RefCell::new(RetainedWorld::new(camera, SceneLimits::default())),
+            world: Rc::new(RefCell::new(RetainedWorld::new(
+                camera,
+                SceneLimits::default(),
+            ))),
             staged: RefCell::new(WorldUpdate::default()),
             camera: Cell::new(camera),
             staged_camera: Cell::new(camera),
@@ -445,6 +454,7 @@ impl WebRenderer {
         world.camera.set(camera);
         world.staged_camera.set(camera);
         inner.scene = Some(scene);
+        inner.world = Some(Rc::clone(&world.world));
         Ok(())
     }
 
@@ -457,7 +467,9 @@ impl WebRenderer {
     pub fn render(&self) -> Result<(), JsError> {
         self.ready()?;
         let mut inner = self.inner.try_borrow_mut().map_err(|_| busy())?;
-        let Inner { renderer, scene } = &mut *inner;
+        let Inner {
+            renderer, scene, ..
+        } = &mut *inner;
         let renderer = renderer.as_mut().ok_or_else(destroyed)?;
         let scene = scene.as_ref().ok_or_else(no_scene)?;
         renderer
@@ -509,7 +521,9 @@ impl WebRenderer {
                 inner.release();
                 return Err(destroyed().into());
             }
-            let Inner { renderer, scene } = &mut *inner;
+            let Inner {
+                renderer, scene, ..
+            } = &mut *inner;
             let scene = scene.as_ref().ok_or_else(no_scene)?;
             test_point("readback");
             let frame = renderer
@@ -600,6 +614,39 @@ impl WebRenderer {
         Ok(WebFrame::from(frame))
     }
 
+    /// What the current scene shows at a pixel of it: the topmost pickable
+    /// object's ID, then the topmost ground's object ID, tile x, tile y and
+    /// level. An ID of 0 means none; only a world's scene has ground.
+    ///
+    /// # Errors
+    /// Throws `invalid-target` without a scene of the canvas's size, as
+    /// `render` does, `unknown-texture` if a
+    /// texture shown there has been removed, `resource`, or `busy`.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn pick(&self, x: u32, y: u32) -> Result<Vec<f64>, JsError> {
+        self.ready()?;
+        let inner = self.inner.try_borrow().map_err(|_| busy())?;
+        let scene = inner.scene.as_ref().ok_or_else(no_scene)?;
+        let target = inner.renderer.as_ref().ok_or_else(destroyed)?.target();
+        let viewport = scene.viewport();
+        if (viewport.width, viewport.height) != (target.width, target.height) {
+            return Err(render_error(&tilewright_render_api::Error::InvalidTarget));
+        }
+        let world = inner.world.as_ref().map(|world| world.borrow());
+        let picked = pick(scene, world.as_deref(), &self.textures, [x, y]).map_err(js_error)?;
+        let object = picked.object.map_or(0, |id| id.0);
+        let (id, [tile_x, tile_y], level) = picked.ground.map_or((0, [0; 2], 0), |(id, ground)| {
+            (id.0, ground.tile, ground.level)
+        });
+        Ok(vec![
+            f64::from(object),
+            f64::from(id),
+            tile_x as f64,
+            tile_y as f64,
+            f64::from(level),
+        ])
+    }
+
     /// Work counts from the most recent frame.
     ///
     /// # Errors
@@ -630,7 +677,7 @@ impl WebRenderer {
 /// together by [`WebRenderer::submit_world`].
 #[wasm_bindgen]
 pub struct WebWorld {
-    world: RefCell<RetainedWorld>,
+    world: Rc<RefCell<RetainedWorld>>,
     staged: RefCell<WorldUpdate>,
     /// The camera of the last submitted frame.
     camera: Cell<Camera>,

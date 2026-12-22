@@ -15,6 +15,7 @@
 
 pub mod errors;
 pub mod packed;
+pub mod pick;
 pub mod textures;
 pub mod world;
 

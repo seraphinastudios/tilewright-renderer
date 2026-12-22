@@ -211,6 +211,11 @@ requestAnimationFrame(frame);
   semantic, depth and coverage planes. From the call until it settles the
   renderer is busy: every other call fails with `busy`. `renderReference()`
   returns the CPU reference frame for the same scene.
+- `pick(x, y)` tells what the submitted scene shows at a point of the drawing
+  buffer, on the CPU and without reading back a frame: the `object` that
+  `semanticIds` has there and, if the scene is a world's, the `ground` behind
+  it (see [picking](#picking)). It reads the uploaded textures, so it fails
+  with `unknown-texture` where one the scene shows has been removed.
 - `finish()` resolves once the GPU has finished every submitted frame;
   awaiting it after `render()` measures a frame's GPU time. It keeps the
   renderer busy until it settles, as `readFrame()` does.
@@ -303,6 +308,23 @@ renderer.render();
   neighbouring texel where a sample lies almost on a texel's edge: about 2%
   of the pixels of a hilly view. Which object covers each pixel is not
   affected, nor is flat ground or standing art.
+
+### Picking
+
+```ts
+canvas.addEventListener('pointermove', (event) => {
+  const scale = canvas.width / canvas.clientWidth;
+  const { object, ground } = renderer.pick(event.offsetX * scale, event.offsetY * scale);
+  // object: 1001, ground: { object: 1, tile: [0, 0], level: 0 }
+});
+```
+
+`object` is the topmost pickable object; transparent texels let what is behind
+them through. `ground` is the topmost ground art under the point, whatever
+stands in front of it, and allows for height, levels and cliff faces, which
+belong to their tile. Ground counts even if it is not `pickable`, but not where
+the cutaway opened it. Both answer for the last submitted frame, so submit a
+moved camera before picking with it, and submit again after `resize()`.
 
 ### Slopes and cliffs
 
