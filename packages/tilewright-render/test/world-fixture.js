@@ -1,0 +1,151 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+// The corpus world views, ported from tilewright-render-testkit
+// (src/world.rs) to the TypeScript API. Every texel is generated from
+// constants; no game or third-party art is used.
+
+const GRASS = 101;
+const SAND = 102;
+const PILLAR = 103;
+const ORB = 104;
+const MEADOW = 105;
+const STONE = 106;
+
+function image(id, width, height, texel) {
+  const rgba = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const colour = texel(x, y);
+      if (colour) {
+        rgba.set([...colour, 255], (y * width + x) * 4);
+      }
+    }
+  }
+  return { id, width, height, rgba };
+}
+
+/** A 48 × 23 isometric diamond: rows widen by 4 px to 48 at row 11. */
+function diamond(id, primary, secondary) {
+  return image(id, 48, 23, (x, y) => {
+    const half = 2 + 2 * Math.min(y, 22 - y);
+    if (x < 24 - half || x >= 24 + half) {
+      return undefined;
+    }
+    return (Math.floor(x / 6) + Math.floor(y / 3)) % 2 === 0 ? primary : secondary;
+  });
+}
+
+const square = (id, primary, border) =>
+  image(id, 16, 16, (x, y) => (x === 0 || y === 0 ? border : primary));
+
+/** The corpus world textures, as uploads. */
+export function worldTextures() {
+  return [
+    diamond(GRASS, [70, 150, 60], [60, 130, 55]),
+    diamond(SAND, [210, 190, 120], [190, 170, 105]),
+    image(PILLAR, 16, 40, (x, y) => {
+      const shade = 80 + y * 4;
+      return y >= 2 && x >= 3 && x < 13 ? [shade, Math.floor(shade / 2), 200] : undefined;
+    }),
+    image(ORB, 10, 10, (x, y) =>
+      (2 * x - 9) ** 2 + (2 * y - 9) ** 2 <= 64 ? [250, 220, 90] : undefined,
+    ),
+    square(MEADOW, [90, 160, 70], [70, 130, 60]),
+    square(STONE, [130, 130, 140], [100, 100, 110]),
+  ];
+}
+
+const standing = (id, tile, texture, more = {}) => ({
+  id,
+  tile,
+  rank: 3,
+  anchor: 'standing',
+  texture,
+  ...more,
+});
+
+/** Testkit's `iso_world_scene`: a hill with stretched terrain and effects. */
+export function isoWorld(renderer, textures) {
+  const size = 6;
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [3, 3] },
+    clearColor: [0.05, 0.05, 0.08, 1],
+    groundRanks: 3,
+  });
+  const values = [];
+  for (let row = 0; row < size; row += 1) {
+    for (let column = 0; column < size; column += 1) {
+      const distance = Math.max(Math.abs(row - 2), Math.abs(column - 3));
+      values.push(Math.max(3 - distance, 0) * 8);
+      world.put({
+        id: row * size + column + 1,
+        tile: [column, row],
+        rank: 1,
+        anchor: 'ground',
+        texture: textures.get((row + column) % 3 === 0 ? SAND : GRASS),
+      });
+    }
+  }
+  world.setHeights({ origin: [0, 0], width: size, height: size, values });
+  world.put(standing(37, [1, 4], textures.get(PILLAR), { doubleDraw: true }));
+  world.put(
+    standing(38, [4, 1], textures.get(ORB), {
+      z: 6,
+      glow: { color: [1, 0.6, 0.1, 0.9], radius: 3, pulseMillis: 1_000 },
+    }),
+  );
+  world.put(
+    standing(39, [3, 2], textures.get(PILLAR), { tint: [0.6, 1, 0.8], grayscale: 0.5, alpha: 0.8 }),
+  );
+  world.put(standing(40, [2, 4], textures.get(ORB), { rotation: 30, scale: [2, 1.5] }));
+  return world;
+}
+
+/** Testkit's `top_down_world_scene`: a field with an animated object. */
+export function topDownWorld(renderer, textures) {
+  const world = renderer.world({
+    projection: { kind: 'top-down', tileSize: 16 },
+    camera: { center: [3, 2] },
+    clearColor: [0, 0, 0, 1],
+    stretch: { enabled: false },
+    groundRanks: 3,
+  });
+  for (let row = 0; row < 4; row += 1) {
+    for (let column = 0; column < 6; column += 1) {
+      world.put({
+        id: row * 6 + column + 1,
+        tile: [column, row],
+        anchor: 'ground',
+        texture: textures.get(row === 2 ? STONE : MEADOW),
+      });
+    }
+  }
+  world.put({
+    id: 25,
+    tile: [2, 1],
+    rank: 3,
+    anchor: 'standing',
+    animation: {
+      frames: [
+        { texture: textures.get(PILLAR), millis: 200 },
+        { texture: textures.get(ORB), millis: 200 },
+      ],
+    },
+  });
+  world.put(
+    standing(26, [4, 3], textures.get(ORB), { glow: { color: [0.3, 0.6, 1, 1], radius: 2 } }),
+  );
+  world.put(standing(27, [2, 2], textures.get(PILLAR)));
+  return world;
+}
+
+/** Changes `isoWorld` as play would: something moves, appears and leaves. */
+export function changeIsoWorld(world, textures) {
+  world.update(37, { tile: [2, 5], doubleDraw: false });
+  world.update(38, { offset: [5, -3] });
+  world.remove(39);
+  world.put(standing(41, [0, 0], textures.get(PILLAR)));
+  world.setCamera({ center: [2.5, 3.25] });
+}

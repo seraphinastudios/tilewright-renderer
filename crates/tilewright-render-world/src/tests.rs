@@ -1575,7 +1575,8 @@ fn ground_first_reach_stays_bounded_at_tiny_zooms() {
     // diagonal; the order is decided before culling drops the quads.
     view.objects[0].z = -1;
     view.camera.zoom = 1e-12;
-    let first = super::Projector::new(&view, SceneLimits::default()).ground_first(&view);
+    let first = super::Projector::new(&view, SceneLimits::default())
+        .ground_first(&view, &view.objects.iter().collect::<Vec<_>>());
     // Objects: the tall one, then ground (0, 0), (1, 0), (0, 1), (1, 1).
     assert_eq!(first, [false, true, false, false, true]);
 }
@@ -1661,7 +1662,8 @@ fn huge_offsets_cannot_overflow_the_ground_first_columns() {
                 vec![object, ground(1, [1, 1]), ground(2, [-2, -2])],
                 HeightField::empty(),
             );
-            let first = super::Projector::new(&view, SceneLimits::default()).ground_first(&view);
+            let first = super::Projector::new(&view, SceneLimits::default())
+                .ground_first(&view, &view.objects.iter().collect::<Vec<_>>());
             assert_eq!(first.len(), 3);
             // Emission may reject the view; ordering must not panic first.
             let _ = compile(&view, SceneLimits::default());
@@ -1684,7 +1686,8 @@ fn reached(object: WorldObject, zoom: f32, heights: HeightField) -> Vec<bool> {
         heights,
     );
     view.camera.zoom = zoom;
-    super::Projector::new(&view, SceneLimits::default()).ground_first(&view)
+    super::Projector::new(&view, SceneLimits::default())
+        .ground_first(&view, &view.objects.iter().collect::<Vec<_>>())
 }
 
 fn sunk(width: u32, height: u32) -> WorldObject {
@@ -1817,7 +1820,8 @@ fn wide_double_drawn_art_holds_back_raised_ground_two_diagonals_ahead() {
         field([0, 0], 2, 2, &[Some(0), Some(0), Some(0), Some(16)]),
     );
     view.stretch.enabled = false;
-    let first = super::Projector::new(&view, SceneLimits::default()).ground_first(&view);
+    let first = super::Projector::new(&view, SceneLimits::default())
+        .ground_first(&view, &view.objects.iter().collect::<Vec<_>>());
     assert_eq!(first, [false, true, true, false]);
 }
 

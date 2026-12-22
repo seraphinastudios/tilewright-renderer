@@ -7,6 +7,7 @@
 
 use crate::{packed::DecodeError, textures::TextureError};
 use tilewright_render_api::Error as RenderError;
+use tilewright_render_world::{Error as WorldError, UpdateError};
 
 /// An error code and its human-readable detail.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,6 +67,20 @@ impl From<&DecodeError> for CodedError {
                 Self::new("limit-exceeded", "the scene exceeds a scene limit")
             }
             DecodeError::Scene(error) => Self::new("invalid-scene", format!("{error:?}")),
+        }
+    }
+}
+
+impl From<UpdateError> for CodedError {
+    fn from(error: UpdateError) -> Self {
+        match error {
+            UpdateError::Object(id) => {
+                Self::new("invalid-world", format!("object {} is invalid", id.0))
+            }
+            UpdateError::World(WorldError::Scene(tilewright_scene::Error::LimitExceeded)) => {
+                Self::new("limit-exceeded", "the world exceeds a scene limit")
+            }
+            UpdateError::World(error) => Self::new("invalid-world", error.to_string()),
         }
     }
 }

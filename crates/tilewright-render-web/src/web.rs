@@ -14,6 +14,7 @@ use crate::{
     errors::{CodedError, parse_digest, safe_integer},
     packed::{SceneHeader, decode_scene},
     textures::WebTextures,
+    world::{decode_heights, decode_objects},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -24,7 +25,10 @@ use tilewright_render_api::{
     BackendPreference, FrameOutput, RenderRequest, Renderer, TargetDescriptor, TargetKind,
 };
 use tilewright_render_wgpu::{LossSignal, WgpuRenderer};
-use tilewright_scene::{ResourceId, SceneBundle, SceneLimits, Viewport};
+use tilewright_render_world::{
+    Camera, CornerRule, Projection, RetainedWorld, Stretch, WorldUpdate,
+};
+use tilewright_scene::{ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport};
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, OffscreenCanvas};
 
@@ -385,6 +389,64 @@ impl WebRenderer {
         Ok(())
     }
 
+    /// An empty tile world drawing this renderer's textures. Its camera must
+    /// be set before the first [`WebRenderer::submit_world`].
+    ///
+    /// # Errors
+    /// Throws `busy` or `destroyed`.
+    #[wasm_bindgen(js_name = createWorld)]
+    pub fn create_world(&self) -> Result<WebWorld, JsError> {
+        self.ready()?;
+        let camera = Camera {
+            projection: Projection::TopDown { tile_size: 1 },
+            center: [0.0, 0.0],
+            zoom: 1.0,
+            width: 1,
+            height: 1,
+            sampling: Sampling::Nearest,
+        };
+        Ok(WebWorld {
+            world: RefCell::new(RetainedWorld::new(camera, SceneLimits::default())),
+            staged: RefCell::new(WorldUpdate::default()),
+            camera: Cell::new(camera),
+            staged_camera: Cell::new(camera),
+            textures: self.textures.clone(),
+        })
+    }
+
+    /// Applies a world's staged changes together and makes the result the
+    /// scene that [`WebRenderer::render`] and [`WebRenderer::read_frame`]
+    /// draw. Whether it succeeds or not, nothing stays staged.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`, `limit-exceeded`, `invalid-argument` or
+    /// `busy`; the world and the previous scene stay as they were.
+    #[wasm_bindgen(js_name = submitWorld)]
+    pub fn submit_world(&self, world: &WebWorld, clock_millis: f64) -> Result<(), JsError> {
+        let update = world.staged.take();
+        let camera = world.staged_camera.replace(world.camera.get());
+        self.ready()?;
+        test_point("submit");
+        let clock_millis = safe_integer(clock_millis, "clockMillis").map_err(js_error)?;
+        let mut inner = self.inner.try_borrow_mut().map_err(|_| busy())?;
+        let target = inner.renderer()?.target();
+        let camera = Camera {
+            width: target.width,
+            height: target.height,
+            ..camera
+        };
+        let scene = world
+            .world
+            .try_borrow_mut()
+            .map_err(|_| busy())?
+            .frame(update, camera, clock_millis)
+            .map_err(js_error)?;
+        world.camera.set(camera);
+        world.staged_camera.set(camera);
+        inner.scene = Some(scene);
+        Ok(())
+    }
+
     /// Draws the current scene into the canvas.
     ///
     /// # Errors
@@ -560,6 +622,140 @@ impl WebRenderer {
             readback_bytes: number(metrics.readback_bytes),
             frame_cpu_micros: number(metrics.frame_cpu_micros),
         })
+    }
+}
+
+/// A tile world kept between frames. Changes are staged here and applied
+/// together by [`WebRenderer::submit_world`].
+#[wasm_bindgen]
+pub struct WebWorld {
+    world: RefCell<RetainedWorld>,
+    staged: RefCell<WorldUpdate>,
+    /// The camera of the last submitted frame.
+    camera: Cell<Camera>,
+    staged_camera: Cell<Camera>,
+    textures: Arc<WebTextures>,
+}
+
+#[wasm_bindgen]
+impl WebWorld {
+    /// Drops every staged change.
+    pub fn discard(&self) {
+        self.staged.take();
+        self.staged_camera.set(self.camera.get());
+    }
+
+    /// Stages removing every object, those staged so far included.
+    pub fn clear(&self) {
+        let mut staged = self.staged.borrow_mut();
+        staged.clear = true;
+        staged.objects.clear();
+    }
+
+    /// Stages packed object records and the IDs of objects to remove.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`, `unknown-texture` or `limit-exceeded`.
+    pub fn change(&self, records: &[u8], removed: &[u32]) -> Result<(), JsError> {
+        let objects =
+            decode_objects(records, &self.textures, SceneLimits::default()).map_err(js_error)?;
+        let mut staged = self.staged.borrow_mut();
+        for id in removed {
+            staged.remove(SemanticId(*id));
+        }
+        for object in objects {
+            staged.put(object);
+        }
+        Ok(())
+    }
+
+    /// Stages the height field: row-major heights, `i32::MIN` for tiles
+    /// without ground.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`.
+    #[wasm_bindgen(js_name = setHeights)]
+    pub fn set_heights(
+        &self,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+        heights: &[i32],
+    ) -> Result<(), JsError> {
+        self.staged.borrow_mut().heights =
+            Some(decode_heights([x, y], width, height, heights).map_err(js_error)?);
+        Ok(())
+    }
+
+    /// Stages terrain stretching. `rule` is 0 for the mean, 1 for the
+    /// highest and 2 for the lowest neighbour; a negative `cliff` means no
+    /// cliff threshold.
+    #[wasm_bindgen(js_name = setStretch)]
+    pub fn set_stretch(&self, enabled: bool, rule: u32, cliff: i32, pixels_per_unit: f32) {
+        self.staged.borrow_mut().stretch = Some(Stretch {
+            enabled,
+            rule: match rule {
+                1 => CornerRule::Max,
+                2 => CornerRule::Min,
+                _ => CornerRule::Mean,
+            },
+            cliff_threshold: (cliff >= 0).then_some(cliff),
+            pixels_per_unit,
+        });
+    }
+
+    /// Stages the number of ground layer ranks top-down views draw first.
+    #[wasm_bindgen(js_name = setGroundRanks)]
+    pub fn set_ground_ranks(&self, ranks: u16) {
+        self.staged.borrow_mut().ground_layer_ranks = Some(ranks);
+    }
+
+    /// Stages the background colour.
+    #[wasm_bindgen(js_name = setClearColor)]
+    pub fn set_clear_color(&self, red: f32, green: f32, blue: f32, alpha: f32) {
+        self.staged.borrow_mut().clear_color = Some([red, green, blue, alpha]);
+    }
+
+    /// Stages the camera. A `tile_height` of 0 is a top-down view of square
+    /// tiles; any other is isometric.
+    #[wasm_bindgen(js_name = setCamera)]
+    pub fn set_camera(
+        &self,
+        tile_width: u32,
+        tile_height: u32,
+        x: f64,
+        y: f64,
+        zoom: f32,
+        linear: bool,
+    ) {
+        self.staged_camera.set(Camera {
+            projection: if tile_height == 0 {
+                Projection::TopDown {
+                    tile_size: tile_width,
+                }
+            } else {
+                Projection::Isometric {
+                    tile_width,
+                    tile_height,
+                }
+            },
+            center: [x, y],
+            zoom,
+            sampling: if linear {
+                Sampling::Linear
+            } else {
+                Sampling::Nearest
+            },
+            ..self.staged_camera.get()
+        });
+    }
+
+    /// The number of objects in the last submitted frame.
+    #[wasm_bindgen(getter, js_name = objectCount)]
+    #[must_use]
+    pub fn object_count(&self) -> usize {
+        self.world.borrow().len()
     }
 }
 

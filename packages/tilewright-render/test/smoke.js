@@ -5,60 +5,19 @@
 // backend named in the query string and reports the comparison with the CPU
 // reference as `window.smokeResult`; test/smoke.test.mjs asserts on it.
 
-import { SceneBuilder, TilewrightError, TilewrightRenderer } from '../dist/index.js';
+import { SceneBuilder, TilewrightRenderer } from '../dist/index.js';
+import {
+  canvasPixels,
+  codeOf,
+  colourDifference,
+  equal,
+  maximumDifference,
+  planeDigests,
+} from './compare.js';
 import { ATLAS_ID, SIDE, atlasPixels, atlasScene } from './fixture.js';
 
 const WIDTH = 112;
 const HEIGHT = 64;
-
-async function sha256(array) {
-  const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-function maximumDifference(left, right) {
-  let maximum = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    maximum = Math.max(maximum, Math.abs(left[index] - right[index]));
-  }
-  return maximum;
-}
-
-function equal(left, right) {
-  return left.length === right.length && left.every((value, index) => value === right[index]);
-}
-
-/** Reads the canvas within the task that rendered it, before compositing. */
-function canvasPixels(canvas) {
-  const copy = new OffscreenCanvas(canvas.width, canvas.height);
-  const context = copy.getContext('2d', { willReadFrequently: true });
-  context.drawImage(canvas, 0, 0);
-  return context.getImageData(0, 0, canvas.width, canvas.height).data;
-}
-
-/** The largest colour difference; the canvas is opaque, so alpha is skipped. */
-function colourDifference(screen, rgba) {
-  if (screen.length !== rgba.length) {
-    return Infinity;
-  }
-  let maximum = 0;
-  for (let index = 0; index < screen.length; index += 4) {
-    for (let channel = 0; channel < 3; channel += 1) {
-      maximum = Math.max(maximum, Math.abs(screen[index + channel] - rgba[index + channel]));
-    }
-  }
-  return maximum;
-}
-
-async function codeOf(action) {
-  try {
-    await action();
-    return 'none';
-  } catch (error) {
-    return error instanceof TilewrightError ? error.code : `untyped: ${error}`;
-  }
-}
 
 function scene(renderer, texture) {
   return atlasScene(
@@ -293,12 +252,7 @@ async function run() {
     pickedObjects: new Set(frame.semanticIds).size,
     presented,
     presentedDifference,
-    referenceDigests: {
-      rgba8: await sha256(reference.rgba),
-      semantic_u32le: await sha256(reference.semanticIds),
-      depth_i16le: await sha256(reference.depth),
-      coverage_u8: await sha256(reference.coverage),
-    },
+    referenceDigests: await planeDigests(reference),
     metrics,
     unknownTexture,
     frameOutside,

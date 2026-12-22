@@ -6,8 +6,9 @@
 //! `packages/tilewright-render` wraps these bindings; see `docs/WEB.md`.
 //!
 //! Pages upload decoded RGBA8 textures into a [`textures::WebTextures`]
-//! store and submit scenes as [`packed`] quad records. The store and the
-//! record decoder build on every target so they are tested natively; the
+//! store and submit scenes as [`packed`] quad records, or keep a tile world
+//! and submit [`world`] changes. The store and the record decoders build on
+//! every target so they are tested natively; the
 //! bindings themselves exist only on `wasm32`.
 
 #![forbid(unsafe_code)]
@@ -15,9 +16,10 @@
 pub mod errors;
 pub mod packed;
 pub mod textures;
+pub mod world;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{WebFrame, WebMetrics, WebRenderer, set_trap_handler};
+pub use web::{WebFrame, WebMetrics, WebRenderer, WebWorld, set_trap_handler};

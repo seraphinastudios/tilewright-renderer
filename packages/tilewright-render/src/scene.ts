@@ -116,7 +116,7 @@ export function checkDigest(texture: TextureIdentity): string {
  * A texture's 32 digest bytes, parsed once per identity object: reuse the
  * handle `uploadTexture` returns rather than building identities per quad.
  */
-function digestBytes(texture: TextureIdentity): Uint8Array {
+export function digestBytes(texture: TextureIdentity): Uint8Array {
   let bytes = digests.get(texture);
   if (bytes === undefined) {
     const digest = checkDigest(texture);
@@ -143,7 +143,7 @@ const WHOLE_UVS: readonly [Point, Point, Point, Point] = [
 const WHITE: Color = [1, 1, 1, 1];
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 
-function integer(value: number, name: string, minimum: number, maximum: number): number {
+export function integer(value: number, name: string, minimum: number, maximum: number): number {
   if (!Number.isInteger(value) || value < minimum || value > maximum) {
     throw new TilewrightError(
       'invalid-argument',
@@ -153,7 +153,7 @@ function integer(value: number, name: string, minimum: number, maximum: number):
   return value;
 }
 
-const U32_MAX = 0xffff_ffff;
+export const U32_MAX = 0xffff_ffff;
 const SAFE_MAX = Number.MAX_SAFE_INTEGER;
 
 /**
@@ -179,7 +179,7 @@ export function colorChannels(value: unknown, name: string): Color {
  * in a reused buffer, so a short array must never leave a previous quad's
  * values behind.
  */
-function writeNumbers(
+export function writeNumbers(
   floats: Float32Array,
   offset: number,
   value: unknown,
