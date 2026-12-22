@@ -8,9 +8,9 @@
 
 use crate::{errors::CodedError, textures::WebTextures};
 use tilewright_render_world::{
-    Anchor, Animation, AnimationFrame, AnimationMode, Cutaway, FogField, GlowEffect, HeightField,
-    MAXIMUM_ANIMATION_FRAMES, MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_TILE_COORDINATE, TextureRef,
-    Visibility, WorldObject,
+    Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, Cutaway, FogField, GlowEffect,
+    HeightField, MAXIMUM_ANIMATION_FRAMES, MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_TILE_COORDINATE,
+    TextureRef, Visibility, WorldObject,
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -32,12 +32,16 @@ pub const FLAG_STANDING: u32 = 1 << 3;
 pub const MODE_SHIFT: u32 = 4;
 /// The object covers its own level, as a roof does.
 pub const FLAG_OVERHEAD: u32 = 1 << 6;
+/// One more frame record follows the animation's: the art of the ground's
+/// cliff faces, with no duration.
+pub const FLAG_CLIFF: u32 = 1 << 7;
 const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_DOUBLE_DRAW
     | FLAG_GLOW
     | FLAG_STANDING
     | (3 << MODE_SHIFT)
-    | FLAG_OVERHEAD;
+    | FLAG_OVERHEAD
+    | FLAG_CLIFF;
 
 fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
@@ -114,18 +118,29 @@ pub fn decode_objects(
             .ok_or_else(|| malformed("buffer ends inside an object"))?;
         let head = Words(head);
         let count = head.word(26) as usize;
+        let cliff = head.word(1) & FLAG_CLIFF != 0;
         if count > MAXIMUM_ANIMATION_FRAMES {
             return Err(too_many("an animation lists too many frames"));
         }
         let (frames, rest) = rest
-            .split_at_checked(count * OBJECT_FRAME_BYTES)
+            .split_at_checked((count + usize::from(cliff)) * OBJECT_FRAME_BYTES)
             .ok_or_else(|| malformed("buffer ends inside an animation"))?;
         records = rest;
-        let frames = frames
+        let mut frames = frames
             .chunks_exact(OBJECT_FRAME_BYTES)
             .map(|frame| decode_frame(&Words(frame), textures))
             .collect::<Result<Vec<_>, _>>()?;
-        objects.push(decode_object(&head, frames)?);
+        let cliff = cliff.then(|| frames.pop()).flatten();
+        if cliff.is_some_and(|art| art.millis != 0) {
+            return Err(malformed("cliff art has no duration"));
+        }
+        objects.push(WorldObject {
+            cliff: cliff.map(|art| CliffArt {
+                texture: art.texture,
+                rect: art.rect,
+            }),
+            ..decode_object(&head, frames)?
+        });
     }
     Ok(objects)
 }
@@ -188,6 +203,7 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         pickable: flags & FLAG_PICKABLE != 0,
         level,
         overhead: flags & FLAG_OVERHEAD != 0,
+        cliff: None,
     })
 }
 
@@ -316,7 +332,7 @@ pub fn decode_cutaway(tile: [f64; 2], level: i16, opacity: f32) -> Result<Cutawa
 #[allow(clippy::cast_precision_loss)]
 pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     let frames = &object.animation.frames;
-    let mut bytes = Vec::with_capacity(OBJECT_HEAD_BYTES + frames.len() * OBJECT_FRAME_BYTES);
+    let mut bytes = Vec::with_capacity(OBJECT_HEAD_BYTES + (frames.len() + 1) * OBJECT_FRAME_BYTES);
     let mode = match object.animation.mode {
         AnimationMode::Loop => 0,
         AnimationMode::PingPong => 1,
@@ -332,7 +348,8 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
             | flag(object.glow.is_some(), FLAG_GLOW)
             | flag(object.anchor == Anchor::Standing, FLAG_STANDING)
             | (mode << MODE_SHIFT)
-            | flag(object.overhead, FLAG_OVERHEAD),
+            | flag(object.overhead, FLAG_OVERHEAD)
+            | flag(object.cliff.is_some(), FLAG_CLIFF),
     );
     word(halves(object.layer_rank, object.sub_layer.cast_unsigned()));
     word(halves(object.footprint[0], object.footprint[1]));
@@ -367,7 +384,12 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     glow.into_iter().for_each(&mut word);
     word(u32::try_from(frames.len()).unwrap_or(u32::MAX));
     word(i32::from(object.level).cast_unsigned());
-    for frame in frames {
+    let cliff = object.cliff.map(|art| AnimationFrame {
+        texture: art.texture,
+        rect: art.rect,
+        millis: 0,
+    });
+    for frame in frames.iter().chain(&cliff) {
         bytes.extend_from_slice(&frame.texture.id.0.to_le_bytes());
         bytes.extend_from_slice(&frame.texture.revision.to_le_bytes());
         let rect = frame
@@ -389,8 +411,8 @@ mod tests {
     };
     use crate::textures::WebTextures;
     use tilewright_render_world::{
-        Anchor, Animation, AnimationFrame, AnimationMode, GlowEffect, TextureRef, Visibility,
-        WorldObject,
+        Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, GlowEffect, TextureRef,
+        Visibility, WorldObject,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -446,6 +468,10 @@ mod tests {
             pickable: false,
             level: -3,
             overhead: true,
+            cliff: Some(CliffArt {
+                texture,
+                rect: None,
+            }),
         }
     }
 
@@ -462,7 +488,7 @@ mod tests {
         };
         let objects = vec![object(texture), plain];
         let bytes: Vec<u8> = objects.iter().flat_map(encode_object).collect();
-        assert_eq!(bytes.len(), 2 * OBJECT_HEAD_BYTES + 4 * OBJECT_FRAME_BYTES);
+        assert_eq!(bytes.len(), 2 * OBJECT_HEAD_BYTES + 5 * OBJECT_FRAME_BYTES);
         assert_eq!(decode(&bytes, &textures), Ok(objects));
         assert_eq!(decode(&[], &textures), Ok(vec![]));
     }
@@ -486,7 +512,7 @@ mod tests {
                 .unwrap_err()
                 .contains("ends inside an animation")
         );
-        assert!(with_word(1, 1 << 7).contains("unknown object flag"));
+        assert!(with_word(1, 1 << 8).contains("unknown object flag"));
         assert!(with_word(1, 3 << 4).contains("unknown animation mode"));
         assert!(with_word(1, 8).contains("glow values without"));
         assert!(with_word(27, 1 << 15).contains("level out of range"));

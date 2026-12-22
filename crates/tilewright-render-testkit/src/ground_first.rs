@@ -82,6 +82,7 @@ fn view(standing: Option<WorldObject>, heights: HeightField, ground: TextureRef)
         cutaway: None,
         fog: std::collections::BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
+        slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }
 }

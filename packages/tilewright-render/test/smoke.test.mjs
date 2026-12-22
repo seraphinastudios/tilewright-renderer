@@ -142,13 +142,22 @@ for (const backend of ['webgl2', 'webgpu']) {
       return;
     }
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
-    const { iso, flat, changed, resized, levels, open } = result;
+    const { iso, flat, changed, resized, levels, open, terrain } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
     // renders them to the manifest's exact digests.
     assert.deepEqual(iso.digests, corpusCase('world-iso-terrain').digests);
     assert.deepEqual(resized.digests, corpusCase('world-top-down').digests);
     assert.deepEqual(levels.digests, corpusCase('world-levels').digests);
-    for (const [name, frame] of Object.entries({ iso, flat, changed, resized, levels, open })) {
+    assert.deepEqual(terrain.digests, corpusCase('world-terrain').digests);
+    for (const [name, frame] of Object.entries({
+      iso,
+      flat,
+      changed,
+      resized,
+      levels,
+      open,
+      terrain,
+    })) {
       const { shifted, unmatched } = frame;
       context.diagnostic(`${name}: ${shifted} pixels take a neighbouring texel`);
       assert.equal(unmatched, 0, `${name}: ${unmatched} pixels match nothing near them`);

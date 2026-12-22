@@ -117,6 +117,24 @@ never depends on the order of earlier updates.
   wider than twice the seam bleed, and tile coordinates and the camera centre
   stay within ±2⁴⁰; a view whose projected corners overflow is rejected rather
   than culled.
+- **Slope light.** An optional light shades ground by how its slope faces it,
+  as a brightness of each corner of its quads. Level ground keeps its
+  brightness, slopes towards the light gain and slopes away lose, up to the
+  chosen strength. The slope at a corner comes from the four tiles around it,
+  and only from pairs that blend, so tiles with the same blending neighbours
+  shade it alike and slopes run on smoothly, beside cliffs and holes too;
+  across a cliff each side uses its own tiles. Slopes that face right away
+  from the light turn black at full strength. A flat tile beside a slope is cut into
+  4 × 4 parts along whole pixels, which moves no texel.
+- **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
+  front edges end higher than the neighbours in front, a face covers the drop:
+  both front sides in isometric views, the lower one in top-down views. The
+  art spans the edge once and repeats downwards from the top, at most 64
+  times, then stretches, and is cut off where the face ends. Faces belong to their tile: they pick as it and draw
+  just before its ground, which covers their top edge, as the ground in front
+  covers the bottom one. They reach a pixel under both, so translucent ground
+  shows a darker line there. A neighbour without a height of its own, such as one
+  outside the field, gets no face.
 - **Standing art** sits with its bottom centre on the front of its footprint,
   raised by the tile height and the object's `z`. Multi-tile footprints order
   by their front tile.
@@ -270,7 +288,8 @@ never depends on the order of earlier updates.
   edge to stay closed. So does standing art meant to abut its neighbours, such
   as walls built from segments.
 - **Validation.** Every quad the objects and their double-draw repeats will
-  emit (16 for a bent isometric tile, 2 for a glowing object) is counted
+  emit (16 for a bent or unevenly shaded isometric tile, 2 for a glowing
+  object, up to 65 for a cliff face) is counted
   against the scene's quad budget before anything is ordered or culled,
   animations list at most 1,024 frames each and twice that budget together,
   naming at most 4,096 distinct textures across every frame (a sheet counts

@@ -123,6 +123,20 @@ export interface WorldObjectInput {
   readonly level?: number;
   /** Covers its own level, as a roof does, so a cutaway there can open it. */
   readonly overhead?: boolean;
+  /**
+   * Art for the cliff faces under a ground tile, shown wherever the terrain
+   * drops at a hard edge in front of it. It spans one tile edge and repeats
+   * downwards. Only for ground of one tile.
+   */
+  readonly cliff?: { readonly texture: TextureIdentity; readonly frame?: TextureRect };
+}
+
+/** Shades terrain by its slope. */
+export interface SlopeLightInput {
+  /** 0 is off, 1 shades fully. */
+  readonly strength: number;
+  /** Where the light comes from along tile x, tile y and up; up is above 0. */
+  readonly toward?: readonly [number, number, number];
 }
 
 /** A storey above or below level 0. */
@@ -162,6 +176,7 @@ export interface WorldOptions {
   readonly camera?: CameraInput;
   readonly clearColor?: Color;
   readonly stretch?: StretchInput;
+  readonly slopeLight?: SlopeLightInput;
   /** Ranks below this draw before every other object in top-down views. */
   readonly groundRanks?: number;
 }
@@ -174,6 +189,7 @@ const FLAG_DOUBLE_DRAW = 1 << 1;
 const FLAG_GLOW = 1 << 2;
 const FLAG_STANDING = 1 << 3;
 const FLAG_OVERHEAD = 1 << 6;
+const FLAG_CLIFF = 1 << 7;
 const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
@@ -247,7 +263,8 @@ function encode(object: WorldObjectInput): Uint8Array {
   if (object.anchor !== 'ground' && object.anchor !== 'standing') {
     throw new TilewrightError('invalid-argument', `unknown anchor ${String(object.anchor)}`);
   }
-  const words = new Uint32Array(HEAD_WORDS + frames.length * FRAME_WORDS);
+  const records: readonly FrameInput[] = object.cliff ? [...frames, object.cliff] : frames;
+  const words = new Uint32Array(HEAD_WORDS + records.length * FRAME_WORDS);
   const floats = new Float32Array(words.buffer);
   const view = new DataView(words.buffer);
   words[0] = integer(object.id, 'id', 1, U32_MAX);
@@ -257,6 +274,7 @@ function encode(object: WorldObjectInput): Uint8Array {
     (glow ? FLAG_GLOW : 0) |
     (object.anchor === 'standing' ? FLAG_STANDING : 0) |
     (object.overhead ? FLAG_OVERHEAD : 0) |
+    (object.cliff ? FLAG_CLIFF : 0) |
     choice(MODES, animation?.mode ?? 'loop', 'animation mode');
   const subLayer = integer(object.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
   words[2] = integer(object.rank ?? 0, 'rank', 0, 0xffff) | (subLayer << 16);
@@ -282,7 +300,7 @@ function encode(object: WorldObjectInput): Uint8Array {
   words[26] = frames.length;
   words[27] = levelNumber(object.level ?? 0);
   const bytes = new Uint8Array(words.buffer);
-  frames.forEach((frame, index) => {
+  records.forEach((frame, index) => {
     const base = HEAD_WORDS + index * FRAME_WORDS;
     const id = integer(frame.texture.id, 'texture id', 1, Number.MAX_SAFE_INTEGER);
     const revision = integer(frame.texture.revision, 'texture revision', 1, Number.MAX_SAFE_INTEGER);
@@ -340,6 +358,9 @@ export class World {
     }
     if (options.stretch !== undefined) {
       this.setStretch(options.stretch);
+    }
+    if (options.slopeLight !== undefined) {
+      this.setSlopeLight(options.slopeLight);
     }
     if (options.groundRanks !== undefined) {
       this.setGroundRanks(options.groundRanks);
@@ -493,6 +514,18 @@ export class World {
     const level = levelNumber(cutaway.level ?? 0);
     const opacity = finite(cutaway.opacity ?? 0, 'opacity');
     this.#settings.set('cutaway', (world) => world.setCutaway(x, y, level, opacity));
+    return this;
+  }
+
+  /** Shades slopes by how they face a distant light; level ground keeps its brightness. */
+  setSlopeLight(light: SlopeLightInput): this {
+    const strength = finite(light.strength, 'strength');
+    const [x, y, up] = (light.toward ?? [-0.5, 0.5, 1]).map((value) => finite(value, 'toward')) as [
+      number,
+      number,
+      number,
+    ];
+    this.#settings.set('slopeLight', (world) => world.setSlopeLight(strength, x, y, up));
     return this;
   }
 

@@ -217,15 +217,21 @@ fn snapped_bounds(quad: &Quad, width: u32, height: u32) -> PixelBounds {
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    clippy::cast_precision_loss,
+    clippy::float_cmp,
+    clippy::too_many_lines
 )]
 pub fn for_each_quad_pixel(
     quad: &Quad,
     width: u32,
     height: u32,
-    mut visit: impl FnMut(u32, u32, usize, f32, f32),
+    mut visit: impl FnMut(u32, u32, usize, f32, f32, f32),
 ) {
     let quad = &snapped(quad);
+    let shades = quad
+        .shade
+        .map(|shade| f32::from(packed_shade(shade)) / SHADE_STEPS);
+    let even = shades.iter().all(|shade| *shade == shades[0]);
     if let Some(rect) = quad.aligned_rect() {
         let rect_width = rect.right - rect.left;
         let rect_height = rect.bottom - rect.top;
@@ -237,7 +243,12 @@ pub fn for_each_quad_pixel(
                 let vertical = (y as f32 + 0.5 - rect.top) / rect_height;
                 let u = rect.uv_min[0] + horizontal * (rect.uv_max[0] - rect.uv_min[0]);
                 let v = rect.uv_min[1] + vertical * (rect.uv_max[1] - rect.uv_min[1]);
-                visit(x, y, index, u, v);
+                let shade = if even {
+                    shades[0]
+                } else {
+                    rect_shade(quad, shades, [x as f32 + 0.5, y as f32 + 0.5])
+                };
+                visit(x, y, index, u, v, shade);
             }
         }
         return;
@@ -247,7 +258,10 @@ pub fn for_each_quad_pixel(
             let [x, y] = quad.positions[corner];
             (snap(x), snap(y))
         });
-        let mut uvs = triangle.map(|corner| quad.uvs[corner]);
+        let mut uvs = triangle.map(|corner| {
+            let [u, v] = quad.uvs[corner];
+            [u, v, shades[corner]]
+        });
         let mut area = edge(points[0], points[1], points[2]);
         if area == 0 {
             continue;
@@ -290,10 +304,40 @@ pub fn for_each_quad_pixel(
                             / area_f) as f32
                     };
                     let index = y as usize * width as usize + x as usize;
-                    visit(x as u32, y as u32, index, interpolate(0), interpolate(1));
+                    let shade = if even { shades[0] } else { interpolate(2) };
+                    let (u, v) = (interpolate(0), interpolate(1));
+                    visit(x as u32, y as u32, index, u, v, shade);
                 }
             }
         }
+    }
+}
+
+/// Steps a corner's shade is stored in per unit of brightness.
+pub const SHADE_STEPS: f32 = 32_767.0;
+
+/// A corner's shade as GPU backends store it, in [`SHADE_STEPS`], so they
+/// blend exactly the corner values the reference does. 1 stays exactly 1.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn packed_shade(shade: f32) -> u16 {
+    (shade * SHADE_STEPS).round() as u16
+}
+
+/// The shade at a point of an axis-aligned rectangle: linear across the two
+/// triangles GPUs draw it as.
+fn rect_shade(quad: &Quad, shades: [f32; 4], point: [f32; 2]) -> f32 {
+    let [origin, across, _, down] = quad.positions;
+    let along = |corner: [f32; 2]| {
+        let side = [corner[0] - origin[0], corner[1] - origin[1]];
+        ((point[0] - origin[0]) * side[0] + (point[1] - origin[1]) * side[1])
+            / (side[0] * side[0] + side[1] * side[1])
+    };
+    let (a, b) = (along(across), along(down));
+    if a >= b {
+        shades[0] + a * (shades[1] - shades[0]) + b * (shades[2] - shades[1])
+    } else {
+        shades[0] + b * (shades[3] - shades[0]) + a * (shades[2] - shades[3])
     }
 }
 
@@ -472,15 +516,23 @@ pub fn sample_quad_rgba8(
 /// Luma weights used for greyscale.
 pub const GRAYSCALE_WEIGHTS: [f32; 3] = [0.299, 0.587, 0.114];
 
-/// Applies a quad's colour, greyscale and layer effect to a texel.
+/// Applies a quad's colour, the shade at a point of it, greyscale and layer
+/// effect to a texel.
 #[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn shade_quad_rgba8(texel: [u8; 4], quad: &Quad, clock_millis: u64) -> [u8; 4] {
-    if quad.grayscale <= 0.0 {
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::float_cmp
+)]
+pub fn shade_quad_rgba8(texel: [u8; 4], quad: &Quad, shade: f32, clock_millis: u64) -> [u8; 4] {
+    if quad.grayscale <= 0.0 && shade == 1.0 {
         return shade_rgba8(texel, quad.color, quad.layer, clock_millis);
     }
     let mut channels: [f32; 4] =
         std::array::from_fn(|channel| f32::from(texel[channel]) * quad.color[channel]);
+    for channel in channels.iter_mut().take(3) {
+        *channel *= shade;
+    }
     let gray = channels[0] * GRAYSCALE_WEIGHTS[0]
         + channels[1] * GRAYSCALE_WEIGHTS[1]
         + channels[2] * GRAYSCALE_WEIGHTS[2];
@@ -785,10 +837,56 @@ mod tests {
             color: [1.0; 4],
             grayscale: 0.0,
             glow: None,
+            shade: [1.0; 4],
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
         }
+    }
+
+    /// Aligned and skewed quads blend shade across the same two triangles.
+    #[test]
+    fn shade_blends_linearly_across_each_triangle() {
+        let shade = [0.0, 1.0, 0.5, 2.0];
+        let rect = Quad {
+            positions: [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]],
+            shade,
+            ..rect_quad(0.0, 1.0)
+        };
+        // Swapped UVs keep the shape and take the triangle path.
+        let turned = Quad {
+            uvs: [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+            ..rect
+        };
+        assert!(rect.aligned_rect().is_some() && turned.aligned_rect().is_none());
+        let shades = |quad: &Quad| {
+            let mut found = vec![0.0; 64];
+            super::for_each_quad_pixel(quad, 8, 8, |_, _, index, _, _, shade| {
+                found[index] = shade;
+            });
+            found
+        };
+        let (aligned, triangles) = (shades(&rect), shades(&turned));
+        for y in 0..8_u8 {
+            for x in 0..8_u8 {
+                let (a, b) = ((f32::from(x) + 0.5) / 8.0, (f32::from(y) + 0.5) / 8.0);
+                let expected = if x >= y {
+                    a - 0.5 * b
+                } else {
+                    2.0 * b - 1.5 * a
+                };
+                let index = usize::from(y) * 8 + usize::from(x);
+                assert!((aligned[index] - expected).abs() < 1.0e-4);
+                assert!((triangles[index] - expected).abs() < 1.0e-4);
+            }
+        }
+        let texel = [200, 100, 50, 255];
+        let quad = rect_quad(0.0, 1.0);
+        assert_eq!(super::shade_quad_rgba8(texel, &quad, 1.0, 0), texel);
+        assert_eq!(
+            super::shade_quad_rgba8(texel, &quad, 1.5, 0),
+            [255, 150, 75, 255]
+        );
     }
 
     #[test]
@@ -796,7 +894,7 @@ mod tests {
         // 0.5 + 1/1024 rounds to the pixel centre 0.5 on the 1/256 grid, so
         // the snapped left edge covers pixel 0 exactly as the GPU does.
         let mut covered = Vec::new();
-        super::for_each_quad_pixel(&rect_quad(0.500_976_56, 2.0), 4, 1, |x, _, _, _, _| {
+        super::for_each_quad_pixel(&rect_quad(0.500_976_56, 2.0), 4, 1, |x, _, _, _, _, _| {
             covered.push(x);
         });
         assert_eq!(covered, [0, 1]);
@@ -817,7 +915,7 @@ mod tests {
         let mut rows = [[b'.'; 8]; 6];
         for quad in [vertical, horizontal] {
             assert!(quad.aligned_rect().is_none());
-            super::for_each_quad_pixel(&quad, 8, 6, |x, y, _, _, _| {
+            super::for_each_quad_pixel(&quad, 8, 6, |x, y, _, _, _, _| {
                 rows[y as usize][x as usize] = b'#';
             });
         }
@@ -862,7 +960,7 @@ mod tests {
             [-4.0e9, 4.0e9],
         ];
         let mut covered = 0;
-        super::for_each_quad_pixel(&quad, 4, 4, |_, _, _, _, _| covered += 1);
+        super::for_each_quad_pixel(&quad, 4, 4, |_, _, _, _, _, _| covered += 1);
         assert_eq!(covered, 16);
     }
 

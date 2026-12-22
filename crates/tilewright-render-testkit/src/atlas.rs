@@ -149,6 +149,7 @@ fn atlas_quad(semantic: u32, part: u16, frame: TextureRect, bounds: [f32; 4]) ->
         color: [1.0; 4],
         grayscale: 0.0,
         glow: None,
+        shade: [1.0; 4],
         pickable: true,
         sampling: Sampling::Nearest,
         layer: Layer::World,

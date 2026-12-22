@@ -22,7 +22,7 @@ use tilewright_render_api::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES,
     MAXIMUM_SCENE_TEXTURES, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
-    add_working_set_bytes, for_each_quad_pixel, frame_in_image, sample_quad_rgba8,
+    add_working_set_bytes, for_each_quad_pixel, frame_in_image, packed_shade, sample_quad_rgba8,
     shade_quad_rgba8, subpixel_position,
 };
 use tilewright_scene::{Digest256, Layer, Quad, ResourceId, Sampling, SceneBundle, TextureRect};
@@ -1995,7 +1995,8 @@ struct Vertex {
     grayscale: f32,
     glow_color: [f32; 4],
     glow_radius: [f32; 2],
-    /// [`FLAG_GLOW`].
+    /// [`FLAG_GLOW`], [`FLAG_ALIGNED`] and [`FLAG_SHADED`]; the corner's
+    /// shade fills the high half.
     flags: u32,
     /// The sampled frame's texel x, y, width and height.
     frame: [u16; 4],
@@ -2008,6 +2009,7 @@ struct Vertex {
 /// The quad draws only its glow halo.
 const FLAG_GLOW: u32 = 1;
 const FLAG_ALIGNED: u32 = 2;
+const FLAG_SHADED: u32 = 4;
 
 impl Vertex {
     const ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
@@ -2085,6 +2087,13 @@ fn vertices(scene: &SceneBundle, prepared: &[PreparedSprite]) -> Result<Vec<Vert
                 ],
             )
         });
+        let shades = quad.shade.map(|shade| u32::from(packed_shade(shade)));
+        if shades
+            .iter()
+            .any(|shade| *shade != u32::from(packed_shade(1.0)))
+        {
+            flags |= FLAG_SHADED;
+        }
         let vertex = |corner: usize| {
             let [x, y] = snapped.positions[corner];
             Vertex {
@@ -2099,7 +2108,7 @@ fn vertices(scene: &SceneBundle, prepared: &[PreparedSprite]) -> Result<Vec<Vert
                 grayscale: quad.grayscale,
                 glow_color,
                 glow_radius,
-                flags,
+                flags: flags | (shades[corner] << 16),
                 frame,
                 screen_rect,
                 uv_rect,
@@ -2294,10 +2303,11 @@ fn mark_quad(
     image: &Rgba8Image,
     frame: TextureRect,
 ) {
-    for_each_quad_pixel(quad, width, height, |_x, _y, index, u, v| {
+    for_each_quad_pixel(quad, width, height, |_x, _y, index, u, v, _| {
         let alpha = shade_quad_rgba8(
             sample_quad_rgba8(image, frame, u, v, quad.sampling),
             quad,
+            1.0,
             0,
         )[3];
         if alpha != 0 {
@@ -2314,8 +2324,8 @@ mod tests {
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, iso_world_scene, levels_world_scene,
-        offscreen_target, synthetic_provider, synthetic_scene, top_down_world_scene,
-        world_provider,
+        offscreen_target, synthetic_provider, synthetic_scene, terrain_world_scene,
+        top_down_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -2461,6 +2471,7 @@ mod tests {
             color: [1.0; 4],
             grayscale: 0.0,
             glow: None,
+            shade: [1.0; 4],
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -2818,6 +2829,7 @@ mod tests {
             color: [1.0; 4],
             grayscale: 0.0,
             glow: None,
+            shade: [1.0; 4],
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -2945,6 +2957,7 @@ mod tests {
             color: [1.0; 4],
             grayscale: 0.0,
             glow: None,
+            shade: [1.0; 4],
             pickable: true,
             sampling,
             layer: Layer::World,
@@ -3021,6 +3034,7 @@ mod tests {
                 color: [1.0; 4],
                 grayscale: 0.0,
                 glow: None,
+                shade: [1.0; 4],
                 pickable: true,
                 sampling: tilewright_scene::Sampling::Nearest,
                 layer: tilewright_scene::Layer::World,
@@ -3189,6 +3203,7 @@ mod tests {
             color: [1.0; 4],
             grayscale: 0.0,
             glow: None,
+            shade: [1.0; 4],
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3279,6 +3294,7 @@ mod tests {
             iso_world_scene(192, 128).unwrap(),
             top_down_world_scene(96, 64).unwrap(),
             levels_world_scene(224, 160).unwrap(),
+            terrain_world_scene(224, 192).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;
@@ -3310,6 +3326,7 @@ mod tests {
             color: [1.0; 4],
             grayscale: 0.0,
             glow: None,
+            shade: [1.0; 4],
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,

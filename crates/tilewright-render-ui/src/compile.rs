@@ -580,6 +580,7 @@ pub(crate) fn clipped_quad(
         color: paint.color,
         grayscale: 0.0,
         glow: None,
+        shade: [1.0; 4],
         pickable,
         sampling: Sampling::Linear,
         layer: Layer::Interface,

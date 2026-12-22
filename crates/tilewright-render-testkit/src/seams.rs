@@ -165,7 +165,7 @@ fn neighbouring_ground_quads_never_overlap() {
             for quad in scene.quads() {
                 let object = &view.objects[quad.semantic_id.0 as usize - 1];
                 let set = usize::from(isometric && (object.tile[0] + object.tile[1]) % 2 != 0);
-                for_each_quad_pixel(quad, camera.width, camera.height, |_, _, index, _, _| {
+                for_each_quad_pixel(quad, camera.width, camera.height, |_, _, index, _, _, _| {
                     counts[set][index] = counts[set][index].saturating_add(1);
                 });
             }
@@ -367,11 +367,16 @@ fn ground_texels_break_ties_one_way_across_every_tile() {
                                 .floor() as i128;
                             sampled == numerator.div_euclid(2 * ratio)
                         };
-                        for_each_quad_pixel(quad, camera.width, camera.height, |x, y, _, u, v| {
-                            if !(texel(0, x, u) && texel(1, y, v)) {
-                                wrong += 1;
-                            }
-                        });
+                        for_each_quad_pixel(
+                            quad,
+                            camera.width,
+                            camera.height,
+                            |x, y, _, u, v, _| {
+                                if !(texel(0, x, u) && texel(1, y, v)) {
+                                    wrong += 1;
+                                }
+                            },
+                        );
                     }
                     wrong
                 },
@@ -447,7 +452,7 @@ fn top_down_footprints_tile_without_gaps_or_overlaps() {
         let scene = compile(&view, SceneLimits::default()).unwrap();
         let mut counts = vec![0_u8; (camera.width * camera.height) as usize];
         for quad in scene.quads() {
-            for_each_quad_pixel(quad, camera.width, camera.height, |_, _, index, _, _| {
+            for_each_quad_pixel(quad, camera.width, camera.height, |_, _, index, _, _, _| {
                 counts[index] = counts[index].saturating_add(1);
             });
         }

@@ -316,6 +316,28 @@
       }
     },
     {
+      "name": "world-terrain",
+      "width": 224,
+      "height": 192,
+      "clock_millis": 0,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 578,
+        "resource_requests": 3,
+        "uploaded_bytes": 8000,
+        "vertex_count": 3468,
+        "vertex_allocation_bytes": 388416,
+        "target_allocation_bytes": 473088
+      },
+      "digests": {
+        "rgba8": "6a1015e154c75a1ace351ab1a36ea7ffb8c4226838b726d0e86261c7bffd22aa",
+        "semantic_u32le": "7b4268de798aa72cc85b316f2cbd8b63756e8d356ad5897ff528859a97a7292a",
+        "depth_i16le": "199c9a7a3610248c1d67596b73aad807a89d3702f2193ae0026ed9280765aaeb",
+        "coverage_u8": "6c311052c9b2eff2a362c6e434e38a112e2608946a77a2e63965bc2f333307ec"
+      }
+    },
+    {
       "name": "atlas-layered-characters",
       "width": 112,
       "height": 64,
