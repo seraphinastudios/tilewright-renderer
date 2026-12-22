@@ -23,14 +23,14 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 776 KB | 199 KB |
-| `full` | WebGPU and WebGL2 | 4,241 KB | 1,129 KB |
+| `webgpu` | WebGPU | 844 KB | 217 KB |
+| `full` | WebGPU and WebGL2 | 4,311 KB | 1,148 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 38 KB gzipped of each. The
+world compiler takes about 56 KB gzipped of each. The
 sizes are for the `web` Cargo profile (size-optimised except the world
 compiler, link-time optimisation, one codegen unit) without a separate `wasm-opt` pass; `tools/build-web.sh`
 prints them for every build.
@@ -304,16 +304,37 @@ renderer.render();
   of the pixels of a hilly view. Which object covers each pixel is not
   affected, nor is flat ground or standing art.
 
+### Levels, cutaways and fog
+
+```ts
+world.setLevel(1, { elevation: 40 }); // a storey 40 height units up
+world.put({ id: 2000, tile: [12, 9], level: 1, anchor: 'ground', texture: floor });
+world.put({ id: 2001, tile: [12, 9], level: 1, overhead: true, texture: roof, anchor: 'standing' });
+world.setCutaway({ tile: [12, 9] }); // the player's tile: opens what covers it
+world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
+```
+
+- `setLevel` adds or replaces a level above or below 0, `null` removes it, and
+  an object's `level` must exist when the changes are submitted.
+- `setCutaway` hides the roof or floor connected over a tile and the walls on
+  it, or fades them with `opacity`. Moving it to a tile nothing covers costs
+  about as much as moving the camera; opening a surface also takes time for
+  the tiles that could open.
+- `setFog` takes 0 (never seen, not drawn), 1 (seen before) or 2 (visible) per
+  tile, and `setFogStyle` sets how tiles seen before look.
+
+[The world compiler](ARCHITECTURE.md#world-compiler) gives the exact rules.
+
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 108-byte head followed by 68 bytes per animation frame. Rust code can
+each a 112-byte head followed by 68 bytes per animation frame. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once) |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -325,6 +346,7 @@ use `tilewright_render_web::world::encode_object`.
 | 16–19 | tint (`f32` RGB), greyscale (`f32`) |
 | 20–25 | glow colour (`f32` RGBA), radius (`f32`), pulse in milliseconds (`u32`); zero without the glow flag |
 | 26 | number of frames (`u32`) |
+| 27 | level (`i32`, within `i16`) |
 
 | Word of a frame | Field |
 | --- | --- |

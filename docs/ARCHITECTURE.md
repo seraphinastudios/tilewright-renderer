@@ -83,13 +83,31 @@ knows nothing about any game or content format.
 between frames instead: each `frame` applies a `WorldUpdate` (objects put or
 removed by semantic ID, heights, settings) and returns exactly the scene
 `compile` gives for the resulting view. An update applies whole or not at all.
-Draw order is kept while only the camera centre, sampling, clear colour and
-clock change. Objects count as listed in ascending semantic ID, so a scene
+Draw order is kept while only the camera centre, sampling, clear colour,
+cutaway, fog and clock change. Objects count as listed in ascending semantic ID, so a scene
 never depends on the order of earlier updates.
 
 - **Projection.** Isometric tiles step by half the tile size along each axis;
   top-down tiles step by the tile size. Switching projection changes only the
   camera.
+- **Levels.** Every object is on level 0 or on one the view names, above it
+  (positive) or below (negative). A level has an elevation in height units and
+  its own height field, relative to that elevation; elevations never fall from
+  one level to the next one up. A level only lifts what is on it and orders
+  it (below), so tiles keep their x and y on every level. At most 64 levels.
+- **Cutaways.** Objects on higher levels, and `overhead` objects on the same
+  level, cover the tiles below. A view's cutaway names a tile and its level.
+  If ground or overhead art covers that tile, the whole surface connected to
+  it through shared tile sides opens, together with the other covering art on
+  it or on the tiles around it, such as a storey's walls. Its opacity scales
+  what was cut away, which cannot be picked either way; 0 leaves it out.
+  Double-drawn art that is faded draws once. A page can name its player's
+  tile every frame: where nothing covers it, nothing opens. The art that could open may cover
+  at most 2¹⁸ tiles (512 × 512) together.
+- **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
+  outside it are visible. Objects whose front tile is unseen are not drawn or
+  picked. Remembered ones take the view's fog style, a tint and a least
+  greyscale. The page decides what is remembered, objects included.
 - **Terrain stretching.** Each tile corner takes the mean, max, or min of the
   surrounding tile heights; neighbours beyond an optional cliff threshold keep
   a hard edge. A flat tile is one rectangle. A bent isometric tile maps its art
@@ -142,6 +160,17 @@ never depends on the order of earlier updates.
   draws after the part-1 ground two diagonals ahead, where 0.8 drew it
   before all of that diagonal. The order does not depend on the camera
   centre or the clock.
+
+  Within a level, only double drawing changes. Top-down scenes draw level by
+  level. Isometric scenes walk all levels together: within a slot each level
+  draws its three parts, lowest level first. Upper ground therefore covers
+  lower art and ground on the diagonals behind it, and art in front of a house
+  covers its upper floor. Art on the tile under an upper floor draws after
+  that floor, so the part of it taller than its storey shows above the floor;
+  the two floor tiles in front still trim that part's lower corners. Walls up
+  to one storey high show no such seams. Double-drawn isometric art draws once
+  if the view has any level above its own, even an empty one, since the repeat
+  would cover that level's floors.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches

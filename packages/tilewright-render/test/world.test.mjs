@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
 
-const HEAD = 27 * 4;
+const HEAD = 28 * 4;
 const FRAME = 17 * 4;
 const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
 const tree = (id, more = {}) => ({ id, tile: [1, 2], anchor: 'standing', texture, ...more });
@@ -211,6 +211,11 @@ test('arguments are checked before they are staged', () => {
   refused(() => world.setProjection({ kind: 'isometric', tileWidth: 48, tileHeight: 0 }));
   refused(() => world.setHeights({ origin: [0, 0], width: 2, height: 2, values: [0, 0, 0] }));
   refused(() => world.setHeights({ origin: [0, 0], width: 1, height: 1, values: [0.5] }));
+  refused(() => world.put(tree(1, { level: 32_768 })));
+  refused(() => world.setLevel(0, { elevation: 0 }));
+  refused(() => world.setLevel(1, { elevation: 0.5 }));
+  refused(() => world.setFog(0, { origin: [0, 0], width: 1, height: 1, tiles: [3] }));
+  refused(() => world.setCutaway({ tile: [0, 0], opacity: Number.NaN }));
   refused(() => world.setStretch({ rule: 'median' }));
   refused(() => renderer.submitWorld(world, { clockMillis: -1 }));
   refused(() => renderer.submitWorld(subject().world));

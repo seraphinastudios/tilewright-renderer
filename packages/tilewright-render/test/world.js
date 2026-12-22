@@ -16,7 +16,7 @@ import {
   planeDigests,
   shiftedPixels,
 } from './compare.js';
-import { changeIsoWorld, isoWorld, topDownWorld, worldTextures } from './world-fixture.js';
+import { changeIsoWorld, isoWorld, levelsWorld, topDownWorld, worldTextures } from './world-fixture.js';
 
 async function comparison(renderer) {
   const frame = await renderer.readFrame();
@@ -109,6 +109,17 @@ async function run() {
     picked: renderer.renderReference().semanticIds.some((id) => id !== 0),
   };
 
+  // Levels, a cutaway and fog, then all three taken back.
+  renderer.resize(224, 160);
+  const stacked = levelsWorld(renderer, textures);
+  renderer.submitWorld(stacked);
+  const levels = await comparison(renderer);
+  stacked.setCutaway(null).setFog(0, null).setFogStyle({ grayscale: 1 });
+  renderer.submitWorld(stacked);
+  const open = await comparison(renderer);
+  stacked.setLevel(1, null);
+  const orphaned = await codeOf(() => renderer.submitWorld(stacked));
+
   const spare = await TilewrightRenderer.create(new OffscreenCanvas(8, 8), { backend });
   const otherRenderer = await codeOf(() => spare.submitWorld(world));
   spare.destroy();
@@ -133,6 +144,9 @@ async function run() {
     refused,
     afterRefusals,
     resized,
+    levels,
+    open,
+    orphaned,
     cleared,
     otherRenderer,
     busy,

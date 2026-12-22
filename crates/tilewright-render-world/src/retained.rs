@@ -4,8 +4,8 @@
 //! A world kept between frames, so a frame costs only what changed.
 
 use crate::{
-    Camera, Draw, Error, HeightField, Stretch, WorldObject, WorldView, camera_ok, draw_order,
-    emit_scene, object_ok,
+    Camera, Cutaway, Draw, Error, FogField, FogStyle, HeightField, Level, Stretch, WorldObject,
+    WorldView, camera_ok, cut_away, draw_order, emit_scene, object_ok, sight_ok,
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
 use tilewright_scene::{SceneBundle, SceneLimits, SemanticId};
@@ -23,6 +23,13 @@ pub struct WorldUpdate {
     pub stretch: Option<Stretch>,
     pub ground_layer_ranks: Option<u16>,
     pub clear_color: Option<[f32; 4]>,
+    /// Per level number, its new terrain, or `None` to remove it.
+    pub levels: BTreeMap<i16, Option<Arc<Level>>>,
+    /// The new cutaway; `Some(None)` closes it.
+    pub cutaway: Option<Option<Cutaway>>,
+    /// Per level number, its new fog, or `None` to see all of it.
+    pub fog: BTreeMap<i16, Option<Arc<FogField>>>,
+    pub fog_style: Option<FogStyle>,
 }
 
 impl WorldUpdate {
@@ -61,7 +68,8 @@ impl std::error::Error for UpdateError {}
 ///
 /// Each [`Self::frame`] applies one [`WorldUpdate`] and returns the scene
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
-/// nothing but the camera centre or the clock moved, the kept draw order is
+/// nothing but the camera centre, the clock, the cutaway or the fog
+/// changed, the kept draw order is
 /// reused and objects are only projected again.
 ///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
@@ -74,6 +82,8 @@ pub struct RetainedWorld {
     objects: Vec<Arc<WorldObject>>,
     /// The last checked draw order, until a change invalidates it.
     draws: Option<Vec<Draw>>,
+    /// The objects the last frame's cutaway cut.
+    cut: Vec<bool>,
     limits: SceneLimits,
 }
 
@@ -90,10 +100,15 @@ impl RetainedWorld {
                 heights: HeightField::empty(),
                 stretch: Stretch::default(),
                 ground_layer_ranks: 0,
+                levels: BTreeMap::new(),
+                cutaway: None,
+                fog: BTreeMap::new(),
+                fog_style: FogStyle::default(),
                 objects: Vec::new(),
             },
             objects: Vec::new(),
             draws: None,
+            cut: Vec::new(),
             limits,
         }
     }
@@ -166,8 +181,14 @@ impl RetainedWorld {
                 .ground_layer_ranks
                 .unwrap_or(self.settings.ground_layer_ranks),
             heights: HeightField::empty(),
+            levels: replaced(&self.settings.levels, update.levels),
+            cutaway: update.cutaway.unwrap_or(self.settings.cutaway),
+            fog: replaced(&self.settings.fog, update.fog),
+            fog_style: update.fog_style.unwrap_or(self.settings.fog_style),
             objects: Vec::new(),
         };
+        let opens = |view: &WorldView| view.cutaway.map(|cutaway| (cutaway.tile, cutaway.level));
+        let keeps_cut = keeps_order && opens(&settings) == opens(&self.settings);
         // The kept field is lent to the new settings, not copied, and handed
         // back if the frame fails.
         let replaces_heights = update.heights.is_some();
@@ -184,26 +205,19 @@ impl RetainedWorld {
                 .iter()
                 .map(|object| &**object)
                 .collect();
-            match self.draws.as_deref().filter(|_| keeps_order) {
-                Some(draws) if camera_ok(&settings) => {
-                    emit_scene(&settings, &list, draws, false, self.limits)
-                        .map(|scene| (scene, None))
-                }
-                Some(_) => Err(Error::InvalidValue),
-                None => draw_order(&settings, &list, self.limits).and_then(|draws| {
-                    emit_scene(&settings, &list, &draws, true, self.limits)
-                        .map(|scene| (scene, Some(draws)))
-                }),
-            }
+            self.compiled(&settings, &list, keeps_order, keeps_cut)
         };
         match result {
-            Ok((scene, draws)) => {
+            Ok((scene, draws, cut)) => {
                 self.settings = settings;
                 if let Some(objects) = objects {
                     self.objects = objects;
                 }
                 if draws.is_some() {
                     self.draws = draws;
+                }
+                if let Some(cut) = cut {
+                    self.cut = cut;
                 }
                 Ok(scene)
             }
@@ -218,20 +232,73 @@ impl RetainedWorld {
         }
     }
 
+    /// The scene of `view`, with the draw order and the cut objects if they
+    /// were not kept.
+    #[allow(clippy::type_complexity)]
+    fn compiled(
+        &self,
+        view: &WorldView,
+        objects: &[&WorldObject],
+        keeps_order: bool,
+        keeps_cut: bool,
+    ) -> Result<(SceneBundle, Option<Vec<Draw>>, Option<Vec<bool>>), Error> {
+        let kept = self.draws.as_deref().filter(|_| keeps_order);
+        let draws = if kept.is_some() {
+            sight_ok(view)?;
+            if !camera_ok(view) {
+                return Err(Error::InvalidValue);
+            }
+            None
+        } else {
+            Some(draw_order(view, objects, self.limits)?)
+        };
+        let cut = if keeps_cut {
+            None
+        } else {
+            Some(cut_away(view, objects)?)
+        };
+        let scene = emit_scene(
+            view,
+            objects,
+            draws.as_deref().or(kept).unwrap_or_default(),
+            cut.as_deref().unwrap_or(&self.cut),
+            draws.is_some(),
+            self.limits,
+        )?;
+        Ok((scene, draws, cut))
+    }
+
     /// Whether the kept draw order, and the checks made with it, still hold
     /// after `update` as `camera` sees it: only the camera centre, the
-    /// sampling, the clear colour and the clock may differ.
+    /// sampling, the clear colour, the clock, the cutaway and the fog may
+    /// differ.
     fn keeps_order(&self, update: &WorldUpdate, camera: Camera) -> bool {
         let last = self.settings.camera;
         !update.clear
             && update.objects.is_empty()
             && update.heights.is_none()
+            && update.levels.is_empty()
             && update.stretch.is_none()
             && update.ground_layer_ranks.is_none()
             && camera.projection == last.projection
             && camera.zoom.to_bits() == last.zoom.to_bits()
             && (camera.width, camera.height) == (last.width, last.height)
     }
+}
+
+/// `kept` with `changes` applied; unchanged entries are shared.
+fn replaced<T>(
+    kept: &BTreeMap<i16, Arc<T>>,
+    changes: BTreeMap<i16, Option<Arc<T>>>,
+) -> BTreeMap<i16, Arc<T>> {
+    let mut output = kept.clone();
+    for (level, change) in changes {
+        match change {
+            Some(change) => output.insert(level, change),
+            None => output.remove(&level),
+        };
+    }
+    output
 }
 
 /// The kept objects with `changes` applied, sorted by semantic ID. Both

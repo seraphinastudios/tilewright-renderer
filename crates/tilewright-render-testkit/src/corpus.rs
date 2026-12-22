@@ -30,6 +30,7 @@ mod tests {
             "high-density-1024",
             "world-iso-terrain",
             "world-top-down",
+            "world-levels",
             "atlas-layered-characters",
             "shared-ui-dpi-150",
             "shared-ui-dpi-126",

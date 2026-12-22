@@ -1006,6 +1006,8 @@ pub(crate) fn load_within(
             pickable: optional(object, "pickable")
                 .map_or(Some(true), Value::as_bool)
                 .ok_or_else(|| format!("{context}: pickable must be a boolean"))?,
+            level: 0,
+            overhead: false,
         });
     }
 
@@ -1024,6 +1026,10 @@ pub(crate) fn load_within(
             stretch,
             ground_layer_ranks: optional(root, "ground_layer_ranks")
                 .map_or(Ok(0), |value| bounded(value, "ground_layer_ranks"))?,
+            levels: std::collections::BTreeMap::new(),
+            cutaway: None,
+            fog: std::collections::BTreeMap::new(),
+            fog_style: tilewright_render_world::FogStyle::default(),
             objects,
         },
         provider,

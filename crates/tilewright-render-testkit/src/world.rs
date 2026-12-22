@@ -6,11 +6,11 @@
 
 use crate::{FakeResourceProvider, texture_envelope};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
-    Anchor, Animation, Camera, GlowEffect, HeightField, Projection, Stretch, TextureRef,
-    WorldObject, WorldView, compile,
+    Anchor, Animation, Camera, Cutaway, FogField, FogStyle, GlowEffect, HeightField, Level,
+    Projection, Stretch, TextureRef, Visibility, WorldObject, WorldView, compile,
 };
 use tilewright_scene::{Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId};
 
@@ -239,6 +239,10 @@ pub fn iso_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
         },
         stretch: Stretch::default(),
         ground_layer_ranks: 3,
+        levels: std::collections::BTreeMap::new(),
+        cutaway: None,
+        fog: std::collections::BTreeMap::new(),
+        fog_style: tilewright_render_world::FogStyle::default(),
         objects,
     })
 }
@@ -312,6 +316,85 @@ pub fn top_down_world_scene(
             ..Stretch::default()
         },
         ground_layer_ranks: 3,
+        levels: std::collections::BTreeMap::new(),
+        cutaway: None,
+        fog: std::collections::BTreeMap::new(),
+        fog_style: tilewright_render_world::FogStyle::default(),
+        objects,
+    })
+}
+
+/// Two houses on flat ground, each with walls and an upper floor. A cutaway
+/// fades the second one's upper floor, and fog hides one column of tiles and
+/// dims the next.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn levels_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut objects = Vec::new();
+    let mut put = |tile, level, rank, anchor, texture| {
+        let id = SemanticId(u32::try_from(objects.len() + 1).unwrap_or(u32::MAX));
+        objects.push(WorldObject {
+            level,
+            ..WorldObject::new(id, tile, rank, anchor, world_texture(texture))
+        });
+    };
+    for row in 0..7 {
+        for column in 0..7 {
+            put([column, row], 0, 1, Anchor::Ground, GRASS);
+        }
+    }
+    for corner in [[1, 1], [4, 3]] {
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let tile = [corner[0] + x, corner[1] + y];
+            put(tile, 0, 3, Anchor::Standing, PILLAR);
+            put(tile, 1, 1, Anchor::Ground, SAND);
+        }
+        put([corner[0] + 1, corner[1]], 1, 3, Anchor::Standing, PILLAR);
+    }
+    // In front of the first house, and tall enough to cover its upper floor.
+    put([3, 3], 0, 3, Anchor::Standing, PILLAR);
+    if let Some(tree) = objects.last_mut() {
+        tree.scale = [1.0, 2.0];
+    }
+    let fog = FogField {
+        origin: [0, 0],
+        width: 2,
+        height: 7,
+        tiles: [Visibility::Unseen, Visibility::Remembered].repeat(7),
+    };
+    compiled(&WorldView {
+        revision: 1,
+        clock_millis: 0,
+        camera: Camera {
+            projection: Projection::Isometric {
+                tile_width: 48,
+                tile_height: 24,
+            },
+            center: [3.5, 3.0],
+            zoom: 1.0,
+            width,
+            height,
+            sampling: Sampling::Nearest,
+        },
+        clear_color: [0.05, 0.05, 0.08, 1.0],
+        heights: HeightField::empty(),
+        stretch: Stretch::default(),
+        ground_layer_ranks: 2,
+        levels: BTreeMap::from([(
+            1,
+            Arc::new(Level {
+                elevation: 40,
+                heights: HeightField::empty(),
+            }),
+        )]),
+        cutaway: Some(Cutaway {
+            tile: [5, 4],
+            level: 0,
+            opacity: 0.5,
+        }),
+        fog: BTreeMap::from([(0, Arc::new(fog))]),
+        fog_style: FogStyle::default(),
         objects,
     })
 }
@@ -495,6 +578,10 @@ pub fn ground_grid_view(
         heights: HeightField::empty(),
         stretch: Stretch::default(),
         ground_layer_ranks: 1,
+        levels: std::collections::BTreeMap::new(),
+        cutaway: None,
+        fog: std::collections::BTreeMap::new(),
+        fog_style: tilewright_render_world::FogStyle::default(),
         objects,
     })
 }

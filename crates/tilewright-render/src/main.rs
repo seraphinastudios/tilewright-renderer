@@ -11,8 +11,8 @@ use tilewright_render_api::{
 };
 use tilewright_render_testkit::{
     ReferenceRenderer, atlas_provider, atlas_scene, dense_scene, iso_world_scene,
-    shared_ui_provider, shared_ui_scene, structural_scene, synthetic_provider, synthetic_scene,
-    top_down_world_scene, world_provider,
+    levels_world_scene, shared_ui_provider, shared_ui_scene, structural_scene, synthetic_provider,
+    synthetic_scene, top_down_world_scene, world_provider,
 };
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SceneLimits;
@@ -151,8 +151,17 @@ fn render_window() -> Result<(), String> {
     Err("window support is not compiled; rebuild with --features sdl3".to_owned())
 }
 
-fn render_corpus() -> Result<(), String> {
-    let cases = [
+type CorpusCase = (
+    &'static str,
+    Result<tilewright_scene::SceneBundle, tilewright_scene::Error>,
+    Result<
+        std::sync::Arc<tilewright_render_testkit::FakeResourceProvider>,
+        tilewright_render_resources::Error,
+    >,
+);
+
+fn corpus_cases() -> [CorpusCase; 10] {
+    [
         (
             "overlap-square",
             synthetic_scene(16, 16),
@@ -184,6 +193,11 @@ fn render_corpus() -> Result<(), String> {
             world_provider(),
         ),
         (
+            "world-levels",
+            levels_world_scene(224, 160),
+            world_provider(),
+        ),
+        (
             "atlas-layered-characters",
             atlas_scene(112, 64),
             atlas_provider(),
@@ -198,9 +212,12 @@ fn render_corpus() -> Result<(), String> {
             shared_ui_scene(480, 288),
             shared_ui_provider(),
         ),
-    ];
+    ]
+}
+
+fn render_corpus() -> Result<(), String> {
     let mut failures = Vec::new();
-    for (name, scene, resources) in cases {
+    for (name, scene, resources) in corpus_cases() {
         let scene = scene.map_err(|error| error.to_string())?;
         let viewport = scene.viewport();
         let mut renderer = WgpuRenderer::new(target(viewport.width, viewport.height))

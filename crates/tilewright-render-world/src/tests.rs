@@ -40,6 +40,10 @@ fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
         heights,
         stretch: Stretch::default(),
         ground_layer_ranks: 2,
+        levels: std::collections::BTreeMap::new(),
+        cutaway: None,
+        fog: std::collections::BTreeMap::new(),
+        fog_style: crate::FogStyle::default(),
         objects,
     }
 }
@@ -2593,4 +2597,575 @@ fn the_documented_lantern_example_holds() {
         frames(lantern(AnimationMode::Once, 50), &[0, 450, 1_000, 99_999]),
         [0, 2, 3, 3]
     );
+}
+
+mod levels {
+    use super::super::{
+        Cutaway, Error, FogField, FogStyle, Level, RetainedWorld, Visibility, WorldUpdate,
+    };
+    use super::*;
+    use std::{collections::BTreeMap, sync::Arc};
+
+    const STOREY: i32 = 48;
+
+    fn storey(elevation: i32) -> Arc<Level> {
+        Arc::new(Level {
+            elevation,
+            heights: HeightField::empty(),
+        })
+    }
+
+    fn floor(id: u32, tile: [i64; 2], level: i16) -> WorldObject {
+        WorldObject {
+            level,
+            ..ground(id, tile)
+        }
+    }
+
+    fn post(id: u32, tile: [i64; 2], level: i16, height: u32) -> WorldObject {
+        let texture = texture(7, 48, height);
+        WorldObject {
+            level,
+            ..WorldObject::new(SemanticId(id), tile, 3, Anchor::Standing, texture)
+        }
+    }
+
+    fn stacked(objects: Vec<WorldObject>) -> WorldView {
+        let mut view = ground_first_view(objects, HeightField::empty());
+        view.levels = BTreeMap::from([(1, storey(STOREY)), (-1, storey(-STOREY))]);
+        view
+    }
+
+    /// The semantic IDs in painter order, each once.
+    fn order(view: &WorldView) -> Vec<u32> {
+        let scene = compile(view, SceneLimits::default()).unwrap();
+        let mut quads: Vec<_> = scene
+            .quads()
+            .iter()
+            .map(|quad| (quad.painter_order, quad.semantic_id.0))
+            .collect();
+        quads.sort_unstable();
+        quads.dedup();
+        quads.into_iter().map(|(_, id)| id).collect()
+    }
+
+    #[test]
+    fn a_level_lifts_its_objects_by_its_elevation() {
+        let view = stacked(vec![
+            floor(1, [0, 0], 0),
+            floor(2, [0, 0], 1),
+            post(3, [0, 0], 1, 40),
+        ]);
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        let top = |id: u32| {
+            scene
+                .quads()
+                .iter()
+                .find(|quad| quad.semantic_id.0 == id)
+                .unwrap()
+                .positions[0][1]
+        };
+        assert_eq!(top(1) - top(2), 48.0);
+        let mut lower = view.clone();
+        lower.objects[2].level = 0;
+        let lower = compile(&lower, SceneLimits::default()).unwrap();
+        let foot = lower.quads().iter().find(|quad| quad.semantic_id.0 == 3);
+        assert_eq!(foot.unwrap().positions[0][1] - top(3), 48.0);
+    }
+
+    #[test]
+    fn upper_floors_cover_the_walls_under_them_and_not_the_feet_on_them() {
+        // Walls of one storey under two upper tiles, one behind the other,
+        // with someone standing on each.
+        let view = stacked(vec![
+            floor(1, [0, 0], 0),
+            floor(2, [1, 0], 0),
+            post(3, [0, 0], 0, 48),
+            post(4, [1, 0], 0, 48),
+            floor(5, [0, 0], 1),
+            floor(6, [1, 0], 1),
+            post(7, [0, 0], 1, 40),
+            post(8, [1, 0], 1, 40),
+        ]);
+        let order = order(&view);
+        let at = |id| order.iter().position(|entry| *entry == id).unwrap();
+        assert!(at(3) < at(6), "a wall behind draws over the floor");
+        assert!(at(6) < at(7), "the next floor tile cuts feet");
+        assert!(at(5) < at(7) && at(6) < at(8));
+        assert!(at(7) < at(8));
+    }
+
+    #[test]
+    fn art_taller_than_its_storey_shows_above_the_floor_but_not_in_front() {
+        for height in [20, 48, 60, 90] {
+            let view = stacked(vec![
+                post(1, [0, 0], 0, height),
+                floor(2, [0, 0], 1),
+                floor(3, [1, 0], 1),
+                post(4, [0, 0], 1, 40),
+            ]);
+            assert_eq!(order(&view), [2, 1, 3, 4], "{height}");
+        }
+    }
+
+    #[test]
+    fn upper_floors_cover_raised_ground_whoever_stands_behind_it() {
+        // Steps up to the floor, with and without someone behind the last,
+        // who holds that ground back until after them.
+        let mut view = stacked(vec![
+            floor(1, [0, 0], 0),
+            floor(2, [1, 0], 0),
+            floor(3, [1, 0], 1),
+            post(4, [0, 0], 1, 40),
+        ]);
+        view.stretch.enabled = false;
+        view.heights = field([0, 0], 2, 1, &[Some(0), Some(STOREY)]);
+        assert_eq!(order(&view), [1, 2, 3, 4]);
+        view.objects.push(post(5, [0, 0], 0, 40));
+        assert_eq!(order(&view), [1, 5, 2, 3, 4]);
+    }
+
+    #[test]
+    fn higher_levels_cover_lower_ones_however_close_they_are() {
+        let mut view = stacked(vec![
+            post(1, [0, 0], 0, 60),
+            floor(2, [0, 0], 1),
+            floor(3, [0, 0], 2),
+        ]);
+        for elevation in [STOREY, STOREY + 12, 2 * STOREY] {
+            view.levels.insert(2, storey(elevation));
+            assert_eq!(order(&view), [2, 3, 1]);
+        }
+    }
+
+    #[test]
+    fn art_under_another_level_never_repeats_over_it() {
+        let mut wall = post(1, [0, 0], 0, 48);
+        wall.double_draw = true;
+        let copies = |view: &WorldView| {
+            let scene = compile(view, SceneLimits::default()).unwrap();
+            let quads = scene.quads().iter();
+            quads.filter(|quad| quad.semantic_id.0 == 1).count()
+        };
+        let mut view = stacked(vec![wall, floor(2, [1, 0], 1), floor(3, [1, 1], 1)]);
+        assert_eq!(order(&view), [1, 2, 3]);
+        assert_eq!(copies(&view), 1);
+        // Nothing covers the highest level, nor any in top-down views,
+        // where levels draw one after another.
+        view.objects[0].level = 1;
+        assert_eq!(copies(&view), 2);
+        view.objects[0].level = 0;
+        view.camera.projection = Projection::TopDown { tile_size: 16 };
+        assert_eq!(copies(&view), 2);
+        // The base level covers a basement without being listed.
+        view.camera.projection = stacked(Vec::new()).camera.projection;
+        view.levels.remove(&1);
+        view.objects.truncate(1);
+        view.objects[0].level = -1;
+        assert_eq!(copies(&view), 1);
+    }
+
+    #[test]
+    fn a_repeat_that_never_draws_costs_nothing_and_holds_nothing_back() {
+        let mut wall = post(1, [0, 0], 0, 48);
+        wall.double_draw = true;
+        let mut view = stacked(vec![wall, floor(2, [1, 1], 0)]);
+        view.stretch.enabled = false;
+        view.heights = field([0, 0], 2, 2, &[Some(0), Some(0), Some(0), Some(9)]);
+        let first = |view: &WorldView| {
+            super::super::Projector::new(view, SceneLimits::default())
+                .ground_first(view, &view.objects.iter().collect::<Vec<_>>())[1]
+        };
+        let least = |view: &WorldView| {
+            (0..20_000)
+                .find(|samples| {
+                    let limits = SceneLimits {
+                        maximum_raster_samples: *samples,
+                        ..SceneLimits::default()
+                    };
+                    compile(view, limits).is_ok()
+                })
+                .unwrap()
+        };
+        assert!(first(&view), "covered, so nothing repeats over it");
+        let once = least(&view);
+        view.levels.remove(&1);
+        assert!(!first(&view), "the repeat holds it back");
+        assert!(least(&view) > once);
+    }
+
+    #[test]
+    fn tall_art_in_front_of_a_house_covers_its_upper_floor() {
+        let view = stacked(vec![
+            floor(1, [0, 0], 1),
+            post(2, [0, 0], 1, 40),
+            post(3, [1, 1], 0, 160),
+        ]);
+        assert_eq!(order(&view), [1, 2, 3]);
+    }
+
+    #[test]
+    fn top_down_views_draw_level_by_level() {
+        let mut view = stacked(vec![
+            post(1, [0, 0], 1, 16),
+            floor(2, [0, 0], 1),
+            post(3, [0, 2], 0, 16),
+            floor(4, [0, 2], 0),
+            floor(5, [0, 1], -1),
+        ]);
+        view.camera.projection = Projection::TopDown { tile_size: 16 };
+        assert_eq!(order(&view), [5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn one_level_orders_as_before_whatever_its_number() {
+        let mut objects = Vec::new();
+        for y in 0..5_i64 {
+            for x in 0..5_i64 {
+                let id = u32::try_from(y * 5 + x + 1).unwrap();
+                objects.push(floor(id, [x, y], 0));
+                if (x * 3 + y) % 4 == 0 {
+                    objects.push(post(id + 100, [x, y], 0, 70));
+                }
+            }
+        }
+        let heights: Vec<_> = (0..25).map(|index| Some((index * 7) % 11)).collect();
+        let heights = field([0, 0], 5, 5, &heights);
+        let mut base = stacked(objects);
+        base.heights = heights.clone();
+        let mut raised = base.clone();
+        raised.heights = HeightField::empty();
+        raised.levels.insert(
+            1,
+            Arc::new(Level {
+                elevation: 0,
+                heights,
+            }),
+        );
+        for object in &mut raised.objects {
+            object.level = 1;
+        }
+        assert_eq!(
+            compile(&base, SceneLimits::default()).unwrap(),
+            compile(&raised, SceneLimits::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn levels_must_exist_and_rise() {
+        let good = stacked(vec![floor(1, [0, 0], 1)]);
+        assert!(compile(&good, SceneLimits::default()).is_ok());
+        let refused = |change: &dyn Fn(&mut WorldView)| {
+            let mut view = good.clone();
+            change(&mut view);
+            compile(&view, SceneLimits::default()).unwrap_err()
+        };
+        assert_eq!(
+            refused(&|view| view.objects[0].level = 2),
+            Error::InvalidValue
+        );
+        let set = |level, elevation| {
+            move |view: &mut WorldView| {
+                view.levels.insert(level, storey(elevation));
+            }
+        };
+        assert_eq!(refused(&set(0, 0)), Error::InvalidValue);
+        assert_eq!(refused(&set(1, -1)), Error::InvalidValue);
+        assert_eq!(refused(&set(-1, 1)), Error::InvalidValue);
+        assert_eq!(refused(&set(2, STOREY - 1)), Error::InvalidValue);
+        let many = refused(&|view| {
+            view.levels.remove(&-1);
+            for level in 1..=64 {
+                view.levels.insert(level, storey(STOREY));
+            }
+        });
+        assert_eq!(many, Error::Scene(tilewright_scene::Error::LimitExceeded));
+        // 63 more levels than the base one fit.
+        let mut most = good.clone();
+        most.levels.remove(&-1);
+        for level in 1..=63 {
+            most.levels.insert(level, storey(STOREY));
+        }
+        assert!(compile(&most, SceneLimits::default()).is_ok());
+        // Terrain and fog are each bounded over all levels together.
+        let wide = |_: i16| {
+            let heights = vec![Some(0); 1_500 * 1_500];
+            Arc::new(Level {
+                elevation: STOREY,
+                heights: field([0, 0], 1_500, 1_500, &heights),
+            })
+        };
+        let cells = refused(&|view| {
+            view.levels = [1, 2].map(|level| (level, wide(level))).into();
+        });
+        assert_eq!(cells, Error::Scene(tilewright_scene::Error::LimitExceeded));
+        let fog = Arc::new(FogField {
+            origin: [0, 0],
+            width: 1_500,
+            height: 1_500,
+            tiles: vec![Visibility::Visible; 1_500 * 1_500],
+        });
+        let fogs = refused(&|view| {
+            view.fog = [0, 1].map(|level| (level, fog.clone())).into();
+        });
+        assert_eq!(fogs, Error::Scene(tilewright_scene::Error::LimitExceeded));
+        let hole = Arc::new(Level {
+            elevation: STOREY,
+            heights: HeightField {
+                origin: [0, 0],
+                width: 1,
+                height: 1,
+                heights: vec![None],
+            },
+        });
+        let hole = refused(&|view| {
+            view.levels.insert(1, hole.clone());
+        });
+        assert_eq!(hole, Error::InvalidValue);
+    }
+
+    /// Two houses with a gap between them; the first has an upper floor of
+    /// three tiles and a wall beside it.
+    fn houses() -> WorldView {
+        let mut view = stacked(vec![
+            floor(1, [0, 0], 0),
+            floor(2, [0, 0], 1),
+            floor(3, [1, 0], 1),
+            floor(4, [1, 1], 1),
+            post(5, [2, 2], 1, 40),
+            floor(6, [4, 0], 1),
+            post(7, [0, 0], 0, 20),
+        ]);
+        let mut roof = post(8, [3, 3], 0, 40);
+        roof.overhead = true;
+        view.objects.push(roof);
+        view
+    }
+
+    fn shown(view: &WorldView) -> Vec<u32> {
+        let mut ids = order(view);
+        ids.sort_unstable();
+        ids
+    }
+
+    #[test]
+    fn a_cutaway_opens_the_connected_surface_and_its_walls() {
+        let mut view = houses();
+        let cut = |view: &mut WorldView, tile, level, opacity| {
+            view.cutaway = Some(Cutaway {
+                tile,
+                level,
+                opacity,
+            });
+        };
+        cut(&mut view, [0, 0], 0, 0.0);
+        assert_eq!(shown(&view), [1, 6, 7, 8]);
+        // Beside the house, over the gap, or already upstairs: nothing.
+        for (tile, level) in [([0, 1], 0), ([3, 0], 0), ([0, 0], 1)] {
+            cut(&mut view, tile, level, 0.0);
+            assert_eq!(shown(&view), [1, 2, 3, 4, 5, 6, 7, 8]);
+        }
+        // A roof covers its own level, not the ones above it.
+        cut(&mut view, [3, 3], 1, 0.0);
+        assert_eq!(shown(&view), [1, 2, 3, 4, 5, 6, 7, 8]);
+        cut(&mut view, [3, 3], 0, 0.0);
+        assert_eq!(shown(&view), [1, 2, 3, 4, 6, 7]);
+
+        cut(&mut view, [0, 0], 0, 0.25);
+        view.objects[4].double_draw = true;
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        for quad in scene.quads() {
+            let faded = [2, 3, 4, 5].contains(&quad.semantic_id.0);
+            assert_eq!(quad.color[3], if faded { 0.25 } else { 1.0 });
+            assert_eq!(quad.pickable, !faded);
+        }
+        let copies = scene.quads().iter().filter(|quad| quad.semantic_id.0 == 5);
+        assert_eq!(copies.count(), 1);
+    }
+
+    #[test]
+    fn a_cutaway_of_too_many_tiles_is_refused() {
+        let mut view = houses();
+        view.camera.projection = Projection::TopDown { tile_size: 1 };
+        view.objects.truncate(2);
+        view.cutaway = Some(Cutaway {
+            tile: [0, 0],
+            level: 0,
+            opacity: 1.0,
+        });
+        for (footprint, fits) in [
+            ([512, 512], true),
+            ([513, 512], false),
+            ([u16::MAX, u16::MAX], false),
+        ] {
+            view.objects[1].footprint = footprint;
+            let cut = super::super::cut_away(&view, &view.objects.iter().collect::<Vec<_>>());
+            let limit = Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+            assert!(if fits { cut.is_ok() } else { cut == limit });
+        }
+    }
+
+    #[test]
+    fn glows_and_large_footprints_follow_cutaways_and_fog() {
+        let mut lamp = post(1, [1, 1], 1, 40);
+        lamp.glow = Some(GlowEffect {
+            color: [1.0, 0.5, 0.25, 0.5],
+            radius_px: 2.0,
+            pulse_millis: 0,
+        });
+        let mut view = stacked(vec![lamp, floor(2, [1, 1], 1), post(3, [0, 0], 0, 40)]);
+        view.objects[2].footprint = [2, 1];
+        view.cutaway = Some(Cutaway {
+            tile: [1, 1],
+            level: 0,
+            opacity: 0.5,
+        });
+        let fog = |width, tiles: Vec<Visibility>| {
+            Arc::new(FogField {
+                origin: [0, 0],
+                width,
+                height: u32::try_from(tiles.len()).unwrap() / width,
+                tiles,
+            })
+        };
+        view.fog = [
+            (0, fog(2, vec![Visibility::Visible, Visibility::Unseen])),
+            (1, fog(2, vec![Visibility::Remembered; 4])),
+        ]
+        .into();
+        view.fog_style.tint = [0.5, 1.0, 0.5];
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        let glow = scene.quads().iter().find_map(|quad| quad.glow).unwrap();
+        assert_eq!(glow.color, [0.5, 0.5, 0.125, 0.25]);
+        // The front tile of a footprint decides.
+        assert!(scene.quads().iter().all(|quad| quad.semantic_id.0 != 3));
+        view.fog.remove(&0);
+        assert_eq!(shown(&view), [1, 2, 3]);
+    }
+
+    #[test]
+    fn fog_hides_unseen_tiles_and_dims_remembered_ones() {
+        let mut view = stacked(vec![
+            floor(1, [0, 0], 0),
+            floor(2, [1, 0], 0),
+            floor(3, [2, 0], 0),
+            floor(4, [0, 0], 1),
+        ]);
+        view.objects[1].tint = [0.5, 1.0, 1.0];
+        view.fog = BTreeMap::from([(
+            0,
+            Arc::new(FogField {
+                origin: [0, 0],
+                width: 2,
+                height: 1,
+                tiles: vec![Visibility::Unseen, Visibility::Remembered],
+            }),
+        )]);
+        view.fog_style = FogStyle {
+            tint: [0.5, 0.25, 1.0],
+            grayscale: 0.75,
+        };
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        let mut quads: Vec<_> = scene
+            .quads()
+            .iter()
+            .map(|quad| (quad.semantic_id.0, quad.color, quad.grayscale))
+            .collect();
+        quads.sort_by_key(|quad| quad.0);
+        assert_eq!(
+            quads,
+            [
+                (2, [0.25, 0.25, 1.0, 1.0], 0.75),
+                (3, [1.0; 4], 0.0),
+                (4, [1.0; 4], 0.0)
+            ]
+        );
+        view.fog_style.grayscale = 1.5;
+        assert_eq!(
+            compile(&view, SceneLimits::default()),
+            Err(Error::InvalidValue)
+        );
+    }
+
+    #[test]
+    fn a_kept_world_follows_levels_cutaways_and_fog() {
+        let houses = houses();
+        let limits = SceneLimits::default();
+        let mut world = RetainedWorld::new(houses.camera, limits);
+        let mut first = WorldUpdate {
+            levels: houses
+                .levels
+                .iter()
+                .map(|(level, terrain)| (*level, Some(terrain.clone())))
+                .collect(),
+            ..WorldUpdate::default()
+        };
+        for object in houses.objects.clone() {
+            first.put(object);
+        }
+        let cutaway = |tile, opacity| WorldUpdate {
+            cutaway: Some(Some(Cutaway {
+                tile,
+                level: 0,
+                opacity,
+            })),
+            ..WorldUpdate::default()
+        };
+        let fog = |level, tiles: Option<Vec<Visibility>>| WorldUpdate {
+            fog: BTreeMap::from([(
+                level,
+                tiles.map(|tiles| {
+                    Arc::new(FogField {
+                        origin: [0, 0],
+                        width: 2,
+                        height: 1,
+                        tiles,
+                    })
+                }),
+            )]),
+            ..WorldUpdate::default()
+        };
+        let mut moved = WorldUpdate::default();
+        moved.put(floor(3, [0, 1], 1));
+        // A floor that leaves the surface stays when the surface opens.
+        let mut apart = WorldUpdate::default();
+        apart.put(floor(3, [7, 7], 1));
+        let mut lowered = WorldUpdate::default();
+        lowered.levels.insert(1, Some(storey(20)));
+        let mut seen = std::collections::HashSet::new();
+        for update in [
+            first,
+            cutaway([0, 0], 0.0),
+            cutaway([0, 0], 0.5),
+            moved,
+            apart,
+            cutaway([4, 0], 0.5),
+            fog(0, Some(vec![Visibility::Remembered, Visibility::Unseen])),
+            fog(1, Some(vec![Visibility::Unseen; 2])),
+            fog(0, None),
+            lowered,
+            WorldUpdate {
+                cutaway: Some(None),
+                ..WorldUpdate::default()
+            },
+        ] {
+            let scene = world.frame(update, houses.camera, 0).unwrap();
+            assert_eq!(scene, compile(&world.view(), limits).unwrap());
+            seen.insert(format!("{:?}", scene.quads()));
+        }
+        assert_eq!(seen.len(), 11, "every update changes the picture");
+        // Refused changes to sight keep the world.
+        let before = world.view();
+        for update in [
+            cutaway([0, 0], 2.0),
+            fog(0, Some(vec![Visibility::Unseen])),
+            WorldUpdate {
+                levels: BTreeMap::from([(1, None)]),
+                ..WorldUpdate::default()
+            },
+        ] {
+            assert!(world.frame(update, houses.camera, 0).is_err());
+            assert_eq!(world.view(), before);
+        }
+    }
 }
