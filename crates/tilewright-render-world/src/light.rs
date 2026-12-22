@@ -706,7 +706,9 @@ impl Mask {
         // Within a storey, which is most of the work, there are no floors.
         let enter = |light: &mut f32, own: &mut Wall, tile, side: usize, body: bool| {
             let entered = self.wall(storey, tile);
-            *light *= clear(own.sides[side]) * clear(entered.sides[(side + 2) % 4]);
+            // One at a time: multiplied together first, they round differently.
+            *light *= clear(own.sides[side]);
+            *light *= clear(entered.sides[(side + 2) % 4]);
             if body {
                 *light *= clear(entered.body);
             }
