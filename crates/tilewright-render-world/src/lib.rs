@@ -842,7 +842,7 @@ fn emit_scene(
         let shown = animation.frames[animation.locate(&ends, view.clock_millis).0];
         let sight = Sight::of(view, object, cut.get(draw.object as usize) == Some(&true));
         // A faded object draws once: its repeat would composite over it.
-        let shows = sight.opacity >= 1.0 || (sight.opacity > 0.0 && !draw.repeat);
+        let visible = sight.opacity >= 1.0 || (sight.opacity > 0.0 && !draw.repeat);
         let mut costliest = projector.emit(
             view,
             object,
@@ -850,7 +850,7 @@ fn emit_scene(
             painter_order,
             draw.repeat,
             sight,
-            shows.then_some(&mut quads),
+            visible.then_some(&mut quads),
         )?;
         if check && !draw.repeat {
             // Frames of other sizes give other quads at another clock, so

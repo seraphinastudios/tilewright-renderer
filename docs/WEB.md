@@ -286,11 +286,14 @@ renderer.render();
   size and makes the result the current scene, as `submit` does. If the
   renderer refuses a change (`invalid-world`, `unknown-texture`,
   `limit-exceeded`), every change since the last submit is dropped, the
-  camera's and settings' too, and the current scene stays.
+  camera's and settings' too, and the current scene stays. Options given to
+  `renderer.world` hold until a submit succeeds. A `busy` renderer refuses
+  nothing: the changes wait for the next `submitWorld`.
 - A world belongs to the renderer that made it. After `device-lost`, make a
   new one with the new renderer and put the objects again. A texture must be
   uploaded before an object using it is submitted, and stay until no object
-  uses it.
+  uses it: a later frame that needs a removed texture fails with `resource`
+  when it draws.
 - Pages may mix worlds and scenes, but a frame draws one or the other.
 - A world of 3,072 objects on 48 × 48 bent tiles at 1,280 × 720 takes about
   4.5 ms of CPU time a frame when the camera moves, 5 ms when 20 objects move

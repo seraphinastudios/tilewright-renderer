@@ -6,11 +6,11 @@
 
 use crate::{FakeResourceProvider, texture_envelope};
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
-    Anchor, Animation, Camera, GlowEffect, HeightField, Projection, Stretch, TextureRef,
-    WorldObject, WorldView, compile,
+    Anchor, Animation, Camera, Cutaway, FogField, FogStyle, GlowEffect, HeightField, Level,
+    Projection, Stretch, TextureRef, Visibility, WorldObject, WorldView, compile,
 };
 use tilewright_scene::{Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId};
 
@@ -330,10 +330,7 @@ pub fn top_down_world_scene(
 ///
 /// # Errors
 /// Returns a scene validation error for dimensions outside scene bounds.
-pub fn levels_world_scene(
-    width: u32,
-    height: u32,
-) -> Result<SceneBundle, tilewright_scene::Error> {
+pub fn levels_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
     let mut objects = Vec::new();
     let mut put = |tile, level, rank, anchor, texture| {
         let id = SemanticId(u32::try_from(objects.len() + 1).unwrap_or(u32::MAX));

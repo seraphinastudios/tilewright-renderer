@@ -32,8 +32,12 @@ pub const FLAG_STANDING: u32 = 1 << 3;
 pub const MODE_SHIFT: u32 = 4;
 /// The object covers its own level, as a roof does.
 pub const FLAG_OVERHEAD: u32 = 1 << 6;
-const KNOWN_FLAGS: u32 =
-    FLAG_PICKABLE | FLAG_DOUBLE_DRAW | FLAG_GLOW | FLAG_STANDING | (3 << MODE_SHIFT) | FLAG_OVERHEAD;
+const KNOWN_FLAGS: u32 = FLAG_PICKABLE
+    | FLAG_DOUBLE_DRAW
+    | FLAG_GLOW
+    | FLAG_STANDING
+    | (3 << MODE_SHIFT)
+    | FLAG_OVERHEAD;
 
 fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
@@ -153,8 +157,8 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         tile_coordinate(f64::from_bits(head.long(index)))
             .ok_or_else(|| malformed("tile coordinates must be whole and in range"))
     };
-    let level = i16::try_from(head.word(27).cast_signed())
-        .map_err(|_| malformed("level out of range"))?;
+    let level =
+        i16::try_from(head.word(27).cast_signed()).map_err(|_| malformed("level out of range"))?;
     let [rank, sub_layer] = head.halves(2);
     Ok(WorldObject {
         semantic_id: SemanticId(head.word(0)),
@@ -380,7 +384,8 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, decode_cutaway, decode_fog, decode_heights, decode_objects, encode_object,
+        OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, decode_cutaway, decode_fog, decode_heights,
+        decode_objects, encode_object,
     };
     use crate::textures::WebTextures;
     use tilewright_render_world::{

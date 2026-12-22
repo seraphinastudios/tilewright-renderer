@@ -1006,6 +1006,8 @@ pub(crate) fn load_within(
             pickable: optional(object, "pickable")
                 .map_or(Some(true), Value::as_bool)
                 .ok_or_else(|| format!("{context}: pickable must be a boolean"))?,
+            level: 0,
+            overhead: false,
         });
     }
 

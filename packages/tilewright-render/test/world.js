@@ -126,6 +126,12 @@ async function run() {
   const pending = renderer.readFrame();
   const busy = await codeOf(() => renderer.submitWorld(world));
   await pending;
+  world.update(37, { tile: [4, 4] });
+  const waiting = renderer.readFrame();
+  await codeOf(() => renderer.submitWorld(world));
+  await waiting;
+  const keptWhileBusy = world.get(37).tile;
+  const afterBusy = await codeOf(() => renderer.submitWorld(world));
   renderer.destroy();
   const destroyed = [
     await codeOf(() => renderer.submitWorld(world)),
@@ -144,6 +150,8 @@ async function run() {
     cleared,
     otherRenderer,
     busy,
+    keptWhileBusy,
+    afterBusy,
     destroyed,
   };
 }
