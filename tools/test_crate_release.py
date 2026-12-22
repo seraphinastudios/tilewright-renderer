@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import unittest
 import urllib.error
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlparse
 
 from tools import crate_release as R
 from tools import crate_prepare as P
@@ -1564,6 +1565,41 @@ class CatalogTests(unittest.TestCase):
                 patch.object(R, 'asset_bytes', return_value=json.dumps(self.legacy()).encode()), \
                 self.assertRaises(ValueError):
             R.catalog(config)
+
+    def paged_catalog(self, count):
+        """Read `count` crate releases of 64 KiB each through the get() byte bound."""
+        releases = [{'id': n, 'tag_name': f'v1.0.{n}', 'draft': False, 'prerelease': False, 'immutable': True,
+                     'assets': [{'name': R.MANIFEST}], 'body': 'x' * 64 * 1024} for n in range(count)]
+
+        def get(url, absent=False, maximum=R.MAX_JSON, token=None):
+            query = parse_qs(urlparse(url).query)
+            size, page = int(query['per_page'][0]), int(query['page'][0])
+            data = json.dumps(releases[(page - 1) * size:page * size]).encode()
+            R.require(len(data) <= maximum, 'response bound exceeded')
+            return data
+
+        def manifest(config, release, name, maximum):
+            return json.dumps({'repository': CONFIG['repository'], 'source_tag': release['tag_name'],
+                               'crates': [{'name': 'example', 'version': f"0.1.{release['id']}"}]}).encode()
+        with patch.object(R, 'get', side_effect=get), \
+             patch.object(R, 'asset_bytes', side_effect=manifest), \
+             patch.object(R, 'validate_manifest', side_effect=lambda config, value: value):
+            return R.catalog(CONFIG)
+
+    def test_inventory_over_several_pages_is_read_completely(self):
+        # 64 releases of this size exceed MAX_JSON when read as one page.
+        for count in (0, R.RELEASES_PER_PAGE, 64):
+            with self.subTest(count=count):
+                self.assertEqual(list(self.paged_catalog(count)), [('example', f'0.1.{n}') for n in range(count)])
+
+    def test_inventory_beyond_the_page_limit_fails_closed(self):
+        full = [{'draft': True, 'prerelease': False, 'assets': []}] * R.RELEASES_PER_PAGE
+        with patch.object(R, 'api', return_value=full) as api, \
+             self.assertRaisesRegex(ValueError, 'pagination bound'):
+            R.catalog(CONFIG)
+        self.assertEqual(api.call_count, R.MAX_RELEASE_PAGES)
+        # The limit must keep covering at least 1,000 releases.
+        self.assertGreaterEqual(R.MAX_RELEASE_PAGES * R.RELEASES_PER_PAGE, 1000)
 
 
 class StablePackageTests(unittest.TestCase):
