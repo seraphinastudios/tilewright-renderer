@@ -174,20 +174,28 @@ never depends on the order of earlier updates.
     all around it shows its top.
   - *Object shadows.* An object with a `shadow` stands in the sky's light as an
     upright column, and shades the ground and what stands there, but not
-    itself. Shadows fall as if the ground were level, up to 16 tiles far, and
-    pass through walls. Art with a shadow painted in should have none.
+    itself or the ground of its own level that it covers. Shadows fall as if the
+    ground were level, up to 16 tiles far, spread by at most 2 tiles, and pass
+    through walls. `MAXIMUM_SHADOW_TILES` bounds how many a view may have, about
+    10,000 slim ones. Art with a shadow painted in should have none.
   - *Contact shadows.* An object's `contact` is not part of the light: it is a
     dark spot on the ground under standing art, drawn right before the art and
     the same in any light. It follows the slope of the ground and the object's
     `offset_px`, but not its `z`. Its radius is at most half the footprint, so
-    it stays on the object's own ground.
+    on level ground it stays on the object's own tiles until the object is moved
+    off them. It draws with its object, after the ground in front, so a step
+    towards the viewer does not cut it. In return it also darkens the foot of
+    art drawn earlier that it touches, such as a wall right behind, and shows
+    over higher ground in front of a lifted object or beside a larger footprint.
+    Like all art, it must span less than the largest viewport side, which counts
+    on slopes of thousands of pixels.
   - *Bloom.* A view's `bloom` is the scene's, with its radius scaled by the
     zoom. It works with or without light; under light, emissive art stands out
     most.
   - *Moving suns.* The view says where a sun stands `next` and how much of its
     light already comes from there, so shadows blend from one place to the
     next. The caller works out both from its own time of day. While none comes
-    from there, a kept world works out 12 squares of 4 × 4 tiles a frame ahead,
+    from there, a kept world works its shadows out over 120 frames ahead,
     which never changes what a frame shows.
   - *What takes it.* Ground takes the light of the point each pixel shows, and
     a cliff face that of its edge. Standing art takes it across its width: in
@@ -211,9 +219,14 @@ never depends on the order of earlier updates.
     reach counts twice. The sky's light is kept in squares of 4 × 4 tiles until
     a wall that can shade one changes. Ways to a sun end after 32 tiles, and
     with more than 1,048,576 samples in view its shadows are worked out at the
-    tiles' corners only. All of that bounds the work but does not make it
+    tiles' corners only. Objects that move with their shadows cost only those
+    shadows and the encoding of the field, as a flickering light does; ones out
+    of reach cost nothing. All of that bounds the work but does not make it
     cheap: with wide, soft lights among many walls it is about a second,
-    and with four soft suns over 160,000 tiles under two storeys nearly three.
+    and with four soft suns over 160,000 tiles under two storeys nearly
+    three. Low suns, suns that blend into their next place, many levels and
+    walls that let most light through multiply that: views made to be slow take
+    more than a minute to open.
 - **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
   front edges end higher than the neighbours in front, a face covers the drop:
   both front sides in isometric views, the lower one in top-down views. The
@@ -469,7 +482,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 4; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 6; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change

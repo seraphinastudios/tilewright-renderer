@@ -1085,3 +1085,41 @@ fn a_lamp_on_a_floor_is_above_it() {
     assert!(upstairs(&lit, [8, 6], [1, 1], 0) > 0.9);
     near(sample(&lit, [8, 6], [1, 1], 0)[0], 0.0);
 }
+
+#[test]
+fn light_on_one_level_keeps_its_exact_values() {
+    // Walls that stop a little each, where a step more or less of rounding
+    // shows in the samples.
+    let mut view = with_light(Light {
+        softness: 0.25,
+        ..Light::new([2.3, 3.1], 15.0, [0.9; 3])
+    });
+    let other = Light {
+        softness: 0.25,
+        ..Light::new([9.6, 8.4], 20.0, [0.7, 0.8, 1.0])
+    };
+    view.lights.insert(2, other);
+    let tiles: Vec<_> = (0..SIDE * SIDE)
+        .map(|index| {
+            let part = |salt: i64| u8::try_from((index * 37 + salt * 11) % 30).unwrap();
+            let wall = Wall {
+                body: part(5),
+                sides: [part(1), part(2), part(3), part(4)],
+                ..Wall::default()
+            };
+            ([index % SIDE, index / SIDE], wall)
+        })
+        .collect();
+    view.walls = walls(&tiles);
+    let lit = scene(&view);
+    let digest = lit
+        .light()
+        .unwrap()
+        .samples()
+        .iter()
+        .flatten()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, value| {
+            (hash ^ u64::from(*value)).wrapping_mul(0x0100_0000_01b3)
+        });
+    assert_eq!(digest, 17_476_026_077_374_684_156);
+}

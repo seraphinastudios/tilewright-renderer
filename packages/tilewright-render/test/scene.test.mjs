@@ -100,6 +100,11 @@ test('a scene keeps its bloom, with defaults, until told otherwise', () => {
   assert.equal(code(() => scene.reset({ bloom: { radius: '9' } })), 'invalid-argument');
 });
 
+test('a spot is flagged and not pickable', () => {
+  const scene = new SceneBuilder({ width: 4, height: 4 }).sprite({ ...sprite(1), spot: true });
+  assert.equal(new Uint32Array(scene.records().slice().buffer)[3], 1 << 4);
+});
+
 test('integer fields are checked rather than truncated', () => {
   const scene = new SceneBuilder({ width: 4, height: 4 });
   assert.equal(code(() => scene.sprite({ ...sprite(1.5) })), 'invalid-argument');
