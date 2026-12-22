@@ -237,8 +237,8 @@ interface Changed {
  *
  * Changes collect here until `TilewrightRenderer.submitWorld` applies them
  * together. If they are refused, all of them are dropped and the world is as
- * it was after the last successful submit, or as it was made. A `busy`
- * renderer refuses nothing: the changes wait for the next submit.
+ * it was after the last successful submit, or as it was made. When
+ * the error is `busy`, the changes are kept for the next submit instead.
  */
 export class World {
   #camera: Required<CameraInput> = { center: ORIGIN, zoom: 1, sampling: 'nearest' };
