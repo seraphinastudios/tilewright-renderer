@@ -2005,9 +2005,10 @@ fn create_light_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 ///
 /// On WebGL2, wgpu makes every square texture whose layers are a multiple of
 /// 6 a cube map, which the shader cannot read as an array. Such a field gets
-/// a spare layer that is never written or read. Any other field has at least
-/// two layers, so it is an array as it is. The most layers a field can have,
-/// 256, are not a multiple of 6, so a spare one never passes a device's limit.
+/// a spare layer that no light is put in or read from. Any other field has at
+/// least two layers, so it is an array as it is. The most layers a field can
+/// have, 256, are not a multiple of 6, so a spare one never passes a device's
+/// limit.
 fn light_texture_size(field: wgpu::Extent3d) -> wgpu::Extent3d {
     let layers = field.depth_or_array_layers;
     let cube = field.width == field.height && layers.is_multiple_of(6);

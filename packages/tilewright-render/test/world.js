@@ -225,6 +225,10 @@ async function run() {
     addLevels(tower, textures, count);
     renderer.submitWorld(tower, { clockMillis: 700 });
     towers.push(await comparison(renderer));
+    // Another field of the same size goes into the same texture.
+    tower.setLighting({ ambient: [0.6, 0.5, 0.4] });
+    renderer.submitWorld(tower, { clockMillis: 700 });
+    towers.push(await comparison(renderer));
   }
   const day = litWorld(renderer, textures);
   lightFromSky(day);
