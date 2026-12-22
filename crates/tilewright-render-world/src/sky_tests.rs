@@ -4,12 +4,13 @@
 #![allow(clippy::float_cmp)]
 
 use crate::{
-    Error, MAXIMUM_SKY_LIGHTS, RetainedWorld, Shadow, Sky, SkyLight, Wall, WallField, WorldView,
-    compile,
+    Anchor, Error, MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Projection, RetainedWorld, Shadow,
+    Sky, SkyLight, Wall, WallField, WorldObject, WorldView, compile,
     light_tests::{OPAQUE, add_storey, changes, dark, near, sample, scene, upstairs, walls},
+    sky::{SkyCache, SkyInputs},
 };
 use std::{collections::BTreeMap, sync::Arc};
-use tilewright_scene::SceneLimits;
+use tilewright_scene::{SceneLimits, SemanticId};
 
 fn sun(toward: [f32; 3]) -> SkyLight {
     SkyLight {
@@ -358,4 +359,196 @@ fn a_sky_is_checked() {
     let mut low = under(sky(&[sun([1.0, 0.7, 1e-6]); MAXIMUM_SKY_LIGHTS]));
     add_storey(&mut low, |[x, y]| (x + y) % 2 == 0);
     assert_eq!(scene(&low).light().unwrap().size()[0] % 4, 0);
+}
+
+/// The view of [`under`], with a post on tile (4, 6) that casts a slim shadow.
+fn casting(light: SkyLight) -> (WorldView, usize) {
+    let mut view = under(sky(&[light]));
+    let place = view.objects.len();
+    let mut post = WorldObject::new(
+        SemanticId(900),
+        [4, 6],
+        3,
+        Anchor::Standing,
+        view.objects[0].animation.frames[0].texture,
+    );
+    post.shadow = Some(Shadow {
+        height: 16.0,
+        radius: 0.4,
+        strength: 1.0,
+    });
+    view.objects.push(post);
+    (view, place)
+}
+
+/// How bright the middles of tiles x of row y are.
+fn row(view: &WorldView, y: i64) -> [f32; 10] {
+    let lit = scene(view);
+    std::array::from_fn(|x| sample(&lit, [i64::try_from(x).unwrap(), y], [1, 1], 0)[0])
+}
+
+#[test]
+fn shadows_start_where_the_object_is() {
+    let (view, place) = casting(sun([-1.0, 0.0, 1.0]));
+    let change = |change: &dyn Fn(&mut WorldObject)| {
+        let mut view = view.clone();
+        change(&mut view.objects[place]);
+        view
+    };
+    let dark = |view: &WorldView, y: i64| -> Vec<usize> {
+        let row = row(view, y);
+        (0..10).filter(|x| row[*x] < 0.6).collect()
+    };
+    assert_eq!(dark(&view, 6), [5]);
+    // Two tiles up, it falls two tiles farther off.
+    assert_eq!(dark(&change(&|object| object.z = 32), 6), [6, 7]);
+    // From the middle of three tiles.
+    assert_eq!(dark(&change(&|object| object.footprint = [3, 1]), 6), [6]);
+    // Moved by its offset, it casts as from the tile it seems to stand on.
+    for (offset, tile) in [([8.0, 0.0], [5, 5]), ([0.0, 4.0], [5, 7])] {
+        let mut moved = change(&|object| object.offset_px = offset);
+        let mut there = change(&|object| object.tile = tile);
+        for view in [&mut moved, &mut there] {
+            view.camera.projection = Projection::Isometric {
+                tile_width: 8,
+                tile_height: 4,
+            };
+        }
+        for y in 4..9 {
+            assert_eq!(row(&moved, y), row(&there, y), "{offset:?} {y}");
+        }
+    }
+    let mut above = view.clone();
+    let mut there = above.clone();
+    above.objects[place].offset_px = [16.0, 32.0];
+    there.objects[place].tile = [5, 8];
+    assert_eq!(row(&above, 8), row(&there, 8));
+    assert_eq!(dark(&above, 8), [6]);
+}
+
+#[test]
+fn shadows_end_and_blur_within_their_reach() {
+    // An object too far up for its shadow casts none, rather than one where
+    // the reach ends.
+    let (mut view, place) = casting(sun([-1.0, 0.0, 0.1]));
+    view.objects[place].z = 16;
+    assert_eq!(row(&view, 6), [1.0; 10]);
+    // Soft light spreads a shadow, by two tiles at most.
+    let tall = |softness| {
+        let (mut view, place) = casting(SkyLight {
+            softness,
+            ..sun([-1.0, 0.0, 1.0])
+        });
+        let object = &mut view.objects[place];
+        object.shadow.as_mut().unwrap().height = 4_096.0;
+        (row(&view, 5), row(&view, 1))
+    };
+    let (sharp, soft) = (tall(0.0), tall(1.0));
+    assert!(soft.0[8] < 0.95 && sharp.0[8] > 0.99);
+    assert!(sharp.0[6] > 0.99);
+    assert_eq!(soft.1, [1.0; 10]);
+}
+
+#[test]
+fn objects_upstairs_shade_the_ground_below_them() {
+    let (mut view, place) = casting(sun([0.0, 0.0, 1.0]));
+    let there = |view: &WorldView| row(view, 6)[4];
+    assert!(there(&view) > 0.9);
+    // A level of its own, open but for the object.
+    add_storey(&mut view, |_| false);
+    view.objects[place].level = 1;
+    assert!(there(&view) < 0.1);
+    // Where it stands, the ground it covers stays lit.
+    add_storey(&mut view, |tile| tile == [4, 6]);
+    assert!(upstairs(&scene(&view), [4, 6], [1, 1], 0) > 0.9);
+}
+
+#[test]
+fn a_view_has_so_many_shadows_wherever_it_looks() {
+    let (mut view, place) = casting(sun([0.0, 0.0, 1.0]));
+    let object = view.objects[place].clone();
+    // One of radius 8 may cover 20 by 36 tiles.
+    let most = u32::try_from(MAXIMUM_SHADOW_TILES / 720).unwrap();
+    view.objects[place].shadow = None;
+    let first = view.objects.len();
+    for id in 0..=most {
+        let mut object = object.clone();
+        object.semantic_id = SemanticId(10_000 + id);
+        object.tile = [500, 500];
+        object.shadow.as_mut().unwrap().radius = 8.0;
+        view.objects.push(object);
+    }
+    let limit = Some(Error::Scene(tilewright_scene::Error::LimitExceeded));
+    let check = |view: &WorldView| compile(view, SceneLimits::default()).err();
+    assert_eq!(check(&view), limit);
+    // Neither with nothing in view nor on the way of a kept world.
+    let mut away = view.clone();
+    away.camera.center = [-500.0; 2];
+    assert_eq!(check(&away), limit);
+    let sky = view.sky.take();
+    assert_eq!(check(&view), None);
+    view.sky = sky;
+    view.objects.truncate(first + most as usize);
+    assert_eq!(check(&view), None);
+}
+
+#[test]
+fn a_cache_keeps_what_is_in_view_and_works_ahead_in_time() {
+    let wall = Wall {
+        sides: [OPAQUE, 0, 0, 0],
+        ..Wall::default()
+    };
+    let open = |light| Sky {
+        open: [0.5; 3],
+        ..sky(&[light])
+    };
+    let light = SkyLight {
+        next: Some([-1.0, 0.0, 0.5]),
+        ..sun([-1.0, 0.0, 1.0])
+    };
+    let mut inputs = SkyInputs {
+        sky: open(light),
+        tile_height: 16.0,
+        fade_height: 16.0,
+        steps: 4,
+        front: &[],
+        origin: [0, 0],
+        size: [200, 120],
+        view_tiles: 200 * 120,
+        levels: vec![0],
+        storeys: vec![(0, 0.0)],
+        walls: BTreeMap::from([(0, field(&[([5, 5], wall)]))]),
+    };
+    let mut cache = SkyCache::default();
+    let chunks = 50 * 30;
+    // The sun and the open sky at once, the next place over 120 frames.
+    for frame in 1..=120 {
+        cache.levels(&inputs, Vec::new());
+        assert_eq!(cache.kept(), chunks * 2 + (frame * 13).min(chunks));
+    }
+    // Moving on, and moving away, leave nothing behind.
+    inputs.sky = open(sun([-1.0, 0.0, 0.5]));
+    cache.levels(&inputs, Vec::new());
+    assert_eq!(cache.kept(), chunks * 2);
+    inputs.origin = [400, 0];
+    inputs.size = [40, 40];
+    cache.levels(&inputs, Vec::new());
+    assert_eq!(cache.kept(), 200);
+
+    // In a wide view, shadows blend from corner to corner of a tile.
+    inputs.origin = [0, 0];
+    inputs.size = [8, 8];
+    inputs.sky = sky(&[sun([-0.4, 0.9, 0.3])]);
+    let mut lit = |tiles| {
+        inputs.view_tiles = tiles;
+        cache.levels(&inputs, Vec::new())[0].planes[0].clone()
+    };
+    let (fine, coarse) = (lit(32_768), lit(32_769));
+    assert_ne!(fine, coarse);
+    for tile in coarse.chunks_exact(8 * 4 * 4) {
+        for corner in 0..8 {
+            let [a, b, _, d] = [0, 1, 2, 3].map(|step| tile[corner * 4 + step][0]);
+            assert!((a + (d - a) / 3.0 - b).abs() < 1e-5);
+        }
+    }
 }

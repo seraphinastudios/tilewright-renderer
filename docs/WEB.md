@@ -381,8 +381,8 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 
   `toward` points at the sun along tile x, tile y and up; below the horizon it
   lights nothing. For a sun that moves, set `next` to its next place a step
-  ahead, keep `blend` at 0 for the first third of the step while its shadows
-  are worked out, then raise it to 1. At the end of the step `next` becomes
+  ahead, keep `blend` at 0 for at least 120 frames while its shadows are worked
+  out, then raise it to 1. At the end of the step `next` becomes
   `toward`. The page works out the time of day.
 - Tiles are under the open sky unless a level above has a floor there. For a
   cave or a house whose upper levels the page does not have, add a level that

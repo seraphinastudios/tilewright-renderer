@@ -15,7 +15,7 @@ use tilewright_render_world::{
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
-/// Bytes of one object's head: 28 words.
+/// Bytes of one object's head: 31 words.
 pub const OBJECT_HEAD_BYTES: usize = 124;
 /// Bytes of one animation frame: 9 words and the texture's digest.
 pub const OBJECT_FRAME_BYTES: usize = 68;

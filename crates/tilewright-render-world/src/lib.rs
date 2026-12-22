@@ -23,7 +23,7 @@ pub use light::{
     MAXIMUM_LIGHTS, MAXIMUM_LIT_SAMPLES, Wall, WallField,
 };
 pub use retained::{GroundTile, RetainedWorld, UpdateError, WorldUpdate};
-pub use sky::{MAXIMUM_SKY_LIGHTS, Sky, SkyLight};
+pub use sky::{MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Sky, SkyLight};
 pub use terrain::{CliffArt, SlopeLight};
 
 use levels::{cut_away, levels_ok, sight_ok};
@@ -538,7 +538,9 @@ pub struct WorldObject {
 
 /// The shape an object casts a shadow with: an upright column around the
 /// middle of its footprint. The shadow falls away from every
-/// [`SkyLight`] and turns with it, but not onto the object itself.
+/// [`SkyLight`] and turns with it, but not onto the object itself, nor onto the
+/// ground of its own level that it covers. A view's shadows count up to
+/// [`MAXIMUM_SHADOW_TILES`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
     /// In art pixels, from 0 to [`MAXIMUM_LIGHT_HEIGHT`].
