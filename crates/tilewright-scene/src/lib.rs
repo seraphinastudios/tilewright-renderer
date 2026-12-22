@@ -12,6 +12,7 @@
 
 mod bloom;
 mod light;
+mod water;
 
 pub use bloom::{Bloom, MAXIMUM_BLOOM_RADIUS};
 pub use light::{
@@ -19,14 +20,16 @@ pub use light::{
     QuadLight,
 };
 use std::{collections::HashSet, fmt, sync::Arc};
+pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 
 /// Version of the logical scene contract. Version 2 replaced sprites with
 /// arbitrary textured quads carrying effect parameters. Version 3 added
 /// optional texture frames: a quad can draw one rectangle of an atlas or
 /// sprite sheet, with its texture coordinates relative to that rectangle.
 /// Version 4 added an optional [`LightField`] that quads can take light from.
-/// Version 5 added spots, and version 6 an optional [`Bloom`].
-pub const SCENE_BUNDLE_VERSION: u32 = 6;
+/// Version 5 added spots, version 6 an optional [`Bloom`], and
+/// version 7 water.
+pub const SCENE_BUNDLE_VERSION: u32 = 7;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -251,6 +254,9 @@ pub struct Quad {
     /// and the rest apply as they do to art. A spot still names a texture,
     /// which it does not sample. It cannot glow or be pickable.
     pub spot: bool,
+    /// Moves ripples and glints over the texture, before `color` and the rest
+    /// apply. Water cannot glow or be a spot.
+    pub water: Option<QuadWater>,
     /// Whether this quad writes the semantic, depth and coverage planes.
     /// Glow quads must not be pickable.
     pub pickable: bool,
@@ -281,6 +287,7 @@ impl From<Sprite> for Quad {
             shade: [1.0; 4],
             light: None,
             spot: false,
+            water: None,
             pickable: true,
             sampling: sprite.sampling,
             layer: sprite.layer,
@@ -635,6 +642,9 @@ fn validate_quad(
             .all(|shade| (0.0..=MAXIMUM_SHADE).contains(shade))
         || !glow_ok
         || (quad.spot && (quad.pickable || quad.glow.is_some()))
+        || quad
+            .water
+            .is_some_and(|water| quad.spot || quad.glow.is_some() || !water.valid())
         || !light_ok
         || !frame_ok
     {
@@ -751,7 +761,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 6);
+        assert_eq!(scene.version(), 7);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }

@@ -36,8 +36,8 @@ use std::{
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
     Bloom, Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Layer, MAXIMUM_BLOOM_RADIUS,
-    MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad, QuadLight, ResourceId, Sampling, SceneBundle,
-    SceneLimits, SemanticId, TextureRect, Viewport,
+    MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad, QuadLight, QuadWater, ResourceId, Sampling,
+    SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport, WATER_REPEAT,
 };
 
 /// Most frames one animation may list.
@@ -538,6 +538,38 @@ pub struct WorldObject {
     /// Darkens the ground right under standing art, whatever the light, so
     /// that it does not seem to float.
     pub contact: Option<ContactShadow>,
+    /// Moves ripples and glints over the art of ground, in its light.
+    pub water: Option<Water>,
+}
+
+/// Water on ground. Its pattern lies over the tiles and runs on from one to
+/// the next where all of this is the same. The art keeps its outline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Water {
+    /// About how long its waves are, in tiles: from 0.25 to 64.
+    pub size: f32,
+    /// How fast they move, from 0 to 8. At 1, waves pass about every 3
+    /// seconds.
+    pub speed: f32,
+    /// Where the whole pattern drifts, in tiles a second along x and y, each
+    /// from -16 to 16.
+    pub flow: [f32; 2],
+    /// How much ripples brighten and darken the art, from 0 to 1.
+    pub ripple: f32,
+    /// How bright the thin glints are, from 0 to 1.
+    pub glint: f32,
+}
+
+impl Default for Water {
+    fn default() -> Self {
+        Self {
+            size: 1.0,
+            speed: 1.0,
+            flow: [0.0; 2],
+            ripple: 0.5,
+            glint: 0.5,
+        }
+    }
 }
 
 /// A soft dark round spot on the ground, around the middle of an object's
@@ -601,6 +633,7 @@ impl WorldObject {
             emissive: false,
             shadow: None,
             contact: None,
+            water: None,
         }
     }
 }
@@ -1161,6 +1194,13 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
                 && contact.radius <= f32::from(side) / 2.0
                 && (0.0..=1.0).contains(&contact.strength)
         })
+        && object.water.is_none_or(|water| {
+            object.anchor == Anchor::Ground
+                && (0.25..=64.0).contains(&water.size)
+                && (0.0..=8.0).contains(&water.speed)
+                && water.flow.iter().all(|flow| flow.abs() <= 16.0)
+                && unit(&[water.ripple, water.glint])
+        })
         && object.cliff.is_none_or(|cliff| {
             object.anchor == Anchor::Ground
                 && object.footprint == [1, 1]
@@ -1703,6 +1743,7 @@ impl Projector {
             shade: [1.0; 4],
             light: None,
             spot: false,
+            water: None,
             pickable: object.pickable && !repeat && !sight.cut,
             sampling: self.sampling,
             layer: Layer::World,
@@ -1741,6 +1782,26 @@ impl Projector {
                 [first[0] as f64 + x, first[1] as f64 + y, height / full]
                     .map(|value| value.clamp(-65_536.0, 65_536.0) as f32)
             }),
+        })
+    }
+
+    /// The water of an object's quad whose corners lie `at` these points,
+    /// counted in tiles from its head tile.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn water(&self, object: &WorldObject, at: [[f64; 2]; 4]) -> Option<QuadWater> {
+        let water = object.water?;
+        let seconds = self.clock_millis as f64 / 1_000.0;
+        let size = f64::from(water.size);
+        // From the nearest repeat, so that far tiles are as exact as near ones.
+        let first = [0, 1].map(|axis| {
+            let tile = object.tile[axis] as f64 - f64::from(water.flow[axis]) * seconds;
+            (tile / size).rem_euclid(f64::from(WATER_REPEAT))
+        });
+        Some(QuadWater {
+            at: at.map(|point| [0, 1].map(|axis| (first[axis] + point[axis] / size) as f32)),
+            time: (seconds * f64::from(water.speed) / WATER_SECONDS).fract() as f32,
+            ripple: water.ripple,
+            glint: water.glint,
         })
     }
 
@@ -1934,10 +1995,22 @@ impl Projector {
                     // hairline gaps where the art's stepped edges no longer interlock.
                     let half_w = f64::from(tile_width) / 2.0 - SEAM_BLEED_PX;
                     let half_h = f64::from(diamond_height) / 2.0 - SEAM_BLEED_PX / 2.0;
-                    let inside = |image: [f64; 2]| {
+                    let place = |image: [f64; 2], [half_w, half_h]: [f64; 2]| {
                         let across = (image[0] - center_x) / half_w;
                         let down = (image[1] - center_y) / half_h + 1.0;
                         [f64::midpoint(across, down), (down - across) / 2.0]
+                    };
+                    let inside = |image| place(image, [half_w, half_h]);
+                    // Where art lands on the tile. Level tiles draw theirs
+                    // unstretched, which light may ignore but not the sharp
+                    // lines of water.
+                    let lands = |image| {
+                        if flat(&heights) {
+                            let halves = [tile_width, diamond_height];
+                            place(image, halves.map(|size| f64::from(size) / 2.0))
+                        } else {
+                            inside(image)
+                        }
                     };
                     let weights = |[east, south]: [f64; 2]| {
                         [
@@ -1972,14 +2045,19 @@ impl Projector {
                                 .min(f64::from(MAXIMUM_SHADE)) as f32
                         })
                     };
-                    let light = |uvs: [[f64; 2]; 4]| {
-                        self.light(
-                            object,
-                            uvs.map(|[u, v]| {
-                                let [x, y] = inside([u * art_w, v * art_h]);
-                                [x, y, 0.0]
-                            }),
-                        )
+                    // The quad of these texture coordinates, with its light
+                    // and water.
+                    let laid = |uvs: [[f64; 2]; 4]| {
+                        let images = uvs.map(|[u, v]| [u * art_w, v * art_h]);
+                        let lit = images.map(|image| {
+                            let [x, y] = inside(image);
+                            [x, y, 0.0]
+                        });
+                        Quad {
+                            light: self.light(object, lit),
+                            water: self.water(object, images.map(lands)),
+                            ..base
+                        }
                     };
                     if flat(&heights) {
                         // The art's edges in world pixels before the tile's
@@ -2001,8 +2079,7 @@ impl Projector {
                                 Quad {
                                     uvs,
                                     shade: [shade; 4],
-                                    light: light(uvs.map(|uv| uv.map(f64::from))),
-                                    ..base
+                                    ..laid(uvs.map(|uv| uv.map(f64::from)))
                                 },
                                 corners,
                                 size,
@@ -2037,8 +2114,7 @@ impl Projector {
                                         part: part_base + row * MESH_STEPS + column,
                                         uvs: uvs.map(|uv| uv.map(|value| value as f32)),
                                         shade: uvs.map(|[u, v]| shade([u * art_w, v * art_h])),
-                                        light: light(uvs),
-                                        ..base
+                                        ..laid(uvs)
                                     },
                                     [[left, top], [right, top], [right, bottom], [left, bottom]],
                                     span,
@@ -2070,10 +2146,9 @@ impl Projector {
                                             [(point[0] / art_w) as f32, (point[1] / art_h) as f32]
                                         }),
                                         shade: cell.map(shade),
-                                        light: light(
+                                        ..laid(
                                             cell.map(|point| [point[0] / art_w, point[1] / art_h]),
-                                        ),
-                                        ..base
+                                        )
                                     },
                                     cell.map(|point| map(corners, point)),
                                     span_of(&cell.map(|point| map(local, point))),
@@ -2094,14 +2169,13 @@ impl Projector {
                         self.world(x + across, y + down, 0.0),
                         rise,
                     );
+                    let at = uvs.map(|[u, v]| [f64::from(u) * across, f64::from(v) * down]);
                     push(
                         Quad {
                             uvs,
                             shade: shades.unwrap_or([1.0; 4]),
-                            light: self.light(
-                                object,
-                                uvs.map(|[u, v]| [f64::from(u) * across, f64::from(v) * down, 0.0]),
-                            ),
+                            light: self.light(object, at.map(|[x, y]| [x, y, 0.0])),
+                            water: self.water(object, at),
                             ..base
                         },
                         corners,
@@ -2446,6 +2520,9 @@ const GROUND_UV_MARGIN: f64 = 1.0 / 65_536.0;
 /// margin keeps it inside both, so the ground still covers it.
 /// A power of two, so the move is exact in `f64`.
 const GROUND_TIE_OFFSET_PX: f64 = 1.0 / 128.0;
+
+/// How long [`QuadWater::time`] takes from 0 to 1 at a speed of 1.
+const WATER_SECONDS: f64 = 32.0;
 
 /// The widest and tallest frame of an object's animation.
 fn widest(object: &WorldObject) -> (u32, u32) {

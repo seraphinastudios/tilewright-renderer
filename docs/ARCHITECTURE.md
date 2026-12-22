@@ -191,6 +191,11 @@ never depends on the order of earlier updates.
     object or beside a larger footprint.
     Like all art, it must span less than the largest viewport side, which counts
     on slopes of thousands of pixels.
+  - *Water.* An object's `water` lays moving ripples and glints over ground art,
+    before its light. The pattern belongs to the world and not to the tile, so it
+    runs on over neighbours and slopes with the same values. It moves with the
+    view's clock. Changing its size, speed or flow makes the pattern jump, as
+    both count from a clock of 0.
   - *Bloom.* A view's `bloom` is the scene's, with its radius scaled by the
     zoom. It works with or without light; under light, emissive art stands out
     most.
@@ -487,7 +492,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 6; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 7; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change

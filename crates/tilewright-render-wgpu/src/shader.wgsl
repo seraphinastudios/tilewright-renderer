@@ -16,7 +16,8 @@ struct VertexOutput {
     // Original snapped physical bounds, before conversion to NDC.
     @location(8) @interpolate(flat) screen_rect: vec4<f32>,
     @location(9) @interpolate(flat) uv_rect: vec4<f32>,
-    @location(10) shade: f32,
+    // The corner's shade, and where it lies in the pattern of its water.
+    @location(10) shade: vec3<f32>,
 };
 
 // The sampler binding remains in the shared resource layout. Texel loads
@@ -27,6 +28,9 @@ const FLAG_GLOW: u32 = 1u;
 const FLAG_ALIGNED: u32 = 2u;
 const FLAG_SHADED: u32 = 4u;
 const FLAG_SPOT: u32 = 8u;
+// Water does not glow, so its time, ripple and glint are in the glow's colour
+// and its corners' points in the glow's radius.
+const FLAG_WATER: u32 = 16u;
 // Must match tilewright_render_resources::SHADE_STEPS.
 const SHADE_STEPS: f32 = 32767.0;
 override NEAREST: bool = true;
@@ -81,7 +85,7 @@ fn placed(
     output.screen_rect = screen_rect;
     output.uv_rect = uv_rect;
     // Each corner's shade fills the high half of its flags.
-    output.shade = f32(flags >> 16u) / SHADE_STEPS;
+    output.shade = vec3<f32>(f32(flags >> 16u) / SHADE_STEPS, glow_radius);
     return output;
 }
 
@@ -158,6 +162,26 @@ fn spot(uv: vec2<f32>) -> vec4<f32> {
     return bytes(vec4<f32>(255.0, 255.0, 255.0, left * left * 255.0));
 }
 
+// Matches tilewright_render_resources::water_surface and water_texel.
+fn wave(at: f32) -> f32 {
+    let way = (at - floor(at)) * 2.0 - 1.0;
+    return 4.0 * way * (1.0 - abs(way));
+}
+
+fn water(texel: vec4<f32>, values: vec3<f32>, at: vec2<f32>) -> vec4<f32> {
+    let time = values.x;
+    let point = at / 16.0;
+    let bent = point + vec2<f32>(wave(3.0 * point.x + 5.0 * point.y + 3.0 * time) * 0.03,
+                                 wave(-6.0 * point.x + 4.0 * point.y - 4.0 * time) * 0.03);
+    let a = wave(7.0 * bent.x + 11.0 * bent.y + 11.0 * time);
+    let b = wave(-13.0 * bent.x + 6.0 * bent.y + 9.0 * time);
+    let c = wave(5.0 * bent.x - 15.0 * bent.y + 13.0 * time);
+    let line = max(1.0 - abs(a + c) * 3.0, 0.0);
+    let ripple = 1.0 + (a + b + c) / 3.0 * values.y * 0.5;
+    let glint = line * line * max(b, 0.0) * values.z * 255.0;
+    return vec4<f32>(texel.rgb * ripple + glint, texel.a);
+}
+
 // The quad's colour at a pixel, under light: red, green and blue brightness
 // and a greyscale amount, or 1, 1, 1, 0 for none.
 fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
@@ -177,10 +201,14 @@ fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     if ((input.flags & FLAG_SPOT) != 0u) {
         output = spot(uv) * input.color;
     } else {
-        output = sample_inside(uv, input.frame) * input.color;
+        output = sample_inside(uv, input.frame);
+        if ((input.flags & FLAG_WATER) != 0u) {
+            output = water(output, input.glow_color.xyz, input.shade.yz);
+        }
+        output = output * input.color;
     }
     if ((input.flags & FLAG_SHADED) != 0u) {
-        output = vec4<f32>(output.rgb * input.shade, output.a);
+        output = vec4<f32>(output.rgb * input.shade.x, output.a);
     }
     output = vec4<f32>(output.rgb * light.rgb, output.a);
     let grayscale = max(input.grayscale, light.a);
@@ -220,7 +248,7 @@ struct LitVertexOutput {
     @location(7) @interpolate(flat) frame: vec4<f32>,
     @location(8) @interpolate(flat) screen_rect: vec4<f32>,
     @location(9) @interpolate(flat) uv_rect: vec4<f32>,
-    @location(10) shade: f32,
+    @location(10) shade: vec3<f32>,
     // Tiles from the field's corner, and the way from the ground plane to the
     // raised one.
     @location(11) light_at: vec3<f32>,

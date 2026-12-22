@@ -11,7 +11,8 @@ use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, Camera, CliffArt, ContactShadow, Cutaway, Flicker, FogField,
     FogStyle, GlowEffect, HeightField, Level, Light, Lighting, Projection, Shadow, Sky, SkyLight,
-    SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField, WorldObject, WorldView, compile,
+    SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField, Water, WorldObject, WorldView,
+    compile,
 };
 use tilewright_scene::{
     Bloom, Digest256, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
@@ -180,6 +181,44 @@ pub fn contact_world_scene(
         });
     }
     compiled(&view)
+}
+
+/// [`iso_world_scene`] with all of its ground under flowing water, on slopes
+/// and level ground.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn water_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = iso_world_view(width, height);
+    flood(&mut view);
+    compiled(&view)
+}
+
+/// [`lit_world_scene`] with all of its ground under flowing water.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn lit_water_world_scene(
+    width: u32,
+    height: u32,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = lit_world_view(width, height);
+    flood(&mut view);
+    compiled(&view)
+}
+
+fn flood(view: &mut WorldView) {
+    for object in &mut view.objects {
+        if object.anchor == Anchor::Ground {
+            object.water = Some(Water {
+                size: 1.5,
+                speed: 2.0,
+                flow: [0.5, -0.25],
+                ripple: 0.75,
+                glint: 1.0,
+            });
+        }
+    }
 }
 
 fn iso_world_view(width: u32, height: u32) -> WorldView {

@@ -184,6 +184,7 @@ fn decode_quad(record: &[u8]) -> Result<Quad, DecodeError> {
         shade: [1.0; 4],
         light: None,
         spot: flags & FLAG_SPOT != 0,
+        water: None,
         pickable: flags & FLAG_PICKABLE != 0,
         sampling: if flags & FLAG_LINEAR == 0 {
             Sampling::Nearest
@@ -306,6 +307,7 @@ mod tests {
             shade: [1.0; 4],
             light: None,
             spot: false,
+            water: None,
             pickable: false,
             sampling: Sampling::Linear,
             layer: Layer::Effect,
@@ -323,6 +325,7 @@ mod tests {
             shade: [1.0; 4],
             light: None,
             spot: false,
+            water: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::Interface,

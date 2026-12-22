@@ -70,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         shade: [1.0; 4],
         light: None,
         spot: false,
+        water: None,
         // Picking planes are CPU work; leave them out of a fill benchmark.
         pickable: false,
         sampling,

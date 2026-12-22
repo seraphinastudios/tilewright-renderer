@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod bloom;
+mod water;
 
 pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
 use sha2::{Digest, Sha256};
@@ -12,6 +13,7 @@ use tilewright_scene::{
     Digest256, Glow, LIGHT_STEPS, Layer, LightField, Quad, QuadLight, ResourceId, Sampling,
     TextureRect,
 };
+pub use water::{water_surface, water_texel};
 
 pub const DEFAULT_MAXIMUM_RESOURCE_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES: u64 = 256 * 1024 * 1024;
@@ -276,6 +278,7 @@ fn rasterize(
         .shade
         .map(|shade| f32::from(packed_shade(shade)) / SHADE_STEPS);
     let lights = quad.light.map(|light| light.at);
+    let waters = quad.water.map(|water| water.at);
     let even = shades.iter().all(|shade| *shade == shades[0]);
     if let Some(rect) = quad.aligned_rect() {
         let rect_width = rect.right - rect.left;
@@ -297,7 +300,15 @@ fn rasterize(
                 let light = lights.map_or([0.0; 3], |at| {
                     std::array::from_fn(|axis| rect_blend(quad, at.map(|at| at[axis]), point))
                 });
-                visit(x, y, index, u, v, Surface { shade, light });
+                let water = waters.map_or([0.0; 2], |at| {
+                    std::array::from_fn(|axis| rect_blend(quad, at.map(|at| at[axis]), point))
+                });
+                let surface = Surface {
+                    shade,
+                    light,
+                    water,
+                };
+                visit(x, y, index, u, v, surface);
             }
         }
         return;
@@ -310,7 +321,8 @@ fn rasterize(
         let mut uvs = triangle.map(|corner| {
             let [u, v] = quad.uvs[corner];
             let [x, y, lift] = lights.map_or([0.0; 3], |lights| lights[corner]);
-            [u, v, shades[corner], x, y, lift]
+            let [across, along] = waters.map_or([0.0; 2], |waters| waters[corner]);
+            [u, v, shades[corner], x, y, lift, across, along]
         });
         let mut area = edge(points[0], points[1], points[2]);
         if area == 0 {
@@ -361,7 +373,17 @@ fn rasterize(
                     } else {
                         [0.0; 3]
                     };
-                    visit(x as u32, y as u32, index, u, v, Surface { shade, light });
+                    let water = if waters.is_some() {
+                        [interpolate(6), interpolate(7)]
+                    } else {
+                        [0.0; 2]
+                    };
+                    let surface = Surface {
+                        shade,
+                        light,
+                        water,
+                    };
+                    visit(x as u32, y as u32, index, u, v, surface);
                 }
             }
         }
@@ -380,12 +402,14 @@ pub fn packed_shade(shade: f32) -> u16 {
 }
 
 /// What a quad's corners give at one pixel, besides texture coordinates.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct Surface {
     /// The blend of [`Quad::shade`].
     pub shade: f32,
     /// The blend of [`QuadLight::at`]; zeros for a quad without light.
     pub light: [f32; 3],
+    /// Where the pixel lies in the pattern of the quad's water.
+    pub water: [f32; 2],
 }
 
 /// A corner value at a point of an axis-aligned rectangle: linear across the
@@ -464,7 +488,7 @@ pub fn quad_coverage_at<T: Texels>(
     };
     // A self-crossing quad can cover a pixel twice.
     let mut points = [None; 2];
-    // Neither shade nor light changes coverage.
+    // Neither shade, light nor water changes coverage.
     rasterize(quad, clip, 0, |_, _, _, u, v, _| {
         points[usize::from(points[0].is_some())] = Some((u, v));
     });
@@ -475,7 +499,7 @@ pub fn quad_coverage_at<T: Texels>(
     let frame = frame_in_image(quad.frame, texels.width(), texels.height())?;
     let mut coverage = 0;
     for (u, v) in points.into_iter().flatten() {
-        let texel = quad_texel_rgba8(&texels, frame, u, v, quad);
+        let texel = quad_texel(&texels, frame, u, v, quad, &Surface::default());
         let alpha = shade_quad_rgba8(texel, quad, 1.0, clock_millis)[3];
         if alpha != 0 {
             coverage = alpha;
@@ -628,21 +652,26 @@ pub fn sample_quad_rgba8(
     sample_frame_rgba8(image, frame, u, v, sampling)
 }
 
-/// The colour a quad takes before its own, at a texture coordinate: its
-/// texture's, or that of its spot.
+/// The colour a quad takes before its own, at a texture coordinate and point
+/// of its [`Surface`], in steps of 1/255: its texture's, with its water, or
+/// that of its spot.
 #[must_use]
-pub fn quad_texel_rgba8(
+pub fn quad_texel(
     image: &impl Texels,
     frame: TextureRect,
     u: f32,
     v: f32,
     quad: &Quad,
-) -> [u8; 4] {
-    if quad.spot {
+    surface: &Surface,
+) -> [f32; 4] {
+    let texel = if quad.spot {
         spot_rgba8(u, v)
     } else {
         sample_quad_rgba8(image, frame, u, v, quad.sampling)
     }
+    .map(f32::from);
+    quad.water
+        .map_or(texel, |water| water_texel(texel, &water, surface.water))
 }
 
 /// White, fading from the middle of 0–1 to nothing 0.5 away from it.
@@ -665,12 +694,9 @@ pub const GRAYSCALE_WEIGHTS: [f32; 3] = [0.299, 0.587, 0.114];
     clippy::cast_sign_loss,
     clippy::float_cmp
 )]
-pub fn shade_quad_rgba8(texel: [u8; 4], quad: &Quad, shade: f32, clock_millis: u64) -> [u8; 4] {
-    if quad.grayscale <= 0.0 && shade == 1.0 {
-        return shade_rgba8(texel, quad.color, quad.layer, clock_millis);
-    }
+pub fn shade_quad_rgba8(texel: [f32; 4], quad: &Quad, shade: f32, clock_millis: u64) -> [u8; 4] {
     let mut channels: [f32; 4] =
-        std::array::from_fn(|channel| f32::from(texel[channel]) * quad.color[channel]);
+        std::array::from_fn(|channel| texel[channel] * quad.color[channel]);
     for channel in channels.iter_mut().take(3) {
         *channel *= shade;
     }
@@ -689,14 +715,14 @@ pub fn shade_quad_rgba8(texel: [u8; 4], quad: &Quad, shade: f32, clock_millis: u
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn light_quad_rgba8(
-    texel: [u8; 4],
+    texel: [f32; 4],
     quad: &Quad,
     shade: f32,
     light: [f32; 4],
     clock_millis: u64,
 ) -> [u8; 4] {
     let mut channels: [f32; 4] =
-        std::array::from_fn(|channel| f32::from(texel[channel]) * quad.color[channel]);
+        std::array::from_fn(|channel| texel[channel] * quad.color[channel]);
     for (channel, light) in channels.iter_mut().zip(&light[..3]) {
         *channel = *channel * shade * light;
     }
@@ -1058,6 +1084,7 @@ mod tests {
             shade: [1.0; 4],
             light: None,
             spot: false,
+            water: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -1100,9 +1127,12 @@ mod tests {
                 assert!((triangles[index] - expected).abs() < 1.0e-4);
             }
         }
-        let texel = [200, 100, 50, 255];
+        let texel = [200.0, 100.0, 50.0, 255.0];
         let quad = rect_quad(0.0, 1.0);
-        assert_eq!(super::shade_quad_rgba8(texel, &quad, 1.0, 0), texel);
+        assert_eq!(
+            super::shade_quad_rgba8(texel, &quad, 1.0, 0),
+            [200, 100, 50, 255]
+        );
         assert_eq!(
             super::shade_quad_rgba8(texel, &quad, 1.5, 0),
             [255, 150, 75, 255]

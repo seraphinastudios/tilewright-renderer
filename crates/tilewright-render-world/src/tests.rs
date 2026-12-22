@@ -5,12 +5,12 @@
 
 use super::{
     Anchor, Animation, AnimationFrame, AnimationMode, Camera, ContactShadow, CornerRule, Error,
-    GlowEffect, HeightField, Projection, RetainedWorld, Stretch, TextureRef, UpdateError,
+    GlowEffect, HeightField, Projection, RetainedWorld, Stretch, TextureRef, UpdateError, Water,
     WorldObject, WorldUpdate, WorldView, compile,
 };
 use tilewright_scene::{
     Bloom, Digest256, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Sampling, SceneLimits, SemanticId,
-    TextureRect,
+    TextureRect, WATER_REPEAT,
 };
 
 fn texture(id: u64, width: u32, height: u32) -> TextureRef {
@@ -3855,4 +3855,156 @@ fn raised_ground_in_front_covers_a_wide_contact_shadow() {
         strength: 0.5,
     });
     assert!(after(&view));
+}
+
+#[test]
+fn water_runs_on_from_tile_to_tile() {
+    let water = Water {
+        size: 1.5,
+        flow: [0.5, 0.0],
+        ..Water::default()
+    };
+    let wet = |id, tile| {
+        let mut object = ground(id, tile);
+        object.water = Some(water);
+        object
+    };
+    let far = 1_000_000;
+    let slope = field([0, 0], 2, 1, &[Some(0), Some(8)]);
+    let mut view = iso_view(
+        vec![wet(1, [0, 0]), wet(2, [0, 1]), wet(3, [far, 0])],
+        slope,
+    );
+    view.clock_millis = 4_000;
+    // The middle of the tile in the pattern, from the corners of its quads.
+    let middle = |view: &WorldView, id| {
+        let points: Vec<_> = quads_of(view, id)
+            .iter()
+            .flat_map(|quad| quad.water.unwrap().at)
+            .collect();
+        let count = f32::from(u16::try_from(points.len()).unwrap());
+        [0, 1].map(|axis| points.iter().map(|point| point[axis]).sum::<f32>() / count)
+    };
+    let close = |a: [f32; 2], b: [f32; 2]| {
+        for axis in 0..2 {
+            let apart = (a[axis] - b[axis]).rem_euclid(WATER_REPEAT);
+            assert!(apart.min(WATER_REPEAT - apart) < 0.02, "{a:?} {b:?}");
+        }
+    };
+    // Bent tiles next to each other, after two tiles of flow.
+    assert_eq!(quads_of(&view, 1).len(), 16);
+    close(middle(&view, 1), [-1.5 / 1.5, 0.5 / 1.5]);
+    close(middle(&view, 2), [-1.5 / 1.5, 1.5 / 1.5]);
+    let shown = quads_of(&view, 2)[0].water.unwrap();
+    assert_eq!((shown.time, shown.ripple, shown.glint), (0.125, 0.5, 0.5));
+    // Far tiles lie in the same pattern.
+    #[allow(clippy::cast_precision_loss)]
+    let place = (far as f64 - 1.5) / 1.5;
+    view.camera.center = [1_000_000.5, 0.5];
+    #[allow(clippy::cast_possible_truncation)]
+    close(
+        middle(&view, 3),
+        [place.rem_euclid(f64::from(WATER_REPEAT)) as f32, 0.5 / 1.5],
+    );
+    // At any clock and place.
+    view.clock_millis = u64::MAX;
+    assert!(quads_of(&view, 3)[0].water.is_some());
+
+    // From above, over a larger footprint.
+    let mut pond = wet(1, [0, 0]);
+    pond.footprint = [3, 2];
+    let mut above = iso_view(vec![pond, ground(2, [0, 2])], HeightField::empty());
+    above.camera.projection = Projection::TopDown { tile_size: 16 };
+    let at = quads_of(&above, 1)[0].water.unwrap().at;
+    for (corner, expected) in at.iter().zip([[0.0, 0.0], [2.0, 0.0], [2.0, 4.0 / 3.0]]) {
+        close(*corner, expected);
+    }
+    assert!(quads_of(&above, 2)[0].water.is_none());
+
+    let accepted = |change: &dyn Fn(&mut WorldObject)| {
+        let mut object = wet(1, [0, 0]);
+        change(&mut object);
+        compile(
+            &iso_view(vec![object], HeightField::empty()),
+            SceneLimits::default(),
+        )
+        .is_ok()
+    };
+    assert!(accepted(&|_| ()));
+    assert!(!accepted(&|object| object.anchor = Anchor::Standing));
+    for bad in [
+        Water { size: 0.2, ..water },
+        Water {
+            speed: -1.0,
+            ..water
+        },
+        Water {
+            flow: [0.0, f32::NAN],
+            ..water
+        },
+        Water {
+            ripple: 1.5,
+            ..water
+        },
+        Water {
+            glint: -0.5,
+            ..water
+        },
+    ] {
+        assert!(!accepted(&|object| object.water = Some(bad)), "{bad:?}");
+    }
+}
+
+#[test]
+fn water_has_no_seams_on_level_and_bent_ground() {
+    let water = Water {
+        size: 1.5,
+        ..Water::default()
+    };
+    let objects = (0..6)
+        .flat_map(|y| (0..6).map(move |x| [x, y]))
+        .zip(1..)
+        .map(|(tile, id)| {
+            let mut object = ground(id, tile);
+            object.water = Some(water);
+            object
+        })
+        .collect();
+    // Level on one side, a slope on the other.
+    let heights: Vec<_> = (0..36)
+        .map(|index| Some((index % 6 - 2).max(0) * 7))
+        .collect();
+    let mut view = iso_view(objects, field([0, 0], 6, 6, &heights));
+    view.camera.center = [3.0, 3.0];
+    [view.camera.width, view.camera.height] = [384, 256];
+    // Half a tile, and the middle of the view.
+    let [half_w, half_h] = [24.0, 12.0];
+    let middle = [192.0, 128.0];
+    let mut kinds = [0; 2];
+    for id in 1..=36 {
+        let quads = quads_of(&view, id);
+        let level = quads.len() == 1;
+        assert!(level || quads.len() == 16);
+        kinds[usize::from(level)] += 1;
+        for quad in quads {
+            for (position, at) in quad.positions.iter().zip(quad.water.unwrap().at) {
+                // Heights move ground up and down but never sideways.
+                let [x, y] = at.map(|value| value * water.size);
+                let off = |shown: f32, expected: f32, half: f32| {
+                    let repeat = WATER_REPEAT * water.size * half;
+                    let apart = (shown - expected).rem_euclid(repeat);
+                    apart.min(repeat - apart)
+                };
+                let across = off(position[0] - middle[0], (x - y) * half_w, half_w);
+                assert!(across < 0.02, "tile {id}: {across} px across");
+                if level {
+                    // Level art moves to whole pixels, all of it alike.
+                    let lattice = middle[1] + 0.5 + (x + y - 6.0) * half_h;
+                    let down = off(position[1], lattice, half_h);
+                    assert!(down < 0.02, "tile {id}: {down} px down");
+                }
+            }
+        }
+    }
+    assert!(kinds[0] > 5 && kinds[1] > 5, "{kinds:?}");
 }

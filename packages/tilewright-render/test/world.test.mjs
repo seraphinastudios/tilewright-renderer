@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
 
-const HEAD = 33 * 4;
+const HEAD = 39 * 4;
 const FRAME = 17 * 4;
 const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
 const tree = (id, more = {}) => ({ id, tile: [1, 2], anchor: 'standing', texture, ...more });
@@ -100,6 +100,17 @@ test('a contact shadow has a default size and strength', () => {
   assert.deepEqual(contact(0), [Math.fround(0.35), 0.5]);
   assert.deepEqual(contact(1), [0, 0]);
   assert.deepEqual(contact(2), [Math.fround(0.2), 1]);
+});
+
+test('water has defaults and takes a flow', () => {
+  const { world, submit } = subject();
+  world.put(tree(1, { water: {} })).put(tree(2, { water: { size: 2, flow: [1, -0.5], glint: 0 } }));
+  const records = submit(0).find(([name]) => name === 'change')[1].slice();
+  const floats = new Float32Array(records.buffer);
+  const water = (index) => [...floats.slice(((HEAD + FRAME) / 4) * index + 33).slice(0, 6)];
+  assert.deepEqual(water(0), [1, 1, 0, 0, 0.5, 0.5]);
+  assert.deepEqual(water(1), [2, 1, 1, -0.5, 0.5, 0]);
+  assert.throws(() => world.put(tree(3, { water: { flow: [1] } })), { code: 'invalid-argument' });
 });
 
 test('a refused submit drops its changes', () => {

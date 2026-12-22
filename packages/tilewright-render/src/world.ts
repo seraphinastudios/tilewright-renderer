@@ -159,6 +159,22 @@ export interface WorldObjectInput {
     /** How dark its middle is, 0 to 1; 0.5 by default. */
     readonly strength?: number;
   };
+  /**
+   * Moves ripples and glints over the art of ground, in its light. The pattern
+   * runs on from tile to tile where all of these are the same.
+   */
+  readonly water?: {
+    /** About how long its waves are, in tiles, 0.25 to 64; 1 by default. */
+    readonly size?: number;
+    /** How fast they move, 0 to 8; 1 by default. */
+    readonly speed?: number;
+    /** Where the pattern drifts, in tiles a second along x and y, each -16 to 16; 0 by default. */
+    readonly flow?: Point;
+    /** How much ripples brighten and darken the art, 0 to 1; 0.5 by default. */
+    readonly ripple?: number;
+    /** How bright the thin glints are, 0 to 1; 0.5 by default. */
+    readonly glint?: number;
+  };
 }
 
 /**
@@ -310,7 +326,7 @@ export interface WorldOptions {
   readonly groundRanks?: number;
 }
 
-const HEAD_WORDS = 33;
+const HEAD_WORDS = 39;
 const FRAME_WORDS = 17;
 const NO_GROUND = -0x8000_0000;
 const FLAG_PICKABLE = 1;
@@ -322,6 +338,7 @@ const FLAG_CLIFF = 1 << 7;
 const FLAG_EMISSIVE = 1 << 8;
 const FLAG_SHADOW = 1 << 9;
 const FLAG_CONTACT = 1 << 10;
+const FLAG_WATER = 1 << 11;
 const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
@@ -415,6 +432,7 @@ function encode(object: WorldObjectInput): Uint8Array {
     (object.emissive ? FLAG_EMISSIVE : 0) |
     (object.shadow ? FLAG_SHADOW : 0) |
     (object.contact ? FLAG_CONTACT : 0) |
+    (object.water ? FLAG_WATER : 0) |
     choice(MODES, animation?.mode ?? 'loop', 'animation mode');
   const subLayer = integer(object.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
   words[2] = integer(object.rank ?? 0, 'rank', 0, 0xffff) | (subLayer << 16);
@@ -447,6 +465,14 @@ function encode(object: WorldObjectInput): Uint8Array {
   if (object.contact) {
     floats[31] = finite(object.contact.radius ?? 0.35, 'contact radius');
     floats[32] = finite(object.contact.strength ?? 0.5, 'contact strength');
+  }
+  if (object.water) {
+    const { size = 1, speed = 1, flow = [0, 0], ripple = 0.5, glint = 0.5 } = object.water;
+    floats[33] = finite(size, 'water size');
+    floats[34] = finite(speed, 'water speed');
+    writeNumbers(floats, 35, flow, 2, 'water flow');
+    floats[37] = finite(ripple, 'water ripple');
+    floats[38] = finite(glint, 'water glint');
   }
   const bytes = new Uint8Array(words.buffer);
   records.forEach((frame, index) => {

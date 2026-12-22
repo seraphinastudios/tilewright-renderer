@@ -2296,8 +2296,8 @@ struct Vertex {
     grayscale: f32,
     glow_color: [f32; 4],
     glow_radius: [f32; 2],
-    /// [`FLAG_GLOW`], [`FLAG_ALIGNED`], [`FLAG_SHADED`] and [`FLAG_SPOT`];
-    /// the corner's shade fills the high half.
+    /// [`FLAG_GLOW`], [`FLAG_ALIGNED`], [`FLAG_SHADED`], [`FLAG_SPOT`] and
+    /// [`FLAG_WATER`], which takes over the two glow fields; the corner's shade fills the high half.
     flags: u32,
     /// The sampled frame's texel x, y, width and height.
     frame: [u16; 4],
@@ -2312,6 +2312,7 @@ const FLAG_GLOW: u32 = 1;
 const FLAG_ALIGNED: u32 = 2;
 const FLAG_SHADED: u32 = 4;
 const FLAG_SPOT: u32 = 8;
+const FLAG_WATER: u32 = 16;
 
 impl Vertex {
     const ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
@@ -2356,10 +2357,15 @@ fn vertices(scene: &SceneBundle, prepared: &[PreparedSprite]) -> Result<Vec<Vert
     for (quad, prepared) in scene.quads().iter().zip(prepared) {
         let z = depth_value(quad);
         let effect = effect_amount(quad, scene.clock_millis());
-        let (glow_color, glow_radius, mut flags) =
-            quad.glow.map_or(([0.0; 4], [0.0; 2], 0), |glow| {
-                (glow.color, glow.radius_uv, FLAG_GLOW)
-            });
+        let (glow_color, glow_radius, mut flags) = match (quad.glow, quad.water) {
+            (Some(glow), _) => (glow.color, [glow.radius_uv; 4], FLAG_GLOW),
+            (None, Some(water)) => (
+                [water.time, water.ripple, water.glint, 0.0],
+                water.at,
+                FLAG_WATER,
+            ),
+            (None, None) => ([0.0; 4], [[0.0; 2]; 4], 0),
+        };
         // Frames lie inside textures no larger than the device's 2D limit,
         // which never exceeds 16 bits.
         let frame = [
@@ -2412,7 +2418,7 @@ fn vertices(scene: &SceneBundle, prepared: &[PreparedSprite]) -> Result<Vec<Vert
                 effect,
                 grayscale: quad.grayscale,
                 glow_color,
-                glow_radius,
+                glow_radius: glow_radius[corner],
                 flags: flags | (shades[corner] << 16),
                 frame,
                 screen_rect,
@@ -2684,7 +2690,7 @@ fn mark_quad(
 ) {
     for_each_quad_pixel(quad, width, height, |_x, _y, index, u, v, _| {
         let alpha = shade_quad_rgba8(
-            sample_quad_rgba8(image, frame, u, v, quad.sampling),
+            sample_quad_rgba8(image, frame, u, v, quad.sampling).map(f32::from),
             quad,
             1.0,
             0,
@@ -2703,9 +2709,10 @@ mod tests {
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
-        iso_world_scene, levels_world_scene, lit_world_scene, offscreen_target, sky_world_scene,
-        storeys_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
-        top_down_world_scene, world_provider,
+        iso_world_scene, levels_world_scene, lit_water_world_scene, lit_world_scene,
+        offscreen_target, sky_world_scene, storeys_world_scene, synthetic_provider,
+        synthetic_scene, terrain_world_scene, top_down_world_scene, water_world_scene,
+        world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -2854,6 +2861,7 @@ mod tests {
             shade: [1.0; 4],
             light: None,
             spot: false,
+            water: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3214,6 +3222,7 @@ mod tests {
             shade: [1.0; 4],
             light: None,
             spot: false,
+            water: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3344,6 +3353,7 @@ mod tests {
             shade: [1.0; 4],
             light: None,
             spot: false,
+            water: None,
             pickable: true,
             sampling,
             layer: Layer::World,
@@ -3423,6 +3433,7 @@ mod tests {
                 shade: [1.0; 4],
                 light: None,
                 spot: false,
+                water: None,
                 pickable: true,
                 sampling: tilewright_scene::Sampling::Nearest,
                 layer: tilewright_scene::Layer::World,
@@ -3594,6 +3605,7 @@ mod tests {
             shade: [1.0; 4],
             light: None,
             spot: false,
+            water: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3690,6 +3702,8 @@ mod tests {
             sky_world_scene(256, 192).unwrap(),
             contact_world_scene(192, 128).unwrap(),
             bloom_world_scene(255, 190).unwrap(),
+            water_world_scene(192, 128).unwrap(),
+            lit_water_world_scene(255, 190).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;
@@ -3933,6 +3947,7 @@ mod tests {
             shade: [1.0; 4],
             light: None,
             spot: false,
+            water: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
