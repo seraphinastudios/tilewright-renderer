@@ -929,6 +929,19 @@ pub fn shapes_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
     compiled(&shapes_world_view(width, height)?)
 }
 
+/// [`shapes_world_scene`] with [`Lighting::facing`]: the light that leaves the
+/// room by its door no longer brightens the wall around it.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn facing_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = shapes_world_view(width, height)?;
+    if let Some(lighting) = &mut view.lighting {
+        lighting.facing = true;
+    }
+    compiled(&view)
+}
+
 #[allow(clippy::too_many_lines)] // Mostly literals.
 fn shapes_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scene::Error> {
     let mut view = lit_world_view(width, height);

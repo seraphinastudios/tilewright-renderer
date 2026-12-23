@@ -4,13 +4,14 @@
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
     clippy::float_cmp
 )]
 
 use super::{
     AmbientField, Anchor, Camera, Error, Flicker, FogField, HeightField, Level, Light, Lighting,
-    MAXIMUM_LIGHTS, Projection, RetainedWorld, Stretch, TextureRef, Visibility, Wall, WallField,
-    WorldObject, WorldUpdate, WorldView, compile,
+    MAXIMUM_LEVELS, MAXIMUM_LIGHTS, ObjectFace, Projection, RetainedWorld, Sky, SkyLight, Stretch,
+    TextureRef, Visibility, Wall, WallField, WorldObject, WorldUpdate, WorldView, compile,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{
@@ -1123,4 +1124,380 @@ fn light_on_one_level_keeps_its_exact_values() {
             (hash ^ u64::from(*value)).wrapping_mul(0x0100_0000_01b3)
         });
     assert_eq!(digest, 17_476_026_077_374_684_156);
+}
+
+/// An upright side of a tile, towards higher y (`axis` 1) or x (0), that shows
+/// the light of the tile in front of it.
+fn side(axis: usize) -> ObjectFace {
+    let mut normal = [0.0; 3];
+    normal[axis] = 1.0;
+    let corner = |along: f32, up: f32| {
+        if axis == 1 {
+            [along, 1.0, up]
+        } else {
+            [1.0, 1.0 - along, up]
+        }
+    };
+    ObjectFace {
+        texture: texture(16, 16),
+        rect: None,
+        corners: [
+            corner(0.0, 0.0),
+            corner(1.0, 0.0),
+            corner(1.0, 40.0),
+            corner(0.0, 40.0),
+        ],
+        uvs: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        normals: [normal; 4],
+        shade: [1.0; 4],
+        alpha: 1.0,
+        light_tile: if axis == 1 { [0, 1] } else { [1, 0] },
+    }
+}
+
+const SOUTH: usize = 1;
+const EAST: usize = 0;
+
+/// Stands faces on a tile as object 5,000, seen at a slant so that both sides
+/// show.
+fn stand(view: &mut WorldView, tile: [i64; 2], faces: Vec<ObjectFace>) {
+    view.camera.projection = Projection::Isometric {
+        tile_width: 16,
+        tile_height: 8,
+    };
+    (view.camera.width, view.camera.height) = (400, 1_400);
+    view.objects.push(WorldObject {
+        faces,
+        ..WorldObject::new(
+            SemanticId(5_000),
+            tile,
+            3,
+            Anchor::Standing,
+            texture(16, 16),
+        )
+    });
+}
+
+/// The light at the four corners of one of object 5,000's faces, on a plane,
+/// as a renderer looks it up.
+fn on_face(scene: &SceneBundle, part: u16, plane: u32) -> [[f32; 4]; 4] {
+    let quad = scene
+        .quads()
+        .iter()
+        .find(|quad| quad.semantic_id == SemanticId(5_000) && quad.part == part)
+        .unwrap();
+    let light = quad.light.unwrap();
+    let field = scene.light().unwrap();
+    assert!(u32::from(light.level) < field.levels());
+    let steps = field.steps();
+    let [width, height] = field.size().map(|side| side * steps);
+    light.at.map(|at| {
+        let [column, row] = [0, 1].map(|axis| {
+            let first = light.tiles[axis];
+            assert_eq!(first + 1, light.tiles[axis + 2]);
+            let within = (at[axis] - f32::from(first)).clamp(0.0, 1.0);
+            u32::from(first) * steps + (within * (steps - 1) as f32).round() as u32
+        });
+        let layer = u32::from(light.level) * 2 + plane;
+        let index = (layer * height + row) * width + column;
+        field.samples()[index as usize].map(|value| f32::from(value) / LIGHT_STEPS)
+    })
+}
+
+fn faced(view: &WorldView) -> SceneBundle {
+    let mut view = view.clone();
+    view.lighting.as_mut().unwrap().facing = true;
+    scene(&view)
+}
+
+#[test]
+fn a_lamp_in_a_room_does_not_light_the_outside_of_its_walls() {
+    for (axis, inside, outside) in [
+        (SOUTH, [5.5, 4.5], [5.5, 7.5]),
+        (EAST, [4.5, 5.5], [7.5, 5.5]),
+    ] {
+        // A window in a wall: only half of the light is stopped.
+        let mut wall = Wall::default();
+        wall.sides[if axis == SOUTH { 2 } else { 1 }] = 128;
+        let lamp = |position| {
+            let mut view = with_light(Light::new(position, 4.0, [1.0; 3]));
+            view.walls = walls(&[([5, 5], wall)]);
+            stand(&mut view, [5, 5], vec![side(axis)]);
+            view
+        };
+        for plane in 0..2 {
+            let within = lamp(inside);
+            assert!(
+                on_face(&scene(&within), 0, plane)
+                    .iter()
+                    .all(|light| light[0] > 0.3)
+            );
+            assert_eq!(on_face(&faced(&within), 0, plane), [[0.0; 4]; 4]);
+            // One in front lights it just as before.
+            let before = on_face(&scene(&lamp(outside)), 0, plane);
+            assert!(before.iter().all(|light| light[0] > 0.2));
+            assert_eq!(on_face(&faced(&lamp(outside)), 0, plane), before);
+        }
+        // The ground outside keeps the light that falls through the window.
+        let ground = |scene: &SceneBundle| sample(scene, [5, 6], [1, 1], 0);
+        let within = lamp(inside);
+        assert_eq!(ground(&faced(&within)), ground(&scene(&within)));
+        // A soft lamp on the line itself is half in front if nothing is there.
+        let mut line = [5.5, 5.5];
+        line[axis] = 6.0;
+        let lamp = |position| WorldView {
+            walls: BTreeMap::new(),
+            ..lamp(position)
+        };
+        let (whole, half) = (
+            on_face(&scene(&lamp(line)), 0, 0),
+            on_face(&faced(&lamp(line)), 0, 0),
+        );
+        for (whole, half) in whole.iter().zip(half) {
+            near(half[0], whole[0] * 0.5_f32.sqrt());
+        }
+    }
+}
+
+/// A lamp's soft source stays on its own side of a wall, and so does its light.
+#[test]
+fn a_lamp_on_a_wall_lights_the_side_it_hangs_on() {
+    for axis in [SOUTH, EAST] {
+        let mut thin = Wall::default();
+        thin.sides[if axis == SOUTH { 2 } else { 1 }] = OPAQUE;
+        for wall in [thin, solid()] {
+            for softness in [0.0, f32::from_bits(1), 0.25, 0.5] {
+                for out in [0.0, 0.05, 0.2, 0.6] {
+                    let mut at = [5.5, 5.5];
+                    at[axis] = 6.0 + out;
+                    let light = Light {
+                        softness,
+                        ..Light::new(at, 4.0, [1.0; 3])
+                    };
+                    let mut view = with_light(light);
+                    view.walls = walls(&[([5, 5], wall)]);
+                    stand(&mut view, [5, 5], vec![side(axis)]);
+                    let before = on_face(&scene(&view), 0, 0);
+                    assert!(before.iter().any(|light| light[0] > 0.5));
+                    assert_eq!(on_face(&faced(&view), 0, 0), before, "{softness} {out}");
+                }
+            }
+        }
+        // Behind it the light stays off the wall past an opening.
+        let mut row = vec![([5, 5], thin)];
+        let mut far = [5, 5];
+        far[1 - axis] = 7;
+        row.push((far, thin));
+        for softness in [0.0, 0.25, 1.0] {
+            for behind in [1.0 / 64.0, 0.05, 0.1, 0.3] {
+                let mut at = [5.0, 5.0];
+                at[axis] = 6.0 - behind;
+                // Out of the source's reach of the opening.
+                let mut start = [5, 5];
+                for back in 1..4 {
+                    start[1 - axis] = 5 - back;
+                    row.push((start, thin));
+                }
+                at[1 - axis] = if softness < 1.0 { 5.7 } else { 4.9 };
+                let light = Light {
+                    softness,
+                    ..Light::new(at, 5.0, [1.0; 3])
+                };
+                let mut view = with_light(light);
+                view.walls = walls(&row);
+                let mut next = side(axis);
+                next.light_tile[1 - axis] = 1;
+                for corner in &mut next.corners {
+                    corner[1 - axis] += 1.0;
+                }
+                stand(&mut view, [5, 5], vec![next]);
+                let before = on_face(&scene(&view), 0, 0);
+                assert!(before.iter().any(|light| light[0] > 0.1));
+                let after = on_face(&faced(&view), 0, 0);
+                assert_eq!(after, [[0.0; 4]; 4], "{softness} {behind}");
+            }
+        }
+    }
+}
+
+/// Neither past the end of a wall nor through its line does light jump.
+#[test]
+fn a_moving_lamp_changes_the_light_on_a_wall_smoothly() {
+    let row: Vec<_> = (0..=5).map(|x| ([x, 5], solid())).collect();
+    let shown = |at: [f64; 2], walled: bool| {
+        let mut view = with_light(Light::new(at, 4.0, [1.0; 3]));
+        if walled {
+            view.walls = walls(&row);
+        }
+        stand(&mut view, [5, 5], vec![side(SOUTH)]);
+        [scene(&view), faced(&view)].map(|scene| on_face(&scene, 0, 0)[1][0])
+    };
+    for (walled, start, step) in [
+        (true, [5.6, 6.02], [0.005, 0.0]),
+        (true, [5.6, 6.1], [0.005, 0.0]),
+        (false, [5.5, 5.7], [0.0, 0.005]),
+    ] {
+        let mut last: Option<[f32; 2]> = None;
+        for index in 0..120 {
+            let at = [0, 1].map(|axis| start[axis] + step[axis] * f64::from(index));
+            let now = shown(at, walled);
+            assert!(now[1] <= now[0] + 1e-3);
+            if let Some(last) = last {
+                // Shadows change by a part of the source at a time themselves.
+                let change = [0, 1].map(|way| (now[way].powi(2) - last[way].powi(2)).abs());
+                assert!(change[1] < change[0] + 0.13, "{at:?}: {last:?} to {now:?}");
+            }
+            last = Some(now);
+        }
+    }
+    // Beside a doorway a lamp still lights most of its own wall.
+    let [before, after] = shown([5.9, 6.05], true);
+    assert!(after > 0.85 * before, "{after} of {before}");
+}
+
+/// Light differs along a face and between the faces of a corner.
+#[test]
+fn faces_take_the_light_along_their_own_edge() {
+    let mut view = with_light(Light::new([7.5, 7.5], 5.0, [1.0, 0.5, 0.25]));
+    view.lights
+        .insert(2, Light::new([3.5, 8.5], 4.0, [0.0, 0.0, 1.0]));
+    view.lights
+        .insert(3, Light::new([8.5, 3.5], 4.0, [0.0, 1.0, 0.0]));
+    view.lighting.as_mut().unwrap().ambient = [0.2, 0.1, 0.3];
+    stand(&mut view, [5, 5], vec![side(SOUTH), side(EAST)]);
+    let (before, after) = (scene(&view), faced(&view));
+    // From the south side only the light at (8.5, 3.5) is behind, and from the
+    // east side only the one at (3.5, 8.5).
+    let without = |id: u32| {
+        let mut view = view.clone();
+        view.lights.remove(&id);
+        scene(&view)
+    };
+    for (part, behind) in [(0, 3), (1, 2)] {
+        for plane in 0..2 {
+            let shown = on_face(&after, part, plane);
+            assert_eq!(shown, on_face(&without(behind), part, plane));
+            assert_ne!(shown, on_face(&before, part, plane));
+            assert_ne!(shown[0], shown[1]);
+        }
+    }
+    let corners = |part: u16| on_face(&after, part, 0);
+    assert_ne!(corners(0), corners(1));
+}
+
+/// Only faces right behind the tile they show the light of have a side that
+/// faces away from it.
+#[test]
+fn other_faces_and_the_ground_keep_their_light() {
+    let mut view = with_light(Light::new([5.5, 4.5], 4.0, [1.0; 3]));
+    let own = ObjectFace {
+        light_tile: [0, 0],
+        ..side(SOUTH)
+    };
+    let jamb = ObjectFace {
+        light_tile: [0, 1],
+        ..side(EAST)
+    };
+    let level = ObjectFace {
+        normals: [[0.0, 0.0, 1.0]; 4],
+        ..side(SOUTH)
+    };
+    let slope = ObjectFace {
+        normals: [[0.0, 1.0, 1.0]; 4],
+        ..side(SOUTH)
+    };
+    let back = ObjectFace {
+        normals: [[0.0, -1.0, 0.0]; 4],
+        ..side(SOUTH)
+    };
+    // The side of an opening as wide as its tile, on the tile's own edge.
+    let edge = ObjectFace {
+        corners: side(EAST).corners.map(|[_, y, z]| [0.0, 0.75 + y / 4.0, z]),
+        ..jamb
+    };
+    stand(&mut view, [5, 5], vec![own, jamb, level, slope, back, edge]);
+    assert_eq!(faced(&view), scene(&view));
+    // Set back into the wall it still has.
+    let mut frame = side(SOUTH);
+    for corner in &mut frame.corners {
+        corner[1] = 0.75;
+    }
+    view.objects.last_mut().unwrap().faces = vec![frame];
+    assert_eq!(on_face(&faced(&view), 0, 0), [[0.0; 4]; 4]);
+}
+
+#[test]
+fn the_sun_does_not_light_the_side_it_is_behind() {
+    let lit = |toward: [f32; 3], axis: usize| {
+        let mut view = dark();
+        view.lighting.as_mut().unwrap().tile_height = 16.0;
+        let mut sky = Sky {
+            open: [0.25; 3],
+            ..Sky::default()
+        };
+        sky.lights[0] = Some(SkyLight::new(toward, [1.0; 3]));
+        view.sky = Some(sky);
+        stand(&mut view, [5, 5], vec![side(axis)]);
+        (
+            on_face(&scene(&view), 0, 0)[0][0],
+            on_face(&faced(&view), 0, 0)[0][0],
+        )
+    };
+    for (toward, south, east) in [
+        ([0.0, 1.0, 1.0], 1.0, 0.5),
+        ([1.0, 0.0, 1.0], 0.5, 1.0),
+        ([-1.0, 1.0, 1.0], 1.0, 0.0),
+        ([-1.0, -1.0, 1.0], 0.0, 0.0),
+    ] {
+        for (axis, part) in [(SOUTH, south), (EAST, east)] {
+            let (before, after) = lit(toward, axis);
+            near(before, (1.0_f32 + 0.0625).sqrt());
+            near(after, (part + 0.0625_f32).sqrt());
+        }
+    }
+}
+
+/// What is kept between frames never shows, and the last level has room.
+#[test]
+fn faced_light_is_that_of_a_fresh_view_on_any_level() {
+    let mut view = with_light(Light::new([5.5, 4.5], 4.0, [1.0; 3]));
+    let last = i16::try_from(MAXIMUM_LEVELS - 1).unwrap();
+    for number in 1..=last {
+        add_level(&mut view, number, i32::from(number) * 8);
+    }
+    stand(&mut view, [5, 5], vec![side(SOUTH), side(EAST)]);
+    for level in 0..=last {
+        let place = [i64::from(level) % SIDE, i64::from(level) / SIDE];
+        let mut wall = view.objects.last().unwrap().clone();
+        wall.semantic_id = SemanticId(6_000 + u32::from(level.cast_unsigned()));
+        (wall.tile, wall.level) = (place, level);
+        view.objects.push(wall);
+    }
+    let all = faced(&view);
+    assert_eq!(
+        all.light().unwrap().levels(),
+        2 * u32::try_from(MAXIMUM_LEVELS).unwrap()
+    );
+    assert_eq!(on_face(&all, 0, 0), [[0.0; 4]; 4]);
+
+    view.levels.clear();
+    view.objects.retain(|object| object.semantic_id.0 <= 5_000);
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut update = changes(&view);
+    update.lights = [(1, Some(view.lights[&1]))].into();
+    world.frame(update, view.camera, 0).unwrap();
+    for step in 0..12_u8 {
+        let mut update = WorldUpdate::default();
+        let mut lighting = view.lighting.unwrap();
+        lighting.facing = step % 4 != 3;
+        update.lighting = Some(Some(lighting));
+        view.lighting = Some(lighting);
+        let light = Light::new([5.5, 3.5 + f64::from(step) / 2.0], 4.0, [1.0; 3]);
+        update.lights = [(1, Some(light))].into();
+        view.lights.insert(1, light);
+        view.camera.center[0] += 0.75;
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        assert_eq!(kept.light(), scene(&view).light(), "step {step}");
+        assert_eq!(kept.quads(), scene(&view).quads(), "step {step}");
+    }
 }

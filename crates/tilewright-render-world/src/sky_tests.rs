@@ -523,6 +523,7 @@ fn a_cache_keeps_what_is_in_view_and_works_ahead_in_time() {
         size: [200, 120],
         view_tiles: 200 * 120,
         levels: vec![0],
+        faced: Vec::new(),
         storeys: vec![(0, 0.0)],
         walls: BTreeMap::from([(0, field(&[([5, 5], wall)]))]),
     };
@@ -617,6 +618,7 @@ fn how_fine_the_light_is_does_not_depend_on_the_levels_in_view() {
         size: [8, 8],
         view_tiles: 1 << 21,
         levels: vec![0],
+        faced: Vec::new(),
         storeys: (0..64)
             .map(|level| (level, f64::from(level) * 32.0))
             .collect(),

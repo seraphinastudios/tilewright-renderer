@@ -35,7 +35,7 @@ pub use sky::{MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Sky, SkyLight};
 pub use terrain::{CliffArt, SlopeLight};
 
 use levels::{cut_away, levels_ok, sight_ok};
-use light::{LightCache, TILE_OFFSET, light_ok, light_quads};
+use light::{LightCache, TILE_OFFSET, level_name, light_ok, light_quads};
 use std::{
     collections::{BTreeMap, HashSet},
     fmt,
@@ -1340,6 +1340,8 @@ struct Projector {
     lighting: Option<Lighting>,
     /// The tile lit quads count from, near the camera so they stay precise.
     light_origin: [i64; 2],
+    /// All of the view's levels, ascending.
+    levels: Vec<i16>,
 }
 
 /// Pixels a quad's span must stay below the scene's dimension limit, so the
@@ -1394,6 +1396,11 @@ impl Projector {
             top_level: view.levels.keys().copied().fold(0, i16::max),
             lighting: view.lighting,
             light_origin: view.camera.center.map(|value| value.floor() as i64),
+            levels: {
+                let mut levels: Vec<i16> = view.levels.keys().copied().chain([0]).collect();
+                levels.sort_unstable();
+                levels
+            },
         };
         projector.camera_world = projector.world(view.camera.center[0], view.camera.center[1], 0.0);
         projector
@@ -1887,7 +1894,7 @@ impl Projector {
         let [across, down] = footprint.map(i64::from);
         let full = f64::from(lighting.fade_height).max(1.0);
         Some(QuadLight {
-            level: level.cast_unsigned(),
+            level: level_name(self.levels.binary_search(&level).unwrap_or(0), false),
             tiles: [edge(0, 0), edge(1, 0), edge(0, across), edge(1, down)],
             at: at.map(|[x, y, height]| {
                 [first[0] as f64 + x, first[1] as f64 + y, height / full]

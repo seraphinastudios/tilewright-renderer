@@ -14,7 +14,9 @@ use crate::{
     sky::{SkyCache, SkyInputs, SkyLevel, casters, sky_ok, too_many_shadows},
 };
 use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
-use tilewright_scene::{LIGHT_STEPS, LightField, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad};
+use tilewright_scene::{
+    LIGHT_STEPS, LightField, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad, QuadLight,
+};
 
 /// Most lights a view may have.
 pub const MAXIMUM_LIGHTS: usize = 1_024;
@@ -59,6 +61,12 @@ pub struct Lighting {
     /// The brightest a channel gets, above 0 and at most 2. Brighter light
     /// keeps its hue.
     pub maximum: f32,
+    /// Upright faces take no light from behind them: a lamp in a room does not
+    /// brighten the outside of its walls through a window, and the sun does not
+    /// light the shaded side of a house. It counts for faces that show the light
+    /// of the tile right in front of them, towards higher x or y, and shows
+    /// them the light along that tile's edge.
+    pub facing: bool,
 }
 
 impl Default for Lighting {
@@ -70,6 +78,7 @@ impl Default for Lighting {
             fade_height: 96.0,
             tile_height: 0.0,
             maximum: 1.25,
+            facing: false,
         }
     }
 }
@@ -389,6 +398,34 @@ pub(crate) const SOURCE: [[f32; 2]; 8] = [
     [0.980_785_25, -0.195_090_32],
 ];
 
+/// How much of a part of a light's source is in front of a line it is `ahead`
+/// of, if the light's middle is `lamp` ahead. It fades on the other side of the
+/// line than the light, over the parts' smallest distance from the middle: a
+/// light passes the line smoothly, and parts that walls hold at the middle are
+/// all on its side, also right beside the line.
+fn in_front(ahead: f32, lamp: f32, softness: f32) -> f32 {
+    let own = if lamp >= 0.0 { 1.0 } else { 0.0 };
+    let fade = SOURCE[0][1] * softness;
+    if fade > 0.0 {
+        (own + ahead / fade).clamp(0.0, 1.0)
+    } else {
+        own
+    }
+}
+
+/// The samples along a tile's two edges that upright faces stand on, for the
+/// light in front of them: the axis across the edge, the sample whose place it
+/// has, and where it is kept. A face towards higher y is on the tile's first
+/// row and one towards higher x on its first column, kept as the last row.
+pub(crate) fn edge_samples(steps: usize) -> impl Iterator<Item = (usize, [usize; 2], [usize; 2])> {
+    (0..steps).flat_map(move |along| {
+        [
+            (1, [along, 0], [along, 0]),
+            (0, [0, along], [along, steps - 1]),
+        ]
+    })
+}
+
 /// The four sides of a tile, as [`Wall::sides`] orders them.
 const SIDES: [[i64; 2]; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
@@ -578,26 +615,38 @@ impl Mask {
         std::array::from_fn(|axis| (self.position[axis] - self.reach.origin[axis] as f64) as f32)
     }
 
-    /// Where its parts are.
-    #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
-    fn source(&self, maze: &Maze) -> Source {
+    /// The wall of the tile a point on its own storey is in.
+    #[allow(clippy::cast_possible_truncation)]
+    fn beside(&self, point: [f32; 2]) -> Wall {
+        self.wall(self.stack.home, point.map(|value| value.floor() as i64))
+    }
+
+    /// The middle of its source.
+    #[allow(clippy::float_cmp)]
+    fn lamp(&self) -> [f32; 2] {
         let center = self.center();
-        let (home, height) = (self.stack.home, self.stack.height);
-        let own = |point: [f32; 2]| self.wall(home, point.map(|value| value.floor() as i64));
-        let raise = |[x, y]: [f32; 2]| [x, y, height];
         // A light on the edge of a solid tile hangs outside it.
         let on_edge = center.map(|value| value == value.floor());
-        let lamp = [[false, false], [true, false], [false, true], [true, true]]
+        [[false, false], [true, false], [false, true], [true, true]]
             .into_iter()
             .filter(|moved| [0, 1].iter().all(|axis| on_edge[*axis] || !moved[*axis]))
             .map(|moved| [0, 1].map(|axis| center[axis] - if moved[axis] { NUDGE } else { 0.0 }))
-            .find(|point| !solid(own(*point)))
-            .unwrap_or(center);
+            .find(|point| !solid(self.beside(*point)))
+            .unwrap_or(center)
+    }
+
+    /// Where its parts are.
+    #[allow(clippy::float_cmp)]
+    fn source(&self, maze: &Maze) -> Source {
+        let (home, height) = (self.stack.home, self.stack.height);
+        let raise = |[x, y]: [f32; 2]| [x, y, height];
+        let lamp = self.lamp();
         // The source keeps to its own side of anything beside it that stops
         // light, whose own body would not count for a point inside it.
         SOURCE.map(|[x, y]| {
             let point = [lamp[0] + x * self.softness, lamp[1] + y * self.softness];
-            let beside = point.map(f32::floor) != lamp.map(f32::floor) && own(point).body > 0;
+            let beside =
+                point.map(f32::floor) != lamp.map(f32::floor) && self.beside(point).body > 0;
             if beside || self.passes(maze, (raise(lamp), home), raise(point)) < 1.0 {
                 raise(lamp)
             } else {
@@ -1245,6 +1294,9 @@ struct Inputs {
     origin: [i64; 2],
     size: [u32; 2],
     levels: Vec<i16>,
+    /// Those of them with faces that take only the light in front of them,
+    /// whose edges the field holds as more levels after all others.
+    faced: Vec<i16>,
     storeys: Vec<(i16, f64)>,
     lights: BTreeMap<u32, Light>,
     brightness: Vec<f32>,
@@ -1281,8 +1333,62 @@ const FIELD_STEP: i64 = 4;
 
 /// While a view is emitted, its quads count tiles from the camera's, with
 /// their first and last tile off by this much to stay positive, and name
-/// levels by the bits of their number.
+/// levels as [`level_name`] does.
 pub(crate) const TILE_OFFSET: i64 = 1 << 15;
+
+/// Names the level at an index of a view's, and whether only the light in front
+/// of a face counts.
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn level_name(index: usize, faced: bool) -> u16 {
+    index as u16 * 2 + faced as u16
+}
+
+/// The level that [`level_name`] named, and whether only the light in front of
+/// a face counts.
+fn level_of(light: &QuadLight, storeys: &[(i16, f64)]) -> (i16, bool) {
+    let (number, _) = storeys[usize::from(light.level / 2)];
+    (number, light.level % 2 == 1)
+}
+
+/// The levels and tiles quads show the light of.
+struct Extent {
+    /// Their levels, ascending.
+    levels: Vec<i16>,
+    /// Those with faces that take only the light in front of them.
+    faced: Vec<i16>,
+    /// Their first tile and the one after their last, from the camera's.
+    first: [i64; 2],
+    end: [i64; 2],
+}
+
+impl Extent {
+    fn new(quads: &[Quad], storeys: &[(i16, f64)]) -> Self {
+        let mut extent = Self {
+            levels: Vec::new(),
+            faced: Vec::new(),
+            first: [i64::MAX; 2],
+            end: [i64::MIN; 2],
+        };
+        let add = |levels: &mut Vec<i16>, number| {
+            if let Err(place) = levels.binary_search(&number) {
+                levels.insert(place, number);
+            }
+        };
+        for light in quads.iter().filter_map(|quad| quad.light) {
+            let (number, is_faced) = level_of(&light, storeys);
+            add(&mut extent.levels, number);
+            if is_faced {
+                add(&mut extent.faced, number);
+            }
+            for axis in 0..2 {
+                let [start, end] = [axis, axis + 2].map(|at| i64::from(light.tiles[at]));
+                extent.first[axis] = extent.first[axis].min(start - TILE_OFFSET);
+                extent.end[axis] = extent.end[axis].max(end - TILE_OFFSET);
+            }
+        }
+        extent
+    }
+}
 
 /// Works out the light the quads show, and points them at it.
 #[allow(
@@ -1304,22 +1410,17 @@ pub(crate) fn light_quads(
     if view.sky.is_some() && too_many_shadows(objects) {
         return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
     }
-    let mut levels: Vec<i16> = Vec::new();
-    let (mut first, mut end) = ([i64::MAX; 2], [i64::MIN; 2]);
-    for light in quads.iter().filter_map(|quad| quad.light) {
-        let level = light.level.cast_signed();
-        if let Err(place) = levels.binary_search(&level) {
-            levels.insert(place, level);
-        }
-        for axis in 0..2 {
-            first[axis] = first[axis].min(i64::from(light.tiles[axis]) - TILE_OFFSET);
-            end[axis] = end[axis].max(i64::from(light.tiles[axis + 2]) - TILE_OFFSET);
-        }
-    }
+    let storeys = storeys(view);
+    let Extent {
+        levels,
+        faced,
+        mut first,
+        mut end,
+    } = Extent::new(quads, &storeys);
     if levels.is_empty() {
         return Ok(None);
     }
-    let budget = MAXIMUM_LIGHT_SAMPLES as i64 / (2 * levels.len() as i64);
+    let budget = MAXIMUM_LIGHT_SAMPLES as i64 / (2 * (levels.len() + faced.len()) as i64);
     let mut span = [0; 2];
     for axis in 0..2 {
         // On whole steps of the world, whatever the camera.
@@ -1351,30 +1452,36 @@ pub(crate) fn light_quads(
         let Some(light) = &mut quad.light else {
             continue;
         };
-        let level = levels
-            .binary_search(&light.level.cast_signed())
-            .unwrap_or(0);
-        light.level = level as u16;
+        let (number, is_faced) = level_of(light, &storeys);
+        let place = |levels: &[i16]| levels.binary_search(&number).unwrap_or(0);
+        light.level = if is_faced {
+            levels.len() + place(&faced)
+        } else {
+            place(&levels)
+        } as u16;
         for axis in 0..2 {
             let shift = camera_tile[axis] - first[axis];
             let place = |tile: u16| i64::from(tile) - TILE_OFFSET + shift;
-            let start = place(light.tiles[axis]).clamp(0, span[axis] - 1);
+            let first_tile = place(light.tiles[axis]);
+            let start = first_tile.clamp(0, span[axis] - 1);
             light.tiles[axis] = start as u16;
             light.tiles[axis + 2] =
                 place(light.tiles[axis + 2]).clamp(start + 1, span[axis]) as u16;
+            // Points off the edge of a faced tile say which edge they are on.
+            let shift = shift + i64::from(is_faced) * (start - first_tile);
             for at in &mut light.at {
                 at[axis] = (f64::from(at[axis]) + shift as f64).clamp(-65_536.0, 65_536.0) as f32;
             }
         }
     }
     let (front, size) = (front(view.camera.projection), span.map(|side| side as u32));
-    let storeys = storeys(view);
     let mut inputs = Inputs {
         lighting,
         front,
         origin: first,
         size,
         levels,
+        faced,
         storeys,
         lights: view.lights.clone(),
         brightness: view
@@ -1428,6 +1535,7 @@ fn sky(
         size: inputs.size,
         view_tiles: view_tiles(&view.camera),
         levels: inputs.levels.clone(),
+        faced: inputs.faced.clone(),
         storeys: inputs.storeys.clone(),
         walls: view.walls.clone(),
     };
@@ -1495,15 +1603,22 @@ fn field(
         masks.push((*id, mask));
     }
     let [width, height] = inputs.size.map(|side| side as usize * steps as usize);
-    let mut samples = Vec::with_capacity(width * height * 2 * inputs.levels.len());
+    let count = inputs.levels.len() + inputs.faced.len();
+    let mut samples = Vec::with_capacity(width * height * 2 * count);
+    let mut edges = Vec::new();
     for (index, level) in inputs.levels.iter().enumerate() {
         let sky = inputs.sky.as_ref().map(|levels| &levels.0[index]);
-        Plane::new(inputs, *level, sky, masks).append(&mut samples);
+        let plane = Plane::new(inputs, *level, sky, masks);
+        plane.append(&mut samples);
+        if inputs.faced.binary_search(level).is_ok() {
+            plane.append_edges(masks, *level, &mut edges);
+        }
     }
+    samples.append(&mut edges);
     LightField::new(
         inputs.size[0],
         inputs.size[1],
-        u32::try_from(inputs.levels.len()).unwrap_or(u32::MAX),
+        u32::try_from(count).unwrap_or(u32::MAX),
         steps,
         samples,
     )
@@ -1666,6 +1781,87 @@ impl<'a> Plane<'a> {
                     };
                     samples[first + index] = self.encode(light(local, 1.0, 0), seen);
                     samples[first + plane + index] = self.encode(light(raised, keep, 1), seen);
+                }
+            }
+        }
+    }
+
+    /// Adds two planes as [`Self::append`] does, with only the light in front of
+    /// faces along the edges of each tile; see [`edge_samples`].
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    fn append_edges(&self, masks: &[(u32, Mask)], level: i16, samples: &mut Vec<[u16; 4]>) {
+        let steps = self.inputs.lighting.steps as usize;
+        let [across, down] = self.inputs.size.map(|side| side as usize);
+        let width = across * steps;
+        let plane = width * down * steps;
+        let mut local = [vec![[0.0_f32; 3]; plane], vec![[0.0_f32; 3]; plane]];
+        for ((id, light), brightness) in self.inputs.lights.iter().zip(&self.inputs.brightness) {
+            let Ok(index) = masks.binary_search_by_key(id, |(id, _)| *id) else {
+                continue;
+            };
+            let mask = &masks[index].1;
+            let Some(lit) = mask.on(level) else {
+                continue;
+            };
+            let color = light.color.map(|value| value * value * brightness);
+            let (Reach { origin, size }, lamp) = (mask.reach, mask.lamp());
+            for (y, x) in (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (y, x))) {
+                let tile = [origin[0] + x as i64, origin[1] + y as i64];
+                let [column, row] = [0, 1].map(|axis| tile[axis] - self.inputs.origin[axis]);
+                if column < 0 || row < 0 || column >= across as i64 || row >= down as i64 {
+                    continue;
+                }
+                let (column, row) = (column as usize, row as usize);
+                // Its source as the walls beside it leave it, so a lamp on a wall
+                // is all on its own side.
+                let part = [0, 1].map(|axis| {
+                    let edge = [x, y][axis] as f32;
+                    let parts = mask
+                        .source
+                        .map(|part| in_front(part[axis] - edge, lamp[axis] - edge, light.softness));
+                    parts.iter().sum::<f32>() / parts.len() as f32
+                });
+                for (axis, from, into) in edge_samples(steps) {
+                    let from = (y * steps + from[1]) * size[0] * steps + x * steps + from[0];
+                    let into = (row * steps + into[1]) * width + column * steps + into[0];
+                    // Without heights the light is the same high up.
+                    let raised = lit.raised.get(from).unwrap_or(&lit.ground[from]);
+                    for (sums, value) in local.iter_mut().zip([&lit.ground[from], raised]) {
+                        for (sum, color) in sums[into].iter_mut().zip(color) {
+                            *sum += value * color * part[axis];
+                        }
+                    }
+                }
+            }
+        }
+        let first = samples.len();
+        samples.resize(first + 2 * plane, [0; 4]);
+        let ambient = self.inputs.lighting.ambient;
+        let keep = [1.0, 1.0 - self.inputs.lighting.fade];
+        for (row, column) in (0..down).flat_map(|row| (0..across).map(move |x| (row, x))) {
+            let tile = [
+                self.inputs.origin[0] + column as i64,
+                self.inputs.origin[1] + row as i64,
+            ];
+            let (shares, sight) = (self.shares(tile), self.sight(tile));
+            for (_, from, into) in edge_samples(steps) {
+                let at = from.map(|step| step as f32 / (steps - 1) as f32);
+                let share = shares
+                    .as_ref()
+                    .map_or([1.0; 3], |shares| self.share(tile, shares, at));
+                let seen = sight.map_or(Seen::CLEAR, |sight| self.seen(sight, at));
+                let index = (row * steps + into[1]) * width + column * steps + into[0];
+                for (number, (local, keep)) in local.iter().zip(keep).enumerate() {
+                    let sky = self.sky.map_or([0.0; 3], |sky| sky.edges[number][index]);
+                    let light = std::array::from_fn(|channel| {
+                        let ambient = ambient[channel] * share[channel];
+                        ambient * ambient + sky[channel] + local[index][channel] * keep
+                    });
+                    samples[first + number * plane + index] = self.encode(light, seen);
                 }
             }
         }

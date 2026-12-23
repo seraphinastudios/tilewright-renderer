@@ -11,8 +11,8 @@ use tilewright_render_api::{
 };
 use tilewright_render_testkit::{
     ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
-    dense_scene, faces_world_scene, grade_world_scene, iso_world_scene, levels_world_scene,
-    lit_world_scene, shapes_world_scene, shared_ui_provider, shared_ui_scene,
+    dense_scene, faces_world_scene, facing_world_scene, grade_world_scene, iso_world_scene,
+    levels_world_scene, lit_world_scene, shapes_world_scene, shared_ui_provider, shared_ui_scene,
     show_through_world_scene, sky_world_scene, storeys_world_scene, structural_scene,
     synthetic_provider, synthetic_scene, terrain_world_scene, top_down_world_scene,
     water_world_scene, world_provider,
@@ -163,7 +163,7 @@ type CorpusCase = (
     >,
 );
 
-fn corpus_cases() -> [CorpusCase; 21] {
+fn corpus_cases() -> [CorpusCase; 22] {
     [
         (
             "overlap-square",
@@ -233,6 +233,11 @@ fn corpus_cases() -> [CorpusCase; 21] {
         (
             "world-shapes",
             shapes_world_scene(256, 192),
+            world_provider(),
+        ),
+        (
+            "world-facing",
+            facing_world_scene(256, 192),
             world_provider(),
         ),
         (

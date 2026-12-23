@@ -9,7 +9,7 @@
 
 use crate::{
     Projection, Shadow, Wall, WallField, WorldObject,
-    light::{NUDGE, SOURCE, beside, lookups},
+    light::{NUDGE, SOURCE, beside, edge_samples, lookups},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -162,6 +162,17 @@ impl Way {
             .fold(0.0_f32, |most, value| most.max(value.abs()));
         let toward = unit(toward.map(|value| value / largest));
         (toward[2] > 0.0).then_some(Self { toward, softness })
+    }
+
+    /// How much of the light is in front of a face towards higher tile x (0)
+    /// or y (1).
+    fn in_front(&self, axis: usize) -> f32 {
+        let ahead = self.toward[axis];
+        if self.softness > 0.0 {
+            (ahead / (2.0 * self.softness) + 0.5).clamp(0.0, 1.0)
+        } else {
+            f32::from(u8::from(ahead > 0.0))
+        }
     }
 
     /// Ways to points around the light's rim.
@@ -702,6 +713,8 @@ pub(crate) struct SkyInputs {
     pub view_tiles: usize,
     /// The levels in view, ascending.
     pub levels: Vec<i16>,
+    /// Those of them that need [`SkyLevel::edges`].
+    pub faced: Vec<i16>,
     /// Every level, with its elevation in art pixels.
     pub storeys: Vec<(i16, f64)>,
     pub walls: BTreeMap<i16, Arc<WallField>>,
@@ -712,6 +725,9 @@ pub(crate) struct SkyInputs {
 pub(crate) struct SkyLevel {
     /// On the ground and high above it, sample by sample.
     pub planes: [Vec<[f32; 3]>; 2],
+    /// The same in front of faces along the edges of each tile, kept as
+    /// [`edge_samples`] says; empty if none stand there.
+    pub edges: [Vec<[f32; 3]>; 2],
     /// The tiles with the same light all over, on each plane.
     pub even: Vec<bool>,
 }
@@ -910,11 +926,24 @@ impl SkyCache {
                         let light = chunks
                             .at(*number, place)
                             .samples(space.points, steps, plane);
+                        let mut lost_here = [0.0_f32; MOST_SAMPLES];
                         for (y, x) in (0..steps).flat_map(|y| (0..steps).map(move |x| (y, x))) {
                             let index = (row * steps + y) * across * steps + column * steps + x;
                             let lost = light[y * steps + x]
                                 * (1.0 - std::mem::replace(&mut keep[index], 1.0));
                             for (sum, color) in level.planes[plane][index].iter_mut().zip(color) {
+                                *sum = (*sum - lost * color).max(0.0);
+                            }
+                            lost_here[y * steps + x] = lost;
+                        }
+                        if level.edges[plane].is_empty() {
+                            continue;
+                        }
+                        for (axis, from, into) in edge_samples(steps) {
+                            let index =
+                                (row * steps + into[1]) * across * steps + column * steps + into[0];
+                            let lost = lost_here[from[1] * steps + from[0]] * way.in_front(axis);
+                            for (sum, color) in level.edges[plane][index].iter_mut().zip(color) {
                                 *sum = (*sum - lost * color).max(0.0);
                             }
                         }
@@ -971,6 +1000,11 @@ impl SkyCache {
         let [across, down] = inputs.size.map(|side| side as usize);
         let count = across * down * steps * steps;
         let mut planes = [vec![[0.0_f32; 3]; count], vec![[0.0_f32; 3]; count]];
+        let mut edges = if inputs.faced.binary_search(&level).is_ok() {
+            planes.clone()
+        } else {
+            [Vec::new(), Vec::new()]
+        };
         let mut even = vec![true; across * down];
         let open = inputs.sky.open;
         let shares = inputs.sky.shares().map(|(way, color)| (Some(way), color));
@@ -992,8 +1026,29 @@ impl SkyCache {
                     }
                 }
             }
+            // The open sky is on all sides.
+            let part = [0, 1].map(|axis| way.map_or(1.0, |way| way.in_front(axis)));
+            for (sums, seen) in edges.iter_mut().zip(&seen) {
+                if sums.is_empty() {
+                    continue;
+                }
+                for (row, column) in (0..down).flat_map(|row| (0..across).map(move |x| (row, x))) {
+                    let place = |[x, y]: [usize; 2]| {
+                        (row * steps + y) * across * steps + column * steps + x
+                    };
+                    for (axis, from, into) in edge_samples(steps) {
+                        for (sum, color) in sums[place(into)].iter_mut().zip(color) {
+                            *sum += seen[place(from)] * color * part[axis];
+                        }
+                    }
+                }
+            }
         }
-        SkyLevel { planes, even }
+        SkyLevel {
+            planes,
+            edges,
+            even,
+        }
     }
 }
 

@@ -25,12 +25,12 @@ pub use crowd::{
 };
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
 pub use world::{
-    GroundArt, bloom_world_scene, contact_world_scene, faces_world_scene, grade_world_scene,
-    graded_bloom_world_scene, ground_grid_provider, ground_grid_scene, ground_grid_view,
-    iso_world_scene, levels_world_scene, lit_show_through_world_scene, lit_water_world_scene,
-    lit_world_scene, shapes_world_scene, show_through_world_scene, sky_world_scene,
-    storeys_world_scene, terrain_world_scene, top_down_world_scene, water_world_scene,
-    world_provider, world_texture,
+    GroundArt, bloom_world_scene, contact_world_scene, faces_world_scene, facing_world_scene,
+    grade_world_scene, graded_bloom_world_scene, ground_grid_provider, ground_grid_scene,
+    ground_grid_view, iso_world_scene, levels_world_scene, lit_show_through_world_scene,
+    lit_water_world_scene, lit_world_scene, shapes_world_scene, show_through_world_scene,
+    sky_world_scene, storeys_world_scene, terrain_world_scene, top_down_world_scene,
+    water_world_scene, world_provider, world_texture,
 };
 
 use sha2::{Digest, Sha256};

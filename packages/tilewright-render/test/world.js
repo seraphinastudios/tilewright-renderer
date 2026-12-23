@@ -304,6 +304,10 @@ async function run() {
     canvasPixels(canvas),
     renderer.renderReference().rgba,
   );
+  // Its walls without the light from behind them.
+  built.setLighting({ ambient: [0.3, 0.32, 0.45], facing: true });
+  renderer.submitWorld(built, { clockMillis: 700 });
+  const facing = await comparison(renderer);
   const wide = { kind: 'eave', side: 'south', over: 2, material: { texture: textures.get(106), rise: 1 } };
   built.update(201, { shapes: [wide] });
   const badShape = await codeOf(() => renderer.submitWorld(built));
@@ -381,6 +385,7 @@ async function run() {
     faced,
     groundFaces,
     shaped,
+    facing,
     badShape,
     terrain,
     lit,

@@ -31,6 +31,7 @@ function subject(options = {}, bundle = 'world') {
       'setClearColor',
       'setGroundRanks',
       'setHeights',
+      'setLighting',
       'setStretch',
     ].map((name) => [name, log(name)]),
   );
@@ -241,6 +242,17 @@ test('shapes are packed last, with what they leave out filled in', () => {
   const panes = new Array(5).fill({ material });
   refused(() => world.put(thing(4, [{ ...wall, south: { ...opening, panes } }])), 'limit-exceeded');
   refused(() => world.put(thing(4, new Array(1025).fill(wall))), 'limit-exceeded');
+});
+
+test('light in front of faces only is asked for, and must be a boolean', () => {
+  const { world, submit } = subject();
+  const sent = () => submit(0).find(([name]) => name === 'setLighting');
+  world.setLighting({ maximum: 2 });
+  assert.deepEqual(sent(), ['setLighting', 1, 1, 1, 4, 0.5, 96, 0, 2, false]);
+  world.setLighting({ facing: true });
+  assert.deepEqual(sent(), ['setLighting', 1, 1, 1, 4, 0.5, 96, 0, 1.25, true]);
+  refused(() => world.setLighting({ facing: 1 }));
+  assert.equal(sent(), undefined);
 });
 
 test('a refused submit drops its changes', () => {

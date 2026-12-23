@@ -252,6 +252,15 @@ never depends on the order of earlier updates.
     front row. Turned art on a larger footprint only roughly follows those
     sides, and where the two quads meet a texel can fall the other way. Up the
     art, lights fade to the chosen share at the chosen height. Emissive art and glows take none, so they stay bright.
+  - *Light in front.* The light of the ground before a wall includes what comes
+    from behind the wall, through its windows. With `Lighting::facing`, upright
+    faces right behind the tile they take light from show only the lights in
+    front of that line; one whose soft source crosses it counts in part, unless
+    a wall there holds the source to one side as it does for shadows, and
+    the sun or moon by the way it stands. Such faces need the light along two
+    edges of a tile only, so the field keeps both as the first and last row of
+    one more level for each level that has such faces in view. Shadows are not
+    worked out again for it, and the scene and renderers know nothing of it.
   - *Fog* moves into the field: what is remembered or unseen fades in over the
     samples beside its border instead of ending at it; with two samples a
     side it ends there. The middle of a visible tile always shows clearly.

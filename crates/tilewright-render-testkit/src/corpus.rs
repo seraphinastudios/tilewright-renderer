@@ -42,6 +42,7 @@ mod tests {
             "world-show-through",
             "world-faces",
             "world-shapes",
+            "world-facing",
             "atlas-layered-characters",
             "shared-ui-dpi-150",
             "shared-ui-dpi-126",
