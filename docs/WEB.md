@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,335 KB | 373 KB |
-| `full` | WebGPU and WebGL2 | 4,774 KB | 1,301 KB |
+| `webgpu` | WebGPU | 1,295 KB | 359 KB |
+| `full` | WebGPU and WebGL2 | 4,735 KB | 1,286 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -401,6 +401,12 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 - `setBloom({ threshold: 0.7, strength: 0.6, radius: 24 })` lets the bright parts
   of the world spread over what is around them, with or without lighting. A
   scene takes `bloom` in its options; its interface layer stays clear of it.
+- `setRoundFog({ center: [12.5, 8], clear: 6, reach: 9 })` fades the finished world
+  around a circle on the ground, on every level alike and with or without lighting,
+  and `null` turns it off. `tint` and `grayscale` are as in `setFogStyle`. It moves
+  freely and costs next to nothing to change, so let it follow the camera on every
+  frame. `setFog` says what is known tile by tile, and changing it works out light
+  again; use it for what must stay hidden.
 - `setGrade({ tint: [0.8, 0.9, 1], contrast: 0.95, saturation: 0.7 })` changes the
   colours of the finished world, with or without lighting, and `null` turns it
   off. It costs little to change, so set values in between on each frame to go

@@ -371,6 +371,16 @@ export interface FogStyleInput {
   readonly grayscale?: number;
 }
 
+/** Fog with a soft round clearing in it, over the finished world. */
+export interface RoundFogInput extends FogStyleInput {
+  /** The middle of the clearing in tiles, usually where the camera looks. */
+  readonly center: Point;
+  /** How far around the middle nothing changes, in tiles. */
+  readonly clear: number;
+  /** From how far on all of the fog shows, in tiles; more than `clear` and at most 256. */
+  readonly reach: number;
+}
+
 export interface CutawayInput {
   /** The tile to uncover, usually the player's. */
   readonly tile: Point;
@@ -594,6 +604,11 @@ interface Changed {
   readonly record: Uint8Array;
 }
 
+function fogStyleValues({ tint = [0.5, 0.5, 0.55], grayscale = 0.6 }: FogStyleInput): [number, number, number, number] {
+  const [red, green, blue] = tint;
+  return [finite(red, 'tint'), finite(green, 'tint'), finite(blue, 'tint'), finite(grayscale, 'grayscale')];
+}
+
 /**
  * A tile world kept between frames, made by `TilewrightRenderer.world`.
  *
@@ -785,11 +800,25 @@ export class World {
 
   /** Sets how tiles seen before look: dimmed and partly grey by default. */
   setFogStyle(style: FogStyleInput): this {
-    const [red, green, blue] = (style.tint ?? [0.5, 0.5, 0.55]).map((value) =>
-      finite(value, 'tint'),
-    ) as [number, number, number];
-    const grayscale = finite(style.grayscale ?? 0.6, 'grayscale');
-    this.#settings.set('fogStyle', (world) => world.setFogStyle(red, green, blue, grayscale));
+    const values = fogStyleValues(style);
+    this.#settings.set('fogStyle', (world) => world.setFogStyle(...values));
+    return this;
+  }
+
+  /**
+   * Fades the finished world around a circle on the ground, on every level
+   * alike, into the look of `tint` and `grayscale`; `null` turns it off. Moving
+   * it costs next to nothing, so it can follow the camera on every frame.
+   */
+  setRoundFog(fog: RoundFogInput | null): this {
+    if (fog === null) {
+      this.#settings.set('roundFog', (world) => world.removeRoundFog());
+      return this;
+    }
+    const [x, y] = [finite(fog.center[0], 'fog x'), finite(fog.center[1], 'fog y')];
+    const [clear, reach] = [finite(fog.clear, 'clear'), finite(fog.reach, 'reach')];
+    const style = fogStyleValues(fog);
+    this.#settings.set('roundFog', (world) => world.setRoundFog(x, y, clear, reach, ...style));
     return this;
   }
 

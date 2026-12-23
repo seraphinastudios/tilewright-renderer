@@ -84,7 +84,7 @@ pub struct WgpuRenderer {
     vertices: Option<VertexCache>,
     light_vertices: Option<VertexCache>,
     light: Option<LightCache>,
-    /// Passes for scenes with bloom or a grade, made when first needed.
+    /// Passes for scenes with bloom, a vignette or a grade, made when first needed.
     finish: Option<FinishPasses>,
     textures: HashMap<TextureKey, TextureCacheEntry>,
     texture_bytes: u64,
@@ -804,8 +804,7 @@ impl WgpuRenderer {
         writes: wgpu::ColorWrites,
     ) -> ScenePipelines {
         let lit = scene.light().is_some();
-        let draws_world = writes == wgpu::ColorWrites::ALL
-            || (scene.bloom().is_none() && scene.grade().is_none());
+        let draws_world = writes == wgpu::ColorWrites::ALL || !has_finish(scene);
         ScenePipelines {
             plain: if lit {
                 self.ensure_lit_pipelines(format, writes)
@@ -951,15 +950,15 @@ impl WgpuRenderer {
         }))
     }
 
-    /// What a scene's bloom and grade draw with in a frame that ends in a
-    /// target of `format`. A scene without either frees their targets.
+    /// What a scene's bloom, vignette and grade draw with in a frame that ends
+    /// in a target of `format`. A scene without any frees their targets.
     fn ensure_finish(
         &mut self,
         scene: &SceneBundle,
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
     ) -> Option<FinishDraws> {
-        if scene.bloom().is_none() && scene.grade().is_none() {
+        if !has_finish(scene) {
             if let Some(passes) = &mut self.finish {
                 passes.release();
             }
@@ -2275,7 +2274,12 @@ struct SceneDraws<'a> {
     sprites: &'a [PreparedSprite],
 }
 
-/// One frame's bloom and grade.
+/// Whether anything changes the finished world of a scene.
+fn has_finish(scene: &SceneBundle) -> bool {
+    scene.bloom().is_some() || scene.vignette().is_some() || scene.grade().is_some()
+}
+
+/// One frame's bloom, vignette and grade.
 struct FinishDraws {
     frame: FinishFrame,
     /// Draws the world for the finish to read.
@@ -2284,8 +2288,8 @@ struct FinishDraws {
     world: usize,
 }
 
-/// Draws a scene over `clear`. With bloom or a grade, its world is drawn into a target
-/// of its own first, and the interface over the result.
+/// Draws a scene over `clear`. With bloom, a vignette or a grade, its world is
+/// drawn into a target of its own first, and the interface over the result.
 fn encode_frame(
     encoder: &mut wgpu::CommandEncoder,
     pipelines: &ScenePipelines,
@@ -2836,11 +2840,11 @@ mod tests {
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
-        grade_world_scene, graded_bloom_world_scene, iso_world_scene, levels_world_scene,
-        lit_show_through_world_scene, lit_water_world_scene, lit_world_scene, offscreen_target,
-        show_through_world_scene, sky_world_scene, storeys_world_scene, synthetic_provider,
-        synthetic_scene, terrain_world_scene, top_down_world_scene, water_world_scene,
-        world_provider,
+        fog_world_scene, grade_world_scene, graded_bloom_world_scene, iso_world_scene,
+        levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
+        offscreen_target, show_through_world_scene, sky_world_scene, storeys_world_scene,
+        synthetic_provider, synthetic_scene, terrain_world_scene, top_down_world_scene,
+        water_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -3839,6 +3843,7 @@ mod tests {
             lit_water_world_scene(255, 190).unwrap(),
             show_through_world_scene(224, 160).unwrap(),
             grade_world_scene(256, 192).unwrap(),
+            fog_world_scene(256, 192).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;
@@ -3972,6 +3977,47 @@ mod tests {
                     tilewright_render_resources::grade_rgba8(&mut wanted, &grade);
                     assert!(wanted == graded.rgba8, "{grade:?}");
                     assert_eq!(plain.semantic_ids, graded.semantic_ids);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_vignette_gives_the_exact_values_of_the_reference_from_the_same_picture() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(255, 190)) else {
+            eprintln!("skipping GPU comparison: no supported adapter");
+            return;
+        };
+        let bright = bloom_world_scene(255, 190).unwrap();
+        let dull = bright.clone().with_bloom(None).unwrap();
+        for scene in [bright, dull] {
+            let mut draw = |scene: &tilewright_scene::SceneBundle| {
+                let request = RenderRequest {
+                    scene,
+                    resources: world_provider().unwrap(),
+                };
+                renderer.render(request).unwrap()
+            };
+            let plain = draw(&scene);
+            for (center, radius) in [
+                ([127.5, 95.0], [120.0, 60.0]),
+                ([-31.7, 200.3], [262_144.0, 90.4]),
+                ([90.06, 12.9], [1.0, 333.3]),
+                ([-1_048_576.0, 1_048_576.0], [262_144.0; 2]),
+            ] {
+                for (clear, grayscale) in [(0.0, 0.0), (0.61, 0.7), (1.0, 1.0)] {
+                    let vignette = tilewright_scene::Vignette {
+                        center,
+                        radius,
+                        clear,
+                        tint: [0.35, 0.0, 1.0],
+                        grayscale,
+                    };
+                    let drawn = draw(&scene.clone().with_vignette(Some(vignette)).unwrap());
+                    let mut wanted = plain.rgba8.clone();
+                    tilewright_render_resources::vignette_rgba8(&mut wanted, 255, &vignette);
+                    assert!(wanted == drawn.rgba8, "{vignette:?}");
+                    assert_eq!(plain.semantic_ids, drawn.semantic_ids);
                 }
             }
         }

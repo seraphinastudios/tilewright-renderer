@@ -5,8 +5,8 @@
 
 use super::{
     Anchor, Animation, AnimationFrame, AnimationMode, Camera, ContactShadow, CornerRule, Error,
-    GlowEffect, HeightField, Projection, RetainedWorld, Stretch, TextureRef, UpdateError, Water,
-    WorldObject, WorldUpdate, WorldView, compile,
+    GlowEffect, HeightField, Projection, RetainedWorld, RoundFog, Stretch, TextureRef, UpdateError,
+    Water, WorldObject, WorldUpdate, WorldView, compile,
 };
 use tilewright_scene::{
     Bloom, Digest256, Grade, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Reveal, Sampling, SceneLimits,
@@ -50,6 +50,7 @@ fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
         sky: None,
         bloom: None,
         grade: None,
+        round_fog: None,
         lights: std::collections::BTreeMap::new(),
         walls: std::collections::BTreeMap::new(),
         ambient: std::collections::BTreeMap::new(),
@@ -4200,4 +4201,111 @@ fn water_has_no_seams_on_level_and_bent_ground() {
         }
     }
     assert!(kinds[0] > 5 && kinds[1] > 5, "{kinds:?}");
+}
+
+#[test]
+fn round_fog_becomes_an_ellipse_around_its_middle_in_the_view() {
+    let fog = RoundFog {
+        center: [3.0, 1.0],
+        clear: 2.0,
+        reach: 8.0,
+        tint: [0.5, 0.6, 0.7],
+        grayscale: 0.4,
+    };
+    let mut view = iso_view(Vec::new(), HeightField::empty());
+    let scene = |view: &WorldView| compile(view, SceneLimits::default());
+    assert_eq!(scene(&view).unwrap().vignette(), None);
+    view.round_fog = Some(fog);
+    view.camera.center = fog.center;
+    view.camera.zoom = 2.0;
+    view.camera.projection = Projection::Isometric {
+        tile_width: 48,
+        tile_height: 24,
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let half = [view.camera.width, view.camera.height].map(|side| side as f32 / 2.0);
+    let ellipse = scene(&view).unwrap().vignette().unwrap();
+    assert_eq!(ellipse.center, half);
+    // 8 tiles straight across the view, along x and against y.
+    let across = 8.0 * std::f32::consts::FRAC_1_SQRT_2 * 48.0 * 2.0;
+    assert!((ellipse.radius[0] - across).abs() < 0.01);
+    assert!((ellipse.radius[1] - across / 2.0).abs() < 0.01);
+    assert_eq!(
+        (ellipse.clear, ellipse.tint, ellipse.grayscale),
+        (0.25, fog.tint, 0.4)
+    );
+
+    view.camera.projection = Projection::TopDown { tile_size: 32 };
+    view.camera.center = [2.0, 1.5];
+    let round = scene(&view).unwrap().vignette().unwrap();
+    assert_eq!(round.center, [half[0] + 64.0, half[1] - 32.0]);
+    assert_eq!(round.radius, [512.0; 2]);
+
+    // However far away, the view stays valid.
+    view.round_fog = Some(RoundFog {
+        center: [-1e12, 1e12],
+        reach: 256.0,
+        ..fog
+    });
+    view.camera.zoom = 8.0;
+    view.camera.projection = Projection::TopDown { tile_size: 1024 };
+    assert!(scene(&view).is_ok());
+    for bad in [
+        RoundFog {
+            center: [f64::NAN, 0.0],
+            ..fog
+        },
+        RoundFog { clear: -1.0, ..fog },
+        RoundFog { clear: 8.0, ..fog },
+        RoundFog {
+            reach: 257.0,
+            ..fog
+        },
+        RoundFog {
+            reach: f32::NAN,
+            ..fog
+        },
+        RoundFog {
+            tint: [1.1, 1.0, 1.0],
+            ..fog
+        },
+        RoundFog {
+            grayscale: 2.0,
+            ..fog
+        },
+    ] {
+        view.round_fog = Some(bad);
+        assert_eq!(scene(&view).err(), Some(Error::InvalidValue), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_kept_world_keeps_its_round_fog_until_told_otherwise() {
+    let fog = RoundFog {
+        center: [0.0; 2],
+        clear: 2.0,
+        reach: 8.0,
+        tint: [0.5; 3],
+        grayscale: 0.4,
+    };
+    let view = iso_view(Vec::new(), HeightField::empty());
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut frame = |round_fog| {
+        let update = WorldUpdate {
+            round_fog,
+            ..WorldUpdate::default()
+        };
+        world
+            .frame(update, view.camera, 0)
+            .map(|scene| scene.vignette().map(|vignette| vignette.clear))
+    };
+    assert_eq!(frame(Some(Some(fog))), Ok(Some(0.25)));
+    assert_eq!(frame(None), Ok(Some(0.25)));
+    let bad = RoundFog { clear: 9.0, ..fog };
+    assert_eq!(
+        frame(Some(Some(bad))),
+        Err(UpdateError::World(Error::InvalidValue))
+    );
+    assert_eq!(frame(None), Ok(Some(0.25)));
+    assert_eq!(frame(Some(None)), Ok(None));
 }

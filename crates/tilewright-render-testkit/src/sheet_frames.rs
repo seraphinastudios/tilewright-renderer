@@ -72,6 +72,7 @@ fn view(mode: AnimationMode, clock_millis: u64) -> WorldView {
         sky: None,
         bloom: None,
         grade: None,
+        round_fog: None,
         lights: std::collections::BTreeMap::new(),
         walls: std::collections::BTreeMap::new(),
         ambient: std::collections::BTreeMap::new(),

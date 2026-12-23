@@ -18,6 +18,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 7 | Optional water over a quad's texture. |
 | 8 | Optional grading of the world's colours. |
 | 9 | Quads that show through what is drawn over them. |
+| 10 | An optional vignette: an ellipse in which the world is clear, with another look around it. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -28,7 +29,8 @@ Version 4 is a superset of version 3 in the same way: literals add
 version 5, with `spot: false`, version 6, as a scene has no bloom unless
 `SceneBundle::with_bloom` gives it one, version 7, with `water: None`,
 version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one,
-and version 9, with `reveal: Reveal::None`.
+version 9, with `reveal: Reveal::None`, and version 10, as a scene has no vignette
+unless `SceneBundle::with_vignette` gives it one.
 
 ## Quads
 
@@ -138,6 +140,23 @@ picture. Renderers may differ by one step in the picture, and bloom adds at most
 its strength, rounded up, to that: two steps in all for a strength of up to 1. It
 reads at most 15 texels a pixel, whatever its values, and is not counted in
 `maximum_raster_samples`.
+
+## Vignettes
+
+A scene can carry a `Vignette`: an ellipse in which its world and effect layers
+stay as they are, and around which they fade into another look, after bloom and
+before grading. Interface quads draw over it, unchanged. It never changes alpha or
+the picking planes.
+
+- `center` and `radius` place it, in pixels of the viewport. The fade ends at the
+  radius.
+- `clear` is the share of the way there that stays as drawn. From there on the
+  look changes slowly at first, and slowly again at the end.
+- `tint` multiplies red, green and blue outside, and `grayscale` is how grey it is
+  there.
+
+Everything is in whole numbers, so every renderer gets the same colours from the
+same picture.
 
 ## Grading
 

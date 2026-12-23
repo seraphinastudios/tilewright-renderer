@@ -51,6 +51,7 @@ export {
   type CutawayInput,
   type FogInput,
   type FogStyleInput,
+  type RoundFogInput,
   type FrameInput,
   type FaceInput,
   type Corners,

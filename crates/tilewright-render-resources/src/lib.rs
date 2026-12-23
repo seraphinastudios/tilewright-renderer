@@ -5,6 +5,7 @@
 
 mod bloom;
 mod grade;
+mod vignette;
 mod water;
 
 pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
@@ -15,6 +16,7 @@ use tilewright_scene::{
     Digest256, Glow, LIGHT_STEPS, Layer, LightField, Quad, QuadLight, ResourceId, Sampling,
     TextureRect,
 };
+pub use vignette::{VignetteKernel, vignette_rgba8};
 pub use water::{water_surface, water_texel};
 
 pub const DEFAULT_MAXIMUM_RESOURCE_BYTES: usize = 16 * 1024 * 1024;

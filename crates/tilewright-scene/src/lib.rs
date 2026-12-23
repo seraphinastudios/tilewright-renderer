@@ -14,6 +14,7 @@ mod bloom;
 mod grade;
 mod light;
 mod reveal;
+mod vignette;
 mod water;
 
 pub use bloom::{Bloom, MAXIMUM_BLOOM_RADIUS};
@@ -24,6 +25,7 @@ pub use light::{
 };
 pub use reveal::Reveal;
 use std::{collections::HashSet, fmt, sync::Arc};
+pub use vignette::{MAXIMUM_VIGNETTE_CENTER, MAXIMUM_VIGNETTE_RADIUS, Vignette};
 pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 
 /// Version of the logical scene contract. Version 2 replaced sprites with
@@ -32,8 +34,9 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// sprite sheet, with its texture coordinates relative to that rectangle.
 /// Version 4 added an optional [`LightField`] that quads can take light from.
 /// Version 5 added spots, version 6 an optional [`Bloom`], version 7 water,
-/// version 8 an optional [`Grade`], and version 9 [`Reveal`].
-pub const SCENE_BUNDLE_VERSION: u32 = 9;
+/// version 8 an optional [`Grade`], version 9 [`Reveal`], and version 10 an
+/// optional [`Vignette`].
+pub const SCENE_BUNDLE_VERSION: u32 = 10;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -386,6 +389,7 @@ pub struct SceneBundle {
     light: Option<Arc<LightField>>,
     bloom: Option<Bloom>,
     grade: Option<Grade>,
+    vignette: Option<Vignette>,
     quads: Vec<Quad>,
 }
 
@@ -536,6 +540,7 @@ impl SceneBundle {
             light,
             bloom: None,
             grade: None,
+            vignette: None,
             quads: values,
         })
     }
@@ -560,6 +565,18 @@ impl SceneBundle {
             return Err(Error::InvalidValue);
         }
         Ok(Self { grade, ..self })
+    }
+
+    /// The scene clear in an ellipse and fading around it, or clear all over
+    /// for `None`.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidValue`] for a value outside its range.
+    pub fn with_vignette(self, vignette: Option<Vignette>) -> Result<Self, Error> {
+        if vignette.is_some_and(|vignette| !vignette.valid()) {
+            return Err(Error::InvalidValue);
+        }
+        Ok(Self { vignette, ..self })
     }
 
     #[must_use]
@@ -603,6 +620,12 @@ impl SceneBundle {
     #[must_use]
     pub const fn grade(&self) -> Option<Grade> {
         self.grade
+    }
+
+    /// The ellipse in which the scene's world is clear.
+    #[must_use]
+    pub const fn vignette(&self) -> Option<Vignette> {
+        self.vignette
     }
 
     /// How many of the quads, from the first, bloom and grading cover: all but
@@ -819,7 +842,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 9);
+        assert_eq!(scene.version(), 10);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }
@@ -897,6 +920,60 @@ mod tests {
         assert!(!with([0.0, 1.0, 2.01], 1.0, 1.0));
         assert!(!with([1.0; 3], -0.01, 1.0));
         assert!(!with([1.0; 3], 1.0, f32::NAN));
+    }
+
+    #[test]
+    fn vignettes_are_checked() {
+        let scene = SceneBundle::new(
+            1,
+            0,
+            viewport(),
+            [0.0, 0.0, 0.0, 1.0],
+            [sprite(0, 0)],
+            SceneLimits::default(),
+        )
+        .unwrap();
+        let good = super::Vignette {
+            center: [-3.0, 900.0],
+            radius: [1.0, 262_144.0],
+            clear: 1.0,
+            tint: [0.0, 0.5, 1.0],
+            grayscale: 0.0,
+        };
+        let with = |vignette| scene.clone().with_vignette(Some(vignette)).is_ok();
+        assert!(with(good));
+        for bad in [
+            super::Vignette {
+                center: [f32::NAN, 0.0],
+                ..good
+            },
+            super::Vignette {
+                center: [0.0, 1_048_577.0],
+                ..good
+            },
+            super::Vignette {
+                radius: [0.5, 9.0],
+                ..good
+            },
+            super::Vignette {
+                radius: [9.0, 262_145.0],
+                ..good
+            },
+            super::Vignette {
+                clear: 1.01,
+                ..good
+            },
+            super::Vignette {
+                tint: [1.0, 1.0, 1.5],
+                ..good
+            },
+            super::Vignette {
+                grayscale: -0.1,
+                ..good
+            },
+        ] {
+            assert!(!with(bad), "{bad:?}");
+        }
     }
 
     #[test]

@@ -237,6 +237,10 @@ never depends on the order of earlier updates.
   - *Bloom.* A view's `bloom` is the scene's, with its radius scaled by the
     zoom. It works with or without light; under light, emissive art stands out
     most.
+  - *Round fog.* A view's `round_fog` is a circle on the ground, on every level
+    alike, around which the finished view fades into another look. It becomes the
+    scene's vignette. Unlike fog by tile it is no part of the light, so it can
+    follow a walking player on every frame without light being worked out again.
   - *Grading.* A view's `grade` is the scene's. It is not part of the world's
     state over time: to blend from one mood to the next, the caller gives each
     frame values in between.
@@ -551,7 +555,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 9; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 10; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change
