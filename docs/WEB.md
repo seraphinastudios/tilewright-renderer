@@ -366,8 +366,10 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   a lamp in a room no longer brightens the outside of its walls through a
   window, nor the sun the shaded side of a house. It counts for upright faces
   right behind the tile whose light they show, such as the outsides of walls and
-  blocks. The ground, sprites, the sides of openings and panes that show the
-  light inside keep theirs.
+  blocks, if their normals point towards higher x or higher y more than any
+  other way. The ground, sprites and the sides of openings keep theirs, and so
+  do `inside` panes unless they are set back a whole tile. Very wide views have
+  coarser light with it, or light over a smaller area.
 - `emissive` art takes no light. It lights nothing around it either, so give a
   lamp a light too.
 - With light, fog fades from tile to tile.

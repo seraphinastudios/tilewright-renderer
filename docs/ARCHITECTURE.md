@@ -255,7 +255,8 @@ never depends on the order of earlier updates.
   - *Light in front.* The light of the ground before a wall includes what comes
     from behind the wall, through its windows. With `Lighting::facing`, upright
     faces right behind the tile they take light from show only the lights in
-    front of that line; one whose soft source crosses it counts in part, and
+    front of that line; one whose soft source crosses it counts in part, unless
+    a wall there holds the source to one side as it does for shadows, and
     the sun or moon by the way it stands. Such faces need the light along two
     edges of a tile only, so the field keeps both as the first and last row of
     one more level for each level that has such faces in view. Shadows are not

@@ -1242,9 +1242,13 @@ fn a_lamp_in_a_room_does_not_light_the_outside_of_its_walls() {
         let ground = |scene: &SceneBundle| sample(scene, [5, 6], [1, 1], 0);
         let within = lamp(inside);
         assert_eq!(ground(&faced(&within)), ground(&scene(&within)));
-        // A lamp on the line itself is half in front.
+        // A soft lamp on the line itself is half in front if nothing is there.
         let mut line = [5.5, 5.5];
         line[axis] = 6.0;
+        let lamp = |position| WorldView {
+            walls: BTreeMap::new(),
+            ..lamp(position)
+        };
         let (whole, half) = (
             on_face(&scene(&lamp(line)), 0, 0),
             on_face(&faced(&lamp(line)), 0, 0),
@@ -1252,6 +1256,50 @@ fn a_lamp_in_a_room_does_not_light_the_outside_of_its_walls() {
         for (whole, half) in whole.iter().zip(half) {
             near(half[0], whole[0] * 0.5_f32.sqrt());
         }
+    }
+}
+
+/// A lamp's soft source stays on its own side of a wall, and so does its light.
+#[test]
+fn a_lamp_on_a_wall_lights_the_side_it_hangs_on() {
+    for axis in [SOUTH, EAST] {
+        let mut thin = Wall::default();
+        thin.sides[if axis == SOUTH { 2 } else { 1 }] = OPAQUE;
+        for wall in [thin, solid()] {
+            for softness in [0.0, 0.25, 0.5] {
+                for out in [0.0, 0.05, 0.2, 0.6] {
+                    let mut at = [5.5, 5.5];
+                    at[axis] = 6.0 + out;
+                    let light = Light {
+                        softness,
+                        ..Light::new(at, 4.0, [1.0; 3])
+                    };
+                    let mut view = with_light(light);
+                    view.walls = walls(&[([5, 5], wall)]);
+                    stand(&mut view, [5, 5], vec![side(axis)]);
+                    let before = on_face(&scene(&view), 0, 0);
+                    assert!(before.iter().any(|light| light[0] > 0.5));
+                    assert_eq!(on_face(&faced(&view), 0, 0), before, "{softness} {out}");
+                }
+            }
+        }
+        // Close behind the wall, what comes round its end stays off it.
+        let mut at = [5.5, 5.5];
+        at[axis] = 5.9;
+        let mut view = with_light(Light::new(at, 4.0, [1.0; 3]));
+        view.walls = walls(&[([5, 5], thin)]);
+        let mut next = side(axis);
+        next.light_tile[1 - axis] = 1;
+        for corner in &mut next.corners {
+            corner[1 - axis] += 1.0;
+        }
+        stand(&mut view, [5, 5], vec![next]);
+        assert!(
+            on_face(&scene(&view), 0, 0)
+                .iter()
+                .any(|light| light[0] > 0.1)
+        );
+        assert_eq!(on_face(&faced(&view), 0, 0), [[0.0; 4]; 4]);
     }
 }
 
@@ -1310,7 +1358,12 @@ fn other_faces_and_the_ground_keep_their_light() {
         normals: [[0.0, -1.0, 0.0]; 4],
         ..side(SOUTH)
     };
-    stand(&mut view, [5, 5], vec![own, jamb, level, slope, back]);
+    // The side of an opening as wide as its tile, on the tile's own edge.
+    let edge = ObjectFace {
+        corners: side(EAST).corners.map(|[_, y, z]| [0.0, 0.75 + y / 4.0, z]),
+        ..jamb
+    };
+    stand(&mut view, [5, 5], vec![own, jamb, level, slope, back, edge]);
     assert_eq!(faced(&view), scene(&view));
     // Set back into the wall it still has.
     let mut frame = side(SOUTH);

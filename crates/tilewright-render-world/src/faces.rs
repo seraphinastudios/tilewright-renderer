@@ -77,13 +77,20 @@ impl ObjectFace {
     }
 
     /// The axis along which the face is upright right behind the tile whose
-    /// light it shows: 0 if it faces higher x and 1 if it faces higher y.
+    /// light it shows, and beside no other: 0 if it faces higher x and 1 if it faces higher y.
     fn outward(&self) -> Option<usize> {
         (0..2).find(|axis| {
-            let edge = f32::from(self.light_tile[*axis]) + 1.0e-4;
+            let near = 1.0e-4;
+            let tile = self.light_tile.map(f32::from);
+            let across = self.corners.map(|corner| corner[1 - axis] - tile[1 - axis]);
             self.normals.iter().all(|normal| {
                 normal[*axis] > normal[1 - axis].abs() && normal[*axis] > normal[2].abs()
-            }) && self.corners.iter().all(|corner| corner[*axis] <= edge)
+            }) && self
+                .corners
+                .iter()
+                .all(|corner| corner[*axis] <= tile[*axis] + near)
+                && across.iter().any(|across| *across > near)
+                && across.iter().any(|across| *across < 1.0 - near)
         })
     }
 

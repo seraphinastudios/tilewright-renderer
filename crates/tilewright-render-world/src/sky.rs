@@ -167,7 +167,13 @@ impl Way {
     /// How much of the light is in front of a face towards higher tile x (0)
     /// or y (1).
     fn in_front(&self, axis: usize) -> f32 {
-        in_front(self.toward[axis], self.softness)
+        let ahead = self.toward[axis];
+        // Along the face the light only grazes it.
+        if ahead <= -self.softness {
+            0.0
+        } else {
+            in_front(ahead - self.softness, ahead + self.softness)
+        }
     }
 
     /// Ways to points around the light's rim.
