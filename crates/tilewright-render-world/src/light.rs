@@ -398,15 +398,18 @@ pub(crate) const SOURCE: [[f32; 2]; 8] = [
     [0.980_785_25, -0.195_090_32],
 ];
 
-/// How much of something from `low` to `high` is past 0. A light held right on
-/// a line is on the side of the tile that starts there.
-pub(crate) fn in_front(low: f32, high: f32) -> f32 {
-    if low >= 0.0 {
+/// How much of a part of a light's source is in front of a line it is `ahead`
+/// of. It fades just behind the line, over the parts' smallest distance from
+/// the middle, so that a light passes the line smoothly and half of a free one
+/// on the line counts. One held right on it is on the side in front.
+fn in_front(ahead: f32, softness: f32) -> f32 {
+    let fade = SOURCE[0][1] * softness;
+    if ahead >= 0.0 {
         1.0
-    } else if high <= 0.0 {
+    } else if ahead <= -fade {
         0.0
     } else {
-        high / (high - low)
+        1.0 + ahead / fade
     }
 }
 
@@ -1804,9 +1807,11 @@ impl<'a> Plane<'a> {
                 // Its source as the walls beside it leave it, so a lamp on a wall
                 // is all on its own side.
                 let part = [0, 1].map(|axis| {
-                    let ahead = mask.source.map(|point| point[axis] - [x, y][axis] as f32);
-                    let low = ahead.into_iter().fold(f32::MAX, f32::min);
-                    in_front(low, ahead.into_iter().fold(f32::MIN, f32::max))
+                    let edge = [x, y][axis] as f32;
+                    let parts = mask
+                        .source
+                        .map(|at| in_front(at[axis] - edge, light.softness));
+                    parts.iter().sum::<f32>() / parts.len() as f32
                 });
                 for (axis, from, into) in edge_samples(steps) {
                     let from = (y * steps + from[1]) * size[0] * steps + x * steps + from[0];

@@ -9,7 +9,7 @@
 
 use crate::{
     Projection, Shadow, Wall, WallField, WorldObject,
-    light::{NUDGE, SOURCE, beside, edge_samples, in_front, lookups},
+    light::{NUDGE, SOURCE, beside, edge_samples, lookups},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -168,11 +168,10 @@ impl Way {
     /// or y (1).
     fn in_front(&self, axis: usize) -> f32 {
         let ahead = self.toward[axis];
-        // Along the face the light only grazes it.
-        if ahead <= -self.softness {
-            0.0
+        if self.softness > 0.0 {
+            (ahead / (2.0 * self.softness) + 0.5).clamp(0.0, 1.0)
         } else {
-            in_front(ahead - self.softness, ahead + self.softness)
+            f32::from(u8::from(ahead > 0.0))
         }
     }
 

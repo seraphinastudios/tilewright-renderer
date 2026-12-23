@@ -1303,6 +1303,41 @@ fn a_lamp_on_a_wall_lights_the_side_it_hangs_on() {
     }
 }
 
+/// Neither past the end of a wall nor through its line does light jump.
+#[test]
+fn a_moving_lamp_changes_the_light_on_a_wall_smoothly() {
+    let row: Vec<_> = (0..=5).map(|x| ([x, 5], solid())).collect();
+    let shown = |at: [f64; 2], walled: bool| {
+        let mut view = with_light(Light::new(at, 4.0, [1.0; 3]));
+        if walled {
+            view.walls = walls(&row);
+        }
+        stand(&mut view, [5, 5], vec![side(SOUTH)]);
+        [scene(&view), faced(&view)].map(|scene| on_face(&scene, 0, 0)[1][0])
+    };
+    for (walled, start, step) in [
+        (true, [5.6, 6.02], [0.005, 0.0]),
+        (true, [5.6, 6.1], [0.005, 0.0]),
+        (false, [5.5, 5.7], [0.0, 0.005]),
+    ] {
+        let mut last: Option<[f32; 2]> = None;
+        for index in 0..120 {
+            let at = [0, 1].map(|axis| start[axis] + step[axis] * f64::from(index));
+            let now = shown(at, walled);
+            assert!(now[1] <= now[0] + 1e-3);
+            if let Some(last) = last {
+                // Shadows change by a part of the source at a time themselves.
+                let change = [0, 1].map(|way| (now[way].powi(2) - last[way].powi(2)).abs());
+                assert!(change[1] < change[0] + 0.13, "{at:?}: {last:?} to {now:?}");
+            }
+            last = Some(now);
+        }
+    }
+    // Beside a doorway a lamp still lights most of its own wall.
+    let [before, after] = shown([5.9, 6.05], true);
+    assert!(after > 0.85 * before, "{after} of {before}");
+}
+
 /// Light differs along a face and between the faces of a corner.
 #[test]
 fn faces_take_the_light_along_their_own_edge() {
