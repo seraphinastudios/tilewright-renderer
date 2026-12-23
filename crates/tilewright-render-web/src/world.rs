@@ -110,6 +110,10 @@ fn tile_coordinate(value: f64) -> Option<i64> {
     (value.trunc() == value && value.abs() <= bound).then_some(value as i64)
 }
 
+/// Shapes are small and can build many faces, so a change's are bounded
+/// together: about a million by default, or 260 MB.
+const SHAPE_FACES_PER_OBJECT: usize = 8;
+
 /// Decodes packed objects. Each frame names its texture's full identity,
 /// digest included, and the store must hold that exact texture. The compiler
 /// validates every other value when the change is applied.
@@ -117,13 +121,15 @@ fn tile_coordinate(value: f64) -> Option<i64> {
 /// # Errors
 /// Returns `invalid-world` for malformed records, `unknown-texture`, or
 /// `limit-exceeded` for more objects or frames than a world can hold,
-/// checked before they are decoded.
+/// checked before they are decoded, or for shapes that build more than
+/// 8 faces for each object a change may hold.
 pub fn decode_objects(
     mut records: &[u8],
     textures: &WebTextures,
     limits: SceneLimits,
 ) -> Result<Vec<WorldObject>, CodedError> {
     let mut objects = Vec::new();
+    let mut built = 0;
     while !records.is_empty() {
         if objects.len() >= limits.maximum_quads {
             return Err(too_many("too many objects in one change"));
@@ -162,6 +168,10 @@ pub fn decode_objects(
         let object = decode_object(&head, frames)?;
         let (mut faces, rest) = decode_shapes(rest, head.word(41) as usize, object.tile, textures)?;
         records = rest;
+        built += faces.len();
+        if built > limits.maximum_quads.saturating_mul(SHAPE_FACES_PER_OBJECT) {
+            return Err(too_many("a change builds too many faces from shapes"));
+        }
         if faces.len() + listed.len() > MAXIMUM_OBJECT_FACES {
             return Err(too_many("an object has too many faces"));
         }

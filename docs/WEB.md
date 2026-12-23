@@ -499,7 +499,10 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   first, and `rise` how many art pixels up a wall. Each repeat an object shows
   costs a face more, so art that covers several tiles is cheaper than small art,
   and looks less regular. A `mound`'s art lies flat on the screen instead, so that it never stretches.
-  `setProjection` builds an object's shapes anew.
+  An opening belongs to one tile: at the tile's edge the wall still shows its
+  thickness, so openings of two tiles do not join into one. One submit builds at
+  most 1,048,576 faces from shapes (`limit-exceeded`). `setProjection` with other
+  tiles builds every object's shapes anew.
 - `setFog` takes 0 (never seen, not drawn), 1 (seen before) or 2 (visible) per
   tile, and `setFogStyle` sets how tiles seen before look.
 

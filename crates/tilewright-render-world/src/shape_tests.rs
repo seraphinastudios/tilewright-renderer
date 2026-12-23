@@ -99,6 +99,38 @@ fn try_build(tile: [i64; 2], shapes: &[Shape]) -> Result<Vec<ObjectFace>, Error>
     shape_faces(&place, shapes)
 }
 
+/// A slope that meets the floor keeps its side's upper edge there: only the
+/// foot below it reaches lower.
+#[test]
+fn a_ramp_leaves_no_gap_above_its_side() {
+    let ramp = block([24.0, 24.0, 0.0, 0.0]);
+    let faces = try_build([0, 0], &[Shape::Block(ramp)]).unwrap();
+    let side: Vec<_> = with(&faces, EAST).iter().map(|face| face.corners).collect();
+    let top = with(&faces, SOUTH)
+        .iter()
+        .flat_map(|face| face.corners)
+        .collect::<Vec<_>>();
+    assert!(top.contains(&[1.0, 1.0, 0.0]) && top.contains(&[1.0, 0.0, 24.0]));
+    assert_eq!(
+        side,
+        [[
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 24.0],
+            [1.0, 0.0, -1.0],
+            [1.0, 1.0, -1.0]
+        ]]
+    );
+    // Nor do cuts at the height of the floor bend a side that goes on below.
+    let mut deep = block([24.0; 4]);
+    deep.south = [-10.0; 2];
+    let faces = try_build([0, 0], &[Shape::Block(deep)]).unwrap();
+    let lows: Vec<_> = with(&faces, SOUTH)
+        .iter()
+        .map(|face| face.corners[2][2])
+        .collect();
+    assert_eq!(lows, [0.0, -10.0]);
+}
+
 /// The faces of one shape, with feet at height 0 instead of just below.
 fn build(tile: [i64; 2], shape: Shape) -> Vec<ObjectFace> {
     let mut faces = try_build(tile, &[shape]).unwrap();

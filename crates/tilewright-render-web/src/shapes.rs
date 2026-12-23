@@ -604,6 +604,49 @@ mod tests {
         assert!(error.contains("too many faces"), "{error}");
     }
 
+    /// A small record can build many faces, so one change is bounded as a whole.
+    #[test]
+    fn a_change_builds_a_bounded_number_of_faces() {
+        let (textures, art) = store();
+        let art = ShapeArt {
+            texture: art[0],
+            rect: None,
+        };
+        // 31 by 31 repeats on its top.
+        let block = Shape::Block(BlockShape {
+            heights: [0.0; 4],
+            south: [0.0; 2],
+            east: [0.0; 2],
+            base: 0.0,
+            material: Material {
+                south: art,
+                east: art,
+                top: art,
+                tiles: [1.0 / 31.0; 2],
+                rise: 1.0,
+            },
+            sides: None,
+            shades: [1.0; 4],
+        });
+        let mut writer = Writer::default();
+        writer.word(ISOMETRIC.0);
+        writer.shape(&block);
+        let plain = WorldObject::new(SemanticId(1), [0, 0], 1, Anchor::Standing, art.texture);
+        let mut record = encode_object(&plain);
+        record[OBJECT_HEAD_BYTES - 4..OBJECT_HEAD_BYTES].copy_from_slice(&1_u32.to_le_bytes());
+        record.extend_from_slice(&writer.0);
+        let limits = SceneLimits {
+            maximum_quads: 240,
+            ..SceneLimits::default()
+        };
+        let decode = |count| decode_objects(&record.repeat(count), &textures, limits);
+        let objects = decode(1).unwrap();
+        assert_eq!(objects[0].faces.len(), 961);
+        assert_eq!(decode(1).unwrap().len(), 1);
+        let error = decode(2).unwrap_err().message();
+        assert!(error.contains("too many faces from shapes"), "{error}");
+    }
+
     #[test]
     fn malformed_shapes_are_refused() {
         let (textures, art) = store();

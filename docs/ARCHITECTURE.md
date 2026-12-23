@@ -139,8 +139,9 @@ never depends on the order of earlier updates.
   pattern runs on between objects; a surface is cut into one face for each repeat
   it shows, and too many are refused before they are built. A tile's walls stand
   on its two front edges, the only ones the viewer sees, and a wall behind it
-  belongs to the tile behind. Walls and blocks reach `SEAM_BLEED_PX` below their
-  base, because ground art reaches that far past its tile.
+  belongs to the tile behind. The foot of walls and blocks reaches
+  `SEAM_BLEED_PX` below height 0, because ground art reaches that far past its
+  tile; for the order of ground and objects it still stands at 0.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least

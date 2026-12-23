@@ -79,7 +79,11 @@ export type WallSideInput = 'open' | 'joined' | 'solid' | OpeningInput;
 
 /** A hole in a wall, such as a door or a window. */
 export interface OpeningInput {
-  /** Where it starts and ends along the wall, 0 to 1 from the viewer's left. */
+  /**
+   * Where it starts and ends along the wall, 0 to 1 from the viewer's left.
+   * At the tile's edge the wall still shows its thickness, so openings of two
+   * tiles do not join into one.
+   */
   readonly span: Point;
   /** Its lowest and highest point in art pixels above the wall's foot. */
   readonly heights: Point;
@@ -353,6 +357,13 @@ function packMound(words: Words, mound: MoundShapeInput): void {
   }
 }
 
+/** The word for the tiles that shapes are built for. */
+export function tilesWord(projection: Projection): number {
+  return projection.kind === 'isometric'
+    ? projection.tileWidth | (projection.tileHeight << 16)
+    : projection.tileSize;
+}
+
 /** Packs an object's shapes; `docs/WEB.md` documents the words. */
 export function packShapes(shapes: readonly ShapeInput[], projection: Projection): Uint32Array {
   const words = new Words();
@@ -360,11 +371,7 @@ export function packShapes(shapes: readonly ShapeInput[], projection: Projection
     throw new TilewrightError('limit-exceeded', `an object holds at most ${MAXIMUM_SHAPES} shapes`);
   }
   if (shapes.length > 0) {
-    words.word(
-      projection.kind === 'isometric'
-        ? projection.tileWidth | (projection.tileHeight << 16)
-        : projection.tileSize,
-    );
+    words.word(tilesWord(projection));
   }
   for (const shape of shapes) {
     switch (shape.kind) {

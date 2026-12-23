@@ -206,6 +206,9 @@ test('shapes are packed last, with what they leave out filled in', () => {
   ({ words } = records(() => world.setProjection({ kind: 'top-down', tileSize: 32 })));
   assert.deepEqual([words.length, words[0], words[start]], [start + 1 + 8 + MATERIAL, 1, 32]);
   assert.equal(world.size, 2);
+  // The same one again sends nothing.
+  world.setProjection({ kind: 'top-down', tileSize: 32 });
+  assert.equal(submit(0).some(([name]) => name === 'change'), false);
   // One that is removed stays away.
   world.remove(1);
   ({ words } = records(() => world.setProjection({ kind: 'top-down', tileSize: 16 })));

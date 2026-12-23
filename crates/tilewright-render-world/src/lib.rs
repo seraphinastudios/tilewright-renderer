@@ -1614,7 +1614,8 @@ impl Projector {
     /// frame, scale, rotation, glow and offset, widened by two screen pixels
     /// for snapping. It is conservative: a pair it cannot rule out counts as
     /// overlapping, and ground then keeps its 0.8 place. An object with
-    /// faces reaches as far as they do, and stands as low as their lowest corner.
+    /// faces reaches as far as they do, and stands as low as their lowest
+    /// corner; up to [`SEAM_BLEED_PX`] below its base still counts as on it.
     ///
     /// A double-draw repeat draws in the slot of diagonal `k + 2`, so a
     /// double-drawn standing object also holds back the ground it can reach

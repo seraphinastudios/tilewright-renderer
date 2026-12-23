@@ -86,8 +86,8 @@ pub enum WallSide {
 /// and [`Self::east`] at tile x + 1: a side, an outside corner with both, or
 /// with neither the post where the walls of two tiles behind it meet.
 ///
-/// Its foot, and that of a [`BlockShape`], reaches [`SEAM_BLEED_PX`] below its
-/// base, to cover ground art that reaches past the tile's edge.
+/// Its foot, and that of a [`BlockShape`] on ground at height 0, reaches
+/// [`SEAM_BLEED_PX`] below height 0, to cover ground art that reaches past the tile's edge.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WallShape {
     pub south: WallSide,
@@ -110,7 +110,9 @@ pub struct WallShape {
 /// the viewer show how thick the wall is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opening {
-    /// Where it starts and ends along the wall, 0–1 from the viewer's left.
+    /// Where it starts and ends along the wall, 0–1 from the viewer's left. It
+    /// belongs to one tile: at the tile's edge the wall still shows its
+    /// thickness, so openings of two tiles do not join into one.
     pub span: [f32; 2],
     /// Its lowest and highest point, in art pixels above the wall's foot.
     pub heights: [f32; 2],
@@ -391,6 +393,9 @@ struct Point {
     uv: [f64; 2],
     normal: [f64; 3],
     shade: f64,
+    /// On the ground, whose art reaches a little past the tile's edge: it is
+    /// drawn lower to cover that.
+    foot: bool,
 }
 
 impl Point {
@@ -401,6 +406,7 @@ impl Point {
             uv: std::array::from_fn(|axis| mix(self.uv[axis], other.uv[axis])),
             normal: std::array::from_fn(|axis| mix(self.normal[axis], other.normal[axis])),
             shade: mix(self.shade, other.shade),
+            foot: self.foot && other.foot,
         }
     }
 }
@@ -428,9 +434,8 @@ struct Look {
     art: ShapeArt,
     light: [i8; 2],
     alpha: f32,
-    /// Its foot stands on the ground, whose art reaches a little past the
-    /// tile's edge; what lies at height 0 reaches down as far to cover it.
-    foot: bool,
+    /// It stands on the ground where its floor is at height 0.
+    standing: bool,
 }
 
 impl Look {
@@ -439,12 +444,15 @@ impl Look {
             art,
             light,
             alpha: 1.0,
-            foot: false,
+            standing: false,
         }
     }
 
     const fn standing(self) -> Self {
-        Self { foot: true, ..self }
+        Self {
+            standing: true,
+            ..self
+        }
     }
 }
 
@@ -480,7 +488,8 @@ impl Side {
     }
 }
 
-/// A run of an upright side: its corners, along it and up.
+/// A run of an upright side: its corners, along it and up. Those on its floor
+/// come last, after two others.
 type Outline<'a> = &'a [[f64; 2]];
 
 fn rectangle([left, right]: [f64; 2], [low, high]: [f64; 2]) -> [[f64; 2]; 4] {
@@ -602,11 +611,7 @@ impl Builder {
                 rect: look.art.rect,
                 corners: corners.map(|corner| {
                     let [x, y, up] = corner.at;
-                    let up = if look.foot && up.abs() < SLACK {
-                        -SEAM_BLEED_PX
-                    } else {
-                        up
-                    };
+                    let up = if corner.foot { up - SEAM_BLEED_PX } else { up };
                     [x, y, up].map(|value| value as f32)
                 }),
                 uvs: corners.map(|corner| {
@@ -638,7 +643,8 @@ impl Builder {
         let [across, down] = side.outward();
         let points: Vec<_> = outline
             .iter()
-            .map(|&[along, up]| {
+            .enumerate()
+            .map(|(index, &[along, up])| {
                 let [x, y] = side.point(along, out);
                 Point {
                     at: [x, y, up],
@@ -648,6 +654,7 @@ impl Builder {
                     ],
                     normal: [across, down, 0.0],
                     shade: shade([along, up]),
+                    foot: look.standing && index >= 2 && up.abs() < SLACK,
                 }
             })
             .collect();
@@ -673,6 +680,7 @@ impl Builder {
                 ],
                 normal: [0.0, 0.0, 1.0],
                 shade,
+                foot: false,
             }
         });
         self.lay(look, &points)
@@ -845,6 +853,7 @@ impl Builder {
                     } else {
                         JAMB_SHADE[0]
                     },
+                    foot: false,
                 }
             });
             self.lay(Look::new(material.side(jamb), side.next()), &points)?;
@@ -988,6 +997,7 @@ impl Builder {
                     ],
                     normal,
                     shade,
+                    foot: false,
                 }
             })
             .collect();
@@ -1020,6 +1030,7 @@ impl Builder {
                 ],
                 normal: [x, y, 1.0],
                 shade,
+                foot: false,
             }
         });
         self.lay(Look::new(eave.material.side(side), [0, 0]), &points)?;
@@ -1069,6 +1080,7 @@ impl Builder {
                     .shades
                     .get(j * (steps + 1) + i)
                     .map_or(1.0, |shade| f64::from(*shade)),
+                foot: false,
             }
         };
         let look = Look::new(mound.art, [0, 0]);

@@ -24,7 +24,7 @@ import {
   integer,
   writeNumbers,
 } from './scene.js';
-import { type ShapeInput, packShapes, shapeTexture, writeFrame } from './shapes.js';
+import { type ShapeInput, packShapes, shapeTexture, tilesWord, writeFrame } from './shapes.js';
 import type { BindingsModule } from './bindings.js';
 
 type WebRenderer = Awaited<ReturnType<BindingsModule['WebRenderer']['create']>>;
@@ -720,7 +720,11 @@ export class World {
     } else {
       throw new TilewrightError('invalid-argument', 'unknown projection');
     }
+    const before = tilesWord(this.#projection);
     this.#projection = Object.freeze({ ...projection });
+    if (tilesWord(projection) === before) {
+      return this;
+    }
     // Shapes are built for the projection.
     const kept = this.#cleared ? [] : [...this.#objects.keys()];
     for (const id of new Set([...kept, ...this.#changes.keys()])) {
