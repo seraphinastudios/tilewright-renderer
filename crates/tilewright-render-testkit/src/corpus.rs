@@ -39,6 +39,7 @@ mod tests {
             "world-bloom",
             "world-water",
             "world-grade",
+            "world-round-fog",
             "world-show-through",
             "world-faces",
             "world-shapes",

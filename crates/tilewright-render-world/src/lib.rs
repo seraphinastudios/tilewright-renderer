@@ -13,6 +13,7 @@ mod faces;
 mod levels;
 mod light;
 mod retained;
+mod round_fog;
 mod shapes;
 mod sky;
 mod terrain;
@@ -27,6 +28,7 @@ pub use light::{
     MAXIMUM_LIGHTS, MAXIMUM_LIT_SAMPLES, Wall, WallField,
 };
 pub use retained::{GroundTile, RetainedWorld, UpdateError, WorldUpdate};
+pub use round_fog::{MAXIMUM_ROUND_FOG_REACH, RoundFog};
 pub use shapes::{
     BlockShape, EaveShape, Frame, MAXIMUM_MOUND_STEPS, MAXIMUM_PANES, Material, MoundShape,
     Opening, Pane, Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
@@ -836,6 +838,9 @@ pub struct WorldView {
     pub bloom: Option<Bloom>,
     /// Changes the colours of the finished view, after its bloom.
     pub grade: Option<Grade>,
+    /// Fog around a clearing, over the finished view with its bloom, before
+    /// its grade.
+    pub round_fog: Option<RoundFog>,
     /// The lights, by an identity of their own.
     pub lights: BTreeMap<u32, Light>,
     /// Per level, what stops light.
@@ -1080,6 +1085,7 @@ fn emit_scene(
     )
     .and_then(|scene| scene.with_bloom(bloom))
     .and_then(|scene| scene.with_grade(view.grade))
+    .and_then(|scene| scene.with_vignette(view.round_fog.map(|fog| fog.vignette(&projector))))
     .map_err(Error::Scene)
 }
 
@@ -1208,6 +1214,7 @@ fn camera_ok(view: &WorldView) -> bool {
         && view.slope_light.valid()
         && view.bloom.is_none_or(|bloom| bloom.valid())
         && view.grade.is_none_or(|grade| grade.valid())
+        && view.round_fog.is_none_or(|fog| fog.valid())
 }
 
 fn coordinate(value: i64) -> bool {

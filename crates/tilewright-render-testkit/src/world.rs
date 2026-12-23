@@ -11,7 +11,7 @@ use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, BlockShape, Camera, CliffArt, ContactShadow, Cutaway,
     EaveShape, Flicker, FogField, FogStyle, Frame, GlowEffect, HeightField, Level, Light, Lighting,
-    Material, MoundShape, ObjectFace, Opening, Pane, Projection, Shadow, Shape, ShapeArt,
+    Material, MoundShape, ObjectFace, Opening, Pane, Projection, RoundFog, Shadow, Shape, ShapeArt,
     ShapePlace, Side, Sky, SkyLight, SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField,
     WallShape, WallSide, Water, WorldObject, WorldView, compile, shape_faces,
 };
@@ -320,6 +320,7 @@ fn iso_world_view(width: u32, height: u32) -> WorldView {
         sky: None,
         bloom: None,
         grade: None,
+        round_fog: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -405,6 +406,7 @@ pub fn top_down_world_scene(
         sky: None,
         bloom: None,
         grade: None,
+        round_fog: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -552,6 +554,7 @@ fn levels_world_view(width: u32, height: u32) -> WorldView {
         sky: None,
         bloom: None,
         grade: None,
+        round_fog: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -647,6 +650,7 @@ pub fn terrain_world_scene(
         sky: None,
         bloom: None,
         grade: None,
+        round_fog: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -694,6 +698,22 @@ pub fn grade_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewri
         tint: [0.8, 0.9, 1.0],
         contrast: 0.9,
         saturation: 0.6,
+    });
+    compiled(&view)
+}
+
+/// [`lit_world_scene`] with a round clearing in dim, grey fog.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn fog_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = lit_world_view(width, height);
+    view.round_fog = Some(RoundFog {
+        center: view.camera.center,
+        clear: 1.0,
+        reach: 3.5,
+        tint: [0.35, 0.35, 0.38],
+        grayscale: 0.7,
     });
     compiled(&view)
 }
@@ -1254,6 +1274,7 @@ fn lit_world_view(width: u32, height: u32) -> WorldView {
         sky: None,
         bloom: None,
         grade: None,
+        round_fog: None,
         lighting: Some(Lighting {
             ambient: [0.3, 0.32, 0.45],
             ..Lighting::default()
@@ -1468,6 +1489,7 @@ pub fn ground_grid_view(
         sky: None,
         bloom: None,
         grade: None,
+        round_fog: None,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),

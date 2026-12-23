@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // tilewright_render_resources::bloom_rgba8 in four passes, the last of which
-// also does its grade_rgba8. Everything is in whole numbers, so each pass
-// gives the reference's exact values.
+// also does its vignette_rgba8 and grade_rgba8. Everything is in whole numbers,
+// so each pass gives the reference's exact values.
 
 struct Kernel {
     // Threshold, strength, reach.
@@ -12,6 +12,12 @@ struct Kernel {
     weights: array<vec4<u32>, 9>,
     // For red, green and blue, in 4,096ths.
     grade: array<vec4<i32>, 3>,
+    // The vignette's middle and where its fade begins; the last is 0 for none.
+    fade: vec4<i32>,
+    // Its radius and scale.
+    reach: vec4<u32>,
+    // What is outside: for red, green and blue, in 4,096ths.
+    outside: array<vec4<u32>, 3>,
 };
 
 @group(0) @binding(0) var<uniform> kernel: Kernel;
@@ -96,6 +102,35 @@ fn graded(color: vec3<u32>) -> vec3<u32> {
     return vec3<u32>(clamp(level, vec3<i32>(0), vec3<i32>(255)));
 }
 
+// VignetteKernel::share, in 1,024ths.
+fn share(at: vec2<i32>) -> u32 {
+    let from_middle = vec2<u32>(abs(at * 16 + 8 - kernel.fade.xy));
+    let axes = (min(from_middle, kernel.reach.xy) * kernel.reach.zw) >> vec2<u32>(16u);
+    let square = axes.x * axes.x + axes.y * axes.y;
+    // The whole root, whichever way the device rounds.
+    var away = u32(sqrt(f32(square)));
+    if away * away > square {
+        away -= 1u;
+    } else if (away + 1u) * (away + 1u) <= square {
+        away += 1u;
+    }
+    let clear = u32(kernel.fade.z);
+    let part = min(max(away, clear) - clear, 4096u) * 1024u / (4096u - clear);
+    let whole = min(part, 1024u);
+    return (whole * whole * (3072u - 2u * whole)) >> 20u;
+}
+
+fn faded(color: vec3<u32>, at: vec2<i32>) -> vec3<u32> {
+    let part = share(at);
+    let outside = vec3<u32>(
+        dot(kernel.outside[0].rgb, color),
+        dot(kernel.outside[1].rgb, color),
+        dot(kernel.outside[2].rgb, color),
+    );
+    let sum = color * 4096u * (1024u - part) + outside * part;
+    return (sum + 2097152u) >> vec3<u32>(22u);
+}
+
 @fragment
 fn screen(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let at = vec2<i32>(position.xy);
@@ -103,6 +138,9 @@ fn screen(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     var screened = color.rgb;
     if kernel.values.y > 0u {
         screened += ((255u - color.rgb) * spread(at) + 32640u) / 65280u;
+    }
+    if kernel.fade.w != 0 {
+        screened = faded(screened, at);
     }
     return vec4<f32>(vec4<u32>(graded(screened), color.a)) / 255.0;
 }

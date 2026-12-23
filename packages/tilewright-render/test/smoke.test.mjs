@@ -145,7 +145,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { iso, flat, changed, resized, levels, open, terrain } = result;
     const { lit, storeys, sky, skyless, contact, water, lake, relit, unlit } = result;
     const { bloom, dull, covered, badBloom } = result;
-    const { grade, warm, badGrade, mood } = result;
+    const { grade, warm, badGrade, mood, fogged, fogless, badFog } = result;
     const { through, litThrough, groundThrough } = result;
     const { faced, groundFaces, shaped, facing, badShape } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
@@ -183,6 +183,10 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(warm.semanticEqual && warm.depthEqual && warm.coverageEqual);
     assert.ok(grade.presentedDifference <= 1, `canvas differs by ${grade.presentedDifference}`);
     assert.equal(badGrade, 'invalid-world');
+    assert.deepEqual(fogged.digests, corpusCase('world-round-fog').digests);
+    assert.ok(fogged.rgbaDifference <= 1, `RGBA differs by ${fogged.rgbaDifference}`);
+    assert.equal(fogless.digests.rgba8, lit.digests.rgba8);
+    assert.equal(badFog, 'invalid-world');
     assert.deepEqual(faced.digests, corpusCase('world-faces').digests);
     assert.ok(faced.rgbaDifference <= 1, `RGBA differs by ${faced.rgbaDifference}`);
     assert.ok(faced.presentedDifference <= 1, `canvas differs by ${faced.presentedDifference}`);
@@ -233,6 +237,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       dull,
       covered,
       grade,
+      fogged,
       faced,
       shaped,
       relit,

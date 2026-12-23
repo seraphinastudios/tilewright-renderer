@@ -19,6 +19,7 @@ import {
 import {
   addBloom,
   addGrade,
+  addRoundFog,
   addShowThrough,
   addContacts,
   addFaces,
@@ -281,6 +282,15 @@ async function run() {
     canvasPixels(canvas),
     renderer.renderReference().rgba,
   );
+  const misty = litWorld(renderer, textures);
+  addRoundFog(misty);
+  renderer.submitWorld(misty, { clockMillis: 700 });
+  const fogged = await comparison(renderer);
+  misty.setRoundFog(null);
+  renderer.submitWorld(misty, { clockMillis: 700 });
+  const fogless = await comparison(renderer);
+  misty.setRoundFog({ center: [4.75, 4], clear: 3, reach: 3 });
+  const badFog = await codeOf(() => renderer.submitWorld(misty));
   // A room with walls and a roof made of faces.
   const housed = litWorld(renderer, textures);
   addFaces(housed, textures);
@@ -401,6 +411,9 @@ async function run() {
     grade,
     warm,
     badGrade,
+    fogged,
+    fogless,
+    badFog,
     covered,
     mood,
     relit,

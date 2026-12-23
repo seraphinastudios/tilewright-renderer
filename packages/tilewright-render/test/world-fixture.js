@@ -242,6 +242,11 @@ export function addShapes(world, textures) {
   }
 }
 
+/** Turns `litWorld` into testkit's `fog_world_scene`. */
+export function addRoundFog(world) {
+  world.setRoundFog({ center: [4.75, 4], clear: 1, reach: 3.5, tint: [0.35, 0.35, 0.38], grayscale: 0.7 });
+}
+
 /** Turns `litWorld` into testkit's `grade_world_scene`. */
 export function addGrade(world) {
   world.setGrade({ tint: [0.8, 0.9, 1], contrast: 0.9, saturation: 0.6 });

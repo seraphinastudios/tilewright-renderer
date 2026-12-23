@@ -31,7 +31,7 @@ use tilewright_render_api::{
 use tilewright_render_wgpu::{LossSignal, WgpuRenderer};
 use tilewright_render_world::{
     Camera, CornerRule, Flicker, FogStyle, Level, Light, Lighting, Projection, RetainedWorld,
-    SlopeLight, Stretch, WorldUpdate,
+    RoundFog, SlopeLight, Stretch, WorldUpdate,
 };
 use tilewright_scene::{
     Bloom, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
@@ -960,6 +960,35 @@ impl WebWorld {
     #[wasm_bindgen(js_name = removeGrade)]
     pub fn remove_grade(&self) {
         self.staged.borrow_mut().grade = Some(None);
+    }
+
+    /// Stages fog around a clearing; its values are checked with the frame.
+    #[wasm_bindgen(js_name = setRoundFog)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_round_fog(
+        &self,
+        x: f64,
+        y: f64,
+        clear: f32,
+        reach: f32,
+        red: f32,
+        green: f32,
+        blue: f32,
+        grayscale: f32,
+    ) {
+        self.staged.borrow_mut().round_fog = Some(Some(RoundFog {
+            center: [x, y],
+            clear,
+            reach,
+            tint: [red, green, blue],
+            grayscale,
+        }));
+    }
+
+    /// Stages turning the fog around a clearing off.
+    #[wasm_bindgen(js_name = removeRoundFog)]
+    pub fn remove_round_fog(&self) {
+        self.staged.borrow_mut().round_fog = Some(None);
     }
 
     /// Stages a light. One whose `flicker_millis` is 0 is steady.

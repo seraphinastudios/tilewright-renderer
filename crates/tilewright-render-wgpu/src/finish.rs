@@ -1,18 +1,23 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! The passes over a finished world that add its bloom and grade it.
+//! The passes over a finished world that add its bloom, fade it around a
+//! vignette and grade it.
 
 use crate::{DEPTH_FORMAT, OUTPUT_FORMAT};
 use std::{borrow::Cow, collections::HashMap};
-use tilewright_render_resources::{BLOOM_BLOCK, BloomKernel, GradeMatrix, MAXIMUM_BLOOM_REACH};
+use tilewright_render_resources::{
+    BLOOM_BLOCK, BloomKernel, GradeMatrix, MAXIMUM_BLOOM_REACH, VignetteKernel,
+};
 use tilewright_scene::{Bloom, SceneBundle};
 
 const BLOCK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 /// Where the grade starts in the kernel in `finish.wgsl`: after four values and
 /// the weights, four at a time.
 const GRADE_WORD: usize = 4 + (MAXIMUM_BLOOM_REACH + 1).next_multiple_of(4);
-const KERNEL_WORDS: usize = GRADE_WORD + 12;
+/// Where the vignette starts, after the grade.
+const VIGNETTE_WORD: usize = GRADE_WORD + 12;
+const KERNEL_WORDS: usize = VIGNETTE_WORD + 20;
 /// The bloom of a scene that has none.
 const DARK: Bloom = Bloom {
     threshold: 1.0,
@@ -20,8 +25,8 @@ const DARK: Bloom = Bloom {
     radius: 0.0,
 };
 
-/// What bloom and grading keep between frames; made when a scene first asks
-/// for either.
+/// What bloom, vignettes and grading keep between frames; made when a scene
+/// first asks for one of them.
 pub(crate) struct FinishPasses {
     shader: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
@@ -44,7 +49,7 @@ struct Targets {
     bindings: [wgpu::BindGroup; 2],
 }
 
-/// What one frame's bloom and grade draw with.
+/// What one frame's bloom, vignette and grade draw with.
 pub(crate) struct FinishFrame {
     /// Where the world is drawn, in [`OUTPUT_FORMAT`].
     pub(crate) world: wgpu::TextureView,
@@ -143,7 +148,31 @@ impl FinishPasses {
         words[4..4 + kernel.weights.len()].copy_from_slice(&kernel.weights);
         let grade = GradeMatrix::new(&scene.grade().unwrap_or_default());
         let rows = grade.rows.as_flattened();
-        words[GRADE_WORD..].copy_from_slice(bytemuck::cast_slice(rows));
+        words[GRADE_WORD..VIGNETTE_WORD].copy_from_slice(bytemuck::cast_slice(rows));
+        if let Some(vignette) = scene.vignette() {
+            let kernel = VignetteKernel::new(&vignette);
+            let [red, green, blue] = kernel.rows.map(|[red, green, blue]| [red, green, blue, 0]);
+            words[VIGNETTE_WORD..].copy_from_slice(
+                [
+                    [
+                        kernel.center[0].cast_unsigned(),
+                        kernel.center[1].cast_unsigned(),
+                        kernel.clear,
+                        1,
+                    ],
+                    [
+                        kernel.radius[0],
+                        kernel.radius[1],
+                        kernel.scale[0],
+                        kernel.scale[1],
+                    ],
+                    red,
+                    green,
+                    blue,
+                ]
+                .as_flattened(),
+            );
+        }
         queue.write_buffer(&self.kernel, 0, bytemuck::cast_slice(&words));
         let screen = self
             .screen
@@ -223,7 +252,8 @@ impl FinishFrame {
         }
     }
 
-    /// Draws the world, with its bloom and graded, over a whole target.
+    /// Draws the world, with its bloom and vignette and graded, over a whole
+    /// target.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.screen);
         pass.set_bind_group(0, &self.bindings[0], &[]);
