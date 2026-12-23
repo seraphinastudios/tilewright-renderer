@@ -872,7 +872,8 @@ impl WebWorld {
 
     /// Stages the light: the ambient colour, the samples a tile side, how
     /// much lights fade above the ground and by which height, the height of a
-    /// tile or 0, and the brightest a channel gets.
+    /// tile or 0, the brightest a channel gets, and whether faces take no light
+    /// from behind them.
     #[wasm_bindgen(js_name = setLighting)]
     #[allow(clippy::too_many_arguments)]
     pub fn set_lighting(
@@ -885,6 +886,7 @@ impl WebWorld {
         fade_height: f32,
         tile_height: f32,
         maximum: f32,
+        facing: bool,
     ) {
         self.staged.borrow_mut().lighting = Some(Some(Lighting {
             ambient: [red, green, blue],
@@ -893,6 +895,7 @@ impl WebWorld {
             fade_height,
             tile_height,
             maximum,
+            facing,
         }));
     }
 

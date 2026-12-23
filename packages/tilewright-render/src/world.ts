@@ -257,6 +257,13 @@ export interface LightingInput {
   readonly tileHeight?: number;
   /** The brightest a channel gets, above 0 to 2; 1.25 by default. */
   readonly maximum?: number;
+  /**
+   * Upright faces take no light from behind them, so a lamp in a room does not
+   * brighten the outside of its walls through a window. It counts for faces
+   * that show the light of the tile right in front of them, as the outsides of
+   * walls and blocks in `shapes` do. `false` by default.
+   */
+  readonly facing?: boolean;
 }
 
 /**
@@ -830,8 +837,12 @@ export class World {
     const height = finite(lighting.fadeHeight ?? 96, 'fadeHeight');
     const tile = finite(lighting.tileHeight ?? 0, 'tileHeight');
     const maximum = finite(lighting.maximum ?? 1.25, 'maximum');
+    const facing = lighting.facing ?? false;
+    if (typeof facing !== 'boolean') {
+      throw new TilewrightError('invalid-argument', 'facing must be a boolean');
+    }
     this.#settings.set('lighting', (world) =>
-      world.setLighting(...color, steps, fade, height, tile, maximum),
+      world.setLighting(...color, steps, fade, height, tile, maximum, facing),
     );
     return this;
   }

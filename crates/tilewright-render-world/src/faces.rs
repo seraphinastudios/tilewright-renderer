@@ -6,7 +6,7 @@
 
 use crate::{
     Anchor, AnimationFrame, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX, Sight,
-    SlopeLight, TextureRef, WorldObject, WorldView, finite, span_of,
+    SlopeLight, TextureRef, WorldObject, WorldView, finite, light::TILE_OFFSET, span_of,
 };
 use tilewright_scene::{MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, SceneLimits, TextureRect};
 
@@ -74,6 +74,17 @@ impl ObjectFace {
             rect: self.rect,
             millis: 0,
         }
+    }
+
+    /// The axis along which the face is upright right behind the tile whose
+    /// light it shows: 0 if it faces higher x and 1 if it faces higher y.
+    fn outward(&self) -> Option<usize> {
+        (0..2).find(|axis| {
+            let edge = f32::from(self.light_tile[*axis]) + 1.0e-4;
+            self.normals.iter().all(|normal| {
+                normal[*axis] > normal[1 - axis].abs() && normal[*axis] > normal[2].abs()
+            }) && self.corners.iter().all(|corner| corner[*axis] <= edge)
+        })
     }
 
     fn valid(&self, limits: SceneLimits) -> bool {
@@ -192,7 +203,7 @@ impl Projector {
                 .normals
                 .map(|normal| view.slope_light.face_shade(normal));
             let [east, south] = face.light_tile.map(i64::from);
-            let light = self.light_at(
+            let mut light = self.light_at(
                 [object.tile[0] + east, object.tile[1] + south],
                 [1, 1],
                 object.level,
@@ -205,6 +216,21 @@ impl Projector {
                     ]
                 }),
             );
+            if let Some(light) = &mut light
+                && self.lighting.is_some_and(|lighting| lighting.facing)
+                && let Some(axis) = face.outward()
+            {
+                light.level |= 1;
+                let first = [0, 1].map(|axis| f32::from(light.tiles[axis]) - TILE_OFFSET as f32);
+                for at in &mut light.at {
+                    // Off the edge that `edge_samples` keeps this light at.
+                    *at = if axis == 1 {
+                        [at[0], first[1] - 0.5, at[2]]
+                    } else {
+                        [first[0] + at[1] - first[1], first[1] + 1.5, at[2]]
+                    };
+                }
+            }
             let quad = Quad {
                 part: base.part + part,
                 uvs: face.uvs.map(|uv| uv.map(inside)),
