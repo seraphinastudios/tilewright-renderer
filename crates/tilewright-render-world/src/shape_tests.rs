@@ -223,6 +223,16 @@ fn a_wall_shows_its_side_its_end_and_its_top() {
     );
     assert_eq!(foot.uvs, side.uvs);
 
+    // Also where the pattern repeats at the floor but for rounding.
+    for (base, rise) in [(33.6, 11.2), (3.3, 1.1), (0.3, 0.1), (21.0, 7.0)] {
+        let mut wall = wall(WallSide::Solid, WallSide::Open);
+        (wall.base, wall.material.rise, wall.height) = (base, rise, 2.5 * rise);
+        let faces = try_build([5, 3], &[Shape::Wall(wall)]).unwrap();
+        let corners = faces.iter().flat_map(|face| face.corners);
+        let low = corners.map(|corner| corner[2]).fold(f32::MAX, f32::min);
+        assert_eq!(low, -1.0, "{base} {rise}");
+    }
+
     // Where another wall runs on, no end shows.
     let faces = build([5, 3], Shape::Wall(wall(WallSide::Solid, WallSide::Joined)));
     assert!(with(&faces, EAST).is_empty());

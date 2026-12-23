@@ -428,6 +428,21 @@ fn clip(points: &[Point], axis: usize, line: f64, way: f64) -> Vec<Point> {
     kept
 }
 
+/// The part of a surface in one repeat of its pattern along an axis, of the
+/// `count` it spans from the `first` on. Its own edges are left alone, even
+/// where rounding puts them just past a repeat.
+fn cell(points: &[Point], axis: usize, (first, count): (f64, f64), index: u16) -> Vec<Point> {
+    let start = first + f64::from(index);
+    let mut piece = points.to_vec();
+    if index > 0 {
+        piece = clip(&piece, axis, start, 1.0);
+    }
+    if f64::from(index) + 1.0 < count {
+        piece = clip(&piece, axis, start + 1.0, -1.0);
+    }
+    piece
+}
+
 /// How a surface is drawn, all over.
 #[derive(Clone, Copy)]
 struct Look {
@@ -585,12 +600,12 @@ impl Builder {
             return self.push(look, points, [columns.0, rows.0]);
         }
         for row in 0..rows.1 as u16 {
-            let top = rows.0 + f64::from(row);
-            let strip = clip(&clip(points, 1, top, 1.0), 1, top + 1.0, -1.0);
+            let strip = cell(points, 1, rows, row);
             for column in 0..columns.1 as u16 {
-                let left = columns.0 + f64::from(column);
-                let piece = clip(&clip(&strip, 0, left, 1.0), 0, left + 1.0, -1.0);
-                self.push(look, &piece, [left, top])?;
+                let piece = cell(&strip, 0, columns, column);
+                let place = [(columns, column), (rows, row)]
+                    .map(|((first, _), index)| first + f64::from(index));
+                self.push(look, &piece, place)?;
             }
         }
         Ok(())
