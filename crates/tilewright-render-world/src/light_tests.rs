@@ -1266,7 +1266,7 @@ fn a_lamp_on_a_wall_lights_the_side_it_hangs_on() {
         let mut thin = Wall::default();
         thin.sides[if axis == SOUTH { 2 } else { 1 }] = OPAQUE;
         for wall in [thin, solid()] {
-            for softness in [0.0, 0.25, 0.5] {
+            for softness in [0.0, f32::from_bits(1), 0.25, 0.5] {
                 for out in [0.0, 0.05, 0.2, 0.6] {
                     let mut at = [5.5, 5.5];
                     at[axis] = 6.0 + out;

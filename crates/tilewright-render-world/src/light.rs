@@ -405,8 +405,9 @@ pub(crate) const SOURCE: [[f32; 2]; 8] = [
 /// all on its side, also right beside the line.
 fn in_front(ahead: f32, lamp: f32, softness: f32) -> f32 {
     let own = if lamp >= 0.0 { 1.0 } else { 0.0 };
-    if softness > 0.0 {
-        (own + ahead / (SOURCE[0][1] * softness)).clamp(0.0, 1.0)
+    let fade = SOURCE[0][1] * softness;
+    if fade > 0.0 {
+        (own + ahead / fade).clamp(0.0, 1.0)
     } else {
         own
     }
