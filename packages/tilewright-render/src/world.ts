@@ -20,11 +20,11 @@ import {
   U32_MAX,
   bloomValues,
   colorChannels,
-  digestBytes,
   gradeValues,
   integer,
   writeNumbers,
 } from './scene.js';
+import { type ShapeInput, packShapes, shapeTexture, tilesWord, writeFrame } from './shapes.js';
 import type { BindingsModule } from './bindings.js';
 
 type WebRenderer = Awaited<ReturnType<BindingsModule['WebRenderer']['create']>>;
@@ -80,7 +80,7 @@ export interface AnimationInput {
   readonly phaseMillis?: number;
 }
 
-/** One object of a world, drawing a `texture`, an `animation` or `faces`. */
+/** One object of a world, drawing a `texture`, an `animation`, or `shapes` and `faces`. */
 export interface WorldObjectInput {
   /** Picking identity, 1 to 2³² − 1, unique in the world. */
   readonly id: number;
@@ -192,6 +192,12 @@ export interface WorldObjectInput {
    * tile.
    */
   readonly faces?: readonly FaceInput[];
+  /**
+   * Draws walls, roofs or rock described by their shape, in this order and
+   * before any `faces`. They become faces, which count towards the 1,024 and
+   * have the same rules.
+   */
+  readonly shapes?: readonly ShapeInput[];
 }
 
 /** Tile x, tile y and up. */
@@ -380,7 +386,7 @@ export interface WorldOptions {
   readonly groundRanks?: number;
 }
 
-const HEAD_WORDS = 41;
+const HEAD_WORDS = 42;
 const FRAME_WORDS = 17;
 const FACE_WORDS = 38 + FRAME_WORDS;
 const MAXIMUM_FACES = 1_024;
@@ -459,13 +465,14 @@ function choice<T extends object>(table: T, value: string, name: string): T[keyo
 }
 
 /** Packs one object; `docs/WEB.md` documents the record. */
-function encode(object: WorldObjectInput): Uint8Array {
-  const { animation, glow, faces = [] } = object;
+function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
+  const { animation, glow, faces = [], shapes = [] } = object;
   // Faces are drawn instead of a texture, but the record always names one.
-  const texture = object.texture ?? (animation ? undefined : faces[0]?.texture);
-  const named = [object.texture, animation, faces[0]].filter((art) => art !== undefined);
+  const solid = shapeTexture(shapes[0]) ?? faces[0]?.texture;
+  const texture = object.texture ?? (animation ? undefined : solid);
+  const named = [object.texture, animation, solid].filter((art) => art !== undefined);
   if (named.length !== 1) {
-    throw new TilewrightError('invalid-argument', 'an object needs one of a texture, an animation or faces');
+    throw new TilewrightError('invalid-argument', 'an object needs one of a texture, an animation, or shapes or faces');
   }
   if (object.texture === undefined && object.frame !== undefined) {
     throw new TilewrightError('invalid-argument', 'only a texture takes a frame here');
@@ -483,7 +490,10 @@ function encode(object: WorldObjectInput): Uint8Array {
   if (faces.length > MAXIMUM_FACES) {
     throw new TilewrightError('limit-exceeded', `an object holds at most ${MAXIMUM_FACES} faces`);
   }
-  const words = new Uint32Array(HEAD_WORDS + records.length * FRAME_WORDS + faces.length * FACE_WORDS);
+  const packed = packShapes(shapes, projection);
+  const end = HEAD_WORDS + records.length * FRAME_WORDS + faces.length * FACE_WORDS;
+  const words = new Uint32Array(end + packed.length);
+  words.set(packed, end);
   const floats = new Float32Array(words.buffer);
   const view = new DataView(words.buffer);
   words[0] = integer(object.id, 'id', 1, U32_MAX);
@@ -541,24 +551,8 @@ function encode(object: WorldObjectInput): Uint8Array {
   }
   floats[39] = finite(object.showThrough ?? 0, 'showThrough');
   words[40] = faces.length;
-  const bytes = new Uint8Array(words.buffer);
-  const writeFrame = (frame: FrameInput, base: number): void => {
-    const id = integer(frame.texture.id, 'texture id', 1, Number.MAX_SAFE_INTEGER);
-    const revision = integer(frame.texture.revision, 'texture revision', 1, Number.MAX_SAFE_INTEGER);
-    words[base] = id >>> 0;
-    words[base + 1] = Math.floor(id / 0x1_0000_0000);
-    words[base + 2] = revision >>> 0;
-    words[base + 3] = Math.floor(revision / 0x1_0000_0000);
-    if (frame.frame) {
-      words[base + 4] = integer(frame.frame.x, 'frame x', 0, U32_MAX);
-      words[base + 5] = integer(frame.frame.y, 'frame y', 0, U32_MAX);
-      words[base + 6] = integer(frame.frame.width, 'frame width', 1, U32_MAX);
-      words[base + 7] = integer(frame.frame.height, 'frame height', 1, U32_MAX);
-    }
-    words[base + 8] = integer(frame.millis ?? 0, 'millis', 0, U32_MAX);
-    bytes.set(digestBytes(frame.texture), (base + 9) * 4);
-  };
-  records.forEach((frame, index) => writeFrame(frame, HEAD_WORDS + index * FRAME_WORDS));
+  words[41] = shapes.length;
+  records.forEach((frame, index) => writeFrame(words, HEAD_WORDS + index * FRAME_WORDS, frame));
   faces.forEach((face, index) => {
     const base = HEAD_WORDS + records.length * FRAME_WORDS + index * FACE_WORDS;
     if (face.normal && face.normals) {
@@ -583,9 +577,9 @@ function encode(object: WorldObjectInput): Uint8Array {
     const [east, south] = face.lightTile ?? ORIGIN;
     view.setInt8((base + 37) * 4, integer(east, 'lightTile x', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
     view.setInt8((base + 37) * 4 + 1, integer(south, 'lightTile y', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
-    writeFrame({ texture: face.texture, ...(face.frame && { frame: face.frame }) }, base + 38);
+    writeFrame(words, base + 38, { texture: face.texture, ...(face.frame && { frame: face.frame }) });
   });
-  return bytes;
+  return new Uint8Array(words.buffer);
 }
 
 interface Changed {
@@ -665,7 +659,7 @@ export class World {
   /** Adds an object, or replaces the one with its ID. Do not change its arrays afterwards. */
   put(object: WorldObjectInput): this {
     const input = Object.freeze({ ...object });
-    const record = encode(input);
+    const record = encode(input, this.#projection);
     if (this.get(input.id) === undefined) {
       if (this.#size >= MAXIMUM_QUADS) {
         throw new TilewrightError('limit-exceeded', `a world holds at most ${MAXIMUM_QUADS} objects`);
@@ -726,7 +720,19 @@ export class World {
     } else {
       throw new TilewrightError('invalid-argument', 'unknown projection');
     }
+    const before = tilesWord(this.#projection);
     this.#projection = Object.freeze({ ...projection });
+    if (tilesWord(projection) === before) {
+      return this;
+    }
+    // Shapes are built for the projection.
+    const kept = this.#cleared ? [] : [...this.#objects.keys()];
+    for (const id of new Set([...kept, ...this.#changes.keys()])) {
+      const object = this.get(id);
+      if (object?.shapes?.length) {
+        this.put(object);
+      }
+    }
     return this;
   }
 

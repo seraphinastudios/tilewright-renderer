@@ -174,6 +174,74 @@ export function addFaces(world, textures) {
   }
 }
 
+/** Turns `litWorld` into testkit's `shapes_world_scene`. */
+export function addShapes(world, textures) {
+  world.setSlopeLight({ strength: 0.75 });
+  const frame = { x: 0, y: 0, width: 15, height: 16 };
+  const art = (id) => ({ texture: textures.get(id), frame });
+  const stone = { ...art(STONE), tiles: [1.5, 0.75], rise: 21 };
+  const meadow = { ...art(MEADOW), tiles: [2, 1.25], rise: 9 };
+  const brick = { ...stone, east: art(MEADOW), top: art(MEADOW) };
+  const wall = (south, east, more) => ({
+    ...{ kind: 'wall', south, east, height: 37, base: 5, material: stone, soften: 0.25 },
+    ...more,
+  });
+  const window = {
+    span: [0.125, 0.75],
+    heights: [11, 31],
+    depth: 0.125,
+    panes: [
+      { material: meadow, alpha: 0.5, shade: 1.75, inside: true },
+      { material: stone, alpha: 0.25 },
+    ],
+    frame: { material: meadow, width: 2.5, bars: true },
+  };
+  const door = { span: [0.1875, 0.8125], heights: [0, 33], arch: 9, depth: 0.25 };
+  const block = (heights, south, east) => ({
+    ...{ kind: 'block', heights, base: 3, material: brick, sides: stone },
+    ...(south && { south }),
+    ...(east && { east }),
+    shades: heights.map((height) => (height > 20 ? 1.25 : 1)),
+  });
+  const trim = { material: meadow, height: 3 };
+  const eave = (side, ends, more = { trim }) => ({
+    ...{ kind: 'eave', side, height: 14, over: 0.25, fall: 20, ends, material: brick, shade: 0.875 },
+    ...more,
+  });
+  const [up, down] = [
+    [14, 34],
+    [34, 14],
+  ];
+  const mound = ([x, y]) => {
+    const around = [-1, 0, 1, 2, 3];
+    const heights = around.flatMap((row) =>
+      around.map((column) => (((x * 2 + column) * 7 + (y * 2 + row) * 5) % 11) * 2.25),
+    );
+    const shades = [1, 1.125, 1, 0.75, 1.25, 0.75, 1, 1.125, 1];
+    return { ...art(STONE), kind: 'mound', steps: 2, heights, shades, relief: 1.5, repeat: [31, 23] };
+  };
+  for (const [id, tile, shapes] of [
+    [200, [2, 4], [wall(window, 'joined')]],
+    [201, [3, 4], [wall('solid', 'joined')]],
+    [202, [4, 4], [wall('solid', 'solid')]],
+    [203, [4, 2], [wall('open', 'solid')]],
+    [204, [4, 3], [wall('joined', door, { coping: meadow, thickness: 0.375 })]],
+    [
+      205,
+      [5, 1],
+      [eave('north', [0, 0.25], {}), eave('west', [0.25, 0]), block([14, 14, 34, 14], down, up)],
+    ],
+    [206, [6, 1], [block([14, 14, 14, 34], down), eave('east', [0, 0.25])]],
+    [207, [5, 2], [block([14, 34, 14, 14], undefined, down), eave('south', [0.25, 0])]],
+    [208, [6, 2], [block([34, 14, 14, 14]), eave('south', [0, 0.25]), eave('east', [0.25, 0])]],
+    [209, [2, 6], [mound([2, 6])]],
+    [210, [3, 6], [mound([3, 6])]],
+    [211, [3, 5], [mound([3, 5])]],
+  ]) {
+    world.put({ id, tile, rank: 4, anchor: 'standing', shapes });
+  }
+}
+
 /** Turns `litWorld` into testkit's `grade_world_scene`. */
 export function addGrade(world) {
   world.setGrade({ tint: [0.8, 0.9, 1], contrast: 0.9, saturation: 0.6 });

@@ -5,8 +5,8 @@
 //! instead of one upright picture.
 
 use crate::{
-    Anchor, AnimationFrame, Error, GROUND_UV_MARGIN, Projection, Projector, Sight, SlopeLight,
-    TextureRef, WorldObject, WorldView, finite, span_of,
+    Anchor, AnimationFrame, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX, Sight,
+    SlopeLight, TextureRef, WorldObject, WorldView, finite, span_of,
 };
 use tilewright_scene::{MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, SceneLimits, TextureRect};
 
@@ -17,7 +17,7 @@ pub const MAXIMUM_OBJECT_FACES: usize = 1_024;
 const MAXIMUM_REACH: f32 = 64.0;
 
 /// How far a face's corners may lie above or below its object, in art pixels.
-const MAXIMUM_FACE_HEIGHT: f32 = 8_192.0;
+pub(crate) const MAXIMUM_FACE_HEIGHT: f32 = 8_192.0;
 
 /// How far the tile whose light a face shows may lie from its object's head
 /// tile, so that one face cannot stretch a view's light over far tiles.
@@ -249,7 +249,8 @@ fn inside(value: f32) -> f32 {
 
 /// For [`Projector::ground_first`]: how far an object's faces reach to either
 /// side of the column of its front tile, `half` a tile width a column, and
-/// how far their lowest corner lies above its base, both in art pixels.
+/// how far their lowest corner lies above its base, both in art pixels. A
+/// foot that only covers the seam at the edge of the ground stands on it.
 /// `None` without faces.
 pub(crate) fn faces_reach(object: &WorldObject, half: f64) -> Option<(f64, f64)> {
     let middle = f64::from(object.footprint[0]) - f64::from(object.footprint[1]);
@@ -259,7 +260,8 @@ pub(crate) fn faces_reach(object: &WorldObject, half: f64) -> Option<(f64, f64)>
         .flat_map(|face| face.corners)
         .map(|corner| {
             let [x, y, z] = corner.map(f64::from);
-            ((x - y - middle).abs() * half, z)
+            let low = if z >= -SEAM_BLEED_PX { z.max(0.0) } else { z };
+            ((x - y - middle).abs() * half, low)
         })
         .reduce(|(reach, low), (across, z)| (reach.max(across), low.min(z)))
 }

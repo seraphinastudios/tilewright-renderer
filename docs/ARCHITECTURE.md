@@ -132,6 +132,16 @@ never depends on the order of earlier updates.
   block no light themselves. What sprites have and faces do not (scale,
   rotation, glow, contact shadow, showing through, double draw and animation)
   is rejected, not ignored.
+- **Shapes.** `shape_faces` turns walls, blocks, eaves and mounds into such
+  faces, before anything is compiled, so the compiler knows only faces. It is
+  pure, and its result depends on the shapes, the object's tile and the
+  projection. A material's art repeats and is placed by world tile, so the
+  pattern runs on between objects; a surface is cut into one face for each repeat
+  it shows, and too many are refused before they are built. A tile's walls stand
+  on its two front edges, the only ones the viewer sees, and a wall behind it
+  belongs to the tile behind. The foot of walls and blocks reaches
+  `SEAM_BLEED_PX` below height 0, because ground art reaches that far past its
+  tile; for the order of ground and objects it still stands at 0.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least

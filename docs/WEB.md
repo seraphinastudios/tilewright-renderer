@@ -23,17 +23,17 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,212 KB | 332 KB |
-| `full` | WebGPU and WebGL2 | 4,652 KB | 1,259 KB |
+| `webgpu` | WebGPU | 1,268 KB | 349 KB |
+| `full` | WebGPU and WebGL2 | 4,708 KB | 1,277 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 130 KB gzipped of each. The
+world compiler takes about 150 KB gzipped of each, 17 of them for `shapes`. The
 sizes are for the `web` Cargo profile (size-optimised except the world
-compiler, link-time optimisation, one codegen unit) without a separate `wasm-opt` pass; `tools/build-web.sh`
-prints them for every build.
+compiler, link-time optimisation, one codegen unit) without a separate
+`wasm-opt` pass; `tools/build-web.sh` prints them for every build.
 
 ## Build
 
@@ -467,6 +467,42 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   when either side of it is. Faces do not block light
   (`setWalls` does), and textures do not repeat inside one. `pick` finds
   the object wherever one of its faces shows.
+- `shapes` on a standing object describes walls, roofs and rock by what stands
+  there, and the renderer builds the faces. They follow the rules above, and can
+  stand beside `faces`:
+
+  ```ts
+  const stone = { texture: bricks, tiles: [4, 4], rise: 96 };
+  const window = {
+    span: [0.2, 0.8],
+    heights: [16, 40],
+    panes: [{ material: glass, alpha: 0.4 }],
+    frame: { material: oak, width: 2, bars: true },
+  };
+  world.put({
+    id: 8,
+    tile: [4, 2],
+    anchor: 'standing',
+    shapes: [{ kind: 'wall', south: window, east: 'solid', height: 48, material: stone }],
+  });
+  ```
+
+  | Shape | What it is |
+  | --- | --- |
+  | `wall` | A wall on the tile's front edges: its `south` side, its `east` side, both for an outside corner, or neither for the post of an inside one. A side is `solid` or has an opening with an optional arch, frame and panes. `joined` says that another tile's wall hides this one's end. |
+  | `block` | A solid whose top has a height at each corner: level, slope, ridge, hip or valley. Its sides show down to the heights given for its neighbours. |
+  | `eave` | The edge of a roof, past the tile. Roofs are blocks with eaves around them. |
+  | `mound` | Rock or other rough ground: a mesh of heights. |
+
+  A material's art repeats, and is placed by its tile in the world, so it
+  runs on from one object to the next: `tiles` says how many tiles it covers
+  first, and `rise` how many art pixels up a wall. Each repeat an object shows
+  costs a face more, so art that covers several tiles is cheaper than small art,
+  and looks less regular. A `mound`'s art lies flat on the screen instead, so that it never stretches.
+  An opening belongs to one tile: at the tile's edge the wall still shows its
+  thickness, so openings of two tiles do not join into one. One submit builds at
+  most 1,048,576 faces from shapes (`limit-exceeded`). `setProjection` with other
+  tiles builds every object's shapes anew.
 - `setFog` takes 0 (never seen, not drawn), 1 (seen before) or 2 (visible) per
   tile, and `setFogStyle` sets how tiles seen before look.
 
@@ -475,8 +511,8 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 164-byte head followed by 68 bytes per animation frame and 220 bytes per
-face. Rust code can
+each a 168-byte head followed by 68 bytes per animation frame, 220 bytes per
+face and the object's shapes. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
@@ -500,6 +536,7 @@ use `tilewright_render_web::world::encode_object`.
 | 33–38 | water size, speed, flow x and y, ripple and glint (`f32`); zero without the water flag |
 | 39 | how strongly it shows through what covers it (`f32`) |
 | 40 | number of faces (`u32`) |
+| 41 | number of shapes (`u32`) |
 
 With bit 7, one more frame record with no duration follows the animation's:
 the cliff art.
@@ -512,8 +549,8 @@ the cliff art.
 | 8 | milliseconds shown (`u32`) |
 | bytes 36–67 | the texture's SHA-256 digest |
 
-The faces come last. An object with faces still has one frame, which is not
-drawn; `World` gives it the art of the first face.
+The faces come next. An object with faces or shapes still has one frame, which
+is not drawn; `World` gives it the art of the first shape or face.
 
 | Word of a face | Field |
 | --- | --- |
@@ -524,6 +561,20 @@ drawn; `World` gives it the art of the first face.
 | 36 | alpha (`f32`) |
 | 37 | tile whose light it shows, x and y (`i8` each, low half; the rest zero) |
 | 38–54 | its art, as a frame record with no duration |
+
+With shapes, one word follows with the tile width (low half) and height (high
+half; 0 for top-down tiles) they are built for, and then the shapes, one after
+the other. Values are `f32` unless a list says otherwise; flags are 0 or 1.
+*Art* is a frame record with no duration. A *material* is its tiles along and
+down, its rise, and its art for south, east and top.
+
+| Shape | Words in order |
+| --- | --- |
+| wall | 1; height, base, thickness, soften; flag for coping; south and east (0 open, 1 joined, 2 solid, 3 opening); material; coping, if any; the openings |
+| opening | span, heights, arch, depth; number of panes; flag for a frame; each pane's alpha, shade, flag for inside light and material; the frame's width, flag for bars and material |
+| block | 2; 4 heights; 2 south, 2 east; base; 4 shades; flag for sides; material; sides, if any |
+| eave | 3; side (0 north, 1 east, 2 south, 3 west); height, over, fall, 2 ends, shade, trim height; flag for trim; material; trim, if any |
+| mound | 4; steps (`u32`); relief; 2 repeats; flag for shades; art; `(steps + 3)²` heights; `(steps + 1)²` shades, if any |
 
 ## Packed scenes
 

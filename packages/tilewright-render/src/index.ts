@@ -68,6 +68,19 @@ export {
   type WorldObjectInput,
   type WorldOptions,
 } from './world.js';
+export type {
+  BlockShapeInput,
+  EaveShapeInput,
+  MaterialInput,
+  MoundShapeInput,
+  OpeningFrameInput,
+  OpeningInput,
+  PaneInput,
+  ShapeArtInput,
+  ShapeInput,
+  WallShapeInput,
+  WallSideInput,
+} from './shapes.js';
 export type { Bundle } from './bindings.js';
 
 export type Backend = 'webgpu' | 'webgl2';

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
 
-const HEAD = 41 * 4;
+const HEAD = 42 * 4;
 const FRAME = 17 * 4;
 const FACE = 38 * 4 + FRAME;
 const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
@@ -174,6 +174,73 @@ test('faces are packed after the art, with what they leave out filled in', () =>
   refused(() => world.put(wall(2, [face], { texture })));
   refused(() => world.put(wall(2, [face], { frame })));
   assert.throws(() => world.put(wall(2, new Array(1025).fill(face))), { code: 'limit-exceeded' });
+});
+
+test('shapes are packed last, with what they leave out filled in', () => {
+  const { world, submit } = subject({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+  });
+  const material = { texture, rise: 32 };
+  const thing = (id, shapes, more) => ({ id, tile: [1, 2], anchor: 'standing', shapes, ...more });
+  const records = (action) => {
+    action();
+    const bytes = submit(0).find(([name]) => name === 'change')[1].slice();
+    return { floats: new Float32Array(bytes.buffer), words: new Uint32Array(bytes.buffer) };
+  };
+  const start = (HEAD + FRAME) / 4;
+  const wall = { kind: 'wall', south: 'solid', height: 48, material };
+  const MATERIAL = 3 + (3 * FRAME) / 4;
+  let { floats, words } = records(() => world.put(thing(1, [wall])));
+  assert.equal(words.length, start + 1 + 8 + MATERIAL);
+  assert.deepEqual([words[40], words[41]], [0, 1]);
+  assert.deepEqual([words[HEAD / 4], words[start]], [7, 48 | (24 << 16)]);
+  assert.equal(words[start + 1], 1);
+  assert.deepEqual([...floats.slice(start + 2, start + 6)], [48, 0, 0.25, Math.fround(0.24)]);
+  assert.deepEqual([...words.slice(start + 6, start + 9)], [0, 2, 0]);
+  assert.deepEqual([...floats.slice(start + 9, start + 12)], [1, 1, 32]);
+  assert.deepEqual([0, 1, 2].map((art) => words[start + 12 + (art * FRAME) / 4]), [7, 7, 7]);
+
+  // Another projection builds them anew, and leaves other objects alone.
+  world.put(tree(2));
+  submit(0);
+  ({ words } = records(() => world.setProjection({ kind: 'top-down', tileSize: 32 })));
+  assert.deepEqual([words.length, words[0], words[start]], [start + 1 + 8 + MATERIAL, 1, 32]);
+  assert.equal(world.size, 2);
+  // The same one again sends nothing.
+  world.setProjection({ kind: 'top-down', tileSize: 32 });
+  assert.equal(submit(0).some(([name]) => name === 'change'), false);
+  // One that is removed stays away.
+  world.remove(1);
+  ({ words } = records(() => world.setProjection({ kind: 'top-down', tileSize: 16 })));
+  assert.deepEqual([words.length, world.size], [0, 1]);
+
+  const opening = { span: [0, 1], heights: [0, 9] };
+  const block = { kind: 'block', heights: [1, 1, 1, 1], material };
+  const eave = { kind: 'eave', side: 'south', over: 0.25, material };
+  const mound = { kind: 'mound', steps: 1, heights: new Array(16).fill(1), texture, repeat: [9, 9] };
+  records(() => world.put(thing(3, [{ ...wall, east: opening }, block, eave, mound])));
+  for (const shape of [
+    { ...wall, south: 'closed' },
+    { ...wall, height: undefined },
+    { ...wall, material: { texture } },
+    { ...wall, material: { ...material, tiles: [1] } },
+    { ...wall, east: { ...opening, span: [0] } },
+    { ...wall, east: { ...opening, frame: { material, width: Number.NaN } } },
+    { ...block, heights: [1, 1, 1] },
+    { ...eave, side: 'up' },
+    { ...eave, over: undefined },
+    { ...mound, steps: 9 },
+    { ...mound, steps: 2 },
+    { ...mound, shades: [1] },
+    { kind: 'cone', material },
+  ]) {
+    refused(() => world.put(thing(4, [shape])));
+  }
+  refused(() => world.put(thing(4, [])));
+  refused(() => world.put(thing(4, [wall], { texture })));
+  const panes = new Array(5).fill({ material });
+  refused(() => world.put(thing(4, [{ ...wall, south: { ...opening, panes } }])), 'limit-exceeded');
+  refused(() => world.put(thing(4, new Array(1025).fill(wall))), 'limit-exceeded');
 });
 
 test('a refused submit drops its changes', () => {

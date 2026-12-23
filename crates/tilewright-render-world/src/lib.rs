@@ -13,6 +13,7 @@ mod faces;
 mod levels;
 mod light;
 mod retained;
+mod shapes;
 mod sky;
 mod terrain;
 
@@ -26,6 +27,10 @@ pub use light::{
     MAXIMUM_LIGHTS, MAXIMUM_LIT_SAMPLES, Wall, WallField,
 };
 pub use retained::{GroundTile, RetainedWorld, UpdateError, WorldUpdate};
+pub use shapes::{
+    BlockShape, EaveShape, Frame, MAXIMUM_MOUND_STEPS, MAXIMUM_PANES, Material, MoundShape,
+    Opening, Pane, Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
+};
 pub use sky::{MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Sky, SkyLight};
 pub use terrain::{CliffArt, SlopeLight};
 
@@ -1609,7 +1614,8 @@ impl Projector {
     /// frame, scale, rotation, glow and offset, widened by two screen pixels
     /// for snapping. It is conservative: a pair it cannot rule out counts as
     /// overlapping, and ground then keeps its 0.8 place. An object with
-    /// faces reaches as far as they do, and stands as low as their lowest corner.
+    /// faces reaches as far as they do, and stands as low as their lowest
+    /// corner; up to [`SEAM_BLEED_PX`] below its base still counts as on it.
     ///
     /// A double-draw repeat draws in the slot of diagonal `k + 2`, so a
     /// double-drawn standing object also holds back the ground it can reach
@@ -2884,5 +2890,7 @@ mod tests;
 mod face_tests;
 #[cfg(test)]
 mod light_tests;
+#[cfg(test)]
+mod shape_tests;
 #[cfg(test)]
 mod sky_tests;

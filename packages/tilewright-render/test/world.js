@@ -22,6 +22,7 @@ import {
   addShowThrough,
   addContacts,
   addFaces,
+  addShapes,
   addLevels,
   addWater,
   changeIsoWorld,
@@ -292,6 +293,20 @@ async function run() {
   );
   housed.update(200, { anchor: 'ground' });
   const groundFaces = await codeOf(() => renderer.submitWorld(housed));
+
+  // The same room described as shapes.
+  const built = litWorld(renderer, textures);
+  addShapes(built, textures);
+  renderer.submitWorld(built, { clockMillis: 700 });
+  const shaped = await comparison(renderer);
+  renderer.render();
+  shaped.presentedDifference = colourDifference(
+    canvasPixels(canvas),
+    renderer.renderReference().rgba,
+  );
+  const wide = { kind: 'eave', side: 'south', over: 2, material: { texture: textures.get(106), rise: 1 } };
+  built.update(201, { shapes: [wide] });
+  const badShape = await codeOf(() => renderer.submitWorld(built));
   renderer.resize(255, 190);
 
   // The interface draws over a scene's bloom.
@@ -365,6 +380,8 @@ async function run() {
     groundThrough,
     faced,
     groundFaces,
+    shaped,
+    badShape,
     terrain,
     lit,
     storeys,

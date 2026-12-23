@@ -5,8 +5,9 @@
 
 use super::{
     Anchor, Animation, Camera, ContactShadow, Error, FogField, GlowEffect, HeightField, Lighting,
-    MAXIMUM_OBJECT_FACES, ObjectFace, Projection, RetainedWorld, SlopeLight, TextureRef,
-    Visibility, WorldObject, WorldUpdate, WorldView, compile,
+    MAXIMUM_OBJECT_FACES, Material, ObjectFace, Projection, RetainedWorld, Shape, ShapeArt,
+    ShapePlace, SlopeLight, TextureRef, Visibility, WallShape, WallSide, WorldObject, WorldUpdate,
+    WorldView, compile, shape_faces,
 };
 use std::sync::Arc;
 use tilewright_scene::{
@@ -359,6 +360,38 @@ fn ground_in_front_keeps_clear_of_what_faces_cover() {
     assert_eq!(ordered(8, vec![lifted(16.0)]), [1, 2]);
     assert_eq!(ordered(0, vec![lifted(-16.0)]), [2, 1]);
     assert_eq!(ordered(8, vec![lifted(16.0), south(40.0)]), [2, 1]);
+
+    // The foot of a wall shape reaches down only to cover seams: level ground
+    // still goes first, so that it never covers what stands beside the wall.
+    let art = ShapeArt {
+        texture: south(40.0).texture,
+        rect: None,
+    };
+    let wall = WallShape {
+        south: WallSide::Solid,
+        east: WallSide::Solid,
+        height: 40.0,
+        base: 0.0,
+        thickness: 0.25,
+        material: Material {
+            south: art,
+            east: art,
+            top: art,
+            tiles: [1.0; 2],
+            rise: 40.0,
+        },
+        coping: None,
+        soften: 0.0,
+    };
+    let place = ShapePlace {
+        tile: [2, 2],
+        projection: view(Vec::new()).camera.projection,
+    };
+    let built = shape_faces(&place, &[Shape::Wall(wall)]).unwrap();
+    assert_eq!(built[0].corners[2][2], -1.0);
+    assert_eq!(ordered(0, built.clone()), [1, 2]);
+    assert_eq!(ordered(8, built), [2, 1]);
+    assert_eq!(ordered(0, vec![lifted(-2.0)]), [2, 1]);
 
     // Ground six columns away matters only to a face that reaches it,
     // measured from the object's own tiles.
