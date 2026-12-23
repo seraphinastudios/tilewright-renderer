@@ -1283,23 +1283,40 @@ fn a_lamp_on_a_wall_lights_the_side_it_hangs_on() {
                 }
             }
         }
-        // Close behind the wall, what comes round its end stays off it.
-        let mut at = [5.5, 5.5];
-        at[axis] = 5.9;
-        let mut view = with_light(Light::new(at, 4.0, [1.0; 3]));
-        view.walls = walls(&[([5, 5], thin)]);
-        let mut next = side(axis);
-        next.light_tile[1 - axis] = 1;
-        for corner in &mut next.corners {
-            corner[1 - axis] += 1.0;
+        // Behind it the light stays off the wall past an opening.
+        let mut row = vec![([5, 5], thin)];
+        let mut far = [5, 5];
+        far[1 - axis] = 7;
+        row.push((far, thin));
+        for softness in [0.0, 0.25, 1.0] {
+            for behind in [1.0 / 64.0, 0.05, 0.1, 0.3] {
+                let mut at = [5.0, 5.0];
+                at[axis] = 6.0 - behind;
+                // Out of the source's reach of the opening.
+                let mut start = [5, 5];
+                for back in 1..4 {
+                    start[1 - axis] = 5 - back;
+                    row.push((start, thin));
+                }
+                at[1 - axis] = if softness < 1.0 { 5.7 } else { 4.9 };
+                let light = Light {
+                    softness,
+                    ..Light::new(at, 5.0, [1.0; 3])
+                };
+                let mut view = with_light(light);
+                view.walls = walls(&row);
+                let mut next = side(axis);
+                next.light_tile[1 - axis] = 1;
+                for corner in &mut next.corners {
+                    corner[1 - axis] += 1.0;
+                }
+                stand(&mut view, [5, 5], vec![next]);
+                let before = on_face(&scene(&view), 0, 0);
+                assert!(before.iter().any(|light| light[0] > 0.1));
+                let after = on_face(&faced(&view), 0, 0);
+                assert_eq!(after, [[0.0; 4]; 4], "{softness} {behind}");
+            }
         }
-        stand(&mut view, [5, 5], vec![next]);
-        assert!(
-            on_face(&scene(&view), 0, 0)
-                .iter()
-                .any(|light| light[0] > 0.1)
-        );
-        assert_eq!(on_face(&faced(&view), 0, 0), [[0.0; 4]; 4]);
     }
 }
 

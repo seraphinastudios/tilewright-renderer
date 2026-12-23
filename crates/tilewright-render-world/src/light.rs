@@ -399,17 +399,16 @@ pub(crate) const SOURCE: [[f32; 2]; 8] = [
 ];
 
 /// How much of a part of a light's source is in front of a line it is `ahead`
-/// of. It fades just behind the line, over the parts' smallest distance from
-/// the middle, so that a light passes the line smoothly and half of a free one
-/// on the line counts. One held right on it is on the side in front.
-fn in_front(ahead: f32, softness: f32) -> f32 {
-    let fade = SOURCE[0][1] * softness;
-    if ahead >= 0.0 {
-        1.0
-    } else if ahead <= -fade {
-        0.0
+/// of, if the light's middle is `lamp` ahead. It fades on the other side of the
+/// line than the light, over the parts' smallest distance from the middle: a
+/// light passes the line smoothly, and parts that walls hold at the middle are
+/// all on its side, also right beside the line.
+fn in_front(ahead: f32, lamp: f32, softness: f32) -> f32 {
+    let own = if lamp >= 0.0 { 1.0 } else { 0.0 };
+    if softness > 0.0 {
+        (own + ahead / (SOURCE[0][1] * softness)).clamp(0.0, 1.0)
     } else {
-        1.0 + ahead / fade
+        own
     }
 }
 
@@ -615,26 +614,38 @@ impl Mask {
         std::array::from_fn(|axis| (self.position[axis] - self.reach.origin[axis] as f64) as f32)
     }
 
-    /// Where its parts are.
-    #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
-    fn source(&self, maze: &Maze) -> Source {
+    /// The wall of the tile a point on its own storey is in.
+    #[allow(clippy::cast_possible_truncation)]
+    fn beside(&self, point: [f32; 2]) -> Wall {
+        self.wall(self.stack.home, point.map(|value| value.floor() as i64))
+    }
+
+    /// The middle of its source.
+    #[allow(clippy::float_cmp)]
+    fn lamp(&self) -> [f32; 2] {
         let center = self.center();
-        let (home, height) = (self.stack.home, self.stack.height);
-        let own = |point: [f32; 2]| self.wall(home, point.map(|value| value.floor() as i64));
-        let raise = |[x, y]: [f32; 2]| [x, y, height];
         // A light on the edge of a solid tile hangs outside it.
         let on_edge = center.map(|value| value == value.floor());
-        let lamp = [[false, false], [true, false], [false, true], [true, true]]
+        [[false, false], [true, false], [false, true], [true, true]]
             .into_iter()
             .filter(|moved| [0, 1].iter().all(|axis| on_edge[*axis] || !moved[*axis]))
             .map(|moved| [0, 1].map(|axis| center[axis] - if moved[axis] { NUDGE } else { 0.0 }))
-            .find(|point| !solid(own(*point)))
-            .unwrap_or(center);
+            .find(|point| !solid(self.beside(*point)))
+            .unwrap_or(center)
+    }
+
+    /// Where its parts are.
+    #[allow(clippy::float_cmp)]
+    fn source(&self, maze: &Maze) -> Source {
+        let (home, height) = (self.stack.home, self.stack.height);
+        let raise = |[x, y]: [f32; 2]| [x, y, height];
+        let lamp = self.lamp();
         // The source keeps to its own side of anything beside it that stops
         // light, whose own body would not count for a point inside it.
         SOURCE.map(|[x, y]| {
             let point = [lamp[0] + x * self.softness, lamp[1] + y * self.softness];
-            let beside = point.map(f32::floor) != lamp.map(f32::floor) && own(point).body > 0;
+            let beside =
+                point.map(f32::floor) != lamp.map(f32::floor) && self.beside(point).body > 0;
             if beside || self.passes(maze, (raise(lamp), home), raise(point)) < 1.0 {
                 raise(lamp)
             } else {
@@ -1796,7 +1807,7 @@ impl<'a> Plane<'a> {
                 continue;
             };
             let color = light.color.map(|value| value * value * brightness);
-            let Reach { origin, size } = mask.reach;
+            let (Reach { origin, size }, lamp) = (mask.reach, mask.lamp());
             for (y, x) in (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (y, x))) {
                 let tile = [origin[0] + x as i64, origin[1] + y as i64];
                 let [column, row] = [0, 1].map(|axis| tile[axis] - self.inputs.origin[axis]);
@@ -1810,7 +1821,7 @@ impl<'a> Plane<'a> {
                     let edge = [x, y][axis] as f32;
                     let parts = mask
                         .source
-                        .map(|at| in_front(at[axis] - edge, light.softness));
+                        .map(|part| in_front(part[axis] - edge, lamp[axis] - edge, light.softness));
                     parts.iter().sum::<f32>() / parts.len() as f32
                 });
                 for (axis, from, into) in edge_samples(steps) {
