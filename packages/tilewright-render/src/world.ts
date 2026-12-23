@@ -604,9 +604,9 @@ interface Changed {
   readonly record: Uint8Array;
 }
 
-function fogStyleValues({ tint = [0.5, 0.5, 0.55], grayscale = 0.6 }: FogStyleInput): [number, number, number, number] {
-  const [red, green, blue] = tint;
-  return [finite(red, 'tint'), finite(green, 'tint'), finite(blue, 'tint'), finite(grayscale, 'grayscale')];
+function fogStyleValues(style: FogStyleInput): [number, number, number, number] {
+  const [red, green, blue] = style.tint ?? [0.5, 0.5, 0.55];
+  return [finite(red, 'tint'), finite(green, 'tint'), finite(blue, 'tint'), finite(style.grayscale ?? 0.6, 'grayscale')];
 }
 
 /**

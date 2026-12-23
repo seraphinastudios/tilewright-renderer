@@ -41,8 +41,9 @@ impl RoundFog {
             && share.contains(&self.grayscale)
     }
 
-    /// A circle on the ground is an ellipse in the view. Values far outside
-    /// any view are cut off.
+    /// A circle on the ground is an ellipse in the view. A middle or radius
+    /// too large for a vignette is cut off: with over 1,000 pixels to a tile,
+    /// a clearing of hundreds of tiles comes out smaller than asked for.
     #[allow(clippy::cast_possible_truncation)]
     pub(crate) fn vignette(&self, projector: &Projector) -> Vignette {
         let [x, y] = self.center;

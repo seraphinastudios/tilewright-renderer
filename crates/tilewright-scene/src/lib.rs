@@ -628,8 +628,8 @@ impl SceneBundle {
         self.vignette
     }
 
-    /// How many of the quads, from the first, bloom and grading cover: all but
-    /// the interface, which sorts last.
+    /// How many of the quads, from the first, bloom, the vignette and grading
+    /// cover: all but the interface, which sorts last.
     #[must_use]
     pub fn world_quads(&self) -> usize {
         self.quads

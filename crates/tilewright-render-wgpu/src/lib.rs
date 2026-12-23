@@ -3990,6 +3990,7 @@ mod tests {
         };
         let bright = bloom_world_scene(255, 190).unwrap();
         let dull = bright.clone().with_bloom(None).unwrap();
+        let grade = graded_bloom_world_scene(255, 190).unwrap().grade();
         for scene in [bright, dull] {
             let mut draw = |scene: &tilewright_scene::SceneBundle| {
                 let request = RenderRequest {
@@ -4018,6 +4019,13 @@ mod tests {
                     tilewright_render_resources::vignette_rgba8(&mut wanted, 255, &vignette);
                     assert!(wanted == drawn.rgba8, "{vignette:?}");
                     assert_eq!(plain.semantic_ids, drawn.semantic_ids);
+                    let graded = scene
+                        .clone()
+                        .with_vignette(Some(vignette))
+                        .and_then(|scene| scene.with_grade(grade))
+                        .unwrap();
+                    tilewright_render_resources::grade_rgba8(&mut wanted, &grade.unwrap());
+                    assert!(wanted == draw(&graded).rgba8, "graded after {vignette:?}");
                 }
             }
         }
