@@ -2901,3 +2901,5 @@ mod light_tests;
 mod shape_tests;
 #[cfg(test)]
 mod sky_tests;
+#[cfg(test)]
+mod walk_tests;

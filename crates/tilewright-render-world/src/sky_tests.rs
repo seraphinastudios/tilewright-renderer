@@ -4,9 +4,10 @@
 #![allow(clippy::float_cmp)]
 
 use crate::{
-    Anchor, Error, MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Projection, RetainedWorld, Shadow,
-    Sky, SkyLight, Wall, WallField, WorldObject, WorldView, compile,
-    light_tests::{OPAQUE, add_storey, changes, dark, near, sample, scene, upstairs, walls},
+    Anchor, Error, HeightField, Level, MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Projection,
+    RetainedWorld, Shadow, Sky, SkyLight, Wall, WallField, WorldObject, WorldView, compile,
+    light::Shown,
+    light_tests::{OPAQUE, SIDE, add_storey, changes, dark, near, sample, scene, upstairs, walls},
     sky::{SkyCache, SkyInputs},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -248,9 +249,9 @@ fn a_kept_sky_is_the_sky_of_a_fresh_view() {
         (state >> 16) % bound
     };
     #[allow(clippy::cast_precision_loss)]
-    for step in 0..160_u64 {
+    for step in 0..400_u64 {
         let mut update = crate::WorldUpdate::default();
-        match next(7) {
+        match next(8) {
             0 | 1 => {
                 let mut place = || {
                     let level = [next(9), next(9)].map(|value| value as f32 - 4.0);
@@ -282,8 +283,18 @@ fn a_kept_sky_is_the_sky_of_a_fresh_view() {
                     })
                     .collect();
                 let level = i16::from(next(2) == 0);
-                view.walls.insert(level, field(&tiles));
-                update.walls.insert(level, Some(field(&tiles)));
+                let mut walls = field(&tiles);
+                // Mostly just one tile changes.
+                if next(4) > 0
+                    && let Some(old) = view.walls.get(&level)
+                {
+                    let ([x, y], wall) = tiles[0];
+                    let mut one = WallField::clone(old);
+                    one.tiles[usize::try_from(y * SIDE + x).unwrap()] = wall;
+                    walls = Arc::new(one);
+                }
+                view.walls.insert(level, Arc::clone(&walls));
+                update.walls.insert(level, Some(walls));
             }
             3 => {
                 let level = i16::from(next(2) == 0);
@@ -301,12 +312,106 @@ fn a_kept_sky_is_the_sky_of_a_fresh_view() {
                 });
                 update.put(object.clone());
             }
+            6 => {
+                let level = Arc::new(Level {
+                    elevation: 16 * (1 + i32::try_from(next(3)).unwrap()),
+                    heights: HeightField::empty(),
+                });
+                view.levels.insert(1, Arc::clone(&level));
+                update.levels.insert(1, Some(level));
+            }
             _ => {}
         }
         view.revision = step + 2;
         let kept = world.frame(update, view.camera, 0).unwrap();
         assert!(kept == scene(&view), "step {step}");
     }
+}
+
+#[test]
+fn a_solid_tile_sees_what_changes_for_the_one_before_it() {
+    // It shows the light just before its front, from where the way to the sun
+    // ends in a tile that no way from its own ground gets to.
+    let slope = 1.9985 / 1.9375;
+    let mut view = under(sky(&[sun([0.0, slope, 1.0])]));
+    view.walls = walls(&[([5, 5], solid())]);
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut first = changes(&view);
+    first.sky = Some(view.sky);
+    first.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+    let before = world.frame(first, view.camera, 0).unwrap();
+    view.walls = walls(&[([5, 5], solid()), ([5, 8], solid())]);
+    let mut update = crate::WorldUpdate::default();
+    update.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+    let after = world.frame(update, view.camera, 0).unwrap();
+    let light = |scene| sample(scene, [5, 5], [1, 1], 0)[0];
+    assert!(light(&before) > light(&after));
+    assert_eq!(after.light(), scene(&view).light());
+}
+
+#[test]
+fn walls_at_the_end_of_a_low_way_change_what_is_kept() {
+    let mut view = under(sky(&[sun([1.0, 0.0, 0.05])]));
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut first = changes(&view);
+    first.sky = Some(view.sky);
+    let open = world.frame(first, view.camera, 0).unwrap();
+    let mut walled = |x: i64| {
+        let row = (0..50).map(|column| {
+            if column == x {
+                solid()
+            } else {
+                Wall::default()
+            }
+        });
+        let row: Vec<_> = row.collect();
+        let walls = Arc::new(WallField {
+            origin: [0, 0],
+            width: 50,
+            height: u32::try_from(SIDE).unwrap(),
+            tiles: row.repeat(usize::try_from(SIDE).unwrap()),
+        });
+        view.walls.insert(0, Arc::clone(&walls));
+        let mut update = crate::WorldUpdate::default();
+        update.walls.insert(0, Some(walls));
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        assert_eq!(kept.light(), scene(&view).light(), "wall at {x}");
+        kept.light() != open.light()
+    };
+    // Ways end after 32 tiles, and nothing is left of a wall that is gone.
+    for (x, shades) in [(40, true), (43, true), (44, false)] {
+        assert_eq!(walled(x), shades, "wall at {x}");
+        assert!(!walled(-1));
+    }
+}
+
+#[test]
+fn kept_light_high_up_follows_its_height() {
+    let mut view = under(sky(&[sun([-1.0, 0.0, 1.0])]));
+    view.walls = walls(&[([4, 6], solid())]);
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut first = changes(&view);
+    first.sky = Some(view.sky);
+    first.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+    world.frame(first, view.camera, 0).unwrap();
+    for height in [24.0, 4.0, 30.0] {
+        view.lighting.as_mut().unwrap().fade_height = height;
+        let update = crate::WorldUpdate {
+            lighting: Some(view.lighting),
+            ..Default::default()
+        };
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        assert_eq!(kept.light(), scene(&view).light(), "{height}");
+    }
+}
+
+#[test]
+fn rock_with_rock_around_it_shows_its_top() {
+    let mut view = under(sky(&[sun([-1.0, 0.0, 1.0])]));
+    view.lighting.as_mut().unwrap().fade_height = 0.0;
+    let block = (4..7).flat_map(|y| (4..7).map(move |x| ([x, y], solid())));
+    view.walls = walls(&block.collect::<Vec<_>>());
+    near(sample(&scene(&view), [5, 5], [1, 1], 0)[0], 1.0);
 }
 
 #[test]
@@ -523,6 +628,7 @@ fn a_cache_keeps_what_is_in_view_and_works_ahead_in_time() {
         size: [200, 120],
         view_tiles: 200 * 120,
         levels: vec![0],
+        shown: Arc::new(Shown::all([0; 2], [200, 120], &[0])),
         faced: Vec::new(),
         storeys: vec![(0, 0.0)],
         walls: BTreeMap::from([(0, field(&[([5, 5], wall)]))]),
@@ -540,12 +646,14 @@ fn a_cache_keeps_what_is_in_view_and_works_ahead_in_time() {
     assert_eq!(cache.kept(), chunks * 2);
     inputs.origin = [400, 0];
     inputs.size = [40, 40];
+    inputs.shown = Arc::new(Shown::all(inputs.origin, inputs.size, &[0]));
     cache.levels(&inputs, Vec::new());
     assert_eq!(cache.kept(), 200);
 
     // In a wide view, shadows blend from corner to corner of a tile.
     inputs.origin = [0, 0];
     inputs.size = [8, 8];
+    inputs.shown = Arc::new(Shown::all(inputs.origin, inputs.size, &[0]));
     inputs.sky = sky(&[sun([-0.4, 0.9, 0.3])]);
     let mut lit = |tiles| {
         inputs.view_tiles = tiles;
@@ -618,6 +726,7 @@ fn how_fine_the_light_is_does_not_depend_on_the_levels_in_view() {
         size: [8, 8],
         view_tiles: 1 << 21,
         levels: vec![0],
+        shown: Arc::new(Shown::all([0; 2], [8, 8], &[0])),
         faced: Vec::new(),
         storeys: (0..64)
             .map(|level| (level, f64::from(level) * 32.0))

@@ -270,14 +270,18 @@ never depends on the order of earlier updates.
     change, just the tiles are worked out again whose straight ways to the
     light may meet one of them, so a step that uncovers a few walls costs far
     less than new lights do. The field covers the
-    tiles in view, in steps of 4 so that a moving camera mostly keeps it, and
-    is worked out again when a light, its flicker or the fog changes. A view
+    tiles in view, in steps of 4, and is put together again when a light, its
+    flicker or the fog changes, or other tiles show. Light is only worked out
+    for the squares of 4 × 4 tiles that a quad takes light from: an isometric
+    view shows about half the tiles of its rectangle, and upper levels mostly
+    a few roofs. The field's other samples are 0. A view
     too wide for its samples uses fewer a tile, and past that lights only the
     tiles around the camera, giving the rest the light of the nearest edge. It
     holds at most 1,024 lights, of radius 32 or less, that reach 2,097,152
     samples together; between storeys, each further level in reach counts
-    twice. The sky's light is kept in squares of 4 × 4 tiles until a wall that
-    can shade one changes. Ways to a sun end after 32 tiles, and with more than
+    twice. The sky's light is kept too, and when walls change or a level comes
+    or goes, just the tiles are worked out again whose ways to a sun or up to
+    the open sky pass a changed one. Ways to a sun end after 32 tiles, and with more than
     2,097,152 samples in view, counted over all of the view's levels, its
     shadows are worked out at the tiles' corners only. Objects that move with
     their shadows cost only those shadows and the encoding of the field, as a
