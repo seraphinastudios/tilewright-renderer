@@ -6,7 +6,7 @@
 //! little-endian. The TypeScript `World` writes them; `docs/WEB.md`
 //! documents the layout.
 
-use crate::{errors::CodedError, textures::WebTextures};
+use crate::{errors::CodedError, shapes::decode_shapes, textures::WebTextures};
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow,
     Cutaway, FogField, GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES,
@@ -15,8 +15,8 @@ use tilewright_render_world::{
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
-/// Bytes of one object's head: 41 words.
-pub const OBJECT_HEAD_BYTES: usize = 164;
+/// Bytes of one object's head: 42 words.
+pub const OBJECT_HEAD_BYTES: usize = 168;
 /// Bytes of one face: 38 words and a frame.
 pub const OBJECT_FACE_BYTES: usize = 152 + OBJECT_FRAME_BYTES;
 /// Bytes of one animation frame: 9 words and the texture's digest.
@@ -58,23 +58,23 @@ const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_CONTACT
     | FLAG_WATER;
 
-fn malformed(detail: &str) -> CodedError {
+pub(crate) fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
 }
 
-fn too_many(detail: &str) -> CodedError {
+pub(crate) fn too_many(detail: &str) -> CodedError {
     CodedError::new("limit-exceeded", detail)
 }
 
 /// Little-endian words of one record whose length is already checked.
-struct Words<'a>(&'a [u8]);
+pub(crate) struct Words<'a>(pub(crate) &'a [u8]);
 
 impl Words<'_> {
     fn bytes<const N: usize>(&self, start: usize) -> [u8; N] {
         std::array::from_fn(|index| self.0[start + index])
     }
 
-    fn word(&self, index: usize) -> u32 {
+    pub(crate) fn word(&self, index: usize) -> u32 {
         u32::from_le_bytes(self.bytes(index * 4))
     }
 
@@ -86,11 +86,11 @@ impl Words<'_> {
         ]
     }
 
-    fn float(&self, index: usize) -> f32 {
+    pub(crate) fn float(&self, index: usize) -> f32 {
         f32::from_bits(self.word(index))
     }
 
-    fn floats<const N: usize>(&self, start: usize) -> [f32; N] {
+    pub(crate) fn floats<const N: usize>(&self, start: usize) -> [f32; N] {
         std::array::from_fn(|index| self.float(start + index))
     }
 
@@ -147,8 +147,7 @@ pub fn decode_objects(
         let (faces, rest) = rest
             .split_at_checked(count * OBJECT_FACE_BYTES)
             .ok_or_else(|| malformed("buffer ends inside a face"))?;
-        records = rest;
-        let faces = faces
+        let listed = faces
             .chunks_exact(OBJECT_FACE_BYTES)
             .map(|face| decode_face(face, textures))
             .collect::<Result<Vec<_>, _>>()?;
@@ -160,13 +159,20 @@ pub fn decode_objects(
         if cliff.is_some_and(|art| art.millis != 0) {
             return Err(malformed("cliff art has no duration"));
         }
+        let object = decode_object(&head, frames)?;
+        let (mut faces, rest) = decode_shapes(rest, head.word(41) as usize, object.tile, textures)?;
+        records = rest;
+        if faces.len() + listed.len() > MAXIMUM_OBJECT_FACES {
+            return Err(too_many("an object has too many faces"));
+        }
+        faces.extend(listed);
         objects.push(WorldObject {
             cliff: cliff.map(|art| CliffArt {
                 texture: art.texture,
                 rect: art.rect,
             }),
             faces,
-            ..decode_object(&head, frames)?
+            ..object
         });
     }
     Ok(objects)
@@ -302,7 +308,10 @@ fn decode_face(face: &[u8], textures: &WebTextures) -> Result<ObjectFace, CodedE
     })
 }
 
-fn decode_frame(frame: &Words<'_>, textures: &WebTextures) -> Result<AnimationFrame, CodedError> {
+pub(crate) fn decode_frame(
+    frame: &Words<'_>,
+    textures: &WebTextures,
+) -> Result<AnimationFrame, CodedError> {
     let id = ResourceId(frame.long(0));
     let revision = frame.long(2);
     let digest = Digest256(frame.bytes(FRAME_DIGEST_OFFSET));
@@ -627,6 +636,8 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     water.into_iter().for_each(&mut word);
     word(object.show_through.to_bits());
     word(u32::try_from(object.faces.len()).unwrap_or(u32::MAX));
+    // Shapes are faces by now.
+    word(0);
     let cliff = object.cliff.map(|art| AnimationFrame {
         texture: art.texture,
         rect: art.rect,

@@ -9,10 +9,11 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
-    AmbientField, Anchor, Animation, Camera, CliffArt, ContactShadow, Cutaway, Flicker, FogField,
-    FogStyle, GlowEffect, HeightField, Level, Light, Lighting, ObjectFace, Projection, Shadow, Sky,
-    SkyLight, SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField, Water, WorldObject,
-    WorldView, compile,
+    AmbientField, Anchor, Animation, BlockShape, Camera, CliffArt, ContactShadow, Cutaway,
+    EaveShape, Flicker, FogField, FogStyle, Frame, GlowEffect, HeightField, Level, Light, Lighting,
+    Material, MoundShape, ObjectFace, Opening, Pane, Projection, Shadow, Shape, ShapeArt,
+    ShapePlace, Side, Sky, SkyLight, SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField,
+    WallShape, WallSide, Water, WorldObject, WorldView, compile, shape_faces,
 };
 use tilewright_scene::{
     Bloom, Digest256, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
@@ -919,6 +920,212 @@ pub fn faces_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewri
     compiled(&view)
 }
 
+/// [`lit_world_scene`] with its room, a hipped roof and some rock described as
+/// shapes: walls with a window and an arched door, blocks, eaves and mounds.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn shapes_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    compiled(&shapes_world_view(width, height)?)
+}
+
+#[allow(clippy::too_many_lines)] // Mostly literals.
+fn shapes_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scene::Error> {
+    let mut view = lit_world_view(width, height);
+    view.slope_light.strength = 0.75;
+    let art = |texture| ShapeArt {
+        texture: world_texture(texture),
+        // As for the cliffs of `terrain_world_scene`.
+        rect: Some(TextureRect {
+            x: 0,
+            y: 0,
+            width: 15,
+            height: 16,
+        }),
+    };
+    let material = |texture, tiles, rise| Material {
+        south: art(texture),
+        east: art(texture),
+        top: art(texture),
+        tiles,
+        rise,
+    };
+    let stone = material(STONE, [1.5, 0.75], 21.0);
+    let meadow = material(MEADOW, [2.0, 1.25], 9.0);
+    let brick = Material {
+        east: art(MEADOW),
+        top: art(MEADOW),
+        ..stone
+    };
+    let wall = |south, east| WallShape {
+        south,
+        east,
+        height: 37.0,
+        base: 5.0,
+        thickness: 0.25,
+        material: stone,
+        coping: None,
+        soften: 0.25,
+    };
+    let window = WallSide::Opening(Box::new(Opening {
+        span: [0.125, 0.75],
+        heights: [11.0, 31.0],
+        arch: 0.0,
+        depth: 0.125,
+        panes: vec![
+            Pane {
+                material: meadow,
+                alpha: 0.5,
+                shade: 1.75,
+                inside: true,
+            },
+            Pane {
+                material: stone,
+                alpha: 0.25,
+                shade: 1.0,
+                inside: false,
+            },
+        ],
+        frame: Some(Frame {
+            material: meadow,
+            width: 2.5,
+            bars: true,
+        }),
+    }));
+    let door = WallSide::Opening(Box::new(Opening {
+        span: [0.1875, 0.8125],
+        heights: [0.0, 33.0],
+        arch: 9.0,
+        depth: 0.25,
+        panes: Vec::new(),
+        frame: None,
+    }));
+    let coped = WallShape {
+        coping: Some(meadow),
+        thickness: 0.375,
+        ..wall(WallSide::Joined, door)
+    };
+    // Four tiles that rise to the corner they share.
+    let block = |heights: [f32; 4], south, east| {
+        Shape::Block(BlockShape {
+            heights,
+            south,
+            east,
+            base: 3.0,
+            material: brick,
+            sides: Some(stone),
+            shades: heights.map(|height| if height > 20.0 { 1.25 } else { 1.0 }),
+        })
+    };
+    let eave = |side, ends, trim| {
+        Shape::Eave(EaveShape {
+            side,
+            height: 14.0,
+            over: 0.25,
+            fall: 20.0,
+            ends,
+            material: brick,
+            trim,
+            shade: 0.875,
+        })
+    };
+    let trim = Some((meadow, 3.0));
+    let (low, up, down) = ([0.0; 2], [14.0, 34.0], [34.0, 14.0]);
+    let mound = |tile: [i16; 2]| {
+        let point = |x: i16, y: i16| f32::from((x * 7 + y * 5) % 11) * 2.25;
+        // Halves of a tile, with one more around it.
+        let place = |row: i16, column: i16| point(tile[0] * 2 + column, tile[1] * 2 + row);
+        Shape::Mound(MoundShape {
+            steps: 2,
+            heights: (-1..=3)
+                .flat_map(|row| (-1..=3).map(move |column| place(row, column)))
+                .collect(),
+            shades: vec![1.0, 1.125, 1.0, 0.75, 1.25, 0.75, 1.0, 1.125, 1.0],
+            relief: 1.5,
+            art: art(STONE),
+            repeat: [31.0, 23.0],
+        })
+    };
+    for (id, tile, shapes) in [
+        (
+            200,
+            [2, 4],
+            vec![Shape::Wall(wall(window, WallSide::Joined))],
+        ),
+        (
+            201,
+            [3, 4],
+            vec![Shape::Wall(wall(WallSide::Solid, WallSide::Joined))],
+        ),
+        (
+            202,
+            [4, 4],
+            vec![Shape::Wall(wall(WallSide::Solid, WallSide::Solid))],
+        ),
+        (
+            203,
+            [4, 2],
+            vec![Shape::Wall(wall(WallSide::Open, WallSide::Solid))],
+        ),
+        (204, [4, 3], vec![Shape::Wall(coped)]),
+        (
+            205,
+            [5, 1],
+            vec![
+                eave(Side::North, [0.0, 0.25], None),
+                eave(Side::West, [0.25, 0.0], trim),
+                block([14.0, 14.0, 34.0, 14.0], down, up),
+            ],
+        ),
+        (
+            206,
+            [6, 1],
+            vec![
+                block([14.0, 14.0, 14.0, 34.0], down, low),
+                eave(Side::East, [0.0, 0.25], trim),
+            ],
+        ),
+        (
+            207,
+            [5, 2],
+            vec![
+                block([14.0, 34.0, 14.0, 14.0], low, down),
+                eave(Side::South, [0.25, 0.0], trim),
+            ],
+        ),
+        (
+            208,
+            [6, 2],
+            vec![
+                block([34.0, 14.0, 14.0, 14.0], low, low),
+                eave(Side::South, [0.0, 0.25], trim),
+                eave(Side::East, [0.25, 0.0], trim),
+            ],
+        ),
+        (209, [2, 6], vec![mound([2, 6])]),
+        (210, [3, 6], vec![mound([3, 6])]),
+        (211, [3, 5], vec![mound([3, 5])]),
+    ] {
+        let place = ShapePlace {
+            tile,
+            projection: view.camera.projection,
+        };
+        let faces =
+            shape_faces(&place, &shapes).map_err(|_| tilewright_scene::Error::InvalidValue)?;
+        view.objects.push(WorldObject {
+            faces,
+            ..WorldObject::new(
+                SemanticId(id),
+                tile,
+                4,
+                Anchor::Standing,
+                world_texture(STONE),
+            )
+        });
+    }
+    Ok(view)
+}
+
 #[allow(clippy::too_many_lines)]
 fn lit_world_view(width: u32, height: u32) -> WorldView {
     const SIDE: usize = 9;
@@ -1457,6 +1664,32 @@ mod tests {
                 .collect();
             assert!(reds.len() >= 300, "{}", reds.len());
             assert!(reds.iter().all(|red| *red == reds[0]), "{projection:?}");
+        }
+    }
+
+    /// Ground art reaches a little past its tile's edge, and a wall covers that.
+    #[test]
+    fn no_ground_shows_below_a_wall() {
+        for (zoom, width, height) in [(1.0, 256, 192), (2.0, 512, 384), (3.0, 768, 576)] {
+            let mut view = shapes_world_view(width, height).unwrap();
+            view.camera.zoom = zoom;
+            let scene = compile(&view, SceneLimits::default()).unwrap();
+            let ids = ReferenceRenderer::new(offscreen_target(width, height))
+                .unwrap()
+                .render(RenderRequest {
+                    scene: &scene,
+                    resources: world_provider().unwrap(),
+                })
+                .unwrap()
+                .semantic_ids;
+            for (wall, [column, row]) in [(200, [2, 4]), (201, [3, 4]), (202, [4, 4])] {
+                let (ground, width) = (row * 9 + column + 1, width as usize);
+                assert!(ids.contains(&wall));
+                let bare = (width..ids.len())
+                    .filter(|index| ids[*index] == ground && ids[index - width] == wall)
+                    .count();
+                assert_eq!(bare, 0, "wall {wall} at zoom {zoom}");
+            }
         }
     }
 

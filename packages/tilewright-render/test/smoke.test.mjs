@@ -147,7 +147,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { bloom, dull, covered, badBloom } = result;
     const { grade, warm, badGrade, mood } = result;
     const { through, litThrough, groundThrough } = result;
-    const { faced, groundFaces } = result;
+    const { faced, groundFaces, shaped, badShape } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
     // renders them to the manifest's exact digests.
     assert.deepEqual(iso.digests, corpusCase('world-iso-terrain').digests);
@@ -187,6 +187,10 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(faced.rgbaDifference <= 1, `RGBA differs by ${faced.rgbaDifference}`);
     assert.ok(faced.presentedDifference <= 1, `canvas differs by ${faced.presentedDifference}`);
     assert.equal(groundFaces, 'invalid-world');
+    assert.deepEqual(shaped.digests, corpusCase('world-shapes').digests);
+    assert.ok(shaped.rgbaDifference <= 1, `RGBA differs by ${shaped.rgbaDifference}`);
+    assert.ok(shaped.presentedDifference <= 1, `canvas differs by ${shaped.presentedDifference}`);
+    assert.equal(badShape, 'invalid-world');
     // The grey of (200, 100, 50) is 124.2. Half as colourful, that is
     // (162.1, 112.1, 87.1); with less contrast, (155.2, 115.2, 95.2).
     assert.deepEqual(mood, [78, 115, 143, 255]);
@@ -228,6 +232,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       covered,
       grade,
       faced,
+      shaped,
       relit,
       unlit,
     })) {

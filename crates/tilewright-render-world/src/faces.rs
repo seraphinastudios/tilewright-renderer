@@ -17,7 +17,7 @@ pub const MAXIMUM_OBJECT_FACES: usize = 1_024;
 const MAXIMUM_REACH: f32 = 64.0;
 
 /// How far a face's corners may lie above or below its object, in art pixels.
-const MAXIMUM_FACE_HEIGHT: f32 = 8_192.0;
+pub(crate) const MAXIMUM_FACE_HEIGHT: f32 = 8_192.0;
 
 /// How far the tile whose light a face shows may lie from its object's head
 /// tile, so that one face cannot stretch a view's light over far tiles.
