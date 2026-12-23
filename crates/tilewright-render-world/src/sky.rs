@@ -9,9 +9,13 @@
 
 use crate::{
     Projection, Shadow, Wall, WallField, WorldObject,
-    light::{NUDGE, SOURCE, beside, edge_samples, lookups},
+    light::{NUDGE, SOURCE, Shown, beside, edge_samples, lookups},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Most suns and moons a sky may have.
 pub const MAXIMUM_SKY_LIGHTS: usize = 4;
@@ -290,14 +294,141 @@ impl Space {
             },
         }
     }
+
+    /// Whether light is worked out at the same points of the same tiles.
+    fn alike(&self, other: &Self) -> bool {
+        self.points == other.points && self.front == other.front
+    }
+
+    fn floor(&self, level: i16) -> Option<Floor> {
+        let floor = self
+            .floors
+            .binary_search_by_key(&level, |floor| floor.level);
+        floor.ok().map(|floor| self.floors[floor])
+    }
+
+    /// The heights at which light on a floor is looked up: on its ground, high
+    /// above it, and on top of rock.
+    fn heights(&self, floor: usize) -> [f32; 3] {
+        let Floor { top, planes, .. } = self.floors[floor];
+        [planes[0], planes[1], top]
+    }
+
+    /// Where light on a floor may pass that floor and those above it on its
+    /// ways.
+    #[allow(clippy::cast_possible_truncation)]
+    fn corridors(&self, floor: usize, ways: &[(usize, [f32; 3])]) -> Vec<Corridor> {
+        let heights = self.heights(floor);
+        // The tiles passed between two heights, from that of a point at another.
+        let passed = |height: f32, ends: [f32; 2], toward: [f32; 3]| {
+            let along = ends.map(|end| (end - height).max(0.0) / toward[2]);
+            // Points keep a nudge away from the edges of their tile, which is
+            // far more than rays are off by.
+            let far = [0, 1].map(|axis| {
+                let ends =
+                    along.map(|along| (along * toward[axis]).clamp(-REACH - 1.0, REACH + 1.0));
+                let first = ends[0].min(ends[1]) + NUDGE / 2.0;
+                let last = ends[0].max(ends[1]) + 1.0 - NUDGE / 2.0;
+                [first, last].map(|end| end.floor() as i64)
+            });
+            [0, 1].map(|end| [far[0][end], far[1][end]])
+        };
+        let corridor = |above: usize, (way, toward): (usize, [f32; 3])| {
+            let Floor { bottom, top, .. } = self.floors[above];
+            Corridor {
+                way,
+                floor: above,
+                tiles: heights.map(|height| {
+                    let start = if above == floor { height } else { bottom };
+                    passed(height, [start, top], toward)
+                }),
+            }
+        };
+        let floors = floor..self.floors.len();
+        floors
+            .flat_map(|above| ways.iter().map(move |way| (above, *way)))
+            .map(|(above, way)| corridor(above, way))
+            .collect()
+    }
 }
 
 /// Samples in view up to which shadows are worked out at every one of them. Past
 /// that, they are at the corners of tiles and blend in between.
 const MOST_FINE_SAMPLES: usize = 1 << 21;
 
-/// How much light comes down a way to one point.
-type Passes<'a> = dyn Fn([f32; 3]) -> f32 + 'a;
+/// How much light comes down a way, by its place in a list, to one point.
+type Passes<'a> = dyn Fn(usize) -> f32 + 'a;
+
+/// The first and the last tile of a rectangle.
+pub(crate) type Area = [[i64; 2]; 2];
+
+fn moved(area: Area, by: [i64; 2]) -> Area {
+    area.map(|corner| [corner[0] + by[0], corner[1] + by[1]])
+}
+
+/// Marked tiles of a rectangle, counted so that finding out whether an area has
+/// any takes the same time whatever its size.
+pub(crate) struct Marks {
+    first: [i64; 2],
+    size: [usize; 2],
+    /// How many are above and to the left of each corner of a tile.
+    sums: Vec<u32>,
+}
+
+impl Marks {
+    pub fn new([first, last]: Area, marked: impl Fn([i64; 2]) -> bool) -> Self {
+        let size =
+            [0, 1].map(|axis| usize::try_from(last[axis] - first[axis] + 1).unwrap_or_default());
+        let size = if size.contains(&0) { [0; 2] } else { size };
+        let stride = size[0] + 1;
+        let mut sums = vec![0; stride * (size[1] + 1)];
+        for y in 0..size[1] {
+            let mut row = 0;
+            for x in 0..size[0] {
+                row += u32::from(marked([first[0] + x as i64, first[1] + y as i64]));
+                sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1] + row;
+            }
+        }
+        Self { first, size, sums }
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn count(&self, [from, to]: Area) -> u32 {
+        let start = [0, 1].map(|axis| (from[axis] - self.first[axis]).max(0));
+        let end = [0, 1].map(|axis| (to[axis] - self.first[axis] + 1).min(self.size[axis] as i64));
+        if start[0] >= end[0] || start[1] >= end[1] {
+            return 0;
+        }
+        let sum = |x: i64, y: i64| self.sums[y as usize * (self.size[0] + 1) + x as usize];
+        sum(end[0], end[1]) + sum(start[0], start[1])
+            - sum(start[0], end[1])
+            - sum(end[0], start[1])
+    }
+
+    pub fn any(&self, area: Area) -> bool {
+        self.count(area) > 0
+    }
+}
+
+/// The tiles of a field within an area.
+fn part(field: &WallField, [from, to]: Area) -> Area {
+    let end = [field.width, field.height];
+    [
+        [0, 1].map(|axis| from[axis].max(field.origin[axis])),
+        [0, 1].map(|axis| to[axis].min(field.origin[axis] + i64::from(end[axis]) - 1)),
+    ]
+}
+
+/// Where light on a level may pass one floor on a way to a light: the tiles
+/// from that of the point it starts from, for each of [`Space::heights`].
+struct Corridor {
+    way: usize,
+    floor: usize,
+    tiles: [Area; 3],
+}
+
+/// The floors that may stop some light, as bits from the one it starts on.
+type Need = u128;
 
 /// The walls of a space, by its floors.
 struct Walls<'a> {
@@ -305,10 +436,15 @@ struct Walls<'a> {
     fields: Vec<Option<&'a WallField>>,
     /// How many floors there are up to the last one with any walls.
     used: usize,
+    /// The tiles that light on the chunks in view may pass.
+    area: Area,
+    /// Per floor, once asked for, the tiles within that with a body or sides,
+    /// and those with anything that stops light.
+    marks: Vec<OnceCell<[Marks; 2]>>,
 }
 
 impl<'a> Walls<'a> {
-    fn new(space: &'a Space, walls: &'a BTreeMap<i16, Arc<WallField>>) -> Self {
+    fn new(space: &'a Space, walls: &'a BTreeMap<i16, Arc<WallField>>, area: Area) -> Self {
         let fields: Vec<_> = space
             .floors
             .iter()
@@ -320,9 +456,46 @@ impl<'a> Walls<'a> {
             .map_or(0, |last| last + 1);
         Self {
             space,
+            marks: fields.iter().map(|_| OnceCell::new()).collect(),
             fields,
             used,
+            area,
         }
+    }
+
+    /// The marked tiles of a floor, if it has walls; see [`Self::marks`].
+    fn marks(&self, floor: usize) -> Option<&[Marks; 2]> {
+        let field = self.fields[floor]?;
+        Some(self.marks[floor].get_or_init(|| {
+            let stands = |tile| {
+                let wall = field.get(tile);
+                wall.body > 0 || wall.sides != [0; 4]
+            };
+            let tiles = part(field, self.area);
+            [
+                Marks::new(tiles, stands),
+                Marks::new(tiles, |tile| field.get(tile) != Wall::default()),
+            ]
+        }))
+    }
+
+    /// Whether anything in an area of a floor stops light; if it starts there,
+    /// what it stands on does not count.
+    fn any(&self, floor: usize, starts: bool, area: Area) -> bool {
+        self.marks(floor)
+            .is_some_and(|marks| marks[usize::from(!starts)].any(area))
+    }
+
+    /// The floors that may stop light on its ways to a point of a tile.
+    fn needs(&self, floor: usize, corridors: &[Corridor], tile: [i64; 2], height: usize) -> Needs {
+        let mut needs = [0; MOST_WAYS];
+        for corridor in corridors {
+            let area = moved(corridor.tiles[height], tile);
+            if self.any(corridor.floor, corridor.floor == floor, area) {
+                needs[corridor.way] |= 1 << (corridor.floor - floor);
+            }
+        }
+        needs
     }
 
     fn get(&self, floor: usize, tile: [i64; 2]) -> Wall {
@@ -331,6 +504,7 @@ impl<'a> Walls<'a> {
 
     /// How much light comes down a way to a point of a tile, at a height
     /// over a floor. The body of the point's own tile does not count there.
+    /// Only the floors in `need` may stop any.
     #[inline(never)]
     fn passes(
         &self,
@@ -339,8 +513,17 @@ impl<'a> Walls<'a> {
         at: [f32; 2],
         height: f32,
         toward: [f32; 3],
+        mut need: Need,
     ) -> f32 {
-        let clear = |opacity: u8| f32::from(u8::MAX - opacity) / f32::from(u8::MAX);
+        if need == 0 {
+            return 1.0;
+        }
+        // Most tiles stop nothing or everything.
+        let past = |light: f32, opacity: u8| match opacity {
+            0 => light,
+            u8::MAX => 0.0,
+            _ => light * (f32::from(u8::MAX - opacity) / f32::from(u8::MAX)),
+        };
         let ahead = [0, 1].map(|axis| toward[axis] > 0.0);
         let mut next: [f32; 2] = std::array::from_fn(|axis| {
             if toward[axis] > 0.0 {
@@ -358,10 +541,11 @@ impl<'a> Walls<'a> {
             f32::INFINITY
         };
         let mut light = 1.0;
+        let mut wall = self.get(floor, tile);
         while floor < self.used {
             let axis = usize::from(next[1] < next[0]);
             let up = (self.space.floors[floor].top - height) / toward[2];
-            let wall = if next[axis] < up {
+            if next[axis] < up {
                 if next[axis] > end {
                     break;
                 }
@@ -371,22 +555,27 @@ impl<'a> Walls<'a> {
                     (_, true) => 2,
                     (_, false) => 0,
                 };
-                light *= clear(self.get(floor, tile).sides[side]);
                 tile = beside(tile, side);
                 next[axis] += 1.0 / toward[axis].abs();
-                let wall = self.get(floor, tile);
-                light *= clear(wall.sides[(side + 2) % 4]);
-                wall
+                if need & 1 == 0 {
+                    continue;
+                }
+                light = past(light, wall.sides[side]);
+                wall = self.get(floor, tile);
+                light = past(light, wall.sides[(side + 2) % 4]);
             } else {
                 floor += 1;
-                if floor >= self.used {
+                need >>= 1;
+                if need == 0 {
                     break;
                 }
-                let wall = self.get(floor, tile);
-                light *= clear(wall.floor);
-                wall
-            };
-            light *= clear(wall.body);
+                if need & 1 == 0 {
+                    continue;
+                }
+                wall = self.get(floor, tile);
+                light = past(light, wall.floor);
+            }
+            light = past(light, wall.body);
             if light <= 0.0 {
                 return 0.0;
             }
@@ -413,84 +602,208 @@ impl<'a> Walls<'a> {
         around
     }
 
-    /// The light on a chunk of a level along some ways: on its ground and
-    /// then high above it, row by row, `points` a tile each way.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn chunk(
+    /// Whether any walls are near enough to a chunk to matter to these ways.
+    fn walled(&self, floor: usize, around: Area, first: [i64; 2]) -> bool {
+        (floor..self.used).any(|above| self.any(above, false, moved(around, first)))
+    }
+
+    /// Works out the light on the tiles of a chunk that are stale: on its
+    /// ground and then high above it, row by row, `points` a tile each way.
+    #[allow(clippy::cast_sign_loss)]
+    fn trace(
         &self,
         key: ChunkKey,
         points: usize,
-        ways: &[[f32; 3]],
+        (floor, ways, corridors): (usize, &[[f32; 3]], &[Corridor]),
         light: &dyn Fn(&Passes<'_>) -> f32,
-    ) -> Vec<f32> {
-        let (level, x, y) = key;
-        let first = [x * CHUNK, y * CHUNK];
-        let floors = &self.space.floors;
-        let Ok(floor) = floors.binary_search_by_key(&level, |floor| floor.level) else {
-            return vec![1.0];
-        };
-        let [from, to] = self.around(floor, ways);
-        let walled = (floor..self.used).any(|above| {
-            self.fields[above].is_some_and(|field| {
-                (from[1]..=to[1]).any(|y| {
-                    (from[0]..=to[0])
-                        .any(|x| field.get([first[0] + x, first[1] + y]) != Wall::default())
-                })
-            })
-        });
-        if !walled {
-            return vec![1.0];
+        kept: &mut Kept,
+    ) {
+        let first = [key.1 * CHUNK, key.2 * CHUNK];
+        let heights = self.space.heights(floor);
+        let side = CHUNK_SIDE * points;
+        if let [all] = kept.values[..] {
+            kept.values = vec![all; 2 * side * side];
         }
-        let side = CHUNK as usize * points;
-        let mut values = Vec::with_capacity(2 * side * side);
-        let place = |index: usize| {
-            let at = (index % points) as f32 / (points - 1) as f32;
-            ((index / points) as i64, at)
-        };
-        for height in floors[floor].planes {
-            for row in 0..side {
-                let (down, below) = place(row);
-                for column in 0..side {
-                    let (across, right) = place(column);
-                    let tile = [first[0] + across, first[1] + down];
-                    let seen = |tile: [i64; 2], at: [f32; 2], height: f32| {
-                        let at = at.map(|value| value.clamp(NUDGE, 1.0 - NUDGE));
-                        light(&|toward| self.passes(floor, tile, at, height, toward))
-                    };
-                    let wall = |tile| self.get(floor, tile);
-                    let brightest = lookups(wall, self.space.front, tile, [right, below])
-                        .map(|(tile, at)| seen(tile, at, height))
-                        .reduce(f32::max);
-                    // Rock with rock all around it shows its top.
-                    values.push(
-                        brightest.unwrap_or_else(|| seen(tile, [right, below], floors[floor].top)),
-                    );
-                }
+        let step = |index: usize| index as f32 / (points - 1) as f32;
+        for index in 0..kept.stale.len() {
+            if !std::mem::take(&mut kept.stale[index]) {
+                continue;
+            }
+            #[cfg(test)]
+            TRACED.set(TRACED.get() + 1);
+            let [column, row] = [index % CHUNK_SIDE, index / CHUNK_SIDE];
+            let tile = [first[0] + column as i64, first[1] + row as i64];
+            // A solid tile looks at those beside it and at its own top.
+            let mut known: Vec<([i64; 2], usize, Needs)> = Vec::new();
+            let mut seen = |tile: [i64; 2], at: [f32; 2], height: usize| {
+                let is = |known: &&([i64; 2], usize, Needs)| (known.0, known.1) == (tile, height);
+                let needs = if let Some(known) = known.iter().find(is) {
+                    known.2
+                } else {
+                    let needs = self.needs(floor, corridors, tile, height);
+                    known.push((tile, height, needs));
+                    needs
+                };
+                let at = at.map(|value| value.clamp(NUDGE, 1.0 - NUDGE));
+                light(&|way| self.passes(floor, tile, at, heights[height], ways[way], needs[way]))
+            };
+            for (plane, y, x) in (0..2).flat_map(|plane| {
+                (0..points).flat_map(move |y| (0..points).map(move |x| (plane, y, x)))
+            }) {
+                let at = [step(x), step(y)];
+                let wall = |tile| self.get(floor, tile);
+                let brightest = lookups(wall, self.space.front, tile, at)
+                    .map(|(tile, at)| seen(tile, at, plane))
+                    .reduce(f32::max);
+                // Rock with rock all around it shows its top.
+                let value = brightest.unwrap_or_else(|| seen(tile, at, 2));
+                let place = (plane * side + row * points + y) * side + column * points + x;
+                kept.values[place] = value;
             }
         }
-        if values
-            .iter()
-            .all(|value| value.to_bits() == values[0].to_bits())
-        {
-            values.truncate(1);
+        let same = kept.values[0].to_bits();
+        if kept.values.iter().all(|value| value.to_bits() == same) {
+            kept.values.truncate(1);
         }
-        values
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tiles whose light was worked out of one light, for tests.
+    pub(crate) static TRACED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Tiles along a side of the squares in which shadows are kept.
-const CHUNK: i64 = 4;
+pub(crate) const CHUNK: i64 = 4;
+const CHUNK_SIDE: usize = 4;
 
 /// A chunk's level, and its place in chunks.
 type ChunkKey = (i16, i64, i64);
 
-/// What is worked out of one light, by chunk. One value stands for all of a
-/// chunk's.
+/// Most ways light takes to a point: those of [`dome`].
+const MOST_WAYS: usize = 13;
+
+type Needs = [Need; MOST_WAYS];
+
+/// The light on a chunk. One value stands for all of its values.
+#[derive(Clone, Debug)]
+struct Kept {
+    values: Vec<f32>,
+    /// Whether any walls are around it; without them it is not worked out.
+    walled: bool,
+    /// Its tiles whose light has to be worked out, row by row.
+    stale: [bool; CHUNK_SIDE * CHUNK_SIDE],
+}
+
+impl Kept {
+    fn new(walled: bool) -> Self {
+        Self {
+            values: vec![1.0],
+            walled,
+            stale: [walled; CHUNK_SIDE * CHUNK_SIDE],
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.stale == [false; CHUNK_SIDE * CHUNK_SIDE]
+    }
+}
+
+/// What is worked out of one light, by chunk.
 #[derive(Clone, Debug, Default)]
 struct Chunks {
     /// None for the open sky.
     way: Option<Way>,
-    kept: BTreeMap<ChunkKey, Vec<f32>>,
+    kept: BTreeMap<ChunkKey, Kept>,
+}
+
+/// What a light needs to work out chunks of one floor.
+struct Tracing<'a> {
+    walls: &'a Walls<'a>,
+    floor: usize,
+    way: Option<Way>,
+    ways: Vec<[f32; 3]>,
+    around: Area,
+    corridors: OnceCell<Vec<Corridor>>,
+}
+
+impl<'a> Tracing<'a> {
+    /// Nothing for a level the view does not have.
+    fn new(walls: &'a Walls<'a>, chunks: &Chunks, level: i16) -> Option<Self> {
+        let floors = &walls.space.floors;
+        let floor = floors.binary_search_by_key(&level, |floor| floor.level);
+        let floor = floor.ok()?;
+        let ways = chunks.ways();
+        Some(Self {
+            walls,
+            floor,
+            way: chunks.way,
+            around: walls.around(floor, &ways),
+            ways,
+            corridors: OnceCell::new(),
+        })
+    }
+
+    fn walled(&self, (_, x, y): ChunkKey) -> bool {
+        let first = [x * CHUNK, y * CHUNK];
+        self.walls.walled(self.floor, self.around, first)
+    }
+
+    fn corridors(&self) -> &[Corridor] {
+        self.corridors.get_or_init(|| {
+            self.walls
+                .space
+                .corridors(self.floor, &looked(self.way, &self.ways))
+        })
+    }
+
+    /// Works out what of a chunk is stale.
+    fn trace(&self, key: ChunkKey, kept: &mut Kept) {
+        if kept.done() {
+            return;
+        }
+        let tracing = (self.floor, self.ways.as_slice(), self.corridors());
+        let mut trace = |points, light: &dyn Fn(&Passes<'_>) -> f32| {
+            self.walls.trace(key, points, tracing, light, kept);
+        };
+        let Some(way) = self.way else {
+            let shares = dome().map(|(_, share)| share);
+            return trace(2, &|passes| {
+                let ways = shares.iter().enumerate();
+                ways.map(|(way, share)| passes(way) * share).sum()
+            });
+        };
+        let points = self.walls.space.points;
+        if way.softness <= 0.0 {
+            return trace(points, &|passes| passes(8));
+        }
+        trace(points, &|passes| {
+            let half = |first: usize| [0, 2, 4, 6].map(|index| passes(first + index));
+            let even = half(0);
+            if even.iter().all(|part| part.to_bits() == even[0].to_bits()) {
+                return even[0];
+            }
+            (even.iter().sum::<f32>() + half(1).iter().sum::<f32>()) / 8.0
+        });
+    }
+}
+
+/// What to know of a level to find its tiles that changed walls may shade.
+struct Passed<'a> {
+    tracing: Tracing<'a>,
+    /// The tiles its light passes on levels with changes, as in [`Corridor`],
+    /// and which changed there.
+    corridors: Vec<(&'a Marks, [Area; 3])>,
+}
+
+/// Those of a light's ways it takes to a point, by their places: the middle
+/// one only if it is all there is.
+fn looked(way: Option<Way>, ways: &[[f32; 3]]) -> Vec<(usize, [f32; 3])> {
+    let middle = way.map(|way| way.softness <= 0.0);
+    let ways = ways.iter().copied().enumerate();
+    ways.filter(|(index, _)| middle.is_none_or(|middle| middle == (*index == 8)))
+        .collect()
 }
 
 /// Most samples a tile has on a plane.
@@ -544,7 +857,10 @@ impl Chunks {
     fn at(&self, level: i16, tile: [i64; 2]) -> TileLight<'_> {
         let [x, y] = tile.map(|value| value.div_euclid(CHUNK));
         TileLight {
-            values: self.kept.get(&(level, x, y)).map_or(&[1.0], Vec::as_slice),
+            values: self
+                .kept
+                .get(&(level, x, y))
+                .map_or(&[1.0], |kept| kept.values.as_slice()),
             place: tile.map(|value| value.rem_euclid(CHUNK) as usize),
         }
     }
@@ -560,48 +876,82 @@ impl Chunks {
         )
     }
 
-    fn trace(&self, walls: &Walls<'_>, key: ChunkKey) -> Vec<f32> {
-        let ways = self.ways();
-        let Some(way) = self.way else {
-            let dome = dome();
-            return walls.chunk(key, 2, &ways, &|passes| {
-                dome.iter().map(|(way, share)| passes(*way) * share).sum()
-            });
-        };
-        let points = walls.space.points;
-        if way.softness <= 0.0 {
-            return walls.chunk(key, points, &ways, &|passes| passes(ways[8]));
-        }
-        walls.chunk(key, points, &ways, &|passes| {
-            let half = |first: usize| [0, 2, 4, 6].map(|index| passes(ways[first + index]));
-            let even = half(0);
-            if even.iter().all(|part| part.to_bits() == even[0].to_bits()) {
-                return even[0];
+    /// Notes which tiles changed walls may shade, or did in the space before.
+    fn mark(&mut self, before: &Space, walls: &Walls<'_>, changed: &BTreeMap<i16, Marks>) {
+        let looked = looked(self.way, &self.ways());
+        // Without the same twice, which most are if both spaces have the level.
+        let corridors = |level: i16| {
+            let mut corridors = Vec::new();
+            for space in [before, walls.space] {
+                let floors = &space.floors;
+                let Ok(floor) = floors.binary_search_by_key(&level, |floor| floor.level) else {
+                    continue;
+                };
+                for corridor in space.corridors(floor, &looked) {
+                    let passed = floors[corridor.floor].level;
+                    if changed.contains_key(&passed) {
+                        corridors.push((passed, corridor.tiles));
+                    }
+                }
             }
-            (even.iter().sum::<f32>() + half(1).iter().sum::<f32>()) / 8.0
-        })
-    }
-
-    /// Forgets the chunks these tiles may shade.
-    fn forget(&mut self, walls: &Walls<'_>, changed: &[(usize, [i64; 2])]) {
-        let ways = self.ways();
-        let floors = &walls.space.floors;
-        let around: Vec<_> = (0..floors.len())
-            .map(|floor| walls.around(floor, &ways))
+            corridors.sort_unstable();
+            corridors.dedup();
+            let marks = |(level, tiles)| (&changed[&level], tiles);
+            corridors.into_iter().map(marks).collect()
+        };
+        let mut kept = std::mem::take(&mut self.kept);
+        let levels: BTreeSet<i16> = kept.keys().map(|(level, ..)| *level).collect();
+        let levels: BTreeMap<i16, Passed<'_>> = levels
+            .into_iter()
+            .filter_map(|level| {
+                let tracing = Tracing::new(walls, self, level)?;
+                Some((
+                    level,
+                    Passed {
+                        tracing,
+                        corridors: corridors(level),
+                    },
+                ))
+            })
             .collect();
-        self.kept.retain(|(level, x, y), _| {
-            let Ok(floor) = floors.binary_search_by_key(level, |floor| floor.level) else {
+        kept.retain(|key, kept| {
+            let level = key.0;
+            let Some(Passed { tracing, corridors }) = levels.get(&level) else {
                 return false;
             };
-            let [from, to] = around[floor];
-            let first = [x * CHUNK, y * CHUNK];
-            !changed.iter().any(|(above, tile)| {
-                *above >= floor
-                    && [0, 1].iter().all(|axis| {
-                        (from[*axis]..=to[*axis]).contains(&(tile[*axis] - first[*axis]))
-                    })
-            })
+            let walled = tracing.walled(*key);
+            if walled != kept.walled || !walled {
+                *kept = Kept::new(walled);
+                return true;
+            }
+            let first = [key.1 * CHUNK, key.2 * CHUNK];
+            // With the tiles beside the chunk, for solid ones look there.
+            let near: Vec<_> = corridors
+                .iter()
+                .flat_map(|(marks, tiles)| tiles.iter().map(move |area| (marks, *area)))
+                .filter(|(marks, [from, to])| {
+                    let area = [from.map(|value| value - 1), to.map(|value| value + CHUNK)];
+                    marks.any(moved(area, first))
+                })
+                .collect();
+            let own = changed.get(&level);
+            if near.is_empty() && own.is_none() {
+                return true;
+            }
+            for (index, stale) in kept.stale.iter_mut().enumerate() {
+                let place = [index as i64 % CHUNK, index as i64 / CHUNK];
+                let tile = [first[0] + place[0], first[1] + place[1]];
+                let solid = walls.get(tracing.floor, tile).body == u8::MAX;
+                let wide = i64::from(solid);
+                *stale |= own.is_some_and(|marks| marks.any(moved([[-1; 2], [1; 2]], tile)))
+                    || near.iter().any(|(marks, [from, to])| {
+                        let area = [from.map(|value| value - wide), to.map(|value| value + wide)];
+                        marks.any(moved(area, tile))
+                    });
+            }
+            true
         });
+        self.kept = kept;
     }
 }
 
@@ -713,6 +1063,8 @@ pub(crate) struct SkyInputs {
     pub view_tiles: usize,
     /// The levels in view, ascending.
     pub levels: Vec<i16>,
+    /// Their tiles whose light is wanted, by chunk.
+    pub shown: Arc<Shown>,
     /// Those of them that need [`SkyLevel::edges`].
     pub faced: Vec<i16>,
     /// Every level, with its elevation in art pixels.
@@ -751,42 +1103,47 @@ const FRAMES_AHEAD: usize = 120;
 /// Fewest chunks worked out ahead in one frame.
 const LEAST_AHEAD: usize = 12;
 
-/// Changed tiles past which all shadows are worked out again.
-const MOST_CHANGES: usize = 1_024;
-
-/// The tiles at which two sets of walls differ, by floor, or `None` if there
-/// are too many to follow.
+/// The tiles of an area, by level, at which walls differ or stand at another
+/// height, for the levels that have any.
 fn changes(
-    space: &Space,
-    before: &BTreeMap<i16, Arc<WallField>>,
-    after: &BTreeMap<i16, Arc<WallField>>,
-) -> Option<Vec<(usize, [i64; 2])>> {
-    let mut changed = Vec::new();
-    for (index, floor) in space.floors.iter().enumerate() {
-        let (old, new) = (before.get(&floor.level), after.get(&floor.level));
-        if old == new {
+    [before, after]: [&Space; 2],
+    [old, new]: [&BTreeMap<i16, Arc<WallField>>; 2],
+    area: Area,
+) -> BTreeMap<i16, Marks> {
+    let mut changed = BTreeMap::new();
+    let find = |space: &Space, level: i16| {
+        let floors = &space.floors;
+        let place = floors.binary_search_by_key(&level, |floor| floor.level);
+        place
+            .ok()
+            .map(|place| [floors[place].bottom, floors[place].top])
+    };
+    let floors = before.floors.iter().chain(&after.floors);
+    for level in floors.map(|floor| floor.level) {
+        let stays = find(before, level) == find(after, level);
+        let fields = [old, new].map(|walls| walls.get(&level).map(Arc::as_ref));
+        if changed.contains_key(&level) || stays && fields[0] == fields[1] {
             continue;
         }
-        let wall = |field: Option<&Arc<WallField>>, tile| {
-            field.map_or_else(Wall::default, |field| field.get(tile))
+        let parts = fields.into_iter().flatten().map(|field| part(field, area));
+        let Some(tiles) = parts.reduce(|[from, to], other| {
+            [
+                [0, 1].map(|axis| from[axis].min(other[0][axis])),
+                [0, 1].map(|axis| to[axis].max(other[1][axis])),
+            ]
+        }) else {
+            continue;
         };
-        for field in [old, new].into_iter().flatten() {
-            for (place, _) in field.tiles.iter().enumerate() {
-                let width = field.width as usize;
-                let tile = [
-                    field.origin[0] + (place % width) as i64,
-                    field.origin[1] + (place / width) as i64,
-                ];
-                if wall(old, tile) != wall(new, tile) {
-                    if changed.len() >= MOST_CHANGES {
-                        return None;
-                    }
-                    changed.push((index, tile));
-                }
-            }
+        let marks = Marks::new(tiles, |tile| {
+            let walls =
+                fields.map(|field| field.map_or_else(Wall::default, |field| field.get(tile)));
+            walls[0] != walls[1] || !stays && walls[0] != Wall::default()
+        });
+        if marks.sums.last().is_some_and(|count| *count > 0) {
+            changed.insert(level, marks);
         }
     }
-    Some(changed)
+    changed
 }
 
 impl SkyCache {
@@ -824,23 +1181,6 @@ impl SkyCache {
     /// The light that walls and floors leave on each level in view.
     fn walled(&mut self, inputs: &SkyInputs) -> Arc<Vec<SkyLevel>> {
         let space = Space::new(inputs);
-        if self.space.as_ref() != Some(&space) {
-            self.chunks.clear();
-        } else if self.walls != inputs.walls {
-            match changes(&space, &self.walls, &inputs.walls) {
-                Some(changed) => {
-                    // Either set of walls may reach farther up.
-                    for walls in [&self.walls, &inputs.walls] {
-                        let walls = Walls::new(&space, walls);
-                        for chunks in &mut self.chunks {
-                            chunks.forget(&walls, &changed);
-                        }
-                    }
-                }
-                None => self.chunks.clear(),
-            }
-        }
-        self.walls.clone_from(&inputs.walls);
         let lights = inputs.sky.lights.iter().flatten();
         let ways: Vec<Option<Way>> = lights
             .flat_map(|light| {
@@ -853,14 +1193,28 @@ impl SkyCache {
             .collect();
         // What is out of view is worked out again when it comes back.
         let (first, last) = chunk_span(inputs);
-        self.chunks.retain_mut(|chunks| {
+        let before = self.space.take().filter(|before| before.alike(&space));
+        self.chunks
+            .retain(|chunks| before.is_some() && ways.contains(&chunks.way));
+        for chunks in &mut self.chunks {
             chunks.kept.retain(|(level, x, y), _| {
                 inputs.levels.binary_search(level).is_ok()
                     && (first[0]..=last[0]).contains(x)
                     && (first[1]..=last[1]).contains(y)
+                    && before.as_ref().and_then(|before| before.floor(*level))
+                        == space.floor(*level)
             });
-            ways.contains(&chunks.way)
-        });
+        }
+        let area = passed(inputs);
+        let walls = Walls::new(&space, &inputs.walls, area);
+        if let Some(before) = &before
+            && (*before != space || self.walls != inputs.walls)
+        {
+            let changed = changes([before, &space], [&self.walls, &inputs.walls], area);
+            for chunks in &mut self.chunks {
+                chunks.mark(before, &walls, &changed);
+            }
+        }
         for way in ways {
             if !self.chunks.iter().any(|chunks| chunks.way == way) {
                 self.chunks.push(Chunks {
@@ -869,15 +1223,10 @@ impl SkyCache {
                 });
             }
         }
-        let levels = {
-            let walls = Walls::new(&space, &inputs.walls);
-            let levels = inputs.levels.iter();
-            Arc::new(
-                levels
-                    .map(|level| self.level(inputs, &walls, *level))
-                    .collect(),
-            )
-        };
+        let levels = inputs.levels.iter();
+        let levels = levels.map(|level| self.level(inputs, &walls, *level));
+        let levels = Arc::new(levels.collect());
+        self.walls.clone_from(&inputs.walls);
         self.space = Some(space);
         self.walled = Some((inputs.clone(), Arc::clone(&levels)));
         levels
@@ -960,14 +1309,13 @@ impl SkyCache {
         let Some(space) = &self.space else {
             return;
         };
-        let walls = Walls::new(space, &inputs.walls);
+        let walls = Walls::new(space, &inputs.walls, passed(inputs));
         let (first, last) = chunk_span(inputs);
         let ahead = inputs.sky.lights.iter().flatten();
         let ahead = ahead.filter_map(SkyLight::ahead).count();
-        let chunks = (0..2).fold(inputs.levels.len(), |count, axis| {
-            count * usize::try_from(last[axis] - first[axis] + 1).unwrap_or(0)
-        });
-        let mut left = (ahead * chunks).div_ceil(FRAMES_AHEAD).max(LEAST_AHEAD);
+        let mut left = (ahead * inputs.shown.count())
+            .div_ceil(FRAMES_AHEAD)
+            .max(LEAST_AHEAD);
         for way in inputs
             .sky
             .lights
@@ -978,17 +1326,25 @@ impl SkyCache {
             let Some(chunks) = self.chunks.iter_mut().find(|kept| kept.way == Some(way)) else {
                 continue;
             };
-            let keys = inputs.levels.iter().flat_map(|level| {
-                (first[1]..=last[1])
-                    .flat_map(move |y| (first[0]..=last[0]).map(move |x| (*level, x, y)))
-            });
-            for key in keys {
-                if left == 0 {
-                    return;
-                }
-                if !chunks.kept.contains_key(&key) {
-                    let values = chunks.trace(&walls, key);
-                    chunks.kept.insert(key, values);
+            for level in &inputs.levels {
+                let Some(tracing) = Tracing::new(&walls, chunks, *level) else {
+                    continue;
+                };
+                let shown = inputs.shown.level(*level).unwrap_or_default();
+                for (y, x) in
+                    (first[1]..=last[1]).flat_map(|y| (first[0]..=last[0]).map(move |x| (y, x)))
+                {
+                    let key = (*level, x, y);
+                    if !inputs.shown.square(shown, [x, y])
+                        || chunks.kept.get(&key).is_some_and(Kept::done)
+                    {
+                        continue;
+                    }
+                    if left == 0 {
+                        return;
+                    }
+                    let new = || Kept::new(tracing.walled(key));
+                    tracing.trace(key, chunks.kept.entry(key).or_insert_with(new));
                     left -= 1;
                 }
             }
@@ -1017,32 +1373,40 @@ impl SkyCache {
                 continue;
             };
             let points = if way.is_some() { walls.space.points } else { 2 };
-            let mut seen = [vec![1.0_f32; count], vec![1.0_f32; count]];
-            gather(inputs, walls, level, chunks, points, &mut seen, &mut even);
-            for (sums, seen) in planes.iter_mut().zip(&seen) {
-                for (sum, seen) in sums.iter_mut().zip(seen) {
-                    for (sum, color) in sum.iter_mut().zip(color) {
-                        *sum += seen * color;
-                    }
-                }
-            }
             // The open sky is on all sides.
             let part = [0, 1].map(|axis| way.map_or(1.0, |way| way.in_front(axis)));
-            for (sums, seen) in edges.iter_mut().zip(&seen) {
-                if sums.is_empty() {
-                    continue;
-                }
-                for (row, column) in (0..down).flat_map(|row| (0..across).map(move |x| (row, x))) {
-                    let place = |[x, y]: [usize; 2]| {
-                        (row * steps + y) * across * steps + column * steps + x
-                    };
-                    for (axis, from, into) in edge_samples(steps) {
+            gather(inputs, walls, level, chunks, |[column, row], light| {
+                let place =
+                    |[x, y]: [usize; 2]| (row * steps + y) * across * steps + column * steps + x;
+                for plane in 0..2 {
+                    let samples = light.samples(points, steps, plane);
+                    let samples = &samples[..steps * steps];
+                    if samples
+                        .iter()
+                        .any(|value| value.to_bits() != samples[0].to_bits())
+                    {
+                        even[row * across + column] = false;
+                    }
+                    for (samples, y) in samples.chunks_exact(steps).zip(0..) {
+                        let first = place([0, y]);
+                        let sums = &mut planes[plane][first..first + steps];
+                        for (sum, seen) in sums.iter_mut().zip(samples) {
+                            for (sum, color) in sum.iter_mut().zip(color) {
+                                *sum += seen * color;
+                            }
+                        }
+                    }
+                    let sums = &mut edges[plane];
+                    if sums.is_empty() {
+                        continue;
+                    }
+                    for (axis, [x, y], into) in edge_samples(steps) {
                         for (sum, color) in sums[place(into)].iter_mut().zip(color) {
-                            *sum += seen[place(from)] * color * part[axis];
+                            *sum += samples[y * steps + x] * color * part[axis];
                         }
                     }
                 }
-            }
+            });
         }
         SkyLevel {
             planes,
@@ -1060,49 +1424,52 @@ fn chunk_span(inputs: &SkyInputs) -> ([i64; 2], [i64; 2]) {
     (first, last)
 }
 
-/// Lays a level's chunks out over the field, working out those not kept.
+/// The tiles that light on the chunks a field has tiles in may pass.
+#[allow(clippy::cast_possible_truncation)]
+fn passed(inputs: &SkyInputs) -> Area {
+    let (first, last) = chunk_span(inputs);
+    let far = REACH as i64 + CHUNK;
+    [
+        first.map(|value| value * CHUNK - far),
+        last.map(|value| (value + 1) * CHUNK + far),
+    ]
+}
+
+/// Gives the light on each tile of a level that is shown, by its column and row
+/// in the field, working out what is not kept.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn gather(
     inputs: &SkyInputs,
     walls: &Walls<'_>,
     level: i16,
     chunks: &mut Chunks,
-    points: usize,
-    seen: &mut [Vec<f32>; 2],
-    even: &mut [bool],
+    mut give: impl FnMut([usize; 2], TileLight<'_>),
 ) {
-    let steps = inputs.steps;
-    let [across, down] = inputs.size.map(|side| side as usize);
-    let width = across * steps;
     let (first, last) = chunk_span(inputs);
+    let Some(tracing) = Tracing::new(walls, chunks, level) else {
+        return;
+    };
+    let shown = inputs.shown.level(level).unwrap_or_default();
     for (y, x) in (first[1]..=last[1]).flat_map(|y| (first[0]..=last[0]).map(move |x| (y, x))) {
-        let key = (level, x, y);
-        if !chunks.kept.contains_key(&key) {
-            let values = chunks.trace(walls, key);
-            chunks.kept.insert(key, values);
+        if !inputs.shown.square(shown, [x, y]) {
+            continue;
         }
-        let values = chunks.kept[&key].as_slice();
+        let key = (level, x, y);
+        let new = || Kept::new(tracing.walled(key));
+        let kept = chunks.kept.entry(key).or_insert_with(new);
+        tracing.trace(key, kept);
         for (row, column) in (0..CHUNK).flat_map(|row| (0..CHUNK).map(move |column| (row, column)))
         {
-            let tile = [x * CHUNK + column, y * CHUNK + row];
-            let [left, top] = [0, 1].map(|axis| tile[axis] - inputs.origin[axis]);
-            if left < 0 || top < 0 || left >= across as i64 || top >= down as i64 {
-                continue;
-            }
-            let (left, top) = (left as usize, top as usize);
-            let light = TileLight {
-                values,
-                place: [column as usize, row as usize],
-            };
-            for (plane, seen) in seen.iter_mut().enumerate() {
-                let samples = light.samples(points, steps, plane);
-                for (y, x) in (0..steps).flat_map(|y| (0..steps).map(move |x| (y, x))) {
-                    let value = samples[y * steps + x];
-                    seen[(top * steps + y) * width + left * steps + x] = value;
-                    if value.to_bits() != samples[0].to_bits() {
-                        even[top * across + left] = false;
-                    }
-                }
+            let place = [
+                x * CHUNK + column - inputs.origin[0],
+                y * CHUNK + row - inputs.origin[1],
+            ];
+            if (0..2).all(|axis| (0..i64::from(inputs.size[axis])).contains(&place[axis])) {
+                let light = TileLight {
+                    values: kept.values.as_slice(),
+                    place: [column as usize, row as usize],
+                };
+                give(place.map(|side| side as usize), light);
             }
         }
     }

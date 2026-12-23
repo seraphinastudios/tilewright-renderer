@@ -69,7 +69,7 @@ pub(crate) fn dark() -> WorldView {
     }
 }
 
-fn texture(width: u32, height: u32) -> TextureRef {
+pub(crate) fn texture(width: u32, height: u32) -> TextureRef {
     TextureRef {
         id: ResourceId(1),
         revision: 1,
