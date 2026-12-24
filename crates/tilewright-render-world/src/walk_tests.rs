@@ -415,8 +415,9 @@ fn chance(dice: &mut Dice, view: &mut WorldView, update: &mut WorldUpdate) {
     }
 }
 
-#[test]
-fn whatever_changes_a_kept_world_is_a_fresh_view() {
+/// Changes a kept world at random, step by step, and compares each with a fresh
+/// view. It starts in the first or the second projection, by the seed.
+fn at_random(seed: u64) {
     let projections = [
         Projection::TopDown { tile_size: 16 },
         Projection::Isometric {
@@ -424,41 +425,51 @@ fn whatever_changes_a_kept_world_is_a_fresh_view() {
             tile_height: 16,
         },
     ];
-    for (seed, projection) in (1..).zip(projections) {
-        let mut dice = Dice(seed * 0x9e37_79b9);
-        let mut start = town(2 + seed as u32);
-        start.camera.projection = projection;
-        start.slope_light.strength = 0.5;
-        start.lighting.as_mut().unwrap().ambient = [0.4, 0.5, 0.6];
-        let first = look(&mut start, Town::default(), [48.0, 46.0], true);
-        let mut world = world(&mut start, first);
-        for step in 0..40 {
-            let mut view = world.view();
-            let mut update = WorldUpdate::default();
-            for _ in 0..=dice.roll(3) {
-                chance(&mut dice, &mut view, &mut update);
-            }
-            update.slope_light = Some(start.slope_light);
-            if dice.roll(3) == 0 {
-                view.camera.center[0] += f64::from(dice.share()) * 8.0 - 4.0;
-            }
-            if dice.roll(8) == 0 {
-                view.camera.projection = projections[dice.roll(2) as usize];
-            }
-            if dice.roll(3) == 0 {
-                // A refused frame leaves nothing behind.
-                let (mut view, mut update) = (view.clone(), update.clone());
-                spoil(&mut dice, &mut view, &mut update);
-                let before = world.view();
-                assert!(world.frame(update, view.camera, 0).is_err());
-                assert!(world.view() == before, "seed {seed}, step {step}");
-            }
-            let kept = world.frame(update, view.camera, 0).unwrap();
-            let fresh = scene(&world.view());
-            assert!(kept.light() == fresh.light(), "seed {seed}, step {step}");
-            assert!(kept.quads() == fresh.quads(), "seed {seed}, step {step}");
+    let projection = projections[usize::from(seed > 1)];
+    let mut dice = Dice(seed * 0x9e37_79b9);
+    let mut start = town(2 + seed as u32);
+    start.camera.projection = projection;
+    start.slope_light.strength = 0.5;
+    start.lighting.as_mut().unwrap().ambient = [0.4, 0.5, 0.6];
+    let first = look(&mut start, Town::default(), [48.0, 46.0], true);
+    let mut world = world(&mut start, first);
+    for step in 0..40 {
+        let mut view = world.view();
+        let mut update = WorldUpdate::default();
+        for _ in 0..=dice.roll(3) {
+            chance(&mut dice, &mut view, &mut update);
         }
+        update.slope_light = Some(start.slope_light);
+        if dice.roll(3) == 0 {
+            view.camera.center[0] += f64::from(dice.share()) * 8.0 - 4.0;
+        }
+        if dice.roll(8) == 0 {
+            view.camera.projection = projections[dice.roll(2) as usize];
+        }
+        if dice.roll(3) == 0 {
+            // A refused frame leaves nothing behind.
+            let (mut view, mut update) = (view.clone(), update.clone());
+            spoil(&mut dice, &mut view, &mut update);
+            let before = world.view();
+            assert!(world.frame(update, view.camera, 0).is_err());
+            assert!(world.view() == before, "seed {seed}, step {step}");
+        }
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        let fresh = scene(&world.view());
+        assert!(kept.light() == fresh.light(), "seed {seed}, step {step}");
+        assert!(kept.quads() == fresh.quads(), "seed {seed}, step {step}");
     }
+}
+
+// Two tests, so they can run side by side.
+#[test]
+fn whatever_changes_a_kept_world_is_a_fresh_view() {
+    at_random(1);
+}
+
+#[test]
+fn whatever_changes_a_kept_isometric_world_is_a_fresh_view() {
+    at_random(2);
 }
 
 /// Shows a view in a world, then changes both and expects other light, which
