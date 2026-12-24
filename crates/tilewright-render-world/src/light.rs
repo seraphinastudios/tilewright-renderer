@@ -11,7 +11,7 @@ use crate::{
     Camera, Error, FogField, FogStyle, Level, MAXIMUM_HEIGHT_FIELD_CELLS, Projection, Visibility,
     WorldObject, WorldView, coordinate,
     levels::cells_ok,
-    sky::{CHUNK, SkyCache, SkyInputs, SkyLevel, casters, sky_ok, too_many_shadows},
+    sky::{CHUNK, SkyCache, SkyChanges, SkyInputs, SkyLevel, casters, sky_ok, too_many_shadows},
 };
 use std::{
     cell::{Cell as Slot, OnceCell},
@@ -119,6 +119,11 @@ impl Light {
             softness: 0.25,
             flicker: None,
         }
+    }
+
+    /// Its light at a brightness, as light adds up.
+    fn shown(&self, brightness: f32) -> [f32; 3] {
+        self.color.map(|value| value * value * brightness)
     }
 }
 
@@ -441,6 +446,17 @@ pub(crate) fn beside(tile: [i64; 2], side: usize) -> [i64; 2] {
     [tile[0] + SIDES[side][0], tile[1] + SIDES[side][1]]
 }
 
+/// The point of the tile on a side of another that is next to a point of that
+/// one.
+fn across(side: usize, at: [f32; 2]) -> [f32; 2] {
+    match side {
+        0 => [at[0], 1.0],
+        1 => [0.0, at[1]],
+        2 => [at[0], 0.0],
+        _ => [1.0, at[1]],
+    }
+}
+
 /// Which sides of a tile its viewer sees, as indices of [`SIDES`].
 const fn front(projection: Projection) -> &'static [usize] {
     match projection {
@@ -462,15 +478,7 @@ pub(crate) fn lookups(
     if solid(wall(tile)) {
         let open = |side: usize| {
             let next = beside(tile, side);
-            (!solid(wall(next))).then(|| {
-                let at = match side {
-                    0 => [at[0], 1.0],
-                    1 => [0.0, at[1]],
-                    2 => [at[0], 0.0],
-                    _ => [1.0, at[1]],
-                };
-                (next, at)
-            })
+            (!solid(wall(next))).then(|| (next, across(side, at)))
         };
         for (slot, side) in found.iter_mut().zip(front) {
             *slot = open(*side);
@@ -502,6 +510,8 @@ struct Mask {
     source: Source,
     /// Per storey, once it was in view, its light.
     lit: Vec<Option<Lit>>,
+    /// Whether it was in view, and so brought up to date, for the last field.
+    current: bool,
 }
 
 /// A light's reach over one storey, row by row, `steps` samples a tile each
@@ -513,6 +523,53 @@ struct Lit {
     raised: Vec<f32>,
     /// The tiles whose light was worked out. It is 0 on all others.
     done: Vec<bool>,
+}
+
+/// The light of one tile, on the ground and high above it.
+type TileLit = [[f32; MOST_SAMPLES]; 2];
+
+/// Most samples a tile has on a plane.
+const MOST_SAMPLES: usize = 16;
+
+/// No light at all.
+const DARK: TileLit = [[0.0; MOST_SAMPLES]; 2];
+
+impl Lit {
+    /// Takes the light off a tile whose samples start at a place, and gives
+    /// what it was.
+    fn take(&mut self, first: usize, stride: usize, steps: usize) -> TileLit {
+        let mut taken = DARK;
+        for (taken, plane) in taken.iter_mut().zip([&mut self.ground, &mut self.raised]) {
+            if plane.is_empty() {
+                continue;
+            }
+            for (row, taken) in taken.chunks_exact_mut(steps).take(steps).enumerate() {
+                let start = first + row * stride;
+                taken.copy_from_slice(&plane[start..start + steps]);
+                plane[start..start + steps].fill(0.0);
+            }
+        }
+        taken
+    }
+
+    /// Whether a tile's light, whose samples start at a place, is this.
+    #[allow(clippy::float_cmp)]
+    fn is(&self, first: usize, stride: usize, steps: usize, light: &TileLit) -> bool {
+        light
+            .iter()
+            .zip([&self.ground, &self.raised])
+            .all(|(light, plane)| {
+                plane.is_empty()
+                    || light
+                        .chunks_exact(steps)
+                        .take(steps)
+                        .enumerate()
+                        .all(|(row, light)| {
+                            let start = first + row * stride;
+                            plane[start..start + steps] == *light
+                        })
+            })
+    }
 }
 
 impl Mask {
@@ -552,24 +609,109 @@ impl Mask {
             stack,
             walls,
             source: Source::default(),
+            current: false,
         }
     }
 
-    /// Whether this is still the mask of `light`, but for the walls.
+    /// Whether this is still the mask of `light`, but for the walls and the
+    /// levels it reaches.
     #[allow(clippy::float_cmp)]
-    fn holds(&self, light: &Light, steps: u32, front: &[usize], stack: &Stack) -> bool {
+    fn holds(&self, light: &Light, steps: u32, front: &[usize]) -> bool {
         self.position == light.position
             && self.radius == light.radius
             && self.softness == light.softness
             && self.steps == steps
             && self.front == front
-            && self.stack == *stack
     }
 
-    /// Works out the light on the tiles that are shown. What walls that changed
-    /// since `old`, the mask of the same light, cannot have touched is taken
-    /// from there.
-    fn light(&mut self, shown: &Shown, old: Option<&Self>) {
+    /// Makes this the mask of the same light that reaches other levels, if its
+    /// own storey stays. A storey keeps its light if it and all between it and
+    /// the light's stay. Notes the tiles that lose theirs.
+    #[allow(clippy::float_cmp)]
+    fn restacked(mut self, stack: Stack, changes: &mut Changes) -> Option<Self> {
+        if self.stack == stack {
+            return Some(self);
+        }
+        let same = |old: &Storey, new: &Storey| old.level == new.level && old.floor == new.floor;
+        let (old, home) = (self.stack.home, stack.home);
+        if self.stack.height != stack.height
+            || self.stack.deep != stack.deep
+            || !same(&self.stack.storeys[old], &stack.storeys[home])
+        {
+            changes.lamp(&self);
+            return None;
+        }
+        let mut walls = vec![Vec::new(); stack.storeys.len()];
+        let mut lit = vec![None; stack.storeys.len()];
+        let down = (0..=old).rev().zip((0..=home).rev());
+        let up = (old..self.stack.storeys.len()).zip(home..stack.storeys.len());
+        for pairs in [
+            &mut down.skip(1) as &mut dyn Iterator<Item = (usize, usize)>,
+            &mut { up },
+        ] {
+            for (from, to) in pairs {
+                let (from_storey, to_storey) = (&self.stack.storeys[from], &stack.storeys[to]);
+                if !same(from_storey, to_storey) {
+                    break;
+                }
+                walls[to] = std::mem::take(&mut self.walls[from]);
+                if from_storey.planes == to_storey.planes {
+                    lit[to] = self.lit[from].take();
+                }
+            }
+        }
+        // What is left lit nothing more.
+        changes.lamp(&self);
+        self.stack = stack;
+        self.walls = walls;
+        self.lit = lit;
+        self.current = false;
+        Some(self)
+    }
+
+    /// The first sample of a tile counted from the reach's first, by row and
+    /// column.
+    fn first(&self, index: usize) -> usize {
+        let steps = self.steps as usize;
+        let across = self.reach.size[0];
+        ((index / across) * across * steps + index % across) * steps
+    }
+
+    /// Works out the light on the tiles that are shown and lack it. Given the
+    /// walls there are now, if those are others, first takes it from all tiles
+    /// that changed walls may touch. Notes the tiles whose light changes.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn light(&mut self, shown: &Shown, walls: Option<Vec<Vec<Wall>>>, changes: &mut Changes) {
+        let old = walls.map(|walls| std::mem::replace(&mut self.walls, walls));
+        let mut maze = None;
+        let steps = self.steps as usize;
+        let stride = self.reach.size[0] * steps;
+        // What was on the tiles it is taken from.
+        let mut before = BTreeMap::new();
+        if let Some(old) = old
+            && self.lit.iter().any(Option::is_some)
+        {
+            let new = maze.insert(Maze::new(self, Some(&old)));
+            let source = self.source(new);
+            if source != self.source {
+                changes.lamp(self);
+                self.lit.fill(None);
+                self.source = source;
+            }
+            let lit = |lit: &(usize, &Option<Lit>)| lit.1.is_some();
+            let mut lit = self.lit.iter().enumerate().filter(lit);
+            if let Some((low, _)) = lit.next() {
+                let high = lit.next_back().map_or(low, |(high, _)| high);
+                let home = self.stack.home;
+                for up in [false, true] {
+                    let storeys = storeys_from(home, [low, high], up);
+                    let stale = new.stale(storeys.clone(), &self.source);
+                    for (storey, stale) in storeys.zip(&stale).skip(usize::from(up)) {
+                        self.forget(new, (storey, stale), &mut before);
+                    }
+                }
+            }
+        }
         let missing: Vec<(usize, Vec<bool>)> = (0..self.lit.len())
             .filter_map(|storey| {
                 let level = self.stack.storeys[storey].level;
@@ -586,35 +728,86 @@ impl Mask {
                 missing.contains(&true).then_some((storey, missing))
             })
             .collect();
-        let [Some((first, _)), Some((last, _))] = [missing.first(), missing.last()] else {
+        if let [Some((first, _)), Some((last, _))] = [missing.first(), missing.last()] {
+            let most = [*first, *last];
+            let maze = maze.unwrap_or_else(|| Maze::new(self, None));
+            // A solid tile looks at those beside it.
+            let mut area = [[usize::MAX; 2], [0; 2]];
+            for (_, missing) in &missing {
+                for index in (0..missing.len()).filter(|index| missing[*index]) {
+                    let place = [index % self.reach.size[0], index / self.reach.size[0]];
+                    for axis in 0..2 {
+                        let at = place[axis] + Maze::MARGIN;
+                        area[0][axis] = area[0][axis].min(at - 1);
+                        area[1][axis] = area[1][axis].max(at + 1);
+                    }
+                }
+            }
+            if self.lit.iter().all(Option::is_none) {
+                self.source = self.source(&maze);
+            }
+            let ways = KnownWays {
+                maze: &maze,
+                source: &self.source,
+                home: self.stack.home,
+                most,
+                area,
+                parts: Default::default(),
+            };
+            for (storey, missing) in missing {
+                let mut lit = self.lit[storey].take().unwrap_or_else(|| {
+                    let tiles = self.reach.size[0] * self.reach.size[1];
+                    let count = tiles * steps * steps;
+                    Lit {
+                        ground: vec![0.0; count],
+                        raised: vec![0.0; if self.stack.deep { count } else { 0 }],
+                        done: vec![false; tiles],
+                    }
+                });
+                self.trace(&maze, &ways, (storey, &missing), &mut lit);
+                for index in (0..missing.len()).filter(|index| missing[*index]) {
+                    let before = before.get(&(storey, index)).unwrap_or(&DARK);
+                    if !lit.is(self.first(index), stride, steps, before) {
+                        changes.tile(self.stack.storeys[storey].level, self.tile(index));
+                    }
+                }
+                self.lit[storey] = Some(lit);
+            }
+        }
+    }
+
+    /// Takes the light from the tiles of a storey that changed walls may touch.
+    fn forget(
+        &mut self,
+        maze: &Maze,
+        (storey, stale): (usize, &[bool]),
+        before: &mut BTreeMap<(usize, usize), TileLit>,
+    ) {
+        let Some(mut lit) = self.lit[storey].take() else {
             return;
         };
-        let most = [*first, *last];
-        let maze = Maze::new(self, old);
-        self.source = self.source(&maze);
-        let old = old.filter(|old| old.source == self.source);
-        let ways = KnownWays {
-            maze: &maze,
-            source: &self.source,
-            home: self.stack.home,
-            most,
-            parts: Default::default(),
-            stale: OnceCell::new(),
-        };
-        for (storey, missing) in missing {
-            let old = old.and_then(|old| old.lit[storey].as_ref());
-            let mut lit = self.lit[storey].take().unwrap_or_else(|| {
-                let tiles = self.reach.size[0] * self.reach.size[1];
-                let count = tiles * (self.steps * self.steps) as usize;
-                Lit {
-                    ground: vec![0.0; count],
-                    raised: vec![0.0; if self.stack.deep { count } else { 0 }],
-                    done: vec![false; tiles],
-                }
-            });
-            self.trace(&maze, &ways, (storey, &missing), old, &mut lit);
-            self.lit[storey] = Some(lit);
+        let steps = self.steps as usize;
+        let across = self.reach.size[0];
+        for index in 0..lit.done.len() {
+            let tile = [index % across, index / across].map(|side| side as i64);
+            // A solid tile shows the light beside it, so its neighbours count.
+            let near = SIDES.map(|[x, y]| [tile[0] + x, tile[1] + y]);
+            if lit.done[index]
+                && (stale[maze.place(tile)] || near.iter().any(|tile| stale[maze.place(*tile)]))
+            {
+                lit.done[index] = false;
+                let light = lit.take(self.first(index), across * steps, steps);
+                before.insert((storey, index), light);
+            }
         }
+        self.lit[storey] = Some(lit);
+    }
+
+    /// The tile of the world at a place in the reach.
+    fn tile(&self, index: usize) -> [i64; 2] {
+        let across = self.reach.size[0];
+        let place = [index % across, index / across];
+        [0, 1].map(|axis| self.reach.origin[axis] + place[axis] as i64)
     }
 
     /// The light on a level, if it reaches it.
@@ -691,47 +884,23 @@ impl Mask {
         near * near
     }
 
-    /// Works out the light on the missing tiles of a storey, or takes it from
-    /// `old` where changed walls cannot have touched it.
+    /// Works out the light on the missing tiles of a storey, which have none.
     #[allow(clippy::cast_precision_loss)]
     fn trace(
         &self,
         maze: &Maze,
         ways: &KnownWays<'_>,
         (storey, missing): (usize, &[bool]),
-        old: Option<&Lit>,
         lit: &mut Lit,
     ) {
         let sight = Sight::new(self, maze, ways, storey);
         let steps = self.steps as usize;
-        let [across, down] = self.reach.size;
-        let old = old.map(|old| (old, ways.stale(storey)));
-        // A solid tile shows the light beside it, so its neighbours count.
-        let same = |stale: &[bool], tile: [i64; 2]| {
-            let near = SIDES.map(|[x, y]| [tile[0] + x, tile[1] + y]);
-            !stale[maze.place(tile)] && near.iter().all(|tile| !stale[maze.place(*tile)])
-        };
-        for (y, x) in (0..down).flat_map(|y| (0..across).map(move |x| (y, x))) {
-            let index = y * across + x;
-            if !missing[index] {
-                continue;
-            }
+        let across = self.reach.size[0];
+        for index in (0..missing.len()).filter(|index| missing[*index]) {
             lit.done[index] = true;
-            let tile = [x as i64, y as i64];
-            let first = (y * across * steps + x) * steps;
+            let tile = [index % across, index / across].map(|side| side as i64);
+            let first = self.first(index);
             let row = |row: usize| first + row * across * steps;
-            if let Some((old, stale)) = old
-                && old.done[index]
-                && same(stale, tile)
-            {
-                for row in (0..steps).map(|step| row(step)..row(step) + steps) {
-                    lit.ground[row.clone()].copy_from_slice(&old.ground[row.clone()]);
-                    if self.stack.deep {
-                        lit.raised[row.clone()].copy_from_slice(&old.raised[row]);
-                    }
-                }
-                continue;
-            }
             sight.light(tile, |[column, step], light| {
                 lit.ground[row(step) + column] = light[0];
                 if self.stack.deep {
@@ -1195,8 +1364,25 @@ struct KnownWays<'a> {
     home: usize,
     /// The lowest and the highest storey asked for.
     most: [usize; 2],
+    /// The cells asked for. Nothing is found out about others, unless they are
+    /// on the way.
+    area: Cells,
     parts: [PartWays; 8],
-    stale: OnceCell<[Vec<Vec<bool>>; 2]>,
+}
+
+/// The storeys from a light's down, or from there up, as far as `most`, the
+/// lowest and the highest asked for.
+fn storeys_from(
+    home: usize,
+    [low, high]: [usize; 2],
+    up: bool,
+) -> impl Iterator<Item = usize> + Clone {
+    let count = if up {
+        high.max(home) - home
+    } else {
+        home - low.min(home)
+    };
+    (0..=count).map(move |away| if up { home + away } else { home - away })
 }
 
 /// The ways to one part of a source, by storey, once asked for.
@@ -1209,53 +1395,36 @@ struct PartWays {
 }
 
 impl KnownWays<'_> {
-    /// From the light's storey down and from there up, as far as asked for.
-    fn storeys(&self) -> [impl Iterator<Item = usize>; 2] {
-        let (home, [low, high]) = (self.home, self.most);
-        let (down, up) = (home - low.min(home), high.max(home) - home);
-        [(down, false), (up, true)].map(|(count, up)| {
-            (0..=count).map(move |away| if up { home + away } else { home - away })
-        })
-    }
-
     /// The ways to a part from each tile of a storey.
     fn get(&self, part: usize, storey: usize) -> &[Ways] {
         let known = &self.parts[part];
         let to = self.source[part];
         let (home, edges) = known
             .home
-            .get_or_init(|| self.maze.ways_home(self.home, to));
+            .get_or_init(|| self.maze.ways_home(self.home, to, self.area));
         if storey == self.home {
             return home;
         }
         let up = usize::from(storey > self.home);
         let away = known.away[up].get_or_init(|| {
-            let [down, higher] = self.storeys();
             let mut all: Vec<Vec<Ways>> = Vec::new();
             let mut add = |at: usize| {
                 let before = all.last().unwrap_or(home);
-                let ways = self.maze.ways_on((self.home, at), before, edges, to);
+                let ways = self
+                    .maze
+                    .ways_on((self.home, at), before, edges, (to, self.area));
                 all.push(ways);
             };
-            if up == 0 {
-                down.skip(1).for_each(&mut add);
-            } else {
-                higher.skip(1).for_each(&mut add);
-            }
+            let storeys = storeys_from(self.home, self.most, up == 1);
+            storeys.skip(1).for_each(&mut add);
             all
         });
         &away[storey.abs_diff(self.home) - 1]
     }
-
-    /// Whether walls that changed may lie on a way from each tile.
-    fn stale(&self, storey: usize) -> &[bool] {
-        let both = self.stale.get_or_init(|| {
-            self.storeys()
-                .map(|storeys| self.maze.stale(storeys, self.source))
-        });
-        &both[usize::from(storey > self.home)][storey.abs_diff(self.home)]
-    }
 }
+
+/// The first and the last cell of a rectangle, each by column and row.
+type Cells = [[usize; 2]; 2];
 
 /// The walls around a light, for finding ways through them.
 struct Maze {
@@ -1268,8 +1437,8 @@ struct Maze {
 impl Maze {
     const MARGIN: usize = 2;
 
-    /// The walls around a light, and which differ from those around `old`.
-    fn new(mask: &Mask, old: Option<&Mask>) -> Self {
+    /// The walls around a light, and which differ from these `old` ones.
+    fn new(mask: &Mask, old: Option<&[Vec<Wall>]>) -> Self {
         let size = mask.reach.size.map(|side| side + 2 * Self::MARGIN);
         let mut maze = Self {
             cells: vec![vec![Cell::default(); size[0] * size[1]]; mask.walls.len()],
@@ -1294,7 +1463,7 @@ impl Maze {
                     stop(next, 1 << ((side + 2) % 4), opacity);
                 }
             }
-            if let Some(old) = old.map(|old| &old.walls[storey])
+            if let Some(old) = old.map(|old| &old[storey])
                 && old != walls
             {
                 for (index, tile) in tiles().enumerate() {
@@ -1312,6 +1481,11 @@ impl Maze {
     fn place(&self, [x, y]: [i64; 2]) -> usize {
         let margin = Self::MARGIN as i64;
         (y + margin) as usize * self.size[0] + (x + margin) as usize
+    }
+
+    /// All of its cells.
+    fn all(&self) -> Cells {
+        [[0; 2], self.size.map(|side| side - 1)]
     }
 
     /// The tile at a place.
@@ -1348,7 +1522,7 @@ impl Maze {
             }
             for (index, end) in ends.iter().enumerate() {
                 if !ends[..index].contains(end) {
-                    self.outwards(*end, |here, sides| {
+                    self.outwards(*end, self.all(), |here, sides| {
                         for side in sides.into_iter().flatten() {
                             stale[here] |= stale[self.beside(here, side)];
                         }
@@ -1360,15 +1534,18 @@ impl Maze {
         all
     }
 
-    /// Goes over all tiles from one outwards, each with its sides towards that
-    /// one along x and along y, so every such step leads to a tile it has been
-    /// to.
-    fn outwards(&self, goal: usize, mut visit: impl FnMut(usize, [Option<usize>; 2])) {
-        let [across, down] = self.size;
+    /// Goes over the tiles of an area, and those between it and a goal, from the
+    /// goal outwards. Each comes with its sides towards the goal along x and
+    /// along y, so every such step leads to a tile it has been to.
+    fn outwards(&self, goal: usize, area: Cells, mut visit: impl FnMut(usize, [Option<usize>; 2])) {
+        let across = self.size[0];
         let [end_x, end_y] = [goal % across, goal / across];
-        let order = |end: usize, side: usize| (end..side).chain((0..end).rev());
-        for y in order(end_y, down) {
-            for x in order(end_x, across) {
+        let order = |axis: usize, end: usize| {
+            let [first, last] = area.map(|corner| corner[axis]);
+            (end..=last.max(end)).chain((first.min(end)..end).rev())
+        };
+        for y in order(1, end_y) {
+            for x in order(0, end_x) {
                 let sides = [
                     (x != end_x).then_some(if x < end_x { 1 } else { 3 }),
                     (y != end_y).then_some(if y < end_y { 2 } else { 0 }),
@@ -1381,11 +1558,11 @@ impl Maze {
     /// What is known of the ways from every tile of the light's storey to a part
     /// of the source, and the edges of the tiles towards it along x and y, which
     /// are the same on every storey.
-    fn ways_home(&self, home: usize, part: [f32; 3]) -> (Vec<Ways>, Vec<[Span; 2]>) {
+    fn ways_home(&self, home: usize, part: [f32; 3], area: Cells) -> (Vec<Ways>, Vec<[Span; 2]>) {
         let goal = self.goal(part);
         let end = self.tile(goal);
         let mut edges = vec![[Span::ALL; 2]; self.cells[home].len()];
-        self.outwards(goal, |here, sides| {
+        self.outwards(goal, area, |here, sides| {
             let tile = self.tile(here);
             for (side, edge) in sides.into_iter().zip(&mut edges[here]) {
                 if let Some(side) = side {
@@ -1393,7 +1570,7 @@ impl Maze {
                 }
             }
         });
-        (self.ways(home, None, &edges, goal), edges)
+        (self.ways(home, None, &edges, goal, area), edges)
     }
 
     /// The same for a storey away from the light's `home`, from what is known of
@@ -1403,11 +1580,11 @@ impl Maze {
         (home, at): (usize, usize),
         before: &[Ways],
         edges: &[[Span; 2]],
-        part: [f32; 3],
+        (part, area): ([f32; 3], Cells),
     ) -> Vec<Ways> {
         let next = if at > home { at - 1 } else { at + 1 };
         let before = Some((next, before, next == home));
-        self.ways(at, before, edges, self.goal(part))
+        self.ways(at, before, edges, self.goal(part), area)
     }
 
     /// The place of the tile a part of the source is in.
@@ -1430,11 +1607,12 @@ impl Maze {
         before: Option<(usize, &[Ways], bool)>,
         edges: &[[Span; 2]],
         goal: usize,
+        area: Cells,
     ) -> Vec<Ways> {
         let end = self.tile(goal);
         let mut ways = vec![Ways::NONE; self.cells[at].len()];
         let cells = &self.cells[at];
-        self.outwards(goal, |here, sides| {
+        self.outwards(goal, area, |here, sides| {
             let tile = self.tile(here);
             let wraps = tile[0] > end[0];
             let mut found = Ways {
@@ -1561,17 +1739,8 @@ struct Inputs {
     ambient: BTreeMap<i16, Arc<AmbientField>>,
     fog: BTreeMap<i16, Arc<FogField>>,
     fog_style: FogStyle,
-    sky: Option<SkyShown>,
-}
-
-/// The sky's light in a field, the same only if it was not worked out again.
-#[derive(Clone, Debug)]
-struct SkyShown(Arc<Vec<SkyLevel>>);
-
-impl PartialEq for SkyShown {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
+    /// Which of the sky's lights it has, by [`SkyCache::revision`].
+    sky: Option<u64>,
 }
 
 /// What a world keeps of its light between frames. It only saves work: a
@@ -1671,9 +1840,23 @@ impl Shown {
     }
 
     /// Whether a square, counted in squares of the world, is one of these.
-    pub fn square(&self, squares: &[bool], [x, y]: [i64; 2]) -> bool {
-        let place = [x - self.first[0], y - self.first[1]].map(usize::try_from);
-        matches!(place, [Ok(x), Ok(y)] if x < self.size[0] && squares.get(y * self.size[0] + x) == Some(&true))
+    pub fn square(&self, squares: &[bool], square: [i64; 2]) -> bool {
+        let place = self.place(square);
+        place.is_some_and(|place| squares.get(place) == Some(&true))
+    }
+
+    /// Where a square of the world is among those of a level.
+    fn place(&self, [x, y]: [i64; 2]) -> Option<usize> {
+        match [x - self.first[0], y - self.first[1]].map(usize::try_from) {
+            [Ok(x), Ok(y)] if x < self.size[0] && y < self.size[1] => Some(y * self.size[0] + x),
+            _ => None,
+        }
+    }
+
+    /// The square of the world at a place among those of a level.
+    fn square_at(&self, place: usize) -> [i64; 2] {
+        let place = [place % self.size[0], place / self.size[0]];
+        [0, 1].map(|axis| self.first[axis] + place[axis] as i64)
     }
 
     fn has(&self, squares: &[bool], tile: [i64; 2]) -> bool {
@@ -1818,7 +2001,7 @@ pub(crate) fn light_quads(
         shown.add(place(&levels), corner(0), corner(2));
     }
     let front = front(view.camera.projection);
-    let mut inputs = Inputs {
+    let inputs = Inputs {
         lighting,
         front,
         origin: first,
@@ -1835,27 +2018,54 @@ pub(crate) fn light_quads(
         fog_style: view.fog_style,
         sky: None,
     };
-    inputs.sky = sky(view, objects, &inputs, &mut cache.sky);
-    if let Some((last, field)) = &cache.last
-        && *last == inputs
-    {
-        return Ok(Some(Arc::clone(field)));
-    }
-    let field = Arc::new(field(&inputs, &mut cache.masks).map_err(Error::Scene)?);
-    cache.last = Some((inputs, Arc::clone(&field)));
-    Ok(Some(field))
+    lit(view, objects, inputs, cache).map(Some)
 }
 
-/// The light of a view's sky in the field `inputs` describe.
+/// The field that `inputs` describe, but for the sky.
+fn lit(
+    view: &WorldView,
+    objects: &[&WorldObject],
+    mut inputs: Inputs,
+    cache: &mut LightCache,
+) -> Result<Arc<LightField>, Error> {
+    // An equal one shared is known to be equal at a glance.
+    if let Some((last, _)) = &cache.last
+        && last.shown == inputs.shown
+    {
+        inputs.shown = Arc::clone(&last.shown);
+    }
+    let sky_changes = sky(view, objects, &inputs, &mut cache.sky);
+    inputs.sky = view.sky.map(|_| cache.sky.revision());
+    // Only a field that is all done says what the next one can take from it.
+    let last = match cache.last.take() {
+        Some((last, field)) if last == inputs => {
+            cache.last = Some((last, Arc::clone(&field)));
+            return Ok(field);
+        }
+        last => last,
+    };
+    let field = field(
+        &inputs,
+        last.as_ref(),
+        &mut cache.masks,
+        (cache.sky.levels(), &sky_changes),
+    );
+    let field = Arc::new(field.map_err(Error::Scene)?);
+    cache.last = Some((inputs, Arc::clone(&field)));
+    Ok(field)
+}
+
+/// Works out the light of a view's sky in the field `inputs` describe, and says
+/// where it changed.
 fn sky(
     view: &WorldView,
     objects: &[&WorldObject],
     inputs: &Inputs,
     cache: &mut SkyCache,
-) -> Option<SkyShown> {
+) -> SkyChanges {
     let Some(sky) = view.sky else {
         *cache = SkyCache::default();
-        return None;
+        return SkyChanges::default();
     };
     let tile_height = inputs.lighting.tile_height;
     let casters = casters(
@@ -1880,7 +2090,7 @@ fn sky(
         storeys: inputs.storeys.clone(),
         walls: view.walls.clone(),
     };
-    Some(SkyShown(cache.levels(&inputs, casters)))
+    cache.update(&inputs, casters)
 }
 
 /// About how many tiles a camera has in view, wherever it is.
@@ -1907,59 +2117,193 @@ thread_local! {
     pub(crate) static WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Refreshes the masks of the lights in reach and lays out every level.
+/// The shown squares of a field whose light may be other than in the last one.
+/// All others are taken from there.
+struct Changes {
+    shown: Arc<Shown>,
+    /// Per level of the field, by its squares row by row.
+    squares: Vec<Vec<bool>>,
+}
+
+impl Changes {
+    /// What of a field cannot be in the last one: everything if there is none
+    /// or it was made in other ways, or else what did not show there.
+    #[allow(clippy::float_cmp)]
+    fn new(inputs: &Inputs, last: Option<&Inputs>) -> Self {
+        // Squares on the edge of a field that does not begin with one are
+        // not whole.
+        let whole = |inputs: &Inputs| {
+            let sides = [0, 1].map(|axis| {
+                inputs.origin[axis].rem_euclid(FIELD_STEP) == 0
+                    && i64::from(inputs.size[axis]) % FIELD_STEP == 0
+            });
+            sides == [true; 2]
+        };
+        let last = last.filter(|last| {
+            whole(inputs)
+                && whole(last)
+                && last.lighting == inputs.lighting
+                && last.front == inputs.front
+                && last.fog_style == inputs.fog_style
+        });
+        let shown = Arc::clone(&inputs.shown);
+        let squares = shown.levels.iter().map(|(level, squares)| {
+            let faced = |inputs: &Inputs| inputs.faced.binary_search(level).is_ok();
+            let before = last
+                .filter(|last| faced(last) || !faced(inputs))
+                .and_then(|last| Some((last, last.shown.level(*level)?)));
+            let Some((last, before)) = before else {
+                return squares.clone();
+            };
+            if Arc::ptr_eq(&last.shown, &inputs.shown) {
+                return vec![false; squares.len()];
+            }
+            let places = (0..squares.len()).map(|place| shown.square_at(place));
+            places
+                .zip(squares)
+                .map(|(square, shows)| *shows && !last.shown.square(before, square))
+                .collect()
+        });
+        Self {
+            squares: squares.collect(),
+            shown,
+        }
+    }
+
+    /// Notes a square of a level, counted in squares of the world.
+    fn square(&mut self, level: i16, square: [i64; 2]) {
+        let levels = &self.shown.levels;
+        let Ok(index) = levels.binary_search_by_key(&level, |(level, _)| *level) else {
+            return;
+        };
+        if let Some(place) = self.shown.place(square)
+            && levels[index].1[place]
+        {
+            self.squares[index][place] = true;
+        }
+    }
+
+    /// Notes a tile of a level.
+    fn tile(&mut self, level: i16, tile: [i64; 2]) {
+        self.square(level, tile.map(|side| side.div_euclid(FIELD_STEP)));
+    }
+
+    /// Notes all tiles that a mask lights.
+    fn lamp(&mut self, mask: &Mask) {
+        let steps = mask.steps as usize;
+        let stride = mask.reach.size[0] * steps;
+        for (storey, lit) in mask.stack.storeys.iter().zip(&mask.lit) {
+            let Some(lit) = lit else {
+                continue;
+            };
+            for index in (0..lit.done.len()).filter(|index| lit.done[*index]) {
+                if !lit.is(mask.first(index), stride, steps, &DARK) {
+                    self.tile(storey.level, mask.tile(index));
+                }
+            }
+        }
+    }
+
+    /// Notes the tiles near those that differ between what two fields say of a
+    /// level: `get` gives that for a tile of the world.
+    fn around<T: PartialEq>(
+        &mut self,
+        inputs: &Inputs,
+        level: i16,
+        near: i64,
+        get: impl Fn([i64; 2]) -> [T; 2],
+    ) {
+        let [across, down] = inputs.size.map(i64::from);
+        for y in -near..down + near {
+            for x in -near..across + near {
+                let tile = [inputs.origin[0] + x, inputs.origin[1] + y];
+                let [before, now] = get(tile);
+                if before == now {
+                    continue;
+                }
+                let [from, to] =
+                    [-near, near].map(|by| tile.map(|side| (side + by).div_euclid(FIELD_STEP)));
+                for y in from[1]..=to[1] {
+                    for x in from[0]..=to[0] {
+                        self.square(level, [x, y]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Notes the tiles near those where walls, fog or the share of ambient light
+    /// differ from the last field's.
+    fn fields(&mut self, inputs: &Inputs, last: &Inputs) {
+        for level in &inputs.levels {
+            // Fog counts from the tiles beside a tile.
+            let fog = [last, inputs].map(|inputs| inputs.fog.get(level));
+            if fog[0] != fog[1] {
+                self.around(inputs, *level, 1, |tile| {
+                    fog.map(|fog| fog.map_or(Visibility::Visible, |fog| fog.get(tile)))
+                });
+            }
+            // A solid tile takes its share from those beside it, whose corners
+            // look at the tiles around them. Without shares, walls say nothing.
+            let ambient = [last, inputs].map(|inputs| inputs.ambient.get(level));
+            let walls = [last, inputs].map(|inputs| inputs.walls.get(level));
+            if ambient[0] != ambient[1] || ambient[1].is_some() && walls[0] != walls[1] {
+                self.around(inputs, *level, 2, |tile| {
+                    [0, 1].map(|index| {
+                        (
+                            ambient[index].map_or([u8::MAX; 3], |field| field.get(tile)),
+                            walls[index].map_or_else(Wall::default, |field| field.get(tile)),
+                        )
+                    })
+                });
+            }
+        }
+    }
+}
+
+/// Refreshes the masks of the lights in reach, and lays out every level. What
+/// did not change is taken from the last field.
 fn field(
     inputs: &Inputs,
+    last: Option<&(Inputs, Arc<LightField>)>,
     masks: &mut Vec<(u32, Mask)>,
+    (sky, sky_changes): (&[SkyLevel], &SkyChanges),
 ) -> Result<LightField, tilewright_scene::Error> {
+    let earlier = last.map(|(last, _)| last);
+    let last =
+        last.filter(|(last, _)| last.sky.is_some() == inputs.sky.is_some() && !sky_changes.all);
+    let mut changes = Changes::new(inputs, last.map(|(last, _)| last));
+    if let Some((last, _)) = last {
+        changes.fields(inputs, last);
+        for (level, x, y) in &sky_changes.squares {
+            changes.square(*level, [*x, *y]);
+        }
+    }
+    refresh(inputs, earlier, masks, &mut changes);
     let steps = inputs.lighting.steps;
-    let mut kept = std::mem::take(masks).into_iter().peekable();
-    for (id, light) in &inputs.lights {
-        while kept.next_if(|(old, _)| old < id).is_some() {}
-        let old = kept.next_if(|(old, _)| old == id).map(|(_, mask)| mask);
-        let Reach { origin, size } = Reach::of(light);
-        let in_view = [0, 1].into_iter().all(|axis| {
-            origin[axis] < inputs.origin[axis] + i64::from(inputs.size[axis])
-                && origin[axis] + size[axis] as i64 > inputs.origin[axis]
-        });
-        let stack = Stack::of(light, &inputs.lighting, &inputs.storeys);
-        let shown = |storey: &Storey| inputs.levels.binary_search(&storey.level).is_ok();
-        if !in_view || !stack.storeys.iter().any(shown) {
-            // It may come back into view as it was.
-            masks.extend(
-                old.filter(|mask| mask.holds(light, steps, inputs.front, &stack))
-                    .map(|mask| (*id, mask)),
-            );
+    let count = inputs.levels.len() + inputs.faced.len();
+    let layers = Layers {
+        across: inputs.size[0] as usize * steps as usize,
+        down: inputs.size[1] as usize * steps as usize,
+        levels: inputs.levels.len(),
+    };
+    let mut samples = layers.kept(inputs, last, &changes);
+    let mut sums = Sums::new(steps as usize);
+    for (index, level) in inputs.levels.iter().enumerate() {
+        let faces = inputs.faced.binary_search(level).ok();
+        let squares = &changes.squares[index];
+        if !squares.contains(&true) {
             continue;
         }
-        let walls =
-            |storey: &Storey| Mask::walls(light, inputs.walls.get(&storey.level).map(Arc::as_ref));
-        let walls: Vec<_> = stack.storeys.iter().map(walls).collect();
-        let old = old.filter(|mask| mask.holds(light, steps, inputs.front, &stack));
-        let mask = match old {
-            Some(mut mask) if mask.walls == walls => {
-                mask.light(&inputs.shown, None);
-                mask
-            }
-            old => {
-                let mut mask = Mask::new(light, steps, inputs.front, stack, walls);
-                mask.light(&inputs.shown, old.as_ref());
-                mask
-            }
-        };
-        masks.push((*id, mask));
-    }
-    let [width, height] = inputs.size.map(|side| side as usize * steps as usize);
-    let plane = 2 * width * height;
-    let count = inputs.levels.len() + inputs.faced.len();
-    let mut samples = vec![[0; 4]; plane * count];
-    let (levels, faces) = samples.split_at_mut(plane * inputs.levels.len());
-    for (index, level) in inputs.levels.iter().enumerate() {
-        let sky = inputs.sky.as_ref().map(|levels| &levels.0[index]);
+        let sky = inputs.sky.and_then(|_| sky.get(index));
         let light = Plane::new(inputs, *level, sky, masks);
-        light.write(&mut levels[index * plane..][..plane]);
-        if let Ok(index) = inputs.faced.binary_search(level) {
-            light.write_edges(masks, *level, &mut faces[index * plane..][..plane]);
+        for place in (0..squares.len()).filter(|place| squares[*place]) {
+            let square = changes.shown.square_at(place);
+            light.write(square, &mut sums, layers.of(&mut samples, index));
+            if let Some(faces) = faces {
+                let layer = inputs.levels.len() + faces;
+                light.write_edges(square, &mut sums, layers.of(&mut samples, layer));
+            }
         }
     }
     LightField::new(
@@ -1971,6 +2315,248 @@ fn field(
     )
 }
 
+/// Brings the masks of the lights in reach up to date.
+#[allow(clippy::float_cmp)]
+fn refresh(
+    inputs: &Inputs,
+    last: Option<&Inputs>,
+    masks: &mut Vec<(u32, Mask)>,
+    changes: &mut Changes,
+) {
+    let steps = inputs.lighting.steps;
+    let same_shown = last.is_some_and(|last| Arc::ptr_eq(&last.shown, &inputs.shown));
+    // The levels whose walls are still those of the last field.
+    let same_walls: Vec<i16> = last.map_or_else(Vec::new, |last| {
+        let levels = inputs.storeys.iter().map(|(level, _)| *level);
+        levels
+            .filter(|level| last.walls.get(level) == inputs.walls.get(level))
+            .collect()
+    });
+    let colors = |inputs: &Inputs| -> Vec<(u32, [f32; 3])> {
+        let lights = inputs.lights.iter().zip(&inputs.brightness);
+        lights
+            .map(|((id, light), brightness)| (*id, light.shown(*brightness)))
+            .collect()
+    };
+    let before = last.map_or_else(Vec::new, colors);
+    let colors = colors(inputs);
+    let mut kept = std::mem::take(masks).into_iter().peekable();
+    for ((id, light), (_, color)) in inputs.lights.iter().zip(&colors) {
+        while let Some((_, gone)) = kept.next_if(|(old, _)| old < id) {
+            changes.lamp(&gone);
+        }
+        let old = kept.next_if(|(old, _)| old == id).map(|(_, mask)| mask);
+        let Reach { origin, size } = Reach::of(light);
+        let stack = Stack::of(light, &inputs.lighting, &inputs.storeys);
+        let shown = |storey: &Storey| inputs.levels.binary_search(&storey.level).is_ok();
+        let in_view = [0, 1].into_iter().all(|axis| {
+            origin[axis] < inputs.origin[axis] + i64::from(inputs.size[axis])
+                && origin[axis] + size[axis] as i64 > inputs.origin[axis]
+        }) && stack.storeys.iter().any(shown);
+        let old = old.and_then(|mask| {
+            if mask.holds(light, steps, inputs.front) {
+                return mask.restacked(stack.clone(), changes);
+            }
+            changes.lamp(&mask);
+            None
+        });
+        if !in_view {
+            // It may come back into view as it was.
+            masks.extend(old.map(|mask| {
+                let mask = Mask {
+                    current: false,
+                    ..mask
+                };
+                (*id, mask)
+            }));
+            continue;
+        }
+        let walls = |storey: &Storey| {
+            let field = inputs.walls.get(&storey.level).map(Arc::as_ref);
+            Mask::walls(light, field)
+        };
+        let walls = || stack.storeys.iter().map(walls).collect::<Vec<_>>();
+        let mask = if let Some(mut mask) = old {
+            // The same in another colour.
+            let place = before.binary_search_by_key(id, |(id, _)| *id);
+            if place.is_ok_and(|place| before[place].1 != *color) {
+                changes.lamp(&mask);
+            }
+            let same = mask.current
+                && stack
+                    .storeys
+                    .iter()
+                    .all(|storey| same_walls.binary_search(&storey.level).is_ok());
+            let walls = (!same).then(walls).filter(|walls| *walls != mask.walls);
+            if !same || !same_shown {
+                mask.light(&inputs.shown, walls, changes);
+            }
+            mask
+        } else {
+            let walls = walls();
+            let mut mask = Mask::new(light, steps, inputs.front, stack, walls);
+            mask.light(&inputs.shown, None, changes);
+            mask
+        };
+        let mask = Mask {
+            current: true,
+            ..mask
+        };
+        masks.push((*id, mask));
+    }
+    for (_, gone) in kept {
+        changes.lamp(&gone);
+    }
+}
+
+/// How a field lists its samples: per level two planes, and then as many for
+/// those with faces.
+struct Layers {
+    /// Samples along each side.
+    across: usize,
+    down: usize,
+    /// Levels before those of faces.
+    levels: usize,
+}
+
+impl Layers {
+    /// The two planes of a level.
+    fn of<'a>(&self, samples: &'a mut [[u16; 4]], index: usize) -> &'a mut [[u16; 4]] {
+        let count = 2 * self.across * self.down;
+        &mut samples[index * count..][..count]
+    }
+
+    /// The samples of a field before anything is worked out: those of the last
+    /// one where nothing changed, and 0 elsewhere.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn kept(
+        &self,
+        inputs: &Inputs,
+        last: Option<&(Inputs, Arc<LightField>)>,
+        changes: &Changes,
+    ) -> Vec<[u16; 4]> {
+        let count = 2 * self.across * self.down * (self.levels + inputs.faced.len());
+        let none = changes
+            .squares
+            .iter()
+            .zip(&changes.shown.levels)
+            .all(|(changed, (_, shown))| changed == shown);
+        let Some((last, field)) = last.filter(|_| !none) else {
+            return vec![[0; 4]; count];
+        };
+        let steps = inputs.lighting.steps as usize;
+        let from = Self {
+            across: last.size[0] as usize * steps,
+            down: last.size[1] as usize * steps,
+            levels: last.levels.len(),
+        };
+        // Whether a square of a level is as it was.
+        let keeps = |index: usize, place: usize| {
+            changes.shown.levels[index].1[place] && !changes.squares[index][place]
+        };
+        let alike = last.origin == inputs.origin
+            && last.size == inputs.size
+            && last.levels == inputs.levels
+            && last.faced == inputs.faced;
+        let mut samples = if alike {
+            field.samples().to_vec()
+        } else {
+            vec![[0; 4]; count]
+        };
+        for (index, level) in inputs.levels.iter().enumerate() {
+            let Ok(before) = last.levels.binary_search(level) else {
+                continue;
+            };
+            let mut layers = vec![(before, index)];
+            if let [Ok(before), Ok(now)] =
+                [last, inputs].map(|inputs| inputs.faced.binary_search(level))
+            {
+                layers.push((from.levels + before, self.levels + now));
+            }
+            let shown_before = last.shown.level(*level).unwrap_or_default();
+            for place in 0..changes.squares[index].len() {
+                let square = changes.shown.square_at(place);
+                let keep = keeps(index, place);
+                // What stays is there, and what changes is written over.
+                if alike
+                    && (keep
+                        || changes.shown.levels[index].1[place]
+                        || !last.shown.square(shown_before, square))
+                    || !alike && !keep
+                {
+                    continue;
+                }
+                let start = |origin: [i64; 2]| {
+                    [0, 1].map(|axis| (square[axis] * FIELD_STEP - origin[axis]) as usize * steps)
+                };
+                let into = start(inputs.origin);
+                let side = SIDE * steps;
+                for (before, now) in &layers {
+                    for row in 0..2 * side {
+                        // The rows on the ground and then those high above it.
+                        let (plane, row) = (row / side, row % side);
+                        let first = |layers: &Self, layer: usize, [x, y]: [usize; 2]| {
+                            ((2 * layer + plane) * layers.down + y + row) * layers.across + x
+                        };
+                        let to = first(self, *now, into);
+                        let to = &mut samples[to..to + side];
+                        if keep {
+                            let at = first(&from, *before, start(last.origin));
+                            to.copy_from_slice(&field.samples()[at..at + side]);
+                        } else {
+                            to.fill([0; 4]);
+                        }
+                    }
+                }
+            }
+        }
+        samples
+    }
+}
+
+/// A light on a level while its field is put together.
+struct Lamp<'a> {
+    mask: &'a Mask,
+    lit: &'a Lit,
+    color: [f32; 3],
+    /// The first tile it reaches, from the field's first.
+    first: [i64; 2],
+    /// The middle of its source.
+    middle: [f32; 2],
+    softness: f32,
+}
+
+/// Tiles along a square of [`FIELD_STEP`] tiles, and on all of it.
+#[allow(clippy::cast_possible_truncation)]
+const SIDE: usize = FIELD_STEP as usize;
+const SQUARE: usize = SIDE * SIDE;
+
+/// The sums of the lights on a square of [`FIELD_STEP`] tiles, as light adds
+/// up, sample by sample. They are used for one square after another.
+struct Sums {
+    /// On the ground and high above it.
+    planes: [Vec<[f32; 3]>; 2],
+    /// The tiles any light reaches.
+    touched: [bool; SQUARE],
+}
+
+impl Sums {
+    fn new(steps: usize) -> Self {
+        let plane = vec![[0.0; 3]; SQUARE * steps * steps];
+        Self {
+            planes: [plane.clone(), plane],
+            touched: [false; SQUARE],
+        }
+    }
+
+    fn clear(&mut self) {
+        for plane in &mut self.planes {
+            plane.fill([0.0; 3]);
+        }
+        self.touched.fill(false);
+    }
+}
+
 /// One level's light while it is put together.
 struct Plane<'a> {
     inputs: &'a Inputs,
@@ -1978,167 +2564,163 @@ struct Plane<'a> {
     ambient: Option<&'a AmbientField>,
     fog: Option<&'a FogField>,
     sky: Option<&'a SkyLevel>,
-    /// The sum of the lights at each sample, as light adds up.
-    local: Vec<[f32; 3]>,
-    /// The same high above the ground; empty if heights do not count.
-    raised: Vec<[f32; 3]>,
-    /// The tiles any light reaches.
-    touched: Vec<bool>,
-    /// The tiles whose light shows.
-    shown: Vec<bool>,
+    /// The lights that reach it, in their order.
+    lamps: Vec<Lamp<'a>>,
 }
 
 impl<'a> Plane<'a> {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn new(
         inputs: &'a Inputs,
         level: i16,
         sky: Option<&'a SkyLevel>,
-        masks: &[(u32, Mask)],
+        masks: &'a [(u32, Mask)],
     ) -> Self {
-        let steps = inputs.lighting.steps as usize;
-        let [across, down] = inputs.size.map(|side| side as usize);
-        let width = across * steps;
-        let mut local = vec![[0.0_f32; 3]; width * down * steps];
-        let mut raised = if inputs.lighting.tile_height > 0.0 {
-            local.clone()
-        } else {
-            Vec::new()
-        };
-        let mut touched = vec![false; across * down];
-        let squares = inputs.shown.level(level).unwrap_or_default();
-        let place = |index: usize| [index % across, index / across].map(|side| side as i64);
-        let shown: Vec<bool> = (0..across * down)
-            .map(place)
-            .map(|[x, y]| [inputs.origin[0] + x, inputs.origin[1] + y])
-            .map(|tile| inputs.shown.has(squares, tile))
-            .collect();
-        #[cfg(test)]
-        WRITTEN.set(WRITTEN.get() + shown.iter().filter(|shown| **shown).count());
-        for ((id, light), brightness) in inputs.lights.iter().zip(&inputs.brightness) {
-            let Ok(index) = masks.binary_search_by_key(id, |(id, _)| *id) else {
-                continue;
-            };
+        let lamps = inputs.lights.iter().zip(&inputs.brightness);
+        let lamps = lamps.filter_map(|((id, light), brightness)| {
+            let index = masks.binary_search_by_key(id, |(id, _)| *id).ok()?;
             let mask = &masks[index].1;
-            let Some(lit) = mask.on(level) else {
-                continue;
-            };
-            let color = light.color.map(|value| value * value * brightness);
-            // The tiles both have, counted from the plane's first and from
-            // the mask's.
-            let shift = [0, 1].map(|axis| mask.reach.origin[axis] - inputs.origin[axis]);
-            let span = |axis: usize, side: usize| {
-                let start = shift[axis].clamp(0, side as i64);
-                let end = (shift[axis] + mask.reach.size[axis] as i64).clamp(start, side as i64);
-                (
-                    start as usize,
-                    end as usize,
-                    (start - shift[axis]).max(0) as usize,
-                )
-            };
-            let (left, right, mask_left) = span(0, across);
-            let (top, bottom, mask_top) = span(1, down);
-            if left == right || top == bottom {
-                continue;
-            }
-            for row in top..bottom {
-                touched[row * across + left..row * across + right].fill(true);
-            }
-            let stride = mask.reach.size[0] * steps;
-            for row in 0..(bottom - top) * steps {
-                let from = (mask_top * steps + row) * stride + mask_left * steps;
-                let into = (top * steps + row) * width + left * steps;
-                let count = (right - left) * steps;
-                let planes = [(&mut local, &lit.ground), (&mut raised, &lit.raised)];
-                for (sums, values) in planes {
-                    // Without heights there is nothing raised.
-                    if values.is_empty() || sums.is_empty() {
-                        continue;
-                    }
-                    for (sum, value) in sums[into..into + count]
-                        .iter_mut()
-                        .zip(&values[from..from + count])
-                    {
-                        for (sum, color) in sum.iter_mut().zip(color) {
-                            *sum += value * color;
-                        }
-                    }
-                }
-            }
-        }
+            Some(Lamp {
+                mask,
+                lit: mask.on(level)?,
+                color: light.shown(*brightness),
+                first: [0, 1].map(|axis| mask.reach.origin[axis] - inputs.origin[axis]),
+                middle: mask.lamp(),
+                softness: light.softness,
+            })
+        });
         Self {
             inputs,
             walls: inputs.walls.get(&level).map(Arc::as_ref),
             ambient: inputs.ambient.get(&level).map(Arc::as_ref),
             fog: inputs.fog.get(&level).map(Arc::as_ref),
             sky,
-            local,
-            raised,
-            touched,
-            shown,
+            lamps: lamps.collect(),
         }
     }
 
-    /// Writes the ground plane and then the raised one where they show.
-    #[allow(clippy::cast_precision_loss)]
-    fn write(&self, samples: &mut [[u16; 4]]) {
+    /// A square's first tile and the one after its last, from the field's
+    /// first.
+    fn span(&self, square: [i64; 2]) -> [[i64; 2]; 2] {
+        let side = |axis: usize, step: i64| {
+            let at = (square[axis] + step) * FIELD_STEP - self.inputs.origin[axis];
+            at.clamp(0, i64::from(self.inputs.size[axis]))
+        };
+        [0, 1].map(|step| [side(0, step), side(1, step)])
+    }
+
+    /// The lights that reach a part of the field, each with the first tile it
+    /// reaches there and the one after the last.
+    fn reaching(
+        &self,
+        [from, to]: [[i64; 2]; 2],
+    ) -> impl Iterator<Item = (&Lamp<'a>, [[i64; 2]; 2])> {
+        self.lamps.iter().filter_map(move |lamp| {
+            let start = [0, 1].map(|axis| from[axis].max(lamp.first[axis]));
+            let end = [0, 1]
+                .map(|axis| to[axis].min(lamp.first[axis] + lamp.mask.reach.size[axis] as i64));
+            (start[0] < end[0] && start[1] < end[1]).then_some((lamp, [start, end]))
+        })
+    }
+
+    /// Writes the ground plane and then the raised one on a square.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    fn write(&self, square: [i64; 2], sums: &mut Sums, samples: &mut [[u16; 4]]) {
         let steps = self.inputs.lighting.steps as usize;
         let [across, down] = self.inputs.size.map(|side| side as usize);
         let width = across * steps;
         let plane = width * down * steps;
+        let deep = self.inputs.lighting.tile_height > 0.0;
+        let span = self.span(square);
+        let from = span[0];
+        // Samples along a square, and tiles.
+        let (side, tiles) = (SIDE * steps, SIDE);
+        sums.clear();
+        for (lamp, [start, end]) in self.reaching(span) {
+            let stride = lamp.mask.reach.size[0] * steps;
+            let count = (end[0] - start[0]) as usize;
+            let [left, top] = [0, 1].map(|axis| (start[axis] - from[axis]) as usize);
+            let [column, row] = [0, 1].map(|axis| (start[axis] - lamp.first[axis]) as usize);
+            for tile in top..top + (end[1] - start[1]) as usize {
+                sums.touched[tile * tiles + left..][..count].fill(true);
+            }
+            for line in 0..(end[1] - start[1]) as usize * steps {
+                let from = (row * steps + line) * stride + column * steps;
+                let into = (top * steps + line) * side + left * steps;
+                for (sums, values) in sums
+                    .planes
+                    .iter_mut()
+                    .zip([&lamp.lit.ground, &lamp.lit.raised])
+                {
+                    // Without heights there is nothing raised.
+                    if values.is_empty() {
+                        continue;
+                    }
+                    let values = &values[from..from + count * steps];
+                    for (sum, value) in sums[into..into + count * steps].iter_mut().zip(values) {
+                        for (sum, color) in sum.iter_mut().zip(lamp.color) {
+                            *sum += value * color;
+                        }
+                    }
+                }
+            }
+        }
         let ambient = self.inputs.lighting.ambient;
         let open = self.encode(ambient.map(|value| value * value), Seen::CLEAR);
         let keep = 1.0 - self.inputs.lighting.fade;
-        for row in 0..down {
-            for column in (0..across).filter(|column| self.shown[row * across + column]) {
-                let tile = [
-                    self.inputs.origin[0] + column as i64,
-                    self.inputs.origin[1] + row as i64,
-                ];
-                let shares = self.shares(tile);
-                let sight = self.sight(tile);
-                let plain =
-                    !self.touched[row * across + column] && shares.is_none() && sight.is_none();
-                // A tile with the same light all over is worked out once.
-                let even = match self.sky {
-                    _ if !plain => None,
-                    None => Some([open; 2]),
-                    Some(sky) if !sky.even[row * across + column] => None,
-                    Some(sky) => {
-                        let index = row * steps * width + column * steps;
-                        Some([0, 1].map(|plane| {
-                            let sky = sky.planes[plane][index];
-                            let light = std::array::from_fn(|channel| {
-                                ambient[channel] * ambient[channel] + sky[channel]
-                            });
-                            self.encode(light, Seen::CLEAR)
-                        }))
-                    }
-                };
-                for (y, x) in (0..steps).flat_map(|y| (0..steps).map(move |x| (y, x))) {
-                    let index = (row * steps + y) * width + column * steps + x;
-                    if let Some(open) = even {
-                        samples[index] = open[0];
-                        samples[plane + index] = open[1];
-                        continue;
-                    }
-                    let at = [x, y].map(|step| step as f32 / (steps - 1) as f32);
-                    let share = shares
-                        .as_ref()
-                        .map_or([1.0; 3], |shares| self.share(tile, shares, at));
-                    let seen = sight.map_or(Seen::CLEAR, |sight| self.seen(sight, at));
-                    let local = self.local[index];
-                    let raised = self.raised.get(index).copied().unwrap_or(local);
-                    let light = |local: [f32; 3], keep: f32, plane: usize| {
-                        let sky = self.sky.map_or([0.0; 3], |sky| sky.planes[plane][index]);
-                        std::array::from_fn(|channel| {
-                            let ambient = ambient[channel] * share[channel];
-                            ambient * ambient + sky[channel] + local[channel] * keep
-                        })
-                    };
-                    samples[index] = self.encode(light(local, 1.0, 0), seen);
-                    samples[plane + index] = self.encode(light(raised, keep, 1), seen);
+        for (row, column) in (span[0][1]..span[1][1])
+            .flat_map(|row| (span[0][0]..span[1][0]).map(move |column| (row, column)))
+        {
+            #[cfg(test)]
+            WRITTEN.set(WRITTEN.get() + 1);
+            let tile = [self.inputs.origin[0] + column, self.inputs.origin[1] + row];
+            let within = [column - from[0], row - from[1]].map(|side| side as usize);
+            let (row, column) = (row as usize, column as usize);
+            let shares = self.shares(tile);
+            let sight = self.sight(tile);
+            let plain =
+                !sums.touched[within[1] * tiles + within[0]] && shares.is_none() && sight.is_none();
+            // A tile with the same light all over is worked out once.
+            let even = match self.sky {
+                _ if !plain => None,
+                None => Some([open; 2]),
+                Some(sky) if !sky.even[row * across + column] => None,
+                Some(sky) => {
+                    let index = row * steps * width + column * steps;
+                    Some([0, 1].map(|plane| {
+                        let sky = sky.planes[plane][index];
+                        let light = std::array::from_fn(|channel| {
+                            ambient[channel] * ambient[channel] + sky[channel]
+                        });
+                        self.encode(light, Seen::CLEAR)
+                    }))
                 }
+            };
+            for (y, x) in (0..steps).flat_map(|y| (0..steps).map(move |x| (y, x))) {
+                let index = (row * steps + y) * width + column * steps + x;
+                if let Some(open) = even {
+                    samples[index] = open[0];
+                    samples[plane + index] = open[1];
+                    continue;
+                }
+                let at = [x, y].map(|step| step as f32 / (steps - 1) as f32);
+                let share = shares.as_ref().map_or([1.0; 3], |shares| shares.at(at));
+                let seen = sight.map_or(Seen::CLEAR, |sight| self.seen(sight, at));
+                let own = (within[1] * steps + y) * side + within[0] * steps + x;
+                let local = sums.planes[0][own];
+                let raised = if deep { sums.planes[1][own] } else { local };
+                let light = |local: [f32; 3], keep: f32, plane: usize| {
+                    let sky = self.sky.map_or([0.0; 3], |sky| sky.planes[plane][index]);
+                    std::array::from_fn(|channel| {
+                        let ambient = ambient[channel] * share[channel];
+                        ambient * ambient + sky[channel] + local[channel] * keep
+                    })
+                };
+                samples[index] = self.encode(light(local, 1.0, 0), seen);
+                samples[plane + index] = self.encode(light(raised, keep, 1), seen);
             }
         }
     }
@@ -2150,48 +2732,45 @@ impl<'a> Plane<'a> {
         clippy::cast_precision_loss,
         clippy::cast_sign_loss
     )]
-    fn write_edges(&self, masks: &[(u32, Mask)], level: i16, samples: &mut [[u16; 4]]) {
+    fn write_edges(&self, square: [i64; 2], sums: &mut Sums, samples: &mut [[u16; 4]]) {
         let steps = self.inputs.lighting.steps as usize;
         let [across, down] = self.inputs.size.map(|side| side as usize);
         let width = across * steps;
         let plane = width * down * steps;
-        let mut local = [vec![[0.0_f32; 3]; plane], vec![[0.0_f32; 3]; plane]];
-        for ((id, light), brightness) in self.inputs.lights.iter().zip(&self.inputs.brightness) {
-            let Ok(index) = masks.binary_search_by_key(id, |(id, _)| *id) else {
-                continue;
-            };
-            let mask = &masks[index].1;
-            let Some(lit) = mask.on(level) else {
-                continue;
-            };
-            let color = light.color.map(|value| value * value * brightness);
-            let (Reach { origin, size }, lamp) = (mask.reach, mask.lamp());
-            for (y, x) in (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (y, x))) {
-                let tile = [origin[0] + x as i64, origin[1] + y as i64];
-                let [column, row] = [0, 1].map(|axis| tile[axis] - self.inputs.origin[axis]);
-                if column < 0 || row < 0 || column >= across as i64 || row >= down as i64 {
-                    continue;
-                }
-                let (column, row) = (column as usize, row as usize);
-                if !self.shown[row * across + column] {
-                    continue;
-                }
+        let span = self.span(square);
+        let side = SIDE * steps;
+        // Where a sample is among the square's.
+        let own = |[column, row]: [i64; 2], [x, y]: [usize; 2]| {
+            let [column, row] = [column - span[0][0], row - span[0][1]].map(|side| side as usize);
+            (row * steps + y) * side + column * steps + x
+        };
+        sums.clear();
+        for (lamp, [start, end]) in self.reaching(span) {
+            let across = lamp.mask.reach.size[0];
+            for (row, column) in (start[1]..end[1])
+                .flat_map(|row| (start[0]..end[0]).map(move |column| (row, column)))
+            {
+                let [x, y] =
+                    [column - lamp.first[0], row - lamp.first[1]].map(|side| side as usize);
                 // Its source as the walls beside it leave it, so a lamp on a wall
                 // is all on its own side.
                 let part = [0, 1].map(|axis| {
                     let edge = [x, y][axis] as f32;
-                    let parts = mask
+                    let ahead = lamp.middle[axis] - edge;
+                    let parts = lamp
+                        .mask
                         .source
-                        .map(|part| in_front(part[axis] - edge, lamp[axis] - edge, light.softness));
+                        .map(|part| in_front(part[axis] - edge, ahead, lamp.softness));
                     parts.iter().sum::<f32>() / parts.len() as f32
                 });
                 for (axis, from, into) in edge_samples(steps) {
-                    let from = (y * steps + from[1]) * size[0] * steps + x * steps + from[0];
-                    let into = (row * steps + into[1]) * width + column * steps + into[0];
+                    let from = (y * steps + from[1]) * across * steps + x * steps + from[0];
+                    let into = own([column, row], into);
                     // Without heights the light is the same high up.
-                    let raised = lit.raised.get(from).unwrap_or(&lit.ground[from]);
-                    for (sums, value) in local.iter_mut().zip([&lit.ground[from], raised]) {
-                        for (sum, color) in sums[into].iter_mut().zip(color) {
+                    let ground = &lamp.lit.ground[from];
+                    let raised = lamp.lit.raised.get(from).unwrap_or(ground);
+                    for (sums, value) in sums.planes.iter_mut().zip([ground, raised]) {
+                        for (sum, color) in sums[into].iter_mut().zip(lamp.color) {
                             *sum += value * color * part[axis];
                         }
                     }
@@ -2200,27 +2779,23 @@ impl<'a> Plane<'a> {
         }
         let ambient = self.inputs.lighting.ambient;
         let keep = [1.0, 1.0 - self.inputs.lighting.fade];
-        for (row, column) in (0..down).flat_map(|row| (0..across).map(move |x| (row, x))) {
-            if !self.shown[row * across + column] {
-                continue;
-            }
-            let tile = [
-                self.inputs.origin[0] + column as i64,
-                self.inputs.origin[1] + row as i64,
-            ];
+        for (row, column) in (span[0][1]..span[1][1])
+            .flat_map(|row| (span[0][0]..span[1][0]).map(move |column| (row, column)))
+        {
+            let tile = [self.inputs.origin[0] + column, self.inputs.origin[1] + row];
             let (shares, sight) = (self.shares(tile), self.sight(tile));
             for (_, from, into) in edge_samples(steps) {
                 let at = from.map(|step| step as f32 / (steps - 1) as f32);
-                let share = shares
-                    .as_ref()
-                    .map_or([1.0; 3], |shares| self.share(tile, shares, at));
+                let share = shares.as_ref().map_or([1.0; 3], |shares| shares.at(at));
                 let seen = sight.map_or(Seen::CLEAR, |sight| self.seen(sight, at));
-                let index = (row * steps + into[1]) * width + column * steps + into[0];
-                for (number, (local, keep)) in local.iter().zip(keep).enumerate() {
+                let index =
+                    (row as usize * steps + into[1]) * width + column as usize * steps + into[0];
+                let local = own([column, row], into);
+                for (number, (sums, keep)) in sums.planes.iter().zip(keep).enumerate() {
                     let sky = self.sky.map_or([0.0; 3], |sky| sky.edges[number][index]);
                     let light = std::array::from_fn(|channel| {
                         let ambient = ambient[channel] * share[channel];
-                        ambient * ambient + sky[channel] + local[index][channel] * keep
+                        ambient * ambient + sky[channel] + sums[local][channel] * keep
                     });
                     samples[number * plane + index] = self.encode(light, seen);
                 }
@@ -2257,28 +2832,52 @@ impl<'a> Plane<'a> {
             .map_or_else(Wall::default, |walls| walls.get(tile))
     }
 
-    /// The shares of ambient light at a tile's corners, clockwise from its x
-    /// and y, or `None` if all of it reaches the tile and those around it.
-    fn shares(&self, tile: [i64; 2]) -> Option<[[f32; 3]; 4]> {
+    /// The shares of ambient light that reach a tile, or `None` if all of it
+    /// reaches the tile and those around it.
+    fn shares(&self, tile: [i64; 2]) -> Option<Shares> {
         let field = self.ambient?;
-        let full = (-1..=1)
-            .all(|y| (-1..=1).all(|x| field.get([tile[0] + x, tile[1] + y]) == [u8::MAX; 3]));
-        (!full).then(|| self.corner_shares(field, tile))
+        let around = AROUND.map(|[x, y]| field.get([tile[0] + x, tile[1] + y]));
+        if around == [[u8::MAX; 3]; 9] {
+            return None;
+        }
+        let wall = |tile| self.wall(tile);
+        if !solid(self.wall(tile)) {
+            return Some(Shares::Open(self.corner_shares(tile, &around)));
+        }
+        let mut sides = [None; 4];
+        // The sides it looks at are the same at every point of it.
+        for (next, _) in lookups(wall, self.inputs.front, tile, [0.5; 2]) {
+            let side = (0..4).find(|side| beside(tile, *side) == next);
+            if let Some(side) = side {
+                let around = AROUND.map(|[x, y]| field.get([next[0] + x, next[1] + y]));
+                sides[side] = Some(self.corner_shares(next, &around));
+            }
+        }
+        let own = around[4].map(|share| f32::from(share) / f32::from(u8::MAX));
+        Some(Shares::Solid { sides, own })
     }
 
     /// Each corner's mean over the tiles around it that open onto the tile,
-    /// so tiles that open onto each other agree there.
-    fn corner_shares(&self, field: &AmbientField, tile: [i64; 2]) -> [[f32; 3]; 4] {
-        let opens = |from: [i64; 2], side: usize| {
-            let next = beside(from, side);
-            let (wall, across) = (self.wall(from), self.wall(next));
-            wall.sides[side] < u8::MAX && across.sides[(side + 2) % 4] < u8::MAX && !solid(across)
+    /// so tiles that open onto each other agree there. The corners go clockwise
+    /// from the tile's x and y. Given what [`AROUND`] it gets.
+    fn corner_shares(&self, tile: [i64; 2], around: &[[u8; 3]; 9]) -> Corners {
+        // The sides of the tiles around each other.
+        let walls = AROUND.map(|[x, y]| self.wall([tile[0] + x, tile[1] + y]));
+        let next = |from: usize, side: usize| match side {
+            0 => from - 3,
+            1 => from + 1,
+            2 => from + 3,
+            _ => from - 1,
+        };
+        let opens = |from: usize, side: usize| {
+            let (wall, across) = (&walls[from], &walls[next(from, side)]);
+            wall.sides[side] < u8::MAX && across.sides[(side + 2) % 4] < u8::MAX && !solid(*across)
         };
         // Around each corner, the sides to cross to go round it one way.
         [[0, 3, 2, 1], [1, 0, 3, 2], [2, 1, 0, 3], [3, 2, 1, 0]].map(|round| {
-            let mut ring = [tile; 4];
+            let mut ring = [4; 4];
             for step in 0..3 {
-                ring[step + 1] = beside(ring[step], round[step]);
+                ring[step + 1] = next(ring[step], round[step]);
             }
             let mut within = [true, false, false, false];
             for step in 0..3 {
@@ -2292,43 +2891,12 @@ impl<'a> Plane<'a> {
             let mut sum = [0.0; 3];
             let mut count = 0.0;
             for (tile, _) in ring.iter().zip(within).filter(|(_, within)| *within) {
-                for (sum, share) in sum.iter_mut().zip(field.get(*tile)) {
+                for (sum, share) in sum.iter_mut().zip(around[*tile]) {
                     *sum += f32::from(share) / f32::from(u8::MAX);
                 }
                 count += 1.0;
             }
             sum.map(|sum| sum / count)
-        })
-    }
-
-    /// The share of ambient light at a point of a tile.
-    fn share(&self, tile: [i64; 2], corners: &[[f32; 3]; 4], at: [f32; 2]) -> [f32; 3] {
-        let blend = |corners: &[[f32; 3]; 4], at: [f32; 2]| {
-            std::array::from_fn(|channel| {
-                let [a, b, c, d] = corners.map(|corner| corner[channel]);
-                let (top, bottom) = (a + (b - a) * at[0], d + (c - d) * at[0]);
-                top + (bottom - top) * at[1]
-            })
-        };
-        if !solid(self.wall(tile)) {
-            return blend(corners, at);
-        }
-        let Some(field) = self.ambient else {
-            return [1.0; 3];
-        };
-        let mut brightest = None;
-        for (tile, at) in lookups(|tile| self.wall(tile), self.inputs.front, tile, at) {
-            let share = blend(&self.corner_shares(field, tile), at);
-            let last = brightest.unwrap_or(share);
-            brightest = Some(std::array::from_fn(|channel| {
-                f32::max(last[channel], share[channel])
-            }));
-        }
-        // Rock with rock all around it shows its own.
-        brightest.unwrap_or_else(|| {
-            field
-                .get(tile)
-                .map(|share| f32::from(share) / f32::from(u8::MAX))
         })
     }
 
@@ -2373,6 +2941,62 @@ impl<'a> Plane<'a> {
                 .map(|tint| (1.0 + (tint - 1.0) * forgotten) * known.min(1.0)),
             grayscale: style.grayscale * forgotten,
         }
+    }
+}
+
+/// The 3 × 3 tiles around one, row by row.
+const AROUND: [[i64; 2]; 9] = [
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [-1, 0],
+    [0, 0],
+    [1, 0],
+    [-1, 1],
+    [0, 1],
+    [1, 1],
+];
+
+/// The shares of ambient light at a tile's corners, clockwise from its x and y.
+type Corners = [[f32; 3]; 4];
+
+/// The shares of ambient light that reach a tile.
+enum Shares {
+    Open(Corners),
+    /// Those of the tiles beside a solid one that it looks at, by the side they
+    /// are on, and its own for rock with rock all around it.
+    Solid {
+        sides: [Option<Corners>; 4],
+        own: [f32; 3],
+    },
+}
+
+impl Shares {
+    /// The share at a point of the tile.
+    fn at(&self, at: [f32; 2]) -> [f32; 3] {
+        let blend = |corners: &Corners, at: [f32; 2]| {
+            std::array::from_fn(|channel| {
+                let [a, b, c, d] = corners.map(|corner| corner[channel]);
+                let (top, bottom) = (a + (b - a) * at[0], d + (c - d) * at[0]);
+                top + (bottom - top) * at[1]
+            })
+        };
+        let (sides, own) = match self {
+            Self::Open(corners) => return blend(corners, at),
+            Self::Solid { sides, own } => (sides, own),
+        };
+        let mut brightest = None;
+        for (side, corners) in sides.iter().enumerate() {
+            let Some(corners) = corners else {
+                continue;
+            };
+            let share = blend(corners, across(side, at));
+            let last = brightest.unwrap_or(share);
+            brightest = Some(std::array::from_fn(|channel| {
+                f32::max(last[channel], share[channel])
+            }));
+        }
+        brightest.unwrap_or(*own)
     }
 }
 
@@ -2463,8 +3087,8 @@ mod tests {
                 source: &mask.source,
                 home: mask.stack.home,
                 most: [0, mask.walls.len() - 1],
+                area: maze.all(),
                 parts: Default::default(),
-                stale: OnceCell::new(),
             };
             for (storey, known) in mask.stack.storeys.iter().enumerate() {
                 for part in 0..8 {
@@ -2507,26 +3131,51 @@ mod tests {
             let mut old = dice.mask(&light, &LEVELS);
             let levels = LEVELS.map(|(level, _)| level);
             let shown = Shown::all([-500; 2], [1_500; 2], &levels);
-            old.light(&shown, None);
+            let mut changes = Changes {
+                squares: shown
+                    .levels
+                    .iter()
+                    .map(|(_, all)| vec![false; all.len()])
+                    .collect(),
+                shown: Arc::new(shown.clone()),
+            };
+            old.light(&shown, None, &mut changes);
             let mut walls = old.walls.clone();
             for _ in 0..=dice.roll(3) {
                 let storey = usize::from(dice.roll(4)) % walls.len();
                 let tile = usize::from(dice.roll(u16::MAX)) % walls[storey].len();
                 walls[storey][tile] = dice.wall();
             }
-            let new = || Mask::new(&light, 4, FRONT, old.stack.clone(), walls.clone());
-            let (mut fresh, mut mask) = (new(), new());
-            fresh.light(&shown, None);
-            mask.light(&shown, Some(&old));
-            for (lit, fresh) in mask.lit.iter().zip(&fresh.lit) {
+            let mut fresh = Mask::new(&light, 4, FRONT, old.stack.clone(), walls.clone());
+            fresh.light(&shown, None, &mut changes);
+            for squares in &mut changes.squares {
+                squares.fill(false);
+            }
+            let mut mask = old.clone();
+            mask.light(&shown, Some(walls), &mut changes);
+            for (storey, (lit, fresh)) in mask.lit.iter().zip(&fresh.lit).enumerate() {
                 let (lit, fresh) = (lit.as_ref().unwrap(), fresh.as_ref().unwrap());
                 assert!(
                     lit.ground == fresh.ground && lit.raised == fresh.raised,
                     "{light:?}"
                 );
+                // Each tile that is lit in another way is noted.
+                let level = mask.stack.storeys[storey].level;
+                let place = levels.iter().position(|other| *other == level).unwrap();
+                let mut before = old.lit[storey].clone().unwrap();
+                let stride = mask.reach.size[0] * 4;
+                for index in 0..lit.done.len() {
+                    let first = mask.first(index);
+                    let square = mask.tile(index).map(|side| side.div_euclid(FIELD_STEP));
+                    assert!(
+                        lit.is(first, stride, 4, &before.take(first, stride, 4))
+                            || changes.squares[place][shown.place(square).unwrap()],
+                        "{light:?}"
+                    );
+                }
             }
             // Some are, or this says nothing.
-            let maze = Maze::new(&mask, Some(&old));
+            let maze = Maze::new(&mask, Some(&old.walls));
             let stale = maze.stale(std::iter::once(mask.stack.home), &mask.source);
             kept += stale[0].iter().filter(|stale| !**stale).count();
         }

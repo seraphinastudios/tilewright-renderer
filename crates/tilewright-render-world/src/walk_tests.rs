@@ -6,13 +6,15 @@
 
 #![allow(
     clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss
 )]
 
 use crate::{
-    AmbientField, Anchor, FogField, HeightField, Level, Light, RetainedWorld, Sky, SkyLight,
-    Visibility, Wall, WallField, WorldObject, WorldUpdate, WorldView,
+    AmbientField, Anchor, FogField, FogStyle, HeightField, Level, Light, Projection, RetainedWorld,
+    Shadow, Sky, SkyLight, UpdateError, Visibility, Wall, WallField, WorldObject, WorldUpdate,
+    WorldView, compile,
     light::WRITTEN,
     light_tests::{OPAQUE, changes, dark, scene, texture},
     sky::{Area, Marks, TRACED},
@@ -241,6 +243,444 @@ fn light_on_a_walk_is_that_of_a_fresh_view() {
             assert!(kept.quads() == fresh.quads(), "step {step}");
         }
     }
+}
+
+/// Dice that always fall the same way.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % sides
+    }
+
+    fn share(&mut self) -> f32 {
+        self.roll(1_000) as f32 / 1_000.0
+    }
+
+    fn opacity(&mut self) -> u8 {
+        [0, OPAQUE, OPAQUE, self.roll(256) as u8][self.roll(4) as usize]
+    }
+
+    fn tile(&mut self) -> [i64; 2] {
+        [0; 2].map(|_: i32| 24 + self.roll(48) as i64)
+    }
+}
+
+/// Something that stands on a tile and casts a shadow.
+fn caster(id: SemanticId, tile: [i64; 2]) -> WorldObject {
+    WorldObject {
+        shadow: Some(Shadow {
+            height: 30.0,
+            radius: 0.8,
+            strength: 0.9,
+        }),
+        ..WorldObject::new(id, tile, 2, Anchor::Standing, texture(16, 16))
+    }
+}
+
+/// Spoils an update in one of the ways that only show in the world as a whole.
+fn spoil(dice: &mut Dice, view: &mut WorldView, update: &mut WorldUpdate) {
+    match dice.roll(3) {
+        // No ground under the tiles that are there.
+        0 => {
+            update.heights = Some(HeightField {
+                origin: [40, 40],
+                width: 1,
+                height: 1,
+                heights: vec![None],
+            });
+        }
+        1 => view.camera.zoom = 0.0,
+        _ => {
+            let broken = Light::new([45.0, 45.0], f32::NAN, [1.0; 3]);
+            update.lights.insert(500, Some(broken));
+        }
+    }
+}
+
+/// A level above the others comes or goes.
+fn top_level(dice: &mut Dice, view: &WorldView, update: &mut WorldUpdate) {
+    let there = view.levels.contains_key(&3);
+    let storey = Level {
+        elevation: 96,
+        heights: HeightField::empty(),
+    };
+    let floor = dice.opacity();
+    let field = WallField {
+        origin: dice.tile(),
+        width: 5,
+        height: 4,
+        tiles: vec![
+            Wall {
+                floor,
+                ..Wall::default()
+            };
+            20
+        ],
+    };
+    update.levels.insert(3, (!there).then(|| Arc::new(storey)));
+    update.walls.insert(3, (!there).then(|| Arc::new(field)));
+}
+
+/// Puts something at random into an update: walls, lamps, levels, what is known
+/// and how it looks, the sky, the ground or what stands on it.
+fn chance(dice: &mut Dice, view: &mut WorldView, update: &mut WorldUpdate) {
+    let level = dice.roll(3) as i16;
+    match dice.roll(11) {
+        0 | 1 => {
+            let Some(field) = view.walls.get(&level) else {
+                return;
+            };
+            let mut field = WallField::clone(field);
+            for _ in 0..=dice.roll(4) {
+                let at = dice.roll(field.tiles.len() as u64) as usize;
+                field.tiles[at] = Wall {
+                    body: dice.opacity(),
+                    sides: [0; 4].map(|_: i32| dice.opacity()),
+                    floor: dice.opacity(),
+                };
+            }
+            update.walls.insert(level, Some(Arc::new(field)));
+        }
+        2 | 3 => {
+            let id = 10 + dice.roll(16) as u32;
+            let lamp = Light {
+                level,
+                height: dice.share() * 40.0,
+                softness: dice.share(),
+                ..Light::new(
+                    dice.tile().map(|at| at as f64 + 0.25),
+                    1.0 + dice.share() * 6.0,
+                    [dice.share(), dice.share(), dice.share()],
+                )
+            };
+            update.lights.insert(id, (dice.roll(4) > 0).then_some(lamp));
+        }
+        8 => {
+            // The last of the lamps goes.
+            if let Some(id) = view.lights.keys().last() {
+                update.lights.insert(*id, None);
+            }
+        }
+        9 => {
+            update.fog_style = Some(FogStyle {
+                tint: [dice.share(), 0.5, dice.share()],
+                grayscale: dice.share(),
+            });
+        }
+        10 => {
+            // Something that casts a shadow comes, moves or goes.
+            let id = SemanticId(90_000 + dice.roll(2) as u32);
+            let tile = [40 + dice.roll(16) as i64, 40 + dice.roll(12) as i64];
+            update
+                .objects
+                .insert(id, (dice.roll(5) > 0).then(|| caster(id, tile)));
+        }
+        4 => {
+            top_level(dice, view, update);
+        }
+        5 => {
+            let mut field = FogField::clone(&view.fog[&0]);
+            let at = dice.roll(field.tiles.len() as u64) as usize;
+            field.tiles[at] = [Visibility::Unseen, Visibility::Visible][dice.roll(2) as usize];
+            update.fog.insert(0, Some(Arc::new(field)));
+            let mut field = AmbientField::clone(&view.ambient[&0]);
+            let at = dice.roll(field.tiles.len() as u64) as usize;
+            field.tiles[at] = [dice.roll(256) as u8; 3];
+            update.ambient.insert(0, Some(Arc::new(field)));
+        }
+        6 => {
+            let mut sky = view.sky.unwrap();
+            sky.open[0] = dice.share();
+            if let Some(sun) = &mut sky.lights[0] {
+                sun.toward[0] = dice.share() - 0.5;
+            }
+            update.sky = Some(Some(sky));
+        }
+        _ => {
+            let heights = (0..48 * 32).map(|_| match dice.roll(12) {
+                0 => Some(dice.roll(20) as i32),
+                _ => Some(4),
+            });
+            update.heights = Some(HeightField {
+                origin: [28, 32],
+                width: 48,
+                height: 32,
+                heights: heights.collect(),
+            });
+        }
+    }
+}
+
+/// Changes a kept world at random, step by step, and compares each with a fresh
+/// view. It starts in the first or the second projection, by the seed.
+fn at_random(seed: u64) {
+    let projections = [
+        Projection::TopDown { tile_size: 16 },
+        Projection::Isometric {
+            tile_width: 32,
+            tile_height: 16,
+        },
+    ];
+    let projection = projections[usize::from(seed > 1)];
+    let mut dice = Dice(seed * 0x9e37_79b9);
+    let mut start = town(2 + seed as u32);
+    start.camera.projection = projection;
+    start.slope_light.strength = 0.5;
+    start.lighting.as_mut().unwrap().ambient = [0.4, 0.5, 0.6];
+    let first = look(&mut start, Town::default(), [48.0, 46.0], true);
+    let mut world = world(&mut start, first);
+    for step in 0..40 {
+        let mut view = world.view();
+        let mut update = WorldUpdate::default();
+        for _ in 0..=dice.roll(3) {
+            chance(&mut dice, &mut view, &mut update);
+        }
+        update.slope_light = Some(start.slope_light);
+        if dice.roll(3) == 0 {
+            view.camera.center[0] += f64::from(dice.share()) * 8.0 - 4.0;
+        }
+        if dice.roll(8) == 0 {
+            view.camera.projection = projections[dice.roll(2) as usize];
+        }
+        if dice.roll(3) == 0 {
+            // A refused frame leaves nothing behind.
+            let (mut view, mut update) = (view.clone(), update.clone());
+            spoil(&mut dice, &mut view, &mut update);
+            let before = world.view();
+            assert!(world.frame(update, view.camera, 0).is_err());
+            assert!(world.view() == before, "seed {seed}, step {step}");
+        }
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        let fresh = scene(&world.view());
+        assert!(kept.light() == fresh.light(), "seed {seed}, step {step}");
+        assert!(kept.quads() == fresh.quads(), "seed {seed}, step {step}");
+    }
+}
+
+// Two tests, so they can run side by side.
+#[test]
+fn whatever_changes_a_kept_world_is_a_fresh_view() {
+    at_random(1);
+}
+
+#[test]
+fn whatever_changes_a_kept_isometric_world_is_a_fresh_view() {
+    at_random(2);
+}
+
+/// Shows a view in a world, then changes both and expects other light, which
+/// must be that of a fresh view.
+fn changed(
+    mut view: WorldView,
+    before: impl Fn(&mut WorldUpdate),
+    after: impl Fn(&mut WorldUpdate),
+) {
+    let first = look(&mut view, Town::default(), [45.0, 45.0], true);
+    let mut world = world(&mut view, first);
+    let mut update = WorldUpdate::default();
+    before(&mut update);
+    let old = world.frame(update, view.camera, 0).unwrap();
+    let mut update = WorldUpdate::default();
+    after(&mut update);
+    let kept = world.frame(update, view.camera, 0).unwrap();
+    assert!(kept.light() != old.light(), "the light stays");
+    let fresh = scene(&world.view());
+    assert!(
+        kept.light() == fresh.light(),
+        "the light is not that of a fresh view"
+    );
+    assert!(
+        kept.quads() == fresh.quads(),
+        "the quads are not those of a fresh view"
+    );
+}
+
+#[test]
+fn the_last_lamp_takes_its_light_with_it() {
+    changed(
+        town(2),
+        |update| {
+            let lamp = Light::new([45.25, 45.25], 4.0, [1.0, 0.5, 0.2]);
+            update.lights.insert(u32::MAX, Some(lamp));
+        },
+        |update| {
+            update.lights.insert(u32::MAX, None);
+        },
+    );
+}
+
+#[test]
+fn a_level_that_moves_out_of_reach_goes_dark() {
+    // Under a sky, all of the level would be worked out again anyway, and so
+    // it would if it left the view.
+    let mut view = town(2);
+    view.sky = None;
+    changed(
+        view,
+        |update| {
+            let lamp = Light {
+                level: 1,
+                height: 20.0,
+                ..Light::new([45.25, 50.25], 6.0, [1.0, 0.5, 0.2])
+            };
+            update.lights.insert(99, Some(lamp));
+            // Nothing keeps it from the level above.
+            update.walls.insert(1, None);
+            update.walls.insert(2, None);
+        },
+        |update| {
+            let level = Level {
+                elevation: 160,
+                heights: HeightField::empty(),
+            };
+            update.levels.insert(2, Some(Arc::new(level)));
+        },
+    );
+}
+
+#[test]
+fn fog_fades_into_the_next_square() {
+    changed(
+        town(4),
+        |update| {
+            update.fog.insert(0, None);
+        },
+        |update| {
+            // The first of a square of 4 by 4 tiles.
+            let field = FogField {
+                origin: [48, 44],
+                width: 1,
+                height: 1,
+                tiles: vec![Visibility::Unseen],
+            };
+            update.fog.insert(0, Some(Arc::new(field)));
+        },
+    );
+}
+
+#[test]
+fn ambient_light_fades_into_the_next_square() {
+    let mut view = town(4);
+    view.lighting.as_mut().unwrap().ambient = [0.6; 3];
+    changed(
+        view,
+        |update| {
+            update.ambient.insert(0, None);
+        },
+        |update| {
+            // The first of a square of 4 by 4 tiles.
+            let field = AmbientField {
+                origin: [48, 44],
+                width: 1,
+                height: 1,
+                tiles: vec![[20; 3]],
+            };
+            update.ambient.insert(0, Some(Arc::new(field)));
+        },
+    );
+}
+
+#[test]
+fn fog_in_another_style_shows_everywhere() {
+    changed(
+        town(2),
+        |_| {},
+        |update| {
+            update.fog_style = Some(FogStyle {
+                tint: [0.2, 0.3, 0.9],
+                grayscale: 0.1,
+            });
+        },
+    );
+}
+
+#[test]
+fn what_moves_or_goes_takes_its_shadow_with_it() {
+    let id = SemanticId(90_000);
+    let stand = |update: &mut WorldUpdate, tile| update.put(caster(id, tile));
+    changed(
+        town(2),
+        |update| stand(update, [45, 45]),
+        |update| stand(update, [54, 45]),
+    );
+    changed(
+        town(2),
+        |update| stand(update, [45, 45]),
+        |update| update.remove(id),
+    );
+}
+
+#[test]
+fn another_projection_checks_every_object_again() {
+    let mut view = dark();
+    let wide = WorldObject {
+        footprint: [2, 1],
+        ..WorldObject::new(
+            SemanticId(90_000),
+            [3, 3],
+            1,
+            Anchor::Ground,
+            texture(16, 16),
+        )
+    };
+    view.objects.push(wide);
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    world.frame(changes(&view), view.camera, 0).unwrap();
+    // Isometric ground covers one tile each.
+    let top_down = view.camera;
+    view.camera.projection = Projection::Isometric {
+        tile_width: 32,
+        tile_height: 16,
+    };
+    let refused = compile(&view, SceneLimits::default()).unwrap_err();
+    let update = WorldUpdate::default();
+    let kept = world.frame(update.clone(), view.camera, 0);
+    assert_eq!(kept.unwrap_err(), UpdateError::World(refused));
+    // And the world goes on as it was.
+    let kept = world.frame(update, top_down, 0).unwrap();
+    assert!(
+        kept.quads() == scene(&world.view()).quads(),
+        "the quads are not those of a fresh view"
+    );
+}
+
+#[test]
+fn little_light_is_written_again() {
+    let mut view = town(4);
+    let mut walker = [45.0, 45.0];
+    let state = Town::default();
+    let first = look(&mut view, state, walker, true);
+    work();
+    let mut world = world(&mut view, first);
+    let whole = work()[1];
+    let camera = view.camera;
+    let mut frame = |update: WorldUpdate| {
+        world.frame(update, camera, 0).unwrap();
+        work()[1]
+    };
+    // Nothing changed, and then only what is out of view.
+    assert_eq!(frame(look(&mut view, state, walker, true)), 0);
+    let mut away = WorldUpdate::default();
+    away.lights
+        .insert(99, Some(Light::new([500.0, 500.0], 5.0, [1.0; 3])));
+    assert_eq!(frame(away), 0);
+    // The walker's light only reaches the tiles around it, on each level.
+    walker[0] += 0.25;
+    let step = frame(look(&mut view, state, walker, true));
+    assert!((1..whole / 2).contains(&step), "{step} of {whole}");
+    // A lamp's colour changes what it reaches.
+    let mut update = WorldUpdate::default();
+    let lamp = Light {
+        color: [0.2, 0.9, 0.1],
+        ..view.lights[&15]
+    };
+    update.lights.insert(15, Some(lamp));
+    let colour = frame(update);
+    assert!((1..whole / 2).contains(&colour), "{colour} of {whole}");
 }
 
 #[test]

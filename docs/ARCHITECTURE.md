@@ -273,9 +273,12 @@ never depends on the order of earlier updates.
     with `tile_height` the height of a level in its reach. Where only walls
     change, just the tiles are worked out again whose straight ways to the
     light may meet one of them, so a step that uncovers a few walls costs far
-    less than new lights do. The field covers the
-    tiles in view, in steps of 4, and is put together again when a light, its
-    flicker or the fog changes, or other tiles show. Light is only worked out
+    less than new lights do, and a level that comes or goes leaves the
+    shadows on the storeys nearer the light alone. The field covers the
+    tiles in view, in steps of 4. When a light, its flicker, a wall, the fog or
+    the ambient light changes, or other tiles show, a kept world writes only the
+    squares of 4 × 4 tiles which that can reach and copies the others from
+    its last field, bit for bit what a fresh view gives. Light is only worked out
     for the squares of 4 × 4 tiles that a quad takes light from: an isometric
     view shows about half the tiles of its rectangle, and upper levels mostly
     a few roofs. The field's other samples are 0. A view
