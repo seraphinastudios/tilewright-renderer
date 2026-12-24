@@ -429,9 +429,10 @@ fn whatever_changes_a_kept_world_is_a_fresh_view() {
         let mut start = town(2 + seed as u32);
         start.camera.projection = projection;
         start.slope_light.strength = 0.5;
+        start.lighting.as_mut().unwrap().ambient = [0.4, 0.5, 0.6];
         let first = look(&mut start, Town::default(), [48.0, 46.0], true);
         let mut world = world(&mut start, first);
-        for step in 0..18 {
+        for step in 0..40 {
             let mut view = world.view();
             let mut update = WorldUpdate::default();
             for _ in 0..=dice.roll(3) {
@@ -546,6 +547,28 @@ fn fog_fades_into_the_next_square() {
                 tiles: vec![Visibility::Unseen],
             };
             update.fog.insert(0, Some(Arc::new(field)));
+        },
+    );
+}
+
+#[test]
+fn ambient_light_fades_into_the_next_square() {
+    let mut view = town(4);
+    view.lighting.as_mut().unwrap().ambient = [0.6; 3];
+    changed(
+        view,
+        |update| {
+            update.ambient.insert(0, None);
+        },
+        |update| {
+            // The first of a square of 4 by 4 tiles.
+            let field = AmbientField {
+                origin: [48, 44],
+                width: 1,
+                height: 1,
+                tiles: vec![[20; 3]],
+            };
+            update.ambient.insert(0, Some(Arc::new(field)));
         },
     );
 }
