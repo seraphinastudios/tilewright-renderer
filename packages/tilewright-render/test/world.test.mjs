@@ -27,12 +27,15 @@ function subject(options = {}, bundle = 'world') {
       'change',
       'clear',
       'discard',
+      'setAmbient',
       'setCamera',
       'setClearColor',
+      'setFog',
       'setGroundRanks',
       'setHeights',
       'setLighting',
       'setStretch',
+      'setWalls',
     ].map((name) => [name, log(name)]),
   );
   const renderer = new TilewrightRenderer(
@@ -388,4 +391,50 @@ test('arguments are checked before they are staged', () => {
   refused(() => world.setStretch({ rule: 'median' }));
   refused(() => renderer.submitWorld(world, { clockMillis: -1 }));
   refused(() => renderer.submitWorld(subject().world));
+});
+
+test('every number of a grid is checked, whatever holds it', () => {
+  const place = { origin: [0, 0], width: 1, height: 1 };
+  const wrong = [-1, 256, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32, '1', 1n, true, {}];
+  const { world, calls } = subject();
+  for (const value of wrong) {
+    refused(() => world.setFog(0, { ...place, tiles: [value] }));
+    refused(() => world.setAmbient(0, { ...place, tiles: [0, 255, value] }));
+    refused(() => world.setWalls(0, { ...place, bodies: [value] }));
+    refused(() => world.setWalls(0, { ...place, sides: [0, 0, 0, value] }));
+    refused(() => world.setWalls(0, { ...place, floors: [value] }));
+  }
+  for (const value of [undefined, null]) {
+    refused(() => world.setFog(0, { ...place, tiles: [value] }));
+    refused(() => world.setAmbient(0, { ...place, tiles: [0, value, 0] }));
+  }
+  refused(() => world.setFog(0, { ...place, tiles: Uint8Array.of(3) }));
+  for (const value of [undefined, 0.5, Number.NaN, -(2 ** 31), 2 ** 31, '1', 1n, true]) {
+    refused(() => world.setHeights({ ...place, values: [value] }));
+  }
+  refused(() => world.setHeights({ ...place, values: Int32Array.of(-(2 ** 31)) }));
+  assert.deepEqual(calls, []);
+});
+
+test('grids reach the bindings as they were given', () => {
+  for (const of of [(values) => values, (values) => Uint8Array.from(values)]) {
+    const { renderer, world, calls } = subject();
+    const place = { origin: [3, -4], width: 2, height: 1 };
+    world.setCamera({ center: [0, 0] });
+    world.setFog(0, { ...place, tiles: of([0, 2]) });
+    world.setAmbient(0, { ...place, tiles: of([0, 1, 2, 253, 254, 255]) });
+    world.setWalls(0, { ...place, bodies: of([1, 255]), sides: of([2, 3, 4, 5, 6, 7, 8, 9]), floors: of([10, 11]) });
+    world.setWalls(1, { ...place, sides: of([2, 3, 4, 5, 6, 7, 8, 9]) });
+    world.setHeights({ ...place, values: [null, 2 ** 31 - 1] });
+    renderer.submitWorld(world);
+    const last = (name, level) => {
+      const call = calls.find(([called, first]) => called === name && (level === undefined || first === level));
+      return Array.from(call.at(-1));
+    };
+    assert.deepEqual(last('setFog'), [0, 2]);
+    assert.deepEqual(last('setAmbient'), [0, 1, 2, 253, 254, 255]);
+    assert.deepEqual(last('setWalls', 0), [1, 2, 3, 4, 5, 10, 255, 6, 7, 8, 9, 11]);
+    assert.deepEqual(last('setWalls', 1), [0, 2, 3, 4, 5, 0, 0, 6, 7, 8, 9, 0]);
+    assert.deepEqual(last('setHeights'), [-(2 ** 31), 2 ** 31 - 1]);
+  }
 });

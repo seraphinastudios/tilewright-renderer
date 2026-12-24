@@ -184,6 +184,11 @@ impl Projector {
             Projection::TopDown { tile_size } => f64::from(tile_size),
         };
         let steepness = f64::from(self.stretch.pixels_per_unit) / side;
+        // Most ground is level.
+        if object.footprint == [1, 1] && heights.level_around(object.tile, own) {
+            let shade = view.slope_light.shade([-0.0, -0.0, 1.0]);
+            return (shade != 1.0).then_some([shade; 4]);
+        }
         let shades = [[0, 0], [across, 0], [across, down], [0, down]].map(|[dx, dy]| {
             // Only slopes between two tiles that blend here count, so every
             // tile that blends with the same neighbours finds the same one,

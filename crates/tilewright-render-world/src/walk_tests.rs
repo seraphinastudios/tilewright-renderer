@@ -6,13 +6,14 @@
 
 #![allow(
     clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss
 )]
 
 use crate::{
-    AmbientField, Anchor, FogField, HeightField, Level, Light, RetainedWorld, Sky, SkyLight,
-    Visibility, Wall, WallField, WorldObject, WorldUpdate, WorldView,
+    AmbientField, Anchor, FogField, HeightField, Level, Light, Projection, RetainedWorld, Sky,
+    SkyLight, Visibility, Wall, WallField, WorldObject, WorldUpdate, WorldView,
     light::WRITTEN,
     light_tests::{OPAQUE, changes, dark, scene, texture},
     sky::{Area, Marks, TRACED},
@@ -241,6 +242,191 @@ fn light_on_a_walk_is_that_of_a_fresh_view() {
             assert!(kept.quads() == fresh.quads(), "step {step}");
         }
     }
+}
+
+/// Dice that always fall the same way.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % sides
+    }
+
+    fn share(&mut self) -> f32 {
+        self.roll(1_000) as f32 / 1_000.0
+    }
+
+    fn opacity(&mut self) -> u8 {
+        [0, OPAQUE, OPAQUE, self.roll(256) as u8][self.roll(4) as usize]
+    }
+
+    fn tile(&mut self) -> [i64; 2] {
+        [0; 2].map(|_: i32| 24 + self.roll(48) as i64)
+    }
+}
+
+/// Puts something at random into an update: walls, lamps, levels, what is known,
+/// the sky, the ground or the camera.
+fn chance(dice: &mut Dice, view: &mut WorldView, update: &mut WorldUpdate) {
+    let level = dice.roll(3) as i16;
+    match dice.roll(8) {
+        0 | 1 => {
+            let Some(field) = view.walls.get(&level) else {
+                return;
+            };
+            let mut field = WallField::clone(field);
+            for _ in 0..=dice.roll(4) {
+                let at = dice.roll(field.tiles.len() as u64) as usize;
+                field.tiles[at] = Wall {
+                    body: dice.opacity(),
+                    sides: [0; 4].map(|_: i32| dice.opacity()),
+                    floor: dice.opacity(),
+                };
+            }
+            update.walls.insert(level, Some(Arc::new(field)));
+        }
+        2 | 3 => {
+            let id = 10 + dice.roll(16) as u32;
+            let lamp = Light {
+                level,
+                height: dice.share() * 40.0,
+                softness: dice.share(),
+                ..Light::new(
+                    dice.tile().map(|at| at as f64 + 0.25),
+                    1.0 + dice.share() * 6.0,
+                    [dice.share(), dice.share(), dice.share()],
+                )
+            };
+            update.lights.insert(id, (dice.roll(4) > 0).then_some(lamp));
+        }
+        4 => {
+            // A level above the others comes or goes.
+            let there = view.levels.contains_key(&3);
+            let storey = Level {
+                elevation: 96,
+                heights: HeightField::empty(),
+            };
+            let floor = dice.opacity();
+            let field = WallField {
+                origin: dice.tile(),
+                width: 5,
+                height: 4,
+                tiles: vec![
+                    Wall {
+                        floor,
+                        ..Wall::default()
+                    };
+                    20
+                ],
+            };
+            update.levels.insert(3, (!there).then(|| Arc::new(storey)));
+            update.walls.insert(3, (!there).then(|| Arc::new(field)));
+        }
+        5 => {
+            let mut field = FogField::clone(&view.fog[&0]);
+            let at = dice.roll(field.tiles.len() as u64) as usize;
+            field.tiles[at] = [Visibility::Unseen, Visibility::Visible][dice.roll(2) as usize];
+            update.fog.insert(0, Some(Arc::new(field)));
+            let mut field = AmbientField::clone(&view.ambient[&0]);
+            let at = dice.roll(field.tiles.len() as u64) as usize;
+            field.tiles[at] = [dice.roll(256) as u8; 3];
+            update.ambient.insert(0, Some(Arc::new(field)));
+        }
+        6 => {
+            let mut sky = view.sky.unwrap();
+            sky.open[0] = dice.share();
+            if let Some(sun) = &mut sky.lights[0] {
+                sun.toward[0] = dice.share() - 0.5;
+            }
+            update.sky = Some(Some(sky));
+        }
+        _ => {
+            let heights = (0..48 * 32).map(|_| match dice.roll(12) {
+                0 => Some(dice.roll(20) as i32),
+                _ => Some(4),
+            });
+            update.heights = Some(HeightField {
+                origin: [28, 32],
+                width: 48,
+                height: 32,
+                heights: heights.collect(),
+            });
+        }
+    }
+}
+
+#[test]
+fn whatever_changes_a_kept_world_is_a_fresh_view() {
+    for (seed, projection) in [
+        (1, Projection::TopDown { tile_size: 16 }),
+        (
+            2,
+            Projection::Isometric {
+                tile_width: 32,
+                tile_height: 16,
+            },
+        ),
+    ] {
+        let mut dice = Dice(seed * 0x9e37_79b9);
+        let mut start = town(2 + seed as u32);
+        start.camera.projection = projection;
+        start.slope_light.strength = 0.5;
+        let first = look(&mut start, Town::default(), [48.0, 46.0], true);
+        let mut world = world(&mut start, first);
+        for step in 0..18 {
+            let mut view = world.view();
+            let mut update = WorldUpdate::default();
+            for _ in 0..=dice.roll(3) {
+                chance(&mut dice, &mut view, &mut update);
+            }
+            update.slope_light = Some(start.slope_light);
+            if dice.roll(3) == 0 {
+                view.camera.center[0] += f64::from(dice.share()) * 8.0 - 4.0;
+            }
+            let kept = world.frame(update, view.camera, 0).unwrap();
+            let fresh = scene(&world.view());
+            assert!(kept.light() == fresh.light(), "seed {seed}, step {step}");
+            assert!(kept.quads() == fresh.quads(), "seed {seed}, step {step}");
+        }
+    }
+}
+
+#[test]
+fn little_light_is_written_again() {
+    let mut view = town(4);
+    let mut walker = [45.0, 45.0];
+    let state = Town::default();
+    let first = look(&mut view, state, walker, true);
+    work();
+    let mut world = world(&mut view, first);
+    let whole = work()[1];
+    let camera = view.camera;
+    let mut frame = |update: WorldUpdate| {
+        world.frame(update, camera, 0).unwrap();
+        work()[1]
+    };
+    // Nothing changed, and then only what is out of view.
+    assert_eq!(frame(look(&mut view, state, walker, true)), 0);
+    let mut away = WorldUpdate::default();
+    away.lights
+        .insert(99, Some(Light::new([500.0, 500.0], 5.0, [1.0; 3])));
+    assert_eq!(frame(away), 0);
+    // The walker's light only reaches the tiles around it, on each level.
+    walker[0] += 0.25;
+    let step = frame(look(&mut view, state, walker, true));
+    assert!((1..whole / 2).contains(&step), "{step} of {whole}");
+    // A lamp's colour changes what it reaches.
+    let mut update = WorldUpdate::default();
+    let lamp = Light {
+        color: [0.2, 0.9, 0.1],
+        ..view.lights[&15]
+    };
+    update.lights.insert(15, Some(lamp));
+    let colour = frame(update);
+    assert!((1..whole / 2).contains(&colour), "{colour} of {whole}");
 }
 
 #[test]

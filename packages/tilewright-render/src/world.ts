@@ -450,10 +450,29 @@ function levelNumber(value: number): number {
 /** A height field's origin, size and heights, as the bindings take them. */
 function heightsArguments(heights: HeightsInput): [number, number, number, number, Int32Array] {
   const [x, y, width, height] = rectangle(heights, heights.values.length, 'values');
-  const values = Int32Array.from(heights.values, (value) =>
-    value === null ? NO_GROUND : integer(value, 'height', NO_GROUND + 1, 0x7fff_ffff),
-  );
+  const values = new Int32Array(width * height);
+  for (let tile = 0; tile < values.length; tile += 1) {
+    const value = heights.values[tile] as number | null;
+    // A number that is its own 32 bits is a whole one in range, which is
+    // quick to see; anything else is looked at properly.
+    if (value !== null && (typeof value !== 'number' || (value | 0) !== value || value === NO_GROUND)) {
+      integer(value, 'height', NO_GROUND + 1, 0x7fff_ffff);
+    }
+    values[tile] = value ?? NO_GROUND;
+  }
   return [x, y, width, height, values];
+}
+
+/** Copies `count` whole numbers from 0 to `highest`, each of them checked. */
+function bytes(from: ArrayLike<number>, count: number, name: string, highest: number): Uint8Array {
+  const into = new Uint8Array(count);
+  for (let at = 0; at < count; at += 1) {
+    const value = from[at] as number;
+    // Quick to see for the numbers that pass; `integer` names what is wrong.
+    if (typeof value !== 'number' || (value & 0xff) !== value || value > highest) integer(value, name, 0, highest);
+    into[at] = value;
+  }
+  return into;
 }
 
 /** Checks a rectangle of tiles holding `length` entries. */
@@ -793,7 +812,7 @@ export class World {
       return this;
     }
     const place = rectangle(fog, fog.tiles.length, 'tiles');
-    const tiles = Uint8Array.from(fog.tiles, (tile) => integer(tile, 'tile', 0, 2));
+    const tiles = bytes(fog.tiles, place[2] * place[3], 'tile', 2);
     this.#settings.set(`fog ${level}`, (world) => world.setFog(level, ...place, tiles));
     return this;
   }
@@ -964,13 +983,20 @@ export class World {
       throw new TilewrightError('invalid-argument', 'floors must have one number a tile');
     }
     const tiles = new Uint8Array(count * 6);
-    for (let tile = 0; tile < count; tile += 1) {
-      tiles[tile * 6] = integer(bodies?.[tile] ?? 0, 'body', 0, 255);
-      for (let side = 0; side < 4; side += 1) {
-        tiles[tile * 6 + 1 + side] = integer(sides?.[tile * 4 + side] ?? 0, 'side', 0, 255);
+    // Each tile takes six: its body, its four sides and its floor.
+    const put = (from: ArrayLike<number> | undefined, each: number, first: number, name: string) => {
+      if (!from) return;
+      for (let tile = 0; tile < count; tile += 1) {
+        for (let part = 0; part < each; part += 1) {
+          const value = from[tile * each + part] ?? 0;
+          if (typeof value !== 'number' || (value & 0xff) !== value) integer(value, name, 0, 255);
+          tiles[tile * 6 + first + part] = value;
+        }
       }
-      tiles[tile * 6 + 5] = integer(floors?.[tile] ?? 0, 'floor', 0, 255);
-    }
+    };
+    put(bodies, 1, 0, 'body');
+    put(sides, 4, 1, 'side');
+    put(floors, 1, 5, 'floor');
     this.#settings.set(`walls ${level}`, (world) => world.setWalls(level, ...place, tiles));
     return this;
   }
@@ -983,7 +1009,7 @@ export class World {
       return this;
     }
     const place = rectangle(ambient, ambient.tiles.length / 3, 'tiles');
-    const tiles = Uint8Array.from(ambient.tiles, (share) => integer(share, 'share', 0, 255));
+    const tiles = bytes(ambient.tiles, place[2] * place[3] * 3, 'share', 255);
     this.#settings.set(`ambient ${level}`, (world) => world.setAmbient(level, ...place, tiles));
     return this;
   }

@@ -375,7 +375,7 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 - With light, fog fades from tile to tile.
 - Moving or resizing a light, or changing its softness or the walls or floors
   near it, works out its shadows again. Its colour and `flicker` do not, but a changed
-  colour or a flicker updates the light in view on that frame.
+  colour or a flicker updates the light it gives in view on that frame.
 - `setSky` lights the world from above, through whatever the walls and floors of
   all levels leave open. It needs `tileHeight`, and adds to `ambient`:
 

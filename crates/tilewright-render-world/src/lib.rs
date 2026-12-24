@@ -699,15 +699,28 @@ impl HeightField {
     }
 
     fn index(&self, x: i64, y: i64) -> Option<usize> {
-        let column = x.checked_sub(self.origin[0])?;
-        let row = y.checked_sub(self.origin[1])?;
-        if column < 0 || row < 0 || column >= i64::from(self.width) || row >= i64::from(self.height)
-        {
+        let column = u32::try_from(x.checked_sub(self.origin[0])?).ok()?;
+        let row = u32::try_from(y.checked_sub(self.origin[1])?).ok()?;
+        if column >= self.width || row >= self.height {
             return None;
         }
-        row.checked_mul(i64::from(self.width))?
-            .checked_add(column)
-            .and_then(|index| usize::try_from(index).ok())
+        // Neither can overflow, as all three are far smaller.
+        usize::try_from(u64::from(row) * u64::from(self.width) + u64::from(column)).ok()
+    }
+
+    /// Whether the tiles around one that have ground are all as high as it is.
+    fn level_around(&self, [x, y]: [i64; 2], own: i32) -> bool {
+        let same = |height: &Option<i32>| height.is_none_or(|height| height == own);
+        let row = |y: i64| {
+            // Three tiles in a row, if the field has them all.
+            let first = self.index(x - 1, y)?;
+            self.index(x + 1, y)?;
+            self.heights.get(first..=first + 2)
+        };
+        (y - 1..=y + 1).all(|y| match row(y) {
+            Some(heights) => heights.iter().all(same),
+            None => (x - 1..=x + 1).all(|x| same(&self.get(x, y))),
+        })
     }
 }
 
@@ -900,7 +913,7 @@ impl std::error::Error for Error {}
 /// and O(log n) per choice, with no allocation per object.
 pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Error> {
     let objects: Vec<&WorldObject> = view.objects.iter().collect();
-    let draws = draw_order(view, &objects, limits)?;
+    let draws = draw_order(view, &objects, false, limits)?;
     let cut = cut_away(view, &objects)?;
     let mut light = LightCache::default();
     emit_scene(view, &objects, &draws, &cut, true, &mut light, limits)
@@ -921,6 +934,7 @@ struct Draw {
 fn draw_order(
     view: &WorldView,
     objects: &[&WorldObject],
+    known: bool,
     limits: SceneLimits,
 ) -> Result<Vec<Draw>, Error> {
     // Bound ordering and frame work by the scene budget before allocating or
@@ -939,7 +953,7 @@ fn draw_order(
             (count <= MAXIMUM_ANIMATION_FRAMES).then_some((draws, frames))
         })
         .ok_or(Error::Scene(tilewright_scene::Error::LimitExceeded))?;
-    validate(view, objects, limits)?;
+    validate(view, objects, known, limits)?;
     let projector = Projector::new(view, limits);
     check_emission(view, objects, &projector, limits)?;
     let places = projector.ground_first(view, objects);
@@ -1129,6 +1143,7 @@ fn check_emission(
     // or the clock cannot change whether the scene fits every renderer.
     // A sheet is one texture however many of its rectangles are frames.
     let mut textures = HashSet::new();
+    let mut last = None;
     let art = |object: &&WorldObject| object.cliff.map(|cliff| cliff.texture);
     for texture in objects
         .iter()
@@ -1140,7 +1155,12 @@ fn check_emission(
                 .flat_map(|object| object.faces.iter().map(|face| face.texture)),
         )
     {
-        textures.insert((texture.id, texture.revision, texture.digest));
+        // Neighbours often share theirs.
+        let texture = (texture.id, texture.revision, texture.digest);
+        if last.replace(texture) == Some(texture) {
+            continue;
+        }
+        textures.insert(texture);
         if textures.len() > MAXIMUM_SCENE_TEXTURES {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
@@ -1290,7 +1310,14 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
         && (!object.double_draw || (object.alpha >= 1.0 && object.glow.is_none()))
 }
 
-fn validate(view: &WorldView, objects: &[&WorldObject], limits: SceneLimits) -> Result<(), Error> {
+/// Checks a view. If its objects are `known`, each was found valid on its own in
+/// this projection and has an identity of its own, which is not checked again.
+fn validate(
+    view: &WorldView,
+    objects: &[&WorldObject],
+    known: bool,
+    limits: SceneLimits,
+) -> Result<(), Error> {
     // Every field is bounded before it is scanned for holes.
     levels_ok(view)?;
     sight_ok(view)?;
@@ -1307,7 +1334,7 @@ fn validate(view: &WorldView, objects: &[&WorldObject], limits: SceneLimits) -> 
         .ok_or(Error::InvalidValue)?;
     let valid = camera_ok(view)
         && objects.iter().all(|object| {
-            object_ok(object, view.camera.projection, limits)
+            (known || object_ok(object, view.camera.projection, limits))
                 // No tile ground covers may be one its level marks as having
                 // no ground.
                 && holes.iter().any(|(level, holes)| {
@@ -1318,6 +1345,9 @@ fn validate(view: &WorldView, objects: &[&WorldObject], limits: SceneLimits) -> 
         });
     if !valid {
         return Err(Error::InvalidValue);
+    }
+    if known {
+        return Ok(());
     }
     let mut identities = HashSet::with_capacity(objects.len());
     if objects
@@ -1741,6 +1771,10 @@ impl Projector {
         let [x, y] = object.tile;
         let (heights, elevation) = Self::terrain(view, object);
         let own = heights.get(x, y).unwrap_or(0);
+        // Most ground is level.
+        if heights.level_around(object.tile, own) {
+            return [f64::from(own) + elevation; 4];
+        }
         [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]]
             .map(|corner| self.corner_height(heights, corner, own) + elevation)
     }

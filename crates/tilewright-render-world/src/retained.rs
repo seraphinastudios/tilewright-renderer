@@ -324,7 +324,9 @@ impl RetainedWorld {
             }
             None
         } else {
-            Some(draw_order(view, objects, self.limits)?)
+            // Each object was checked when it came, in the last projection.
+            let known = view.camera.projection == self.settings.camera.projection;
+            Some(draw_order(view, objects, known, self.limits)?)
         };
         let cut = if keeps_cut {
             None

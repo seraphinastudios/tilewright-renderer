@@ -637,17 +637,17 @@ fn a_cache_keeps_what_is_in_view_and_works_ahead_in_time() {
     let chunks = 50 * 30;
     // The sun and the open sky at once, the next place over 120 frames.
     for frame in 1..=120 {
-        cache.levels(&inputs, Vec::new());
+        cache.update(&inputs, Vec::new());
         assert_eq!(cache.kept(), chunks * 2 + (frame * 13).min(chunks));
     }
     // Moving on, and moving away, leave nothing behind.
     inputs.sky = open(sun([-1.0, 0.0, 0.5]));
-    cache.levels(&inputs, Vec::new());
+    cache.update(&inputs, Vec::new());
     assert_eq!(cache.kept(), chunks * 2);
     inputs.origin = [400, 0];
     inputs.size = [40, 40];
     inputs.shown = Arc::new(Shown::all(inputs.origin, inputs.size, &[0]));
-    cache.levels(&inputs, Vec::new());
+    cache.update(&inputs, Vec::new());
     assert_eq!(cache.kept(), 200);
 
     // In a wide view, shadows blend from corner to corner of a tile.
@@ -657,7 +657,8 @@ fn a_cache_keeps_what_is_in_view_and_works_ahead_in_time() {
     inputs.sky = sky(&[sun([-0.4, 0.9, 0.3])]);
     let mut lit = |tiles| {
         inputs.view_tiles = tiles;
-        cache.levels(&inputs, Vec::new())[0].planes[0].clone()
+        cache.update(&inputs, Vec::new());
+        cache.levels()[0].planes[0].clone()
     };
     let (fine, coarse) = (lit(65_536), lit(65_537));
     assert_ne!(fine, coarse);
@@ -740,7 +741,9 @@ fn how_fine_the_light_is_does_not_depend_on_the_levels_in_view() {
     inputs.walls = BTreeMap::from([(0, field(&[([5, 5], wall)]))]);
     let mut lit = |tiles| {
         inputs.view_tiles = tiles;
-        SkyCache::default().levels(&inputs, Vec::new())[0].planes[0].clone()
+        let mut cache = SkyCache::default();
+        cache.update(&inputs, Vec::new());
+        cache.levels()[0].planes[0].clone()
     };
     let coarse = lit(1 << 21);
     // The limit with 64 levels, though one shows.
