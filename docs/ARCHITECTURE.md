@@ -218,9 +218,15 @@ never depends on the order of earlier updates.
     goes evenly from the light on the ground to the sky's light above the walls
     by its height in its storey, so a low wall in the shade stays nearly as dark
     as its front, and one as high as its storey is shaded only by walls of the
-    levels above, by floors farther up or to the side and by taller objects. On
-    a tile with a floor of the next level right over it, a top keeps the light
-    on the ground at every height, or more. A storey reaches up to the
+    levels above, by floors farther up or to the side and by taller objects.
+    Where a floor lies right over the storey, whichever level it belongs to,
+    the light at the top goes from the sky's light there towards the light on
+    the ground, if that is brighter, by how much light the floor stops: all the
+    way under a solid floor, 90 of 255 of it under one of opacity 90. Shadows of
+    objects do not take it below that share of the ground's own, shaded light.
+    So under a solid floor a top is never darker than the ground, also with
+    somebody on that floor, but it can change at once where the floor ends, as
+    at the edge of a terrace beside a taller house. A storey reaches up to the
     next level, or to the sky's `wall_height` on the highest one. Lamps light
     such a face as they do any, though one lower than its storey is lit as if
     `fade_height` were at least the storey's height. A marked face above the top
