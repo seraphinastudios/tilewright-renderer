@@ -13,6 +13,7 @@
 mod bloom;
 mod grade;
 mod light;
+mod relief;
 mod reveal;
 mod vignette;
 mod water;
@@ -23,6 +24,7 @@ pub use light::{
     LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE,
     QuadLight,
 };
+pub use relief::{MAXIMUM_RELIEF_PLACE, MAXIMUM_RELIEF_SHARE, QuadRelief, TextureIdentity};
 pub use reveal::Reveal;
 use std::{collections::HashSet, fmt, sync::Arc};
 pub use vignette::{MAXIMUM_VIGNETTE_CENTER, MAXIMUM_VIGNETTE_RADIUS, Vignette};
@@ -34,9 +36,9 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// sprite sheet, with its texture coordinates relative to that rectangle.
 /// Version 4 added an optional [`LightField`] that quads can take light from.
 /// Version 5 added spots, version 6 an optional [`Bloom`], version 7 water,
-/// version 8 an optional [`Grade`], version 9 [`Reveal`], and version 10 an
-/// optional [`Vignette`].
-pub const SCENE_BUNDLE_VERSION: u32 = 10;
+/// version 8 an optional [`Grade`], version 9 [`Reveal`], version 10 an
+/// optional [`Vignette`], and version 11 [`QuadRelief`].
+pub const SCENE_BUNDLE_VERSION: u32 = 11;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -264,6 +266,9 @@ pub struct Quad {
     /// Moves ripples and glints over the texture, before `color` and the rest
     /// apply. Water cannot glow or be a spot.
     pub water: Option<QuadWater>,
+    /// Bends the light over the texture by a relief map, after `light` and
+    /// before greyscale. Glow quads, spots and water have none.
+    pub relief: Option<QuadRelief>,
     /// Whether it shows through what is drawn over it. Only quads below
     /// [`Layer::Interface`] can, and neither glows nor spots.
     pub reveal: Reveal,
@@ -298,6 +303,7 @@ impl From<Sprite> for Quad {
             light: None,
             spot: false,
             water: None,
+            relief: None,
             reveal: Reveal::None,
             pickable: true,
             sampling: sprite.sampling,
@@ -362,7 +368,8 @@ pub struct SceneLimits {
     /// Most texture samples drawing the scene may take: the sum over quads of
     /// the viewport-clipped pixels each scans (the bounding box of an
     /// axis-aligned quad, or of each of the other quads' two triangles),
-    /// times [`GLOW_SAMPLES_PER_PIXEL`] for glow quads with a nonzero radius.
+    /// times [`GLOW_SAMPLES_PER_PIXEL`] for glow quads with a nonzero radius
+    /// and 2 for quads with a relief map.
     /// It bounds overdraw and halo work on every backend.
     pub maximum_raster_samples: u64,
 }
@@ -488,11 +495,7 @@ impl SceneBundle {
             }
             validate_quad(quad, light.as_deref(), limits.maximum_dimension)?;
             samples = samples.saturating_add(raster_samples(quad, viewport));
-            textures.insert((
-                quad.resource_id,
-                quad.resource_revision,
-                quad.resource_digest,
-            ));
+            textures.extend(quad.textures());
             if samples > limits.maximum_raster_samples || textures.len() > MAXIMUM_SCENE_TEXTURES {
                 return Err(Error::LimitExceeded);
             }
@@ -717,6 +720,12 @@ fn validate_quad(
         || quad
             .water
             .is_some_and(|water| quad.spot || quad.glow.is_some() || !water.valid())
+        || quad.relief.is_some_and(|relief| {
+            quad.glow.is_some()
+                || quad.spot
+                || quad.water.is_some()
+                || !relief.valid(maximum_dimension)
+        })
         || !reveal_ok(quad)
         || !light_ok
         || !frame_ok
@@ -786,7 +795,7 @@ fn raster_samples(quad: &Quad, viewport: Viewport) -> u64 {
     };
     let per_pixel = match quad.glow {
         Some(glow) if glow.radius_uv.iter().any(|radius| *radius > 0.0) => GLOW_SAMPLES_PER_PIXEL,
-        _ => 1,
+        _ => 1 + u64::from(quad.relief.is_some()),
     };
     covered.saturating_mul(per_pixel)
 }
@@ -842,7 +851,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 10);
+        assert_eq!(scene.version(), 11);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }

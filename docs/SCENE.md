@@ -19,6 +19,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 8 | Optional grading of the world's colours. |
 | 9 | Quads that show through what is drawn over them. |
 | 10 | An optional vignette: an ellipse in which the world is clear, with another look around it. |
+| 11 | Optional relief: a map over a quad's texture, and where the quad's light comes from. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -29,8 +30,9 @@ Version 4 is a superset of version 3 in the same way: literals add
 version 5, with `spot: false`, version 6, as a scene has no bloom unless
 `SceneBundle::with_bloom` gives it one, version 7, with `water: None`,
 version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one,
-version 9, with `reveal: Reveal::None`, and version 10, as a scene has no vignette
-unless `SceneBundle::with_vignette` gives it one.
+version 9, with `reveal: Reveal::None`, version 10, as a scene has no vignette
+unless `SceneBundle::with_vignette` gives it one, and version 11, with
+`relief: None`.
 
 ## Quads
 
@@ -99,6 +101,42 @@ move the texture, so outlines, coverage and picking stay as they are.
 Glow quads and spots take no water. Renderers may differ by one step in the
 result, as for any tint, while points stay within about 500 units of 0. Further out
 they hold too few digits for that.
+
+## Relief
+
+A quad's `QuadRelief` names a [relief map](MATERIALS.md) and says where the
+quad's light comes from. Points of the art that face the light are brighter,
+and points that face away are darker.
+
+- The map is a texture with an identity of its own. `origin` is its texel that
+  belongs to the first one of the quad's frame; the part from there, as large
+  as the frame, must lie inside the map. So a map can be shared, and it need
+  not be laid out as the art is. It is read with the quad's `sampling`, and linear
+  sampling does not round to whole bytes as it does for art.
+- `ways` holds, for each corner and each of red, green and blue, the place of
+  the light as seen from the corner, in tiles along the art's right, along its
+  up and out of it, and a share. A mirrored or turned quad needs its places
+  turned too. A place is at most 8 tiles away. The share is how much of the
+  light comes from there times the strength of the relief, from 0 to 2.
+
+Between the corners the ways blend as `shade` does, so quads that agree along a
+shared edge join without a seam. At each pixel, with `n` the
+way the point faces, `place` the blended place and `share` the blended share:
+
+```
+bend = clamp(1 + (n − (0, 0, 1)) · place / |place| × share, 0, 2)
+```
+
+The colour is multiplied by `bend` after `shade` and light and before greyscale.
+A level point has a bend of exactly 1, so a level map changes no byte. A place
+less than 1/16 of a tile away counts as that far, so light in the surface itself
+bends nothing. Outlines, coverage and picking stay as they are.
+
+A map counts as a texture in every limit, and a quad with one counts twice in
+`maximum_raster_samples`. Relief needs no light field. Glow quads, spots and
+water have none. Ways are kept in steps of 1/4,095 tile and 1/16,383 share, and
+renderers may differ by one step in the result, as for any tint. Slanted art with
+linear sampling can differ by two where it gets brighter, as with a `shade` above 1.
 
 ## Showing through
 

@@ -4,9 +4,11 @@
 #![forbid(unsafe_code)]
 
 mod finish;
+mod relief;
 
 use bytemuck::{Pod, Zeroable};
 use finish::{FinishFrame, FinishPasses};
+use relief::ReliefVertex;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -25,18 +27,16 @@ use tilewright_render_api::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES,
     MAXIMUM_SCENE_TEXTURES, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
-    add_working_set_bytes, for_each_quad_pixel, frame_in_image, packed_shade, sample_quad_rgba8,
-    shade_quad_rgba8, subpixel_position,
+    add_working_set_bytes, for_each_quad_pixel, frame_in_image, packed_shade, relief_part,
+    sample_quad_rgba8, shade_quad_rgba8, subpixel_position,
 };
-use tilewright_scene::{
-    Digest256, Layer, LightField, Quad, ResourceId, Reveal, Sampling, SceneBundle, TextureRect,
-};
+use tilewright_scene::{Layer, LightField, Quad, Reveal, Sampling, SceneBundle, TextureRect};
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// The cache holds at most one scene's distinct textures.
 const MAXIMUM_CACHED_TEXTURES: usize = MAXIMUM_SCENE_TEXTURES;
-type TextureKey = (ResourceId, u64, Digest256);
+type TextureKey = tilewright_scene::TextureIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdapterDescription {
@@ -68,11 +68,12 @@ pub struct WgpuRenderer {
     queue: wgpu::Queue,
     pipelines: Pipelines,
     surface_pipelines: HashMap<wgpu::TextureFormat, Pipelines>,
-    /// Pipelines for scenes with light, made when first needed.
-    lit_pipelines: HashMap<(wgpu::TextureFormat, wgpu::ColorWrites), Pipelines>,
-    /// Pipelines for scenes that show art through what covers it, with or
-    /// without light, made when first needed.
-    marking_pipelines: HashMap<(wgpu::TextureFormat, wgpu::ColorWrites, bool), MarkingPipelines>,
+    /// Pipelines for scenes with light and for quads with a relief map, made
+    /// when first needed.
+    lit_pipelines: HashMap<(wgpu::TextureFormat, wgpu::ColorWrites, Inputs), Pipelines>,
+    /// Pipelines for scenes that show art through what covers it, made when
+    /// first needed.
+    marking_pipelines: HashMap<(wgpu::TextureFormat, wgpu::ColorWrites, Inputs), MarkingPipelines>,
     light_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     /// Nearest and linear samplers shared by every texture's bindings.
@@ -83,6 +84,7 @@ pub struct WgpuRenderer {
     surface_depth: Option<SurfaceDepthTarget>,
     vertices: Option<VertexCache>,
     light_vertices: Option<VertexCache>,
+    relief_vertices: Option<VertexCache>,
     light: Option<LightCache>,
     /// Passes for scenes with bloom, a vignette or a grade, made when first needed.
     finish: Option<FinishPasses>,
@@ -314,11 +316,13 @@ struct LightCache {
     binding: wgpu::BindGroup,
 }
 
-/// What a scene with light draws with besides an unlit one.
+/// What a scene with light or relief draws with besides any other.
 struct LightBinding {
     field: wgpu::BindGroup,
     vertices: wgpu::Buffer,
-    /// Bytes allocated for `vertices` this frame.
+    /// The vertices of the quads with a relief map, if there are any.
+    relief: Option<wgpu::Buffer>,
+    /// Bytes allocated for the vertices this frame.
     allocated: u64,
     /// Bytes of the field written this frame.
     uploaded: u64,
@@ -437,7 +441,8 @@ impl WgpuRenderer {
         let pipelines = create_pipelines(
             &device,
             &texture_layout,
-            None,
+            &light_layout,
+            Inputs::Plain,
             OUTPUT_FORMAT,
             wgpu::ColorWrites::ALL,
             Marks::Keep,
@@ -463,6 +468,7 @@ impl WgpuRenderer {
             surface_depth: None,
             vertices: None,
             light_vertices: None,
+            relief_vertices: None,
             light: None,
             finish: None,
             textures: HashMap::new(),
@@ -690,10 +696,8 @@ impl WgpuRenderer {
         // WebGL2 reports errors while the frame is encoded and submitted.
         self.check_device()?;
         self.metrics.frames_submitted += 1;
-        self.metrics.resource_requests = prepared
-            .iter()
-            .filter(|sprite| sprite.uploaded_bytes != 0)
-            .count() as u64;
+        self.metrics.resource_requests =
+            prepared.iter().map(|sprite| sprite.resource_requests).sum();
         self.metrics.uploaded_bytes = prepared
             .iter()
             .try_fold(
@@ -803,18 +807,26 @@ impl WgpuRenderer {
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
     ) -> ScenePipelines {
-        let lit = scene.light().is_some();
         let draws_world = writes == wgpu::ColorWrites::ALL || !has_finish(scene);
+        let marks = scene.reveals() && draws_world;
+        let (plain, inputs) = if scene.light().is_some() {
+            let plain = self.ensure_lit_pipelines(format, writes, Inputs::Lit);
+            (plain, Inputs::Lit)
+        } else if writes == wgpu::ColorWrites::ALL {
+            (self.pipelines.clone(), Inputs::Plain)
+        } else {
+            (self.ensure_surface_pipelines(format), Inputs::Plain)
+        };
         ScenePipelines {
-            plain: if lit {
-                self.ensure_lit_pipelines(format, writes)
-            } else if writes == wgpu::ColorWrites::ALL {
-                self.pipelines.clone()
-            } else {
-                self.ensure_surface_pipelines(format)
+            plain: PipelineSet {
+                plain,
+                marking: marks.then(|| self.ensure_marking_pipelines(format, writes, inputs)),
             },
-            marking: (scene.reveals() && draws_world)
-                .then(|| self.ensure_marking_pipelines(format, writes, lit)),
+            relief: relief::has_relief(scene).then(|| PipelineSet {
+                plain: self.ensure_lit_pipelines(format, writes, Inputs::Relief),
+                marking: marks
+                    .then(|| self.ensure_marking_pipelines(format, writes, Inputs::Relief)),
+            }),
         }
     }
 
@@ -822,16 +834,17 @@ impl WgpuRenderer {
         &mut self,
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
-        lit: bool,
+        inputs: Inputs,
     ) -> MarkingPipelines {
         self.marking_pipelines
-            .entry((format, writes, lit))
+            .entry((format, writes, inputs))
             .or_insert_with(|| {
                 let create = |marks| {
                     create_pipelines(
                         &self.device,
                         &self.texture_layout,
-                        lit.then_some(&self.light_layout),
+                        &self.light_layout,
+                        inputs,
                         format,
                         writes,
                         marks,
@@ -852,7 +865,8 @@ impl WgpuRenderer {
                 create_pipelines(
                     &self.device,
                     &self.texture_layout,
-                    None,
+                    &self.light_layout,
+                    Inputs::Plain,
                     format,
                     wgpu::ColorWrites::COLOR,
                     Marks::Keep,
@@ -865,14 +879,16 @@ impl WgpuRenderer {
         &mut self,
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
+        inputs: Inputs,
     ) -> Pipelines {
         self.lit_pipelines
-            .entry((format, writes))
+            .entry((format, writes, inputs))
             .or_insert_with(|| {
                 create_pipelines(
                     &self.device,
                     &self.texture_layout,
-                    Some(&self.light_layout),
+                    &self.light_layout,
+                    inputs,
                     format,
                     writes,
                     Marks::Keep,
@@ -881,11 +897,11 @@ impl WgpuRenderer {
             .clone()
     }
 
-    /// Puts the scene's light field and its quads' light on the GPU. The
-    /// field is written only when it differs from the last one, and dropped by
-    /// a scene without one.
+    /// Puts the scene's light field and its quads' light and relief on the
+    /// GPU. The field is written only when it differs from the last one, and
+    /// dropped by a scene that needs none.
     fn ensure_light(&mut self, scene: &SceneBundle) -> Result<Option<LightBinding>, Error> {
-        let Some(field) = scene.light() else {
+        let Some(field) = relief::light_of(scene) else {
             self.light = None;
             return Ok(None);
         };
@@ -938,10 +954,24 @@ impl WgpuRenderer {
             bytemuck::cast_slice(&vertices),
             limit,
         )?;
+        let vertices = relief::vertices(scene);
+        let (relief, relief_allocated) = if vertices.is_empty() {
+            (None, 0)
+        } else {
+            let (buffer, allocated) = fill_vertex_buffer(
+                &self.device,
+                &self.queue,
+                &mut self.relief_vertices,
+                bytemuck::cast_slice(&vertices),
+                limit,
+            )?;
+            (Some(buffer), allocated)
+        };
         Ok(Some(LightBinding {
             field: binding,
             vertices: buffer,
-            allocated,
+            relief,
+            allocated: allocated + relief_allocated,
             uploaded: if kept {
                 0
             } else {
@@ -1102,10 +1132,7 @@ impl WgpuRenderer {
             .ok_or(Error::LimitExceeded)?;
         let pixel_count = u64::from(self.target.width) * u64::from(self.target.height);
         let work = FrameWork {
-            resource_requests: prepared
-                .iter()
-                .filter(|sprite| sprite.uploaded_bytes != 0)
-                .count() as u64,
+            resource_requests: prepared.iter().map(|sprite| sprite.resource_requests).sum(),
             uploaded_bytes,
             vertex_count: vertices.len() as u64,
             vertex_allocation_bytes: vertex_allocation_bytes
@@ -1288,7 +1315,11 @@ impl WgpuRenderer {
         scene: &SceneBundle,
         resources: &dyn ResourceProvider,
     ) -> Result<Vec<PreparedSprite>, Error> {
-        let distinct = scene.quads().iter().map(key_of).collect::<HashSet<_>>();
+        let distinct = scene
+            .quads()
+            .iter()
+            .flat_map(Quad::textures)
+            .collect::<HashSet<_>>();
         if distinct.len() > MAXIMUM_CACHED_TEXTURES {
             return Err(Error::LimitExceeded);
         }
@@ -1304,7 +1335,7 @@ impl WgpuRenderer {
             ..Staging::default()
         };
         // Quads are taken in scene order, exactly as the reference renders
-        // them: a texture is charged to the scene's working set and, if
+        // them, and a quad's relief map right after its art: a texture is charged to the scene's working set and, if
         // missing, loaded at its first quad, and each quad's frame is checked
         // before the next quad touches anything, so every failure arises in
         // the reference's order whatever the cache holds. Every missing
@@ -1312,20 +1343,13 @@ impl WgpuRenderer {
         // working set is known and bounded first.
         let mut frames = Vec::with_capacity(scene.quads().len());
         for quad in scene.quads() {
-            let key = key_of(quad);
-            let (width, height) = if let Some(size) = staging.size(key) {
-                size
-            } else if let Some(cached) = self.textures.get(&key) {
-                let image = cached.image.clone();
-                staging.charge_cached(key, &image)?;
-                (image.width(), image.height())
-            } else {
-                self.stage_texture(quad, resources, &distinct, &mut staging)?
-            };
-            frames.push(
-                frame_in_image(quad.frame, width, height)
-                    .map_err(|error| Error::Resource(error.to_string()))?,
-            );
+            let key = quad.texture();
+            let frame = self.checked_frame(key, quad.frame, resources, &distinct, &mut staging)?;
+            if let Some(relief) = quad.relief {
+                let part = Some(relief_part(&relief, frame));
+                self.checked_frame(relief.texture(), part, resources, &distinct, &mut staging)?;
+            }
+            frames.push(frame);
         }
         if staging.over_budget {
             // Unreachable: the working set always overflows first.
@@ -1347,9 +1371,30 @@ impl WgpuRenderer {
         self.prepared_sprites(scene, frames, uploads)
     }
 
-    /// Loads, checks and decodes the missing texture `quad` names, returning
+    /// Charges a texture at its first use in the scene, staging it if it is
+    /// missing, and checks a frame of it.
+    fn checked_frame(
+        &mut self,
+        key: TextureKey,
+        frame: Option<TextureRect>,
+        resources: &dyn ResourceProvider,
+        distinct: &HashSet<TextureKey>,
+        staging: &mut Staging,
+    ) -> Result<TextureRect, Error> {
+        let (width, height) = if let Some(size) = staging.size(key) {
+            size
+        } else if let Some(cached) = self.textures.get(&key) {
+            staging.charge_cached(key, &cached.image)?;
+            (cached.image.width(), cached.image.height())
+        } else {
+            self.stage_texture(key, frame, resources, distinct, staging)?
+        };
+        frame_in_image(frame, width, height).map_err(|error| Error::Resource(error.to_string()))
+    }
+
+    /// Loads, checks and decodes the missing texture `key`, returning
     /// its size. As in the reference, the texture is charged to the scene's
-    /// working set before its envelope is inspected, and the quad's frame is
+    /// working set before its envelope is inspected, and the frame is
     /// then checked against the envelope header. Cached and staged textures
     /// share one CPU budget: a texture that would not fit beside them is
     /// decoded only after evicting cached textures the scene does not use.
@@ -1358,12 +1403,12 @@ impl WgpuRenderer {
     /// checked until the working set reports the overflow.
     fn stage_texture(
         &mut self,
-        quad: &Quad,
+        key: TextureKey,
+        frame: Option<TextureRect>,
         resources: &dyn ResourceProvider,
         distinct: &HashSet<TextureKey>,
         staging: &mut Staging,
     ) -> Result<(u32, u32), Error> {
-        let key = key_of(quad);
         let resource =
             |error: tilewright_render_resources::Error| Error::Resource(error.to_string());
         let blob = load_blob(key, resources)?;
@@ -1377,7 +1422,7 @@ impl WgpuRenderer {
             self.limits.maximum_pixels,
         )
         .map_err(resource)?;
-        frame_in_image(quad.frame, width, height).map_err(resource)?;
+        frame_in_image(frame, width, height).map_err(resource)?;
         if !staging.over_budget {
             match decode_admission(
                 self.texture_bytes,
@@ -1425,27 +1470,45 @@ impl WgpuRenderer {
     ) -> Result<Vec<PreparedSprite>, Error> {
         let mut prepared = Vec::with_capacity(scene.quads().len());
         for (quad, frame) in scene.quads().iter().zip(frames) {
-            let key = key_of(quad);
-            let cached = self
-                .textures
-                .get(&key)
-                .ok_or_else(|| Error::Internal("texture cache insertion failed".to_owned()))?;
+            let key = quad.texture();
+            let cached = self.cached(key)?;
             let bind_group = match quad.sampling {
                 Sampling::Nearest => cached.nearest.clone(),
                 Sampling::Linear => cached.linear.clone(),
             };
+            let relief = match quad.relief {
+                // The shader reads the map without a sampler, so either
+                // binding serves.
+                Some(relief) => Some((
+                    relief.texture(),
+                    self.cached(relief.texture())?.nearest.clone(),
+                )),
+                None => None,
+            };
+            // The first quad naming a newly loaded texture carries its upload.
+            let loaded = quad
+                .textures()
+                .filter_map(|key| uploads.remove(&key))
+                .collect::<Vec<_>>();
             prepared.push(PreparedSprite {
                 bind_group,
                 image: cached.image.clone(),
-                // The first quad naming a newly loaded texture carries its upload.
-                uploaded_bytes: uploads.remove(&key).unwrap_or(0),
+                uploaded_bytes: loaded.iter().sum(),
+                resource_requests: loaded.len() as u64,
                 key,
+                relief,
                 sampling: quad.sampling,
                 marks: marks_of(quad),
                 frame,
             });
         }
         Ok(prepared)
+    }
+
+    fn cached(&self, key: TextureKey) -> Result<&TextureCacheEntry, Error> {
+        self.textures
+            .get(&key)
+            .ok_or_else(|| Error::Internal("texture cache insertion failed".to_owned()))
     }
 
     /// Drops cached textures that `used` does not name.
@@ -2150,30 +2213,57 @@ struct MarkingPipelines {
     copy: Pipelines,
 }
 
-/// What one scene draws with. Without `marking`, marks do not matter.
-struct ScenePipelines {
+/// Without `marking`, marks do not matter.
+struct PipelineSet {
     plain: Pipelines,
     marking: Option<MarkingPipelines>,
 }
 
-/// The scene pipelines for one output format, for scenes with light if given
-/// its layout. Offscreen targets write
+/// What one scene draws with: quads without a relief map, and those with one.
+struct ScenePipelines {
+    plain: PipelineSet,
+    relief: Option<PipelineSet>,
+}
+
+/// What a pipeline reads for each quad.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Inputs {
+    /// Its texture.
+    Plain,
+    /// Its texture and the light field.
+    Lit,
+    /// Its texture, the light field and its relief map.
+    Relief,
+}
+
+/// The scene pipelines for one output format. Offscreen targets write
 /// every channel; presented surfaces write colour only.
 fn create_pipelines(
     device: &wgpu::Device,
     texture_layout: &wgpu::BindGroupLayout,
-    light_layout: Option<&wgpu::BindGroupLayout>,
+    light_layout: &wgpu::BindGroupLayout,
+    inputs: Inputs,
     format: wgpu::TextureFormat,
     writes: wgpu::ColorWrites,
     marks: Marks,
 ) -> Pipelines {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Tilewright sprite shader"),
-        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("shader.wgsl"))),
+        source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(match inputs {
+            Inputs::Relief => relief::SHADER,
+            _ => include_str!("shader.wgsl"),
+        })),
     });
-    let lit = light_layout.is_some();
-    let layouts = [Some(texture_layout), light_layout];
-    let layouts = &layouts[..=usize::from(lit)];
+    let layouts = [
+        Some(texture_layout),
+        Some(light_layout),
+        Some(texture_layout),
+    ];
+    let layouts = match inputs {
+        Inputs::Plain => &layouts[..1],
+        Inputs::Lit => &layouts[..2],
+        Inputs::Relief => &layouts[..],
+    };
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Tilewright sprite pipeline layout"),
         bind_group_layouts: layouts,
@@ -2185,7 +2275,7 @@ fn create_pipelines(
         write_mask: writes,
     };
     let create =
-        |sampling| create_pipeline(device, &shader, &layout, &target, sampling, lit, marks);
+        |sampling| create_pipeline(device, &shader, &layout, &target, sampling, inputs, marks);
     Pipelines {
         nearest: create(Sampling::Nearest),
         linear: create(Sampling::Linear),
@@ -2198,17 +2288,21 @@ fn create_pipeline(
     layout: &wgpu::PipelineLayout,
     target: &wgpu::ColorTargetState,
     sampling: Sampling,
-    lit: bool,
+    inputs: Inputs,
     marks: Marks,
 ) -> wgpu::RenderPipeline {
-    let (vertex_entry, fragment_entry, buffers) = if lit {
-        (
+    let (vertex_entry, fragment_entry, buffers) = match inputs {
+        Inputs::Plain => ("vertex_main", "fragment_main", vec![Some(Vertex::layout())]),
+        Inputs::Lit => (
             "vertex_lit",
             "fragment_lit",
             vec![Some(Vertex::layout()), Some(LightVertex::layout())],
-        )
-    } else {
-        ("vertex_main", "fragment_main", vec![Some(Vertex::layout())])
+        ),
+        Inputs::Relief => (
+            "vertex_relief",
+            "fragment_relief",
+            relief::layouts().map(Some).to_vec(),
+        ),
     };
     let switch = |on: bool| if on { 1.0 } else { 0.0 };
     let constants = [
@@ -2361,25 +2455,31 @@ impl SceneDraws<'_> {
         pipelines: &ScenePipelines,
         range: std::ops::Range<usize>,
     ) -> Result<(), Error> {
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
         if let Some(light) = self.light {
-            pass.set_vertex_buffer(1, light.vertices.slice(..));
             pass.set_bind_group(1, &light.field, &[]);
         }
         let sprites = &self.sprites[..range.end];
         // Without copies nothing reads the marks, so no quad writes them.
-        let marks_of = |sprite: &PreparedSprite| match pipelines.marking {
+        let marks_of = |sprite: &PreparedSprite| match pipelines.plain.marking {
             Some(_) => sprite.marks,
             None => (Marks::Keep, 0),
         };
-        // Consecutive quads that sample the same texture the same way share one
-        // draw call; order is unchanged.
+        let map_of = |sprite: &PreparedSprite| sprite.relief.as_ref().map(|(key, _)| *key);
+        // Consecutive quads that sample the same texture and relief map the
+        // same way share one draw call; order is unchanged.
         let mut current = None;
         let mut start = range.start;
+        // Quads with a relief map before `start`: only those have relief
+        // vertices.
+        let is_bent = |sprite: &&PreparedSprite| sprite.relief.is_some();
+        let mut bent = sprites[..start].iter().filter(is_bent).count();
+        // Whether the first two vertex buffers are bound from their start.
+        let mut whole = false;
         while start < sprites.len() {
             let mut end = start + 1;
             while end < sprites.len()
                 && sprites[end].key == sprites[start].key
+                && map_of(&sprites[end]) == map_of(&sprites[start])
                 && sprites[end].sampling == sprites[start].sampling
                 && marks_of(&sprites[end]) == marks_of(&sprites[start])
             {
@@ -2387,9 +2487,15 @@ impl SceneDraws<'_> {
             }
             let (marks, mark) = marks_of(&sprites[start]);
             let sampling = sprites[start].sampling;
-            if current != Some((sampling, marks, mark)) {
-                let set = match (&pipelines.marking, marks) {
-                    (None, _) | (_, Marks::Keep) => &pipelines.plain,
+            let relief = sprites[start].relief.as_ref();
+            let state = (sampling, marks, mark, relief.is_some());
+            if current != Some(state) {
+                let set = match (relief, &pipelines.relief) {
+                    (Some(_), Some(set)) => set,
+                    _ => &pipelines.plain,
+                };
+                let set = match (&set.marking, marks) {
+                    (None, _) | (_, Marks::Keep) => &set.plain,
                     (Some(marking), Marks::Write) => &marking.write,
                     (Some(marking), Marks::Copy) => &marking.copy,
                 };
@@ -2397,22 +2503,55 @@ impl SceneDraws<'_> {
                 if marks != Marks::Keep {
                     pass.set_stencil_reference(mark);
                 }
-                current = Some((sampling, marks, mark));
+                current = Some(state);
             }
-            let first = u32::try_from(start)
-                .ok()
-                .and_then(|value| value.checked_mul(6))
-                .ok_or(Error::LimitExceeded)?;
-            let last = u32::try_from(end)
-                .ok()
-                .and_then(|value| value.checked_mul(6))
-                .ok_or(Error::LimitExceeded)?;
             pass.set_bind_group(0, &sprites[start].bind_group, &[]);
-            pass.draw(first..last, 0..1);
+            if let Some((_, map)) = relief {
+                // Relief vertices lie at other places than the quads' own, so
+                // all three buffers are bound from this batch on.
+                let light = self
+                    .light
+                    .and_then(|light| Some((light, light.relief.as_ref()?)));
+                let Some((light, ways)) = light else {
+                    return Err(Error::Internal("relief vertices missing".to_owned()));
+                };
+                pass.set_vertex_buffer(0, self.vertices.slice(bytes_before::<Vertex>(start)..));
+                pass.set_vertex_buffer(
+                    1,
+                    light.vertices.slice(bytes_before::<LightVertex>(start)..),
+                );
+                pass.set_vertex_buffer(2, ways.slice(bytes_before::<ReliefVertex>(bent)..));
+                pass.set_bind_group(2, map, &[]);
+                pass.draw(0..vertex_index(end - start)?, 0..1);
+                bent += end - start;
+                whole = false;
+            } else {
+                if !whole {
+                    pass.set_vertex_buffer(0, self.vertices.slice(..));
+                    if let Some(light) = self.light {
+                        pass.set_vertex_buffer(1, light.vertices.slice(..));
+                    }
+                    whole = true;
+                }
+                pass.draw(vertex_index(start)?..vertex_index(end)?, 0..1);
+            }
             start = end;
         }
         Ok(())
     }
+}
+
+/// The first vertex of the quad at `quad`.
+fn vertex_index(quad: usize) -> Result<u32, Error> {
+    u32::try_from(quad)
+        .ok()
+        .and_then(|quad| quad.checked_mul(6))
+        .ok_or(Error::LimitExceeded)
+}
+
+/// Bytes of the `V` vertices of `quads` quads.
+const fn bytes_before<V>(quads: usize) -> wgpu::BufferAddress {
+    (quads * 6 * std::mem::size_of::<V>()) as wgpu::BufferAddress
 }
 
 #[repr(C)]
@@ -2463,7 +2602,11 @@ struct PreparedSprite {
     bind_group: wgpu::BindGroup,
     image: Arc<Rgba8Image>,
     uploaded_bytes: u64,
+    /// How many textures that were.
+    resource_requests: u64,
     key: TextureKey,
+    /// The relief map's identity and binding.
+    relief: Option<(TextureKey, wgpu::BindGroup)>,
     sampling: Sampling,
     /// How it treats the marks, and the mark it leaves.
     marks: (Marks, u32),
@@ -2640,15 +2783,6 @@ fn fill_vertex_buffer(
     let buffer = cached.buffer.clone();
     *cache = Some(cached);
     Ok((buffer, allocated))
-}
-
-/// The texture identity a quad names.
-const fn key_of(quad: &Quad) -> TextureKey {
-    (
-        quad.resource_id,
-        quad.resource_revision,
-        quad.resource_digest,
-    )
 }
 
 /// Missing textures decoded for one scene, before any is uploaded, and the
@@ -2849,14 +2983,14 @@ mod tests {
 
     /// Renders a scene on the GPU and the reference, requiring exact
     /// semantic, depth and coverage planes and RGBA within one step.
-    fn assert_matches_reference(
+    pub(crate) fn assert_matches_reference(
         scene: &tilewright_scene::SceneBundle,
         resources: &std::sync::Arc<tilewright_render_testkit::FakeResourceProvider>,
     ) -> Option<tilewright_render_api::FrameOutput> {
         assert_matches_reference_with_allowance(scene, resources, 1)
     }
 
-    fn assert_matches_reference_with_allowance(
+    pub(crate) fn assert_matches_reference_with_allowance(
         scene: &tilewright_scene::SceneBundle,
         resources: &std::sync::Arc<tilewright_render_testkit::FakeResourceProvider>,
         allowance: u8,
@@ -2994,6 +3128,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            relief: None,
             reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling: Sampling::Nearest,
@@ -3151,6 +3286,23 @@ mod tests {
         // The ten user varyings contain 27 scalar components; no storage
         // buffers, float64, or additional inter-stage locations are needed.
         assert!(10 <= limits.max_inter_stage_shader_variables);
+        assert_eq!(
+            std::mem::size_of::<super::LightVertex>() as u64,
+            tilewright_render_testkit::LIGHT_VERTEX_BYTES
+        );
+        assert_eq!(
+            std::mem::size_of::<super::ReliefVertex>() as u64,
+            tilewright_render_testkit::RELIEF_VERTEX_BYTES
+        );
+        // Quads with a relief map read 15 attributes and pass 13 values on.
+        let attributes = super::relief::layouts()
+            .iter()
+            .map(|layout| layout.attributes.len())
+            .sum::<usize>();
+        assert_eq!(attributes, 15);
+        assert!(attributes <= limits.max_vertex_attributes as usize);
+        assert!(13 <= limits.max_inter_stage_shader_variables);
+        assert!(3 <= limits.max_bind_groups && 3 <= limits.max_vertex_buffers);
     }
 
     #[test]
@@ -3356,6 +3508,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            relief: None,
             reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling: Sampling::Nearest,
@@ -3488,6 +3641,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            relief: None,
             reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling,
@@ -3569,6 +3723,7 @@ mod tests {
                 light: None,
                 spot: false,
                 water: None,
+                relief: None,
                 reveal: tilewright_scene::Reveal::None,
                 pickable: true,
                 sampling: tilewright_scene::Sampling::Nearest,
@@ -3742,6 +3897,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            relief: None,
             reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling: Sampling::Nearest,
@@ -4248,6 +4404,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            relief: None,
             reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling: Sampling::Nearest,

@@ -10,18 +10,22 @@
 //!
 //! `MODE` is `empty` (clear and readback only), `nearest`, `linear`,
 //! `glow-nearest` or `glow-linear`, optionally prefixed with `framed-` to
-//! sample half of the texture as an atlas frame. Plain modes draw 32
+//! sample half of the texture as an atlas frame, or with `relief-` to bend
+//! light by a relief map. Plain modes draw 32
 //! layers of 1,024 × 1,024 pixels; glow modes draw 7 halo layers, the most
 //! the default raster-sample budget admits. Select a Vulkan driver with
 //! `VK_DRIVER_FILES`, for example Mesa's lavapipe.
 
 use std::time::Instant;
 use tilewright_render_api::{RenderRequest, Renderer};
-use tilewright_render_testkit::{offscreen_target, synthetic_digest, synthetic_provider};
+use tilewright_render_resources::{HeightRelief, relief_from_heights};
+use tilewright_render_testkit::{
+    FakeResourceProvider, digest_of, offscreen_target, synthetic_digest, synthetic_provider,
+};
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::{
-    Glow, Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
-    Viewport,
+    Glow, Layer, Quad, QuadRelief, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
+    TextureRect, Viewport,
 };
 
 const SIDE: u32 = 1_024;
@@ -35,6 +39,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (framed, base) = mode
         .strip_prefix("framed-")
         .map_or((false, mode.as_str()), |base| (true, base));
+    let (bent, base) = base
+        .strip_prefix("relief-")
+        .map_or((false, base), |base| (true, base));
+    let provider = synthetic_provider()?;
+    let relief = if bent {
+        Some(add_relief(&provider)?)
+    } else {
+        None
+    };
     let (layers, sampling, glow) = match base {
         "empty" => (0, Sampling::Nearest, false),
         "nearest" => (32, Sampling::Nearest, false),
@@ -71,6 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         light: None,
         spot: false,
         water: None,
+        relief,
         reveal: tilewright_scene::Reveal::None,
         // Picking planes are CPU work; leave them out of a fill benchmark.
         pickable: false,
@@ -90,7 +104,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SceneLimits::default(),
     )?;
     let mut renderer = WgpuRenderer::new(offscreen_target(SIDE, SIDE))?;
-    let provider = synthetic_provider()?;
     let mut frame = || {
         renderer.render(RenderRequest {
             scene: &scene,
@@ -114,4 +127,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         millis[MEASURED_FRAMES * 9 / 10],
     );
     Ok(())
+}
+
+/// Puts a small relief map in the provider, and lets light come from the
+/// middle of the layer.
+fn add_relief(provider: &FakeResourceProvider) -> Result<QuadRelief, Box<dyn std::error::Error>> {
+    let map = relief_from_heights(&[0.0, 1.0, 2.0, 0.5], 2, 2, HeightRelief::default())?;
+    provider.insert(ResourceId(2), 1, map.envelope())?;
+    Ok(QuadRelief {
+        resource_id: ResourceId(2),
+        resource_revision: 1,
+        resource_digest: digest_of(&map.envelope()),
+        origin: [0; 2],
+        ways: [[1.0, -1.0], [-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]]
+            .map(|[right, up]| [[right, up, 0.5, 1.0]; 3]),
+    })
 }

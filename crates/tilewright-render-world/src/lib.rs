@@ -1869,6 +1869,7 @@ impl Projector {
             light: None,
             spot: false,
             water: None,
+            relief: None,
             reveal: if object.show_through > 0.0 {
                 Reveal::Seen
             } else {

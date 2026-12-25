@@ -12,10 +12,10 @@ use tilewright_render_api::{
 use tilewright_render_testkit::{
     ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
     dense_scene, faces_world_scene, facing_world_scene, fog_world_scene, grade_world_scene,
-    iso_world_scene, levels_world_scene, lit_world_scene, shapes_world_scene, shared_ui_provider,
-    shared_ui_scene, show_through_world_scene, sky_world_scene, storeys_world_scene,
-    structural_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
-    top_down_world_scene, water_world_scene, world_provider,
+    iso_world_scene, levels_world_scene, lit_world_scene, relief_provider, relief_scene,
+    shapes_world_scene, shared_ui_provider, shared_ui_scene, show_through_world_scene,
+    sky_world_scene, storeys_world_scene, structural_scene, synthetic_provider, synthetic_scene,
+    terrain_world_scene, top_down_world_scene, water_world_scene, world_provider,
 };
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SceneLimits;
@@ -163,7 +163,7 @@ type CorpusCase = (
     >,
 );
 
-fn corpus_cases() -> [CorpusCase; 23] {
+fn corpus_cases() -> [CorpusCase; 24] {
     [
         (
             "overlap-square",
@@ -250,6 +250,7 @@ fn corpus_cases() -> [CorpusCase; 23] {
             atlas_scene(112, 64),
             atlas_provider(),
         ),
+        ("relief-lamps", relief_scene(192, 128), relief_provider()),
         (
             "shared-ui-dpi-125",
             shared_ui_scene(400, 240),

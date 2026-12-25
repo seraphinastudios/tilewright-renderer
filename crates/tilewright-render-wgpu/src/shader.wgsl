@@ -319,6 +319,24 @@ fn light_plane(low: vec2<i32>, amount: vec2<f32>, layer: i32) -> vec4<f32> {
     return (top + (bottom - top) * amount.y) / LIGHT_STEPS;
 }
 
+// Matches sample_light: the light at a point of the field, or 1, 1, 1, 0
+// without light.
+fn light_at_point(at: vec3<f32>, tiles: vec4<f32>, light_layer: vec2<u32>) -> vec4<f32> {
+    if (light_layer.y == 0u) {
+        return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+    }
+    let steps = f32(light_layer.y);
+    let tile = clamp(floor(at.xy + LIGHT_NUDGE), tiles.xy, tiles.zw - vec2<f32>(1.0));
+    let point = clamp(at.xy - tile, vec2<f32>(0.0), vec2<f32>(1.0)) * (steps - 1.0);
+    let low = min(floor(point), vec2<f32>(steps - 2.0));
+    let texel = vec2<i32>(tile * steps + low);
+    let layer = i32(light_layer.x);
+    let ground = light_plane(texel, point - low, layer);
+    let raised = light_plane(texel, point - low, layer + 1);
+    let light = ground + (raised - ground) * clamp(at.z, 0.0, 1.0);
+    return vec4<f32>(light.rgb, min(light.a, 1.0));
+}
+
 @fragment
 fn fragment_lit(input: LitVertexOutput) -> @location(0) vec4<f32> {
     var plain: VertexOutput;
@@ -334,18 +352,5 @@ fn fragment_lit(input: LitVertexOutput) -> @location(0) vec4<f32> {
     plain.screen_rect = input.screen_rect;
     plain.uv_rect = input.uv_rect;
     plain.shade = input.shade;
-    if (input.light_layer.y == 0u) {
-        return marked(colored(plain, vec4<f32>(1.0, 1.0, 1.0, 0.0)));
-    }
-    let steps = f32(input.light_layer.y);
-    let tile = clamp(floor(input.light_at.xy + LIGHT_NUDGE), input.light_tiles.xy,
-                     input.light_tiles.zw - vec2<f32>(1.0));
-    let point = clamp(input.light_at.xy - tile, vec2<f32>(0.0), vec2<f32>(1.0)) * (steps - 1.0);
-    let low = min(floor(point), vec2<f32>(steps - 2.0));
-    let texel = vec2<i32>(tile * steps + low);
-    let layer = i32(input.light_layer.x);
-    let ground = light_plane(texel, point - low, layer);
-    let raised = light_plane(texel, point - low, layer + 1);
-    let light = ground + (raised - ground) * clamp(input.light_at.z, 0.0, 1.0);
-    return marked(colored(plain, vec4<f32>(light.rgb, min(light.a, 1.0))));
+    return marked(colored(plain, light_at_point(input.light_at, input.light_tiles, input.light_layer)));
 }

@@ -12,7 +12,8 @@ mod water;
 pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
 pub use grade::{GradeMatrix, grade_rgba8};
 pub use relief::{
-    HeightRelief, NormalRelief, RELIEF_LEVEL, relief_from_heights, relief_from_normals,
+    HeightRelief, NormalRelief, PLACE_STEPS, RELIEF_LEVEL, SHARE_STEPS, SHORT_PLACE, packed_way,
+    relief_bend, relief_from_heights, relief_from_normals, relief_lean, relief_part,
 };
 use sha2::{Digest, Sha256};
 use std::fmt;
@@ -298,6 +299,9 @@ fn rasterize(
         .map(|shade| f32::from(packed_shade(shade)) / SHADE_STEPS);
     let lights = quad.light.map(|light| light.at);
     let waters = quad.water.map(|water| water.at);
+    let reliefs = quad
+        .relief
+        .map(|relief| relief.ways.map(|ways| ways.map(relief::stored_way)));
     let even = shades.iter().all(|shade| *shade == shades[0]);
     if let Some(rect) = quad.aligned_rect() {
         let rect_width = rect.right - rect.left;
@@ -322,10 +326,16 @@ fn rasterize(
                 let water = waters.map_or([0.0; 2], |at| {
                     std::array::from_fn(|axis| rect_blend(quad, at.map(|at| at[axis]), point))
                 });
+                let ways = reliefs.map_or([[0.0; 4]; 3], |at| {
+                    blend_ways(|colour, part| {
+                        rect_blend(quad, at.map(|ways| ways[colour][part]), point)
+                    })
+                });
                 let surface = Surface {
                     shade,
                     light,
                     water,
+                    ways,
                 };
                 visit(x, y, index, u, v, surface);
             }
@@ -343,6 +353,7 @@ fn rasterize(
             let [across, along] = waters.map_or([0.0; 2], |waters| waters[corner]);
             [u, v, shades[corner], x, y, lift, across, along]
         });
+        let mut ways = reliefs.map(|ways| triangle.map(|corner| ways[corner]));
         let mut area = edge(points[0], points[1], points[2]);
         if area == 0 {
             continue;
@@ -350,6 +361,9 @@ fn rasterize(
         if area < 0 {
             points.swap(1, 2);
             uvs.swap(1, 2);
+            if let Some(ways) = &mut ways {
+                ways.swap(1, 2);
+            }
             area = -area;
         }
         let min_x = points.iter().map(|point| point.0).min().unwrap_or(0);
@@ -378,12 +392,13 @@ fn rasterize(
                     && covers(w2, points[0], points[1])
                 {
                     let (w0, w1, w2) = (w0 as f64, w1 as f64, w2 as f64);
-                    let interpolate = |channel: usize| {
-                        ((w0 * f64::from(uvs[0][channel])
-                            + w1 * f64::from(uvs[1][channel])
-                            + w2 * f64::from(uvs[2][channel]))
+                    let blend = |corners: [f32; 3]| {
+                        ((w0 * f64::from(corners[0])
+                            + w1 * f64::from(corners[1])
+                            + w2 * f64::from(corners[2]))
                             / area_f) as f32
                     };
+                    let interpolate = |channel: usize| blend(uvs.map(|corner| corner[channel]));
                     let index = y as usize * width as usize + x as usize;
                     let shade = if even { shades[0] } else { interpolate(2) };
                     let (u, v) = (interpolate(0), interpolate(1));
@@ -397,10 +412,14 @@ fn rasterize(
                     } else {
                         [0.0; 2]
                     };
+                    let ways = ways.map_or([[0.0; 4]; 3], |ways| {
+                        blend_ways(|colour, part| blend(ways.map(|corner| corner[colour][part])))
+                    });
                     let surface = Surface {
                         shade,
                         light,
                         water,
+                        ways,
                     };
                     visit(x as u32, y as u32, index, u, v, surface);
                 }
@@ -429,6 +448,14 @@ pub struct Surface {
     pub light: [f32; 3],
     /// Where the pixel lies in the pattern of the quad's water.
     pub water: [f32; 2],
+    /// The blend of [`tilewright_scene::QuadRelief::ways`]; zeros for a quad
+    /// without relief.
+    pub ways: [[f32; 4]; 3],
+}
+
+/// The ways of a pixel, from the blend of each number of each colour.
+fn blend_ways(blend: impl Fn(usize, usize) -> f32) -> [[f32; 4]; 3] {
+    std::array::from_fn(|colour| std::array::from_fn(|part| blend(colour, part)))
 }
 
 /// A corner value at a point of an axis-aligned rectangle: linear across the
@@ -507,7 +534,7 @@ pub fn quad_coverage_at<T: Texels>(
     };
     // A self-crossing quad can cover a pixel twice.
     let mut points = [None; 2];
-    // Neither shade, light nor water changes coverage.
+    // Neither shade, light, water nor relief changes coverage.
     rasterize(quad, clip, 0, |_, _, _, u, v, _| {
         points[usize::from(points[0].is_some())] = Some((u, v));
     });
@@ -1104,6 +1131,7 @@ mod tests {
             light: None,
             spot: false,
             water: None,
+            relief: None,
             reveal: tilewright_scene::Reveal::None,
             pickable: true,
             sampling: Sampling::Nearest,

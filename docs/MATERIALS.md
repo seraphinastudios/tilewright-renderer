@@ -20,6 +20,12 @@ colour conversion.
 How far a point faces the viewer is not stored. It follows from the other two:
 √(max(0, 1 − right² − up²)). `(128, 128, 0, 255)` is level.
 
+## Drawing with one
+
+A quad draws with a map when its `relief` names one, see the
+[scene contract](SCENE.md#relief). The world compiler and the browser package do
+not set it yet.
+
 ## Making one
 
 `tilewright-render-resources` makes maps in two ways. Both return an

@@ -8,6 +8,7 @@ mod corpus;
 mod crowd;
 #[cfg(test)]
 mod ground_first;
+mod relief;
 #[cfg(test)]
 mod seams;
 #[cfg(test)]
@@ -22,6 +23,10 @@ pub use corpus::corpus_maximum_rgba_channel_difference;
 pub use crowd::{
     CROWD_ATLAS_ID, CROWD_FRAME, CROWD_LAYER_IDS, CROWD_SHEET, CROWD_TILE, CROWD_TILES_ID, Crowd,
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
+};
+pub use relief::{
+    LEVEL_MAP_ID, RELIEF_ART_ID, RELIEF_MAP_ID, digest_of, level_map, leveled, relief_art,
+    relief_map, relief_provider, relief_scene, with_quads,
 };
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
 pub use world::{
@@ -45,12 +50,13 @@ use tilewright_render_api::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_SCENE_TEXTURES, ResourceBlob,
     ResourceProvider, ResourceRequest, Rgba8Image, add_working_set_bytes, bloom_rgba8,
-    for_each_quad_pixel, glow_rgba8, grade_rgba8, light_quad_rgba8, quad_frame, quad_texel,
-    sample_light, shade_quad_rgba8, vignette_rgba8,
+    for_each_quad_pixel, frame_in_image, glow_rgba8, grade_rgba8, light_quad_rgba8, quad_frame,
+    quad_texel, relief_bend, relief_lean, relief_part, sample_light, shade_quad_rgba8,
+    vignette_rgba8,
 };
 use tilewright_scene::{
     Digest256, Layer, LightField, Quad, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits,
-    SemanticId, Sprite, TextureRect, Viewport,
+    SemanticId, Sprite, TextureIdentity, TextureRect, Viewport,
 };
 
 /// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
@@ -60,6 +66,11 @@ pub const VERTEX_BYTES: u64 = 112;
 
 /// Bytes of light the shared WGPU vertex layout adds in scenes with light.
 pub const LIGHT_VERTEX_BYTES: u64 = 24;
+
+/// Bytes the shared WGPU vertex layout adds for each corner of a quad with a
+/// relief map: three ways of four `i16` and the map's origin as two `u16`. In
+/// a scene with such a quad, all quads take light bytes too.
+pub const RELIEF_VERTEX_BYTES: u64 = 28;
 
 #[derive(Default)]
 pub struct FakeResourceProvider {
@@ -210,21 +221,37 @@ impl Renderer for ReferenceRenderer {
             .scene
             .quads()
             .iter()
-            .map(|quad| {
-                (
-                    quad.resource_id,
-                    quad.resource_revision,
-                    quad.resource_digest,
-                )
-            })
+            .flat_map(Quad::textures)
             .collect::<std::collections::HashSet<_>>();
         if distinct.len() > MAXIMUM_SCENE_TEXTURES {
             return Err(RenderError::LimitExceeded);
         }
         let mut uploaded_bytes = 0_u64;
         let mut resource_requests = 0_u64;
-        let mut images: HashMap<(ResourceId, u64, Digest256), Arc<Rgba8Image>> =
+        let mut images: HashMap<TextureIdentity, Arc<Rgba8Image>> =
             HashMap::with_capacity(distinct.len());
+        let mut load = |key: TextureIdentity| {
+            if let Some(image) = images.get(&key) {
+                return Ok(image.clone());
+            }
+            let blob = request
+                .resources
+                .load(ResourceRequest {
+                    id: key.0,
+                    revision: key.1,
+                    digest: key.2,
+                    maximum_bytes: DEFAULT_MAXIMUM_RESOURCE_BYTES,
+                })
+                .map_err(resource_error)?;
+            charge_before_decoding(uploaded_bytes, &blob)?;
+            let image =
+                Arc::new(Rgba8Image::decode(&blob, 8_192, 16_777_216).map_err(resource_error)?);
+            uploaded_bytes = add_working_set_bytes(uploaded_bytes, image.pixels().len() as u64)
+                .map_err(|_| RenderError::LimitExceeded)?;
+            resource_requests += 1;
+            images.insert(key, image.clone());
+            Ok(image)
+        };
         let world = request.scene.world_quads();
         // Where art that may show through what covers it is in sight.
         let mut marks = vec![false; pixel_count];
@@ -232,42 +259,25 @@ impl Renderer for ReferenceRenderer {
             if index == world {
                 finish(&mut output, request.scene);
             }
-            let key = (
-                quad.resource_id,
-                quad.resource_revision,
-                quad.resource_digest,
-            );
-            let image = if let Some(image) = images.get(&key) {
-                image.clone()
-            } else {
-                let blob = request
-                    .resources
-                    .load(ResourceRequest {
-                        id: quad.resource_id,
-                        revision: quad.resource_revision,
-                        digest: quad.resource_digest,
-                        maximum_bytes: DEFAULT_MAXIMUM_RESOURCE_BYTES,
-                    })
-                    .map_err(|error| RenderError::Resource(error.to_string()))?;
-                charge_before_decoding(uploaded_bytes, &blob)?;
-                let image = Arc::new(
-                    Rgba8Image::decode(&blob, 8_192, 16_777_216)
-                        .map_err(|error| RenderError::Resource(error.to_string()))?,
-                );
-                uploaded_bytes = add_working_set_bytes(uploaded_bytes, image.pixels().len() as u64)
-                    .map_err(|_| RenderError::LimitExceeded)?;
-                resource_requests += 1;
-                images.insert(key, image.clone());
-                image
+            let image = load(quad.texture())?;
+            let frame = quad_frame(quad, &image).map_err(resource_error)?;
+            // A quad's map is loaded and checked right after its art.
+            let map = match quad.relief {
+                Some(relief) => {
+                    let map = load(relief.texture())?;
+                    let part = Some(relief_part(&relief, frame));
+                    let part =
+                        frame_in_image(part, map.width(), map.height()).map_err(resource_error)?;
+                    Some((map, part))
+                }
+                None => None,
             };
-            let frame = quad_frame(quad, &image)
-                .map_err(|error| RenderError::Resource(error.to_string()))?;
             raster_quad(
                 &mut output,
                 &mut marks,
                 quad,
-                &image,
-                frame,
+                (&image, frame),
+                map.as_ref().map(|(map, part)| (map.as_ref(), *part)),
                 request.scene.light().map(Arc::as_ref),
                 request.scene.clock_millis(),
             );
@@ -279,13 +289,25 @@ impl Renderer for ReferenceRenderer {
         output.metrics.resource_requests = resource_requests;
         output.metrics.uploaded_bytes = uploaded_bytes;
         output.metrics.vertex_count = (request.scene.quads().len() as u64) * 6;
-        let light_bytes = request.scene.light().map_or(0, |_| LIGHT_VERTEX_BYTES);
-        output.metrics.vertex_allocation_bytes =
-            output.metrics.vertex_count * (VERTEX_BYTES + light_bytes);
+        let quads = request.scene.quads();
+        let bent = quads.iter().filter(|quad| quad.relief.is_some()).count() as u64;
+        let light_bytes = if request.scene.light().is_some() || bent > 0 {
+            LIGHT_VERTEX_BYTES
+        } else {
+            0
+        };
+        output.metrics.vertex_allocation_bytes = output.metrics.vertex_count
+            * (VERTEX_BYTES + light_bytes)
+            + bent * 6 * RELIEF_VERTEX_BYTES;
         output.metrics.target_allocation_bytes = (pixel_count as u64) * 11;
         output.validate()?;
         Ok(output)
     }
+}
+
+#[allow(clippy::needless_pass_by_value)] // For `map_err`.
+fn resource_error(error: ResourceError) -> RenderError {
+    RenderError::Resource(error.to_string())
 }
 
 /// Adds the scene's bloom and vignette, if any, to what is drawn so far, then
@@ -326,8 +348,8 @@ fn raster_quad(
     output: &mut FrameOutput,
     marks: &mut [bool],
     quad: &Quad,
-    image: &Rgba8Image,
-    frame: TextureRect,
+    (image, frame): (&Rgba8Image, TextureRect),
+    map: Option<(&Rgba8Image, TextureRect)>,
     field: Option<&LightField>,
     clock_millis: u64,
 ) {
@@ -340,14 +362,22 @@ fn raster_quad(
                 glow_rgba8(image, frame, u, v, &glow, quad.sampling)
             } else {
                 let texel = quad_texel(image, frame, u, v, quad, &surface);
-                match quad.light.zip(field) {
-                    Some((light, field)) => light_quad_rgba8(
-                        texel,
-                        quad,
-                        surface.shade,
-                        sample_light(field, &light, surface.light),
-                        clock_millis,
-                    ),
+                let mut light = quad
+                    .light
+                    .zip(field)
+                    .map(|(light, field)| sample_light(field, &light, surface.light));
+                if let Some((map, part)) = map {
+                    let point = relief_lean(map, part, u, v, quad.sampling);
+                    let bend = relief_bend(point, surface.ways);
+                    let light = light.get_or_insert([1.0, 1.0, 1.0, 0.0]);
+                    for (light, bend) in light.iter_mut().zip(bend) {
+                        *light *= bend;
+                    }
+                }
+                match light {
+                    Some(light) => {
+                        light_quad_rgba8(texel, quad, surface.shade, light, clock_millis)
+                    }
                     None => shade_quad_rgba8(texel, quad, surface.shade, clock_millis),
                 }
             };
@@ -678,6 +708,7 @@ mod tests {
                 light: None,
                 spot: false,
                 water: None,
+                relief: None,
                 reveal: tilewright_scene::Reveal::None,
                 pickable: true,
                 sampling: Sampling::Nearest,

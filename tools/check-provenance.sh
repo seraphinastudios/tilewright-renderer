@@ -17,9 +17,9 @@ jq -e --slurpfile font crates/tilewright-render-ui/assets/manifest.json '
   and (.provenance | contains("synthetic MIT"))
   and (.failure_cases | length == 5)
   and all(.failure_cases[]; .name != "" and .expected != "" and .owner == "renderer")
-  and (.resources | length == 10)
-  and ([.resources[] | select(.resource_id != 301 and .resource_id != 302)] | length == 8)
-  and ([.resources[] | select(.resource_id != 301 and .resource_id != 302) | .resource_id] | sort == [1,101,102,103,104,105,106,201])
+  and (.resources | length == 12)
+  and ([.resources[] | select(.resource_id != 301 and .resource_id != 302)] | length == 10)
+  and ([.resources[] | select(.resource_id != 301 and .resource_id != 302) | .resource_id] | sort == [1,101,102,103,104,105,106,201,401,402])
   and (.resources | map(.name) | length == (unique | length))
   and (.resources | map(.resource_id) | length == (unique | length))
   and all(.resources[] | select(.resource_id != 301 and .resource_id != 302);
@@ -46,7 +46,7 @@ jq -e --slurpfile font crates/tilewright-render-ui/assets/manifest.json '
       else .name == "ui-solid" and .width == 1 and .height == 1 and .license == "MIT" end)
     and all(["sha256", "source", "author", "license", "transformation", "notice"][];
       . as $key | $resource[$key] == $asset[$key]))
-  and (.cases | length == 23)
+  and (.cases | length == 24)
   and (.cases | map(.name) | length == (unique | length))
   and all(.cases[];
     .width > 0 and .height > 0

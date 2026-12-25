@@ -45,6 +45,7 @@ mod tests {
             "world-shapes",
             "world-facing",
             "atlas-layered-characters",
+            "relief-lamps",
             "shared-ui-dpi-150",
             "shared-ui-dpi-126",
             "new-case",
