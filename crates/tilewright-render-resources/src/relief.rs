@@ -83,6 +83,11 @@ pub fn relief_from_heights(
     })
 }
 
+/// How far out of the art a normal of length 1 may point backwards and still
+/// count as sideways: smooth shading of coarse models stays above this, and
+/// black, dark grey and dark blue backgrounds lie below it.
+const FACES_AWAY: f64 = -0.35;
+
 /// How [`relief_from_normals`] reads a normal map.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct NormalRelief {
@@ -104,8 +109,9 @@ pub struct NormalRelief {
 /// touches none is level. A pixel that is only partly covered counts as any
 /// other: its normal must be that of what covers it.
 ///
-/// Normals that face away from the viewer become level, such as a black
-/// background, and so do those without a direction, where red, green and blue
+/// Normals that face clearly away from the viewer become level, such as a black
+/// background. One that points only a little past sideways, as smooth shading
+/// makes along the outline of a coarse model, counts as sideways. Level, too, are those without a direction, where red, green and blue
 /// are each 127 or 128, such as a grey one.
 ///
 /// # Errors
@@ -133,8 +139,7 @@ pub fn relief_from_normals(
             .all(|byte| matches!(byte, 127 | 128));
         let [right, up, out] =
             [red, green, blue].map(|byte| (f64::from(byte) * 2.0 - 255.0) / 255.0);
-        // A blue of 127 points sideways, as 128 does: outlines have both.
-        let away = blue < 127;
+        let away = out < FACES_AWAY * (right * right + up * up + out * out).sqrt();
         let [right, up, shine] = if alpha == 0 || (!options.shine && (gray || away)) {
             [RELIEF_LEVEL, RELIEF_LEVEL, 0]
         } else if options.shine {
@@ -143,6 +148,7 @@ pub fn relief_from_normals(
             let up = if options.flip { up.wrapping_neg() } else { up };
             [red.max(1), up, blue]
         } else {
+            let out = out.max(0.0);
             let long = (right * right + up * up + out * out).sqrt();
             let up = if options.flip { -up } else { up };
             [lean(right / long), lean(up / long), 0]
@@ -434,13 +440,29 @@ mod tests {
 
     #[test]
     fn outlines_may_point_sideways() {
-        // Tools write a normal that points right with blue at 127 or 128.
-        for blue in [127, 128] {
-            let map = relief_from_normals(&[255, 128, blue, 255], 1, 1, NormalRelief::default());
-            assert_eq!(leans(&map.unwrap()), [[255, 128]], "{blue}");
+        let lean = |[red, green, blue]: [u8; 3]| {
+            let map = relief_from_normals(&[red, green, blue, 255], 1, 1, NormalRelief::default());
+            leans(&map.unwrap())[0]
+        };
+        // Tools write a normal that points right with blue at 127 or 128, and
+        // smooth shading of a coarse model goes further.
+        for blue in [126, 127, 128] {
+            assert_eq!(lean([255, 128, blue]), [255, 128], "{blue}");
         }
-        let away = relief_from_normals(&[255, 128, 126, 255], 1, 1, NormalRelief::default());
-        assert_eq!(leans(&away.unwrap()), [[128; 2]]);
+        assert_eq!(lean([254, 130, 110]), [255, 131]);
+        // These face away: a normal, backgrounds, and a map of two channels.
+        for away in [
+            [230, 128, 60],
+            [0, 0, 0],
+            [126, 126, 126],
+            [125, 125, 126],
+            [20, 20, 40],
+            [38, 38, 76],
+            [255, 128, 0],
+            [200, 60, 0],
+        ] {
+            assert_eq!(lean(away), [128; 2], "{away:?}");
+        }
     }
 
     #[test]
