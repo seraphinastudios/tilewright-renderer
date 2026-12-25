@@ -174,6 +174,13 @@ test('a file that is not an effect is refused with the field', () => {
   emitter({ name: 5 }, /^emitters\[1\]\.name: must be a text$/);
   emitter({ births: { burst: 1, after: null } }, /^emitters\[1\]\.births: /);
   emitter({ shape: { art: 'a\nb', frames: 1 } }, /^emitters\[1\]\.shape: /);
+  // JSON has no holes in lists, but a page can make them.
+  emitter({ life: [, 200] }, /^emitters\[1\]\.life: must be a whole number/);
+  emitter({ out: new Array(2) }, /^emitters\[1\]\.out: /);
+  emitter({ from: { line: [1, , 3] } }, /^emitters\[1\]\.from/);
+  emitter({ size: [, [0, 4]] }, /^emitters\[1\]\.size: a point is/);
+  emitter({ color: new Array(1) }, /^emitters\[1\]\.color: a point is/);
+  refused(() => renderer.effect({ ...file(), emitters: [, least] }), /^emitters\[0\]: /);
   assert.deepEqual(calls, []);
 });
 
@@ -186,6 +193,12 @@ test('art without a picture is refused by its name', () => {
   }
   given({ leaf: { texture } }, /^emitters\[0\]\.shape: art leaf has 1 of 2 frames$/);
   given({ leaf: { texture, frames: null } }, /^emitters\[0\]\.shape: the frames of art leaf must be a list$/);
+  const frame = { x: 0, y: 0, width: 8, height: 8 };
+  for (const missing of [undefined, null, 0, 'a']) {
+    const frames = [frame, missing];
+    given({ leaf: { texture, frames } }, /^emitters\[0\]\.shape: frame 1 of art leaf must be an object$/);
+  }
+  given({ leaf: { texture, frames: [frame, , frame] } }, /frame 1 of art leaf must be an object$/);
   given(null, /^art: /);
   assert.deepEqual(calls, []);
 });
@@ -281,8 +294,26 @@ test('a bad place or style changes nothing', () => {
   place({ overhead: 'yes' }, /overhead/);
   place({ startMillis: -1 }, /startMillis/);
   place({ endMillis: 0.5 }, /endMillis/);
+  place({ position: new Array(2) }, /^effect position: /);
+  place({ position: [, 4] }, /^effect position: /);
+  place({ to: { position: [4, ,] } }, /^to position: /);
+  // Only undefined is left out.
+  const more = ['level', 'surface', 'overhead', 'rank', 'subLayer', 'startMillis', 'endMillis', 'seed', 'importance'];
+  for (const field of more) {
+    place({ [field]: null }, new RegExp(`^${field}\\b`));
+  }
   place({ importance: 256 }, /importance/);
   refused(() => world.setEffectStyle({ amount: 1.1 }), /amount/);
   refused(() => world.setEffectStyle({ still: 'yes' }), /still/);
+  refused(() => world.setEffectStyle({ amount: null }), /^amount: /);
+  refused(() => world.setEffectStyle({ still: null }), /^still: /);
+  for (const style of [null, undefined, 5]) {
+    refused(() => world.setEffectStyle(style), /^effectStyle: must be an object$/);
+  }
+  refused(() => subject({ effectStyle: null }), /^effectStyle: must be an object$/);
   assert.deepEqual(submit(), []);
+  const nothing = Object.fromEntries(more.map((field) => [field, undefined]));
+  world.setEffect(1, { effect, position: [0, 0], ...nothing }).setEffectStyle({ amount: undefined });
+  const [, , , , ...sent] = submit().find(([name]) => name === 'setEffect');
+  assert.deepEqual(sent, [0, 0, false, 0, 0, 0, -1, 1, 0]);
 });

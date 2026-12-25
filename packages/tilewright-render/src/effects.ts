@@ -198,7 +198,8 @@ function list(value: unknown, path: string, count: number, read = number): numbe
   if (!Array.isArray(value) || value.length !== count) {
     return refuse(path, `must be ${count} numbers`);
   }
-  return value.map((entry) => read(entry, path));
+  // `map` would skip holes; here they are undefined, and refused.
+  return Array.from(value, (entry: unknown) => read(entry, path));
 }
 
 function flag(value: unknown, path: string): number {
@@ -210,7 +211,7 @@ function points(value: unknown, path: string, read: (value: unknown, path: strin
   if (!Array.isArray(value)) {
     return refuse(path, 'must be a list of points');
   }
-  const numbers = value.flatMap((point: unknown) =>
+  const numbers = Array.from(value).flatMap((point: unknown) =>
     Array.isArray(point) && point.length === 2
       ? [number(point[0], path), ...read(point[1], path)]
       : refuse(path, 'a point is a part of the life and a value'),
@@ -376,7 +377,7 @@ export function createEffect(
     return refuse('art', 'must be an object');
   }
   const moment = whole(still, 'still');
-  const read = emitters.map((value: unknown, index) => emitter(value, `emitters[${index}]`));
+  const read = Array.from(emitters, (value: unknown, index) => emitter(value, `emitters[${index}]`));
   const used = new Map<string, readonly (TextureRect | undefined)[]>();
   read.forEach(({ art: picture, frames }, index) => {
     if (picture === undefined) {
@@ -394,6 +395,11 @@ export function createEffect(
     }
     if (given.length < Math.max(frames, 1)) {
       refuse(path, `art ${picture} has ${given.length} of ${frames} frames`);
+    }
+    const missing =
+      given === WHOLE ? -1 : given.findIndex((frame: unknown) => typeof frame !== 'object' || frame === null);
+    if (missing >= 0) {
+      refuse(path, `frame ${missing} of art ${picture} must be an object`);
     }
     used.set(picture, given);
   });
@@ -457,26 +463,34 @@ export function placeEffect(
     ...pointNumbers(input, 'effect'),
     ...(input.to === undefined ? [] : pointNumbers(input.to, 'to')),
   ]);
-  const level = integer(input.level ?? 0, 'level', -0x8000, 0x7fff);
-  const surface = integer(input.surface ?? 0, 'surface', 0, 0xffff);
-  const overhead = flag(input.overhead ?? false, 'overhead') === 1;
-  const rank = integer(input.rank ?? 0, 'rank', 0, 0xffff);
-  const subLayer = integer(input.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
+  // Only undefined counts as left out; null is a mistake.
+  const { level = 0, surface = 0, overhead = false, rank = 0, subLayer = 0 } = input;
+  const { startMillis = 0, endMillis, seed = id, importance = 0 } = input;
   const clock = (value: number, name: string) => integer(value, name, 0, Number.MAX_SAFE_INTEGER);
-  const start = clock(input.startMillis ?? 0, 'startMillis');
-  const end = input.endMillis === undefined ? -1 : clock(input.endMillis, 'endMillis');
-  const seed = clock(input.seed ?? id, 'seed');
-  const importance = integer(input.importance ?? 0, 'importance', 0, 255);
-  return (world) =>
-    world.setEffect(id, effect, place, level, surface, overhead, rank, subLayer, start, end, seed, importance);
+  const rest = [
+    integer(level, 'level', -0x8000, 0x7fff),
+    integer(surface, 'surface', 0, 0xffff),
+    flag(overhead, 'overhead') === 1,
+    integer(rank, 'rank', 0, 0xffff),
+    integer(subLayer, 'subLayer', -0x8000, 0x7fff),
+    clock(startMillis, 'startMillis'),
+    endMillis === undefined ? -1 : clock(endMillis, 'endMillis'),
+    clock(seed, 'seed'),
+    integer(importance, 'importance', 0, 255),
+  ] as const;
+  return (world) => world.setEffect(id, effect, place, ...rest);
 }
 
 /** Checks how effects are to show; the result hands it to a world's bindings. */
 export function styleEffects(style: EffectStyleInput): (world: WebWorld) => void {
-  const amount = number(style.amount ?? 1, 'amount');
+  if (typeof style !== 'object' || style === null) {
+    return refuse('effectStyle', 'must be an object');
+  }
+  const { amount = 1, still = false } = style;
+  number(amount, 'amount');
   if (amount < 0 || amount > 1) {
     refuse('amount', 'must be from 0 to 1');
   }
-  const still = flag(style.still ?? false, 'still') === 1;
-  return (world) => world.setEffectStyle(amount, still);
+  const stands = flag(still, 'still') === 1;
+  return (world) => world.setEffectStyle(amount, stands);
 }
