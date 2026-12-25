@@ -67,6 +67,50 @@ pub const VERTEX_BYTES: u64 = 112;
 /// Bytes of light the shared WGPU vertex layout adds in scenes with light.
 pub const LIGHT_VERTEX_BYTES: u64 = 24;
 
+/// The decoded textures of one scene, loaded when first asked for.
+pub(crate) struct Images<'a> {
+    resources: &'a dyn ResourceProvider,
+    loaded: HashMap<(ResourceId, u64, Digest256), Arc<Rgba8Image>>,
+    bytes: u64,
+}
+
+impl<'a> Images<'a> {
+    fn new(resources: &'a dyn ResourceProvider) -> Self {
+        Self {
+            resources,
+            loaded: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    pub(crate) fn get(
+        &mut self,
+        key: (ResourceId, u64, Digest256),
+    ) -> Result<Arc<Rgba8Image>, RenderError> {
+        if let Some(image) = self.loaded.get(&key) {
+            return Ok(image.clone());
+        }
+        let blob = self
+            .resources
+            .load(ResourceRequest {
+                id: key.0,
+                revision: key.1,
+                digest: key.2,
+                maximum_bytes: DEFAULT_MAXIMUM_RESOURCE_BYTES,
+            })
+            .map_err(|error| RenderError::Resource(error.to_string()))?;
+        charge_before_decoding(self.bytes, &blob)?;
+        let image = Arc::new(
+            Rgba8Image::decode(&blob, 8_192, 16_777_216)
+                .map_err(|error| RenderError::Resource(error.to_string()))?,
+        );
+        self.bytes = add_working_set_bytes(self.bytes, image.pixels().len() as u64)
+            .map_err(|_| RenderError::LimitExceeded)?;
+        self.loaded.insert(key, image.clone());
+        Ok(image)
+    }
+}
+
 /// Bytes the shared WGPU backend sends for each particle.
 pub const PARTICLE_BYTES: u64 = 32;
 
@@ -231,36 +275,9 @@ impl Renderer for ReferenceRenderer {
         if distinct.len() > MAXIMUM_SCENE_TEXTURES {
             return Err(RenderError::LimitExceeded);
         }
-        let mut uploaded_bytes = 0_u64;
-        let mut resource_requests = 0_u64;
-        let mut images: HashMap<(ResourceId, u64, Digest256), Arc<Rgba8Image>> =
-            HashMap::with_capacity(distinct.len());
-        let mut image_of = |key: (ResourceId, u64, Digest256)| {
-            if let Some(image) = images.get(&key) {
-                return Ok(image.clone());
-            }
-            let blob = request
-                .resources
-                .load(ResourceRequest {
-                    id: key.0,
-                    revision: key.1,
-                    digest: key.2,
-                    maximum_bytes: DEFAULT_MAXIMUM_RESOURCE_BYTES,
-                })
-                .map_err(|error| RenderError::Resource(error.to_string()))?;
-            charge_before_decoding(uploaded_bytes, &blob)?;
-            let image = Arc::new(
-                Rgba8Image::decode(&blob, 8_192, 16_777_216)
-                    .map_err(|error| RenderError::Resource(error.to_string()))?,
-            );
-            uploaded_bytes = add_working_set_bytes(uploaded_bytes, image.pixels().len() as u64)
-                .map_err(|_| RenderError::LimitExceeded)?;
-            resource_requests += 1;
-            images.insert(key, image.clone());
-            Ok(image)
-        };
+        let mut images = Images::new(request.resources.as_ref());
         // The textures of particles are loaded and checked before any quad's.
-        let runs = particles::prepare(request.scene, &mut image_of)?;
+        let runs = particles::prepare(request.scene, &mut images)?;
         let mut runs = runs.iter().peekable();
         let world = request.scene.world_quads();
         // Where art that may show through what covers it is in sight.
@@ -275,7 +292,7 @@ impl Renderer for ReferenceRenderer {
                 quad.resource_revision,
                 quad.resource_digest,
             );
-            let image = image_of(key)?;
+            let image = images.get(key)?;
             let frame = quad_frame(quad, &image)
                 .map_err(|error| RenderError::Resource(error.to_string()))?;
             raster_quad(
@@ -293,8 +310,8 @@ impl Renderer for ReferenceRenderer {
             finish(&mut output, request.scene);
         }
         output.metrics.frames_submitted = 1;
-        output.metrics.resource_requests = resource_requests;
-        output.metrics.uploaded_bytes = uploaded_bytes;
+        output.metrics.resource_requests = images.loaded.len() as u64;
+        output.metrics.uploaded_bytes = images.bytes;
         output.metrics.vertex_count = (request.scene.quads().len() as u64) * 6;
         let light_bytes = request.scene.light().map_or(0, |_| LIGHT_VERTEX_BYTES);
         output.metrics.vertex_allocation_bytes = output.metrics.vertex_count
