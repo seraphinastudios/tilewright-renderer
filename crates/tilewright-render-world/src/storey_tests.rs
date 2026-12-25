@@ -803,6 +803,25 @@ fn least_quads(view: &WorldView) -> usize {
 }
 
 #[test]
+fn copies_of_cut_art_count_wherever_they_lie() {
+    let wide = WorldObject {
+        show_through: 0.5,
+        ..art(384, 120)
+    };
+    let mut view = view(vec![wide, floor(1, [2, 2])]);
+    let drawn = quads(&view).len();
+    let near = least_quads(&view);
+    let center = std::mem::replace(&mut view.camera.center, [1_000.0, 0.0]);
+    assert!(quads(&view).is_empty());
+    assert_eq!(least_quads(&view), near);
+    view.camera.center = center;
+    view.objects[0].show_through = 0.0;
+    let copies = drawn - quads(&view).len();
+    let charged = near - least_quads(&view);
+    assert!(copies > 10 && charged >= copies, "{charged} {copies}");
+}
+
+#[test]
 fn the_frame_with_most_pieces_counts() {
     let mut view = view(vec![art(200, 90), floor(1, [2, 2])]);
     let most = least_quads(&view);
