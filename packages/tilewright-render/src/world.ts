@@ -738,6 +738,9 @@ export class World {
   #initial: ReadonlyMap<string, (world: WebWorld) => void>;
   #sent: { camera: Required<CameraInput>; projection: Projection };
 
+  /** Stands for the renderer that made it. */
+  #maker: object | undefined;
+
   /** Use `TilewrightRenderer.world`; a world made here belongs to no renderer. */
   constructor(options: WorldOptions) {
     this.#projection = options.projection;
@@ -1092,7 +1095,7 @@ export class World {
    */
   setEffect(id: number, effect: PlacedEffectInput | null): this {
     integer(id, 'effect id', 0, U32_MAX);
-    const send = effect === null ? (world: WebWorld) => world.removeEffect(id) : placeEffect(id, effect);
+    const send = effect === null ? (world: WebWorld) => world.removeEffect(id) : placeEffect(id, effect, this.#maker);
     this.#settings.set(`effect ${id}`, send);
     return this;
   }
@@ -1177,6 +1180,11 @@ export class World {
     const [red, green, blue, alpha] = colorChannels(color, 'clearColor');
     this.#settings.set('clearColor', (world) => world.setClearColor(red, green, blue, alpha));
     return this;
+  }
+
+  /** Not part of the public API: what stands for the renderer that made it. */
+  static madeBy(self: World, maker: object): void {
+    self.#maker = maker;
   }
 
   /**

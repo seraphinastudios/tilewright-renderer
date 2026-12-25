@@ -302,6 +302,8 @@ export class TilewrightRenderer {
   #inner: WebRenderer | undefined;
   /** The bindings of the worlds this renderer made. */
   readonly #worlds = new WeakMap<World, WebWorld>();
+  /** By which its worlds and effects know each other, without keeping it. */
+  readonly #mark = {};
   #width: number;
   #height: number;
 
@@ -556,6 +558,7 @@ export class TilewrightRenderer {
   /** An empty tile world that draws this renderer's textures. */
   world(options: WorldOptions): World {
     const world = new World(options);
+    World.madeBy(world, this.#mark);
     this.#worlds.set(
       world,
       this.#call((inner) => inner.createWorld()),
@@ -569,7 +572,7 @@ export class TilewrightRenderer {
    * rule is refused with `invalid-argument`, the emitter and the field.
    */
   effect(input: EffectInput, art: Readonly<Record<string, EffectArtInput>> = {}): Effect {
-    return this.#call((inner) => createEffect(inner, input, art));
+    return this.#call((inner) => createEffect(inner, this.#mark, input, art));
   }
 
   /**

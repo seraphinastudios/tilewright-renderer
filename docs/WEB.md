@@ -328,10 +328,10 @@ renderer.render();
   `renderer.world` survive a refused submit. When the error is `busy`, the
   changes are kept for the next `submitWorld` instead.
 - A world belongs to the renderer that made it. After `device-lost`, make a
-  new one with the new renderer and put the objects again. A texture must be
-  uploaded before an object using it is submitted, and stay until no object
-  uses it: a later frame that needs a removed texture fails with `resource`
-  when it draws.
+  new one with the new renderer and put the objects again. Make effects again
+  too: a world refuses those of another renderer. A texture must be uploaded
+  before an object using it is submitted, and stay until no object uses it: a
+  later frame that needs a removed texture fails with `resource` when it draws.
 - Pages may mix worlds and scenes, but a frame draws one or the other.
 - A world of 3,072 objects on 48 × 48 bent tiles at 1,280 × 720 takes about
   4.5 ms of CPU time a frame when the camera moves, 5 ms when 20 objects move
@@ -475,8 +475,9 @@ const fire = renderer.effect(await (await fetch('fire.json')).json());
 world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3 });
 
 // One that ends by itself starts now, and is taken away once it is over.
+// `lengthMillis` is undefined for an effect that goes on.
 world.setEffect(2, { effect: blast, position: [8.2, 3.1], startMillis: clock });
-if (clock >= started + blast.lengthMillis) world.setEffect(2, null);
+if (blast.lengthMillis !== undefined && clock >= started + blast.lengthMillis) world.setEffect(2, null);
 
 // One that goes on is told to end, and burns out within its longest life.
 world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3, endMillis: clock });
@@ -491,7 +492,12 @@ world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3, endMillis: clo
 - `setEffect(id, …)` puts an effect at a place, replaces it, or takes it away at
   once with `null`. IDs are the page's own and have nothing to do with those of
   objects. `clear` keeps effects. `clockMillis` of each submit moves them, so
-  nothing has to be sent while they burn.
+  nothing has to be sent while they burn. A world holds at most 1,024 effects.
+  Those that are over count until they are taken away, and one more refuses the
+  submit with `limit-exceeded`.
+- `height`, of either end, goes from 0 to 4,096 art pixels above the ground. Less
+  than one pixel below it counts as 0, so that a page's own rounding does no harm.
+  Anything else outside the limits is refused by `setEffect` with the field.
 - An effect that moves, such as a flying spark, is set again with each new
   `position`. The renderer keeps no way it came along: all of its particles move
   with it. For a blade, set `position` and `to` to its two ends, and let the

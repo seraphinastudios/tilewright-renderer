@@ -50,7 +50,7 @@ function subject(options = {}) {
 }
 
 const least = { births: { burst: 3 }, life: [100, 200], size: [[0, 4]], color: [[0, '#01020304']] };
-const file = (...emitters) => ({ format: 'tilewright.effect/1', emitters });
+const file = (...emitters) => ({ format: 'tilewright.effect/1', still: 0, emitters });
 
 const refused = (action, message) =>
   assert.throws(action, (error) => {
@@ -148,23 +148,67 @@ test('a file that is not an effect is refused with the field', () => {
   refused(() => renderer.effect({ ...file(least), light: {} }), /^light: is not a field/);
   refused(() => renderer.effect({ format: 'tilewright.effect/1' }), /^emitters: /);
   refused(() => renderer.effect({ ...file(least), still: -1 }), /^still: /);
+  refused(() => renderer.effect({ format: 'tilewright.effect/1', emitters: [least] }), /^still: /);
+  refused(() => renderer.effect({ ...file(least), still: null }), /^still: /);
   emitter({ colour: [] }, /^emitters\[1\]\.colour: is not a field/);
   emitter({ births: { per_second: 1, burst: 1 } }, /^emitters\[1\]\.births: /);
   emitter({ births: { burst: 1, lasts: 5 } }, /^emitters\[1\]\.births\.lasts: is not a field/);
   emitter({ births: undefined }, /^emitters\[1\]\.births: /);
-  emitter({ life: [1.5, 200] }, /^emitters\[1\]\.life: /);
+  emitter({ life: [1.5, 200] }, /^emitters\[1\]\.life: must be a whole number from 0 to 4294967295$/);
   emitter({ life: 100 }, /^emitters\[1\]\.life: /);
-  emitter({ from: 'area' }, /^emitters\[1\]\.from: must be one of disc, ring, line/);
+  emitter({ from: 'area' }, /^emitters\[1\]\.from: must be one of point, between, disc, ring, line$/);
   emitter({ out: [0, '1'] }, /^emitters\[1\]\.out: /);
   emitter({ aim: { toward: [1, 0] } }, /^emitters\[1\]\.aim: /);
   emitter({ size: [[0, 1, 2]] }, /^emitters\[1\]\.size: /);
   emitter({ size: undefined }, /^emitters\[1\]\.size: /);
   emitter({ color: [[0, '#fff']] }, /^emitters\[1\]\.color: /);
   emitter({ lit: 1 }, /^emitters\[1\]\.lit: /);
-  emitter({ shape: { art: 'leaf', frames: 1 } }, /^emitters\[1\]\.shape: art leaf has 0 of 1 frames/);
+  emitter({ shape: { art: 'leaf', frames: 1 } }, /^emitters\[1\]\.shape: art leaf has no picture$/);
   emitter({ shape: { art: 'toString', frames: 1 } }, /^emitters\[1\]\.shape: /);
+  emitter({ ground: 'halt' }, /^emitters\[1\]\.ground: must be one of end, stay, bounce$/);
+  emitter({ shape: 'star' }, /^emitters\[1\]\.shape: must be one of spot, ring, flake, streak, art$/);
+  // `null` is not the same as left out, whatever the field.
+  for (const field of ['lit', 'flat', 'carried', 'shine', 'height', 'out', 'aim', 'name']) {
+    emitter({ [field]: null }, new RegExp(`^emitters\\[1\\]\\.${field}: `));
+  }
+  emitter({ name: 5 }, /^emitters\[1\]\.name: must be a text$/);
+  emitter({ births: { burst: 1, after: null } }, /^emitters\[1\]\.births: /);
   emitter({ shape: { art: 'a\nb', frames: 1 } }, /^emitters\[1\]\.shape: /);
   assert.deepEqual(calls, []);
+});
+
+test('art without a picture is refused by its name', () => {
+  const { renderer, calls } = subject();
+  const leaf = file({ ...least, shape: { art: 'leaf', frames: 2 } });
+  const given = (art, message) => refused(() => renderer.effect(leaf, art), message);
+  for (const picture of [undefined, null, {}, { texture: undefined }, { texture: null }, 'leaf']) {
+    given({ leaf: picture }, /^emitters\[0\]\.shape: art leaf has no picture$/);
+  }
+  given({ leaf: { texture } }, /^emitters\[0\]\.shape: art leaf has 1 of 2 frames$/);
+  given({ leaf: { texture, frames: null } }, /^emitters\[0\]\.shape: the frames of art leaf must be a list$/);
+  given(null, /^art: /);
+  assert.deepEqual(calls, []);
+});
+
+test('an effect of another renderer is refused', () => {
+  const [one, other] = [subject(), subject()];
+  const effect = other.renderer.effect(file(least));
+  refused(() => one.world.setEffect(1, { effect, position: [0, 0] }), /^effect: the effect belongs to another renderer$/);
+  other.world.setEffect(1, { effect, position: [0, 0] });
+  other.renderer.world({ projection: { kind: 'top-down', tileSize: 16 } }).setEffect(1, { effect, position: [0, 0] });
+  assert.deepEqual(one.submit(), []);
+});
+
+test('a height just below the ground is on it', () => {
+  const { renderer, world, submit } = subject();
+  const effect = renderer.effect(file(least));
+  world.setEffect(1, { effect, position: [1, 2], height: -1e-12, to: { position: [3, 4], height: -0.9 } });
+  world.setEffect(2, { effect, position: [2 ** 40, -(2 ** 40)], height: 4_096 });
+  const places = submit().map(([, , , place]) => [...place]);
+  assert.deepEqual(places, [
+    [1, 2, 0, 3, 4, 0],
+    [2 ** 40, -(2 ** 40), 4_096],
+  ]);
 });
 
 test('effects are sent once, replaced and taken away', () => {
@@ -222,8 +266,15 @@ test('a bad place or style changes nothing', () => {
   place({ effect: file(least) }, /^effect: /);
   place({ position: [0] }, /position/);
   place({ position: [Number.NaN, 0] }, /position/);
+  place({ position: [1e300, 0] }, /^effect position: /);
   place({ height: '1' }, /height/);
+  place({ height: -1 }, /^effect height: must be from 0 to 4096$/);
+  place({ height: 4_097 }, /^effect height: /);
   place({ to: { position: 3 } }, /to position/);
+  place({ to: { position: [0, -1e13] } }, /^to position: /);
+  place({ to: { position: [0, 0], height: -5 } }, /^to height: /);
+  place({ to: null }, /^to: /);
+  refused(() => world.setEffect(1, undefined), /^effect: must be an object, or null/);
   place({ level: 40_000 }, /level/);
   place({ surface: -1 }, /surface/);
   place({ rank: 1.5 }, /rank/);

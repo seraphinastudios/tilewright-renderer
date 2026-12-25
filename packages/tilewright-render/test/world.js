@@ -426,6 +426,7 @@ async function run() {
   const pillar = textures.get(103);
   const leaf = {
     format: 'tilewright.effect/1',
+    still: 0,
     emitters: [
       {
         births: { burst: 6 },

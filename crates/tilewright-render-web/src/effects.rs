@@ -189,7 +189,8 @@ fn decode_emitter(numbers: &mut Numbers<'_>, name: &str) -> Result<EmitterSpec, 
 /// frames each has, and all of the frames as objects have them.
 ///
 /// # Errors
-/// Returns `unknown-texture` for one that is not uploaded, and
+/// Returns `unknown-texture` for one that is not uploaded,
+/// `invalid-argument` for a frame that is not within its texture, and
 /// `invalid-world` for frames of one picture that are not of one texture, or
 /// not as many as `counts` says.
 pub fn decode_art(
@@ -216,13 +217,20 @@ pub fn decode_art(
             .ok_or_else(|| malformed("the frames of an effect's art need one texture"))?;
         let whole = TextureRect::whole(texture.width, texture.height);
         let frames = own.iter().map(|frame| frame.rect.unwrap_or(whole));
-        art.insert(
-            name.to_owned(),
-            EffectArt {
-                texture,
-                frames: frames.collect(),
-            },
-        );
+        let frames: Vec<_> = frames.collect();
+        if !frames
+            .iter()
+            .all(|frame| frame.fits(texture.width, texture.height))
+        {
+            return Err(CodedError::new(
+                "invalid-argument",
+                format!(
+                    "art {name} has a frame outside its texture of {} × {}",
+                    texture.width, texture.height
+                ),
+            ));
+        }
+        art.insert(name.to_owned(), EffectArt { texture, frames });
     }
     if frames.is_empty() {
         Ok(art)
@@ -404,6 +412,12 @@ mod tests {
         assert_eq!(code(&[2, 0], &frames), "invalid-world");
         assert_eq!(code(&[1, 1], &frames), "invalid-world");
         assert_eq!(code(&[1], &frame(8, [0; 4])), "unknown-texture");
+        for outside in [[4, 0, 5, 4], [8, 0, 1, 1], [0, 1, 8, 4]] {
+            let frames = [frame(7, [0; 4]), frame(7, outside)].concat();
+            let error = decode_art("leaf", &[2], &frames, &textures).unwrap_err();
+            assert_eq!(error.code, "invalid-argument");
+            assert!(error.detail.starts_with("art leaf has a frame outside"));
+        }
         assert!(decode_art("", &[], &[], &textures).unwrap().is_empty());
     }
 

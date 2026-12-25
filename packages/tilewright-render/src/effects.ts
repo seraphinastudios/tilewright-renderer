@@ -72,8 +72,11 @@ export interface EmitterInput {
 export interface EffectInput {
   readonly format: 'tilewright.effect/1';
   readonly name?: string;
-  /** The moment to show when motion is turned off, in milliseconds after the start. */
-  readonly still?: number;
+  /**
+   * The moment to show when motion is turned off, in milliseconds after the
+   * start. At 0, one that goes on has hardly begun and shows next to nothing.
+   */
+  readonly still: number;
   readonly emitters: readonly EmitterInput[];
 }
 
@@ -88,7 +91,10 @@ export interface EffectArtInput {
 export interface EffectPointInput {
   /** In tiles; the middle of tile [3, 4] is [3.5, 4.5]. */
   readonly position: Point;
-  /** Art pixels above the ground there, 0 by default. */
+  /**
+   * Art pixels above the ground there, 0 to 4096, 0 by default. Less than one
+   * pixel below the ground counts as on it.
+   */
   readonly height?: number;
 }
 
@@ -139,17 +145,22 @@ export class Effect {
   /** How long after `endMillis` its last particle is gone. */
   readonly longestLifeMillis: number;
   readonly #binding: WebEffect;
+  readonly #maker: object;
 
   /** Use `TilewrightRenderer.effect`. */
-  constructor(binding: WebEffect, name: string | undefined) {
+  constructor(binding: WebEffect, name: string | undefined, maker: object) {
     this.#binding = binding;
+    this.#maker = maker;
     this.name = name;
     this.lengthMillis = binding.lengthMillis;
     this.longestLifeMillis = binding.longestLifeMillis;
   }
 
-  /** Not part of the public API. */
-  static binding(self: Effect): WebEffect {
+  /** Not part of the public API: `maker` stands for the renderer of a world, if it has one. */
+  static binding(self: Effect, maker: object | undefined): WebEffect {
+    if (maker !== undefined && maker !== self.#maker) {
+      refuse('effect', 'the effect belongs to another renderer');
+    }
     return self.#binding;
   }
 }
@@ -180,7 +191,7 @@ function number(value: unknown, path: string): number {
 function whole(value: unknown, path: string): number {
   return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= U32_MAX
     ? (value as number)
-    : refuse(path, 'must be a whole number from 0');
+    : refuse(path, `must be a whole number from 0 to ${U32_MAX}`);
 }
 
 function list(value: unknown, path: string, count: number, read = number): number[] {
@@ -214,17 +225,26 @@ function color(value: unknown, path: string): number[] {
   return [1, 3, 5, 7].map((at) => Number.parseInt(value.slice(at, at + 2), 16));
 }
 
-/** Which of `kinds` an object has a field for: `{ "disc": 1 }` is a disc. */
-function kind(value: unknown, path: string, kinds: Readonly<Record<string, readonly string[]>>): [string, Fields] {
+/**
+ * Which of `kinds` an object has a field for: `{ "disc": 1 }` is a disc.
+ * `words` are what may stand there instead of an object.
+ */
+function kind(
+  value: unknown,
+  path: string,
+  kinds: Readonly<Record<string, readonly string[]>>,
+  words: readonly string[] = [],
+): [string, Fields] {
   const names = Object.keys(kinds);
   const found = names.filter((name) => typeof value === 'object' && value !== null && name in value);
   if (found.length !== 1) {
-    return refuse(path, `must be one of ${names.join(', ')}`);
+    return refuse(path, `must be one of ${[...words, ...names].join(', ')}`);
   }
   const [name] = found as [string];
   return [name, fields(value, path, [name, ...kinds[name]])];
 }
 
+const SHAPES = { streak: [], art: ['frames', 'millis'] };
 const EMITTER_FIELDS = [
   'name', 'births', 'life', 'from', 'height', 'out', 'aim', 'rise', 'pull', 'drag', 'sway', 'spin', 'ground',
   'shape', 'size', 'color', 'shine', 'lit', 'flat', 'carried',
@@ -237,8 +257,11 @@ function emitter(value: unknown, at: string): { numbers: number[]; art?: string;
   const plain = (name: string) => (given[name] === undefined ? 0 : number(given[name], `${at}.${name}`));
   const path = (name: string) => `${at}.${name}`;
 
+  if (given.name !== undefined && typeof given.name !== 'string') {
+    refuse(path('name'), 'must be a text');
+  }
   const [pace, births] = kind(given.births, path('births'), { per_second: ['after', 'lasts'], burst: ['after'] });
-  const after = whole(births.after ?? 0, path('births'));
+  const after = births.after === undefined ? 0 : whole(births.after, path('births'));
   const born =
     pace === 'burst'
       ? [1, whole(births.burst, path('births')), after, -1]
@@ -253,7 +276,7 @@ function emitter(value: unknown, at: string): { numbers: number[]; art?: string;
   if (given.from === 'between') {
     from = [4, 0, 0, 0];
   } else if (given.from !== undefined && given.from !== 'point') {
-    const [name, source] = kind(given.from, path('from'), { disc: [], ring: [], line: [] });
+    const [name, source] = kind(given.from, path('from'), { disc: [], ring: [], line: [] }, ['point', 'between']);
     from =
       name === 'line'
         ? [3, ...list(source.line, path('from'), 3)]
@@ -276,7 +299,7 @@ function emitter(value: unknown, at: string): { numbers: number[]; art?: string;
   if (given.ground === 'stay') {
     ground = [1, 0];
   } else if (given.ground !== undefined && given.ground !== 'end') {
-    const [, { bounce }] = kind(given.ground, path('ground'), { bounce: [] });
+    const [, { bounce }] = kind(given.ground, path('ground'), { bounce: [] }, ['end', 'stay']);
     ground = [2, number(bounce, path('ground'))];
   }
 
@@ -288,7 +311,7 @@ function emitter(value: unknown, at: string): { numbers: number[]; art?: string;
   } else if (given.shape === 'flake') {
     shape = [3, 0, -1];
   } else if (given.shape !== undefined && given.shape !== 'spot') {
-    const [name, look] = kind(given.shape, path('shape'), { streak: [], art: ['frames', 'millis'] });
+    const [name, look] = kind(given.shape, path('shape'), SHAPES, ['spot', 'ring', 'flake']);
     if (name === 'streak') {
       shape = [2, number(look.streak, path('shape')), -1];
     } else {
@@ -300,7 +323,7 @@ function emitter(value: unknown, at: string): { numbers: number[]; art?: string;
   }
 
   const flags = ['lit', 'flat', 'carried'].reduce(
-    (flags, name, bit) => flags | (flag(given[name] ?? false, path(name)) << bit),
+    (flags, name, bit) => flags | ((given[name] === undefined ? 0 : flag(given[name], path(name))) << bit),
     0,
   );
   const single = (value: unknown, path: string) => [number(value, path)];
@@ -321,7 +344,7 @@ function emitter(value: unknown, at: string): { numbers: number[]; art?: string;
     flags,
     ...points(given.size, path('size'), single),
     ...points(given.color, path('color'), color),
-    ...points(given.shine ?? [[0, 0]], path('shine'), single),
+    ...points(given.shine === undefined ? [[0, 0]] : given.shine, path('shine'), single),
   ];
   return { numbers, ...(art !== undefined && { art }), frames };
 }
@@ -335,6 +358,7 @@ const WHOLE: readonly (TextureRect | undefined)[] = [undefined];
  */
 export function createEffect(
   inner: WebRenderer,
+  maker: object,
   input: EffectInput,
   art: Readonly<Record<string, EffectArtInput>>,
 ): Effect {
@@ -348,15 +372,28 @@ export function createEffect(
   if (!Array.isArray(emitters)) {
     return refuse('emitters', 'must be a list');
   }
+  if (typeof art !== 'object' || art === null) {
+    return refuse('art', 'must be an object');
+  }
+  const moment = whole(still, 'still');
   const read = emitters.map((value: unknown, index) => emitter(value, `emitters[${index}]`));
   const used = new Map<string, readonly (TextureRect | undefined)[]>();
   read.forEach(({ art: picture, frames }, index) => {
     if (picture === undefined) {
       return;
     }
-    const given = Object.hasOwn(art, picture) ? (art[picture].frames ?? WHOLE) : [];
+    const path = `emitters[${index}].shape`;
+    // Pages without a type checker hand over what is not loaded yet, too.
+    const own: Partial<EffectArtInput> | null | undefined = Object.hasOwn(art, picture) ? art[picture] : undefined;
+    if (typeof own?.texture !== 'object' || own.texture === null) {
+      return refuse(path, `art ${picture} has no picture`);
+    }
+    const given = own.frames === undefined ? WHOLE : own.frames;
+    if (!Array.isArray(given)) {
+      return refuse(path, `the frames of art ${picture} must be a list`);
+    }
     if (given.length < Math.max(frames, 1)) {
-      refuse(`emitters[${index}].shape`, `art ${picture} has ${given.length} of ${frames} frames`);
+      refuse(path, `art ${picture} has ${given.length} of ${frames} frames`);
     }
     used.set(picture, given);
   });
@@ -370,25 +407,52 @@ export function createEffect(
     }
   }
   const binding = inner.createEffect(
-    Float64Array.from([whole(still ?? 0, 'still'), ...read.flatMap(({ numbers }) => numbers)]),
+    Float64Array.from([moment, ...read.flatMap(({ numbers }) => numbers)]),
     read.map(({ art: picture }) => picture ?? '').join('\n'),
     [...used.keys()].join('\n'),
     counts,
     new Uint8Array(words.buffer),
   );
-  return new Effect(binding, name);
+  return new Effect(binding, name, maker);
 }
 
-function pointNumbers({ position, height = 0 }: EffectPointInput, name: string): number[] {
-  return [...list(position, `${name} position`, 2), number(height, `${name} height`)];
+/** The limits of the renderer, which refuses a whole submit and cannot say why. */
+const FARTHEST_TILE = 2 ** 40;
+const HIGHEST = 4_096;
+
+function pointNumbers(point: EffectPointInput, name: string): number[] {
+  if (typeof point !== 'object' || point === null) {
+    return refuse(name, 'must be an object');
+  }
+  const { position, height = 0 } = point;
+  const tile = list(position, `${name} position`, 2);
+  if (tile.some((axis) => Math.abs(axis) > FARTHEST_TILE)) {
+    refuse(`${name} position`, 'must be within 2^40 tiles');
+  }
+  // What a page works out for something that lands may be a little below 0.
+  const up = number(height, `${name} height`);
+  if (up <= -1 || up > HIGHEST) {
+    refuse(`${name} height`, `must be from 0 to ${HIGHEST}`);
+  }
+  return [...tile, Math.max(up, 0)];
 }
 
-/** Checks an effect at its place; the result hands it to a world's bindings. */
-export function placeEffect(id: number, input: PlacedEffectInput): (world: WebWorld) => void {
+/**
+ * Checks an effect at its place; the result hands it to a world's bindings.
+ * `maker` stands for the renderer of the world.
+ */
+export function placeEffect(
+  id: number,
+  input: PlacedEffectInput,
+  maker: object | undefined,
+): (world: WebWorld) => void {
+  if (typeof input !== 'object' || input === null) {
+    return refuse('effect', 'must be an object, or null to take it away');
+  }
   if (!(input.effect instanceof Effect)) {
     refuse('effect', 'must come from the renderer');
   }
-  const effect = Effect.binding(input.effect);
+  const effect = Effect.binding(input.effect, maker);
   const place = Float64Array.from([
     ...pointNumbers(input, 'effect'),
     ...(input.to === undefined ? [] : pointNumbers(input.to, 'to')),
