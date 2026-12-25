@@ -3,7 +3,9 @@
 
 //! Slope shading and cliff faces: what gives stretched terrain its form.
 
-use crate::{Anchor, AnimationFrame, Projection, Projector, TextureRef, WorldObject, WorldView};
+use crate::{
+    Anchor, AnimationFrame, HeightField, Projection, Projector, TextureRef, WorldObject, WorldView,
+};
 use tilewright_scene::{MAXIMUM_SHADE, TextureRect};
 
 /// Shades ground by how its slope faces a distant light. Level ground keeps
@@ -193,23 +195,23 @@ impl Projector {
         let shades = [[0, 0], [across, 0], [across, down], [0, down]].map(|[dx, dy]| {
             // Only slopes between two tiles that blend here count, so every
             // tile that blends with the same neighbours finds the same one,
-            // beside a cliff, a hole or the field's edge too.
-            let height = |east: i64, south: i64| {
-                heights
-                    .get(x + dx + east, y + dy + south)
-                    .filter(|height| self.blends(*height, own))
-                    .map(f64::from)
-            };
-            let slope = |pairs: [[Option<f64>; 2]; 2]| {
-                let mut slopes = pairs.into_iter().filter_map(|[from, to]| Some(to? - from?));
+            // beside a cliff, a hole or the field's edge too. Tiles linked
+            // only through others have a cliff between them, not a slope.
+            let inside = [x + (dx - 1).max(0), y + (dy - 1).max(0)];
+            let [north_west, north_east, south_west, south_east] =
+                self.around(heights, [x + dx, y + dy], inside, own);
+            let slope = |pairs: [[Option<i32>; 2]; 2]| {
+                let mut slopes = pairs.into_iter().filter_map(|[from, to]| {
+                    let (from, to) = (from?, to?);
+                    (!self.stretch.linked_corners || self.blends(from, to))
+                        .then(|| f64::from(to) - f64::from(from))
+                });
                 match (slopes.next(), slopes.next()) {
                     (Some(first), Some(second)) => f64::midpoint(first, second),
                     (Some(only), None) => only,
                     _ => 0.0,
                 }
             };
-            let (north_west, north_east) = (height(-1, -1), height(0, -1));
-            let (south_west, south_east) = (height(-1, 0), height(0, 0));
             let along_x = slope([[north_west, north_east], [south_west, south_east]]);
             let along_y = slope([[north_west, south_west], [north_east, south_east]]);
             view.slope_light
@@ -232,16 +234,16 @@ impl Projector {
         let overlap = (1.0 / self.zoom).max(1.0);
         let face = |tile: [i64; 2], ends: [[i64; 2]; 2], isometric: bool, normal: [f64; 3]| {
             let next = heights.get(tile[0], tile[1])?;
-            let height = |corner: [i64; 2], of: i32| {
+            let height = |corner: [i64; 2], tile: [i64; 2], of: i32| {
                 if isometric {
-                    self.corner_height(heights, corner, of)
+                    self.corner_height(heights, corner, tile, of)
                 } else {
                     f64::from(of)
                 }
             };
-            let tops = ends.map(|corner| height(corner, own));
+            let tops = ends.map(|corner| height(corner, object.tile, own));
             let drop: [f64; 2] =
-                std::array::from_fn(|end| (tops[end] - height(ends[end], next)) * ppu);
+                std::array::from_fn(|end| (tops[end] - height(ends[end], tile, next)) * ppu);
             #[allow(clippy::cast_precision_loss)]
             let top = std::array::from_fn(|end| {
                 let [u, v] = ends[end].map(|value| value as f64);
@@ -272,5 +274,41 @@ impl Projector {
         self.stretch.cliff_threshold.is_none_or(|threshold| {
             (i64::from(height) - i64::from(own)).abs() <= i64::from(threshold)
         })
+    }
+
+    /// The heights that `tile`, which is `own` high, lets shape one of its
+    /// corners: those of the four tiles around it, row by row, without the
+    /// ones that do not blend.
+    pub(crate) fn around(
+        &self,
+        heights: &HeightField,
+        corner: [i64; 2],
+        tile: [i64; 2],
+        own: i32,
+    ) -> [Option<i32>; 4] {
+        let tiles = [[-1, -1], [0, -1], [-1, 0], [0, 0]]
+            .map(|[east, south]| [corner[0] + east, corner[1] + south]);
+        let found = tiles.map(|[x, y]| heights.get(x, y));
+        if !self.stretch.linked_corners {
+            return found.map(|height| height.filter(|height| self.blends(*height, own)));
+        }
+        // Outside the field, ground may lie at height 0; in a hole, none does.
+        let links: [Option<i32>; 4] = std::array::from_fn(|index| {
+            let [x, y] = tiles[index];
+            found[index].or_else(|| heights.index(x, y).is_none().then_some(0))
+        });
+        let mut linked = tiles.map(|other| other == tile);
+        // The furthest tile is three links away, and a round finds at least one.
+        for _ in 0..3 {
+            for (from, to) in [(0, 1), (1, 3), (3, 2), (2, 0)] {
+                if let (Some(a), Some(b)) = (links[from], links[to])
+                    && self.blends(a, b)
+                {
+                    let either = linked[from] || linked[to];
+                    (linked[from], linked[to]) = (either, either);
+                }
+            }
+        }
+        std::array::from_fn(|index| found[index].filter(|_| linked[index]))
     }
 }

@@ -663,7 +663,13 @@ pub(crate) fn load_within(
             let object = as_object(value, "stretch")?;
             reject_unknown(
                 object,
-                &["enabled", "rule", "cliff_threshold", "pixels_per_unit"],
+                &[
+                    "enabled",
+                    "rule",
+                    "cliff_threshold",
+                    "linked_corners",
+                    "pixels_per_unit",
+                ],
                 "stretch",
             )?;
             Stretch {
@@ -679,6 +685,9 @@ pub(crate) fn load_within(
                 cliff_threshold: optional(object, "cliff_threshold")
                     .map(|value| bounded::<i32>(value, "stretch.cliff_threshold"))
                     .transpose()?,
+                linked_corners: optional(object, "linked_corners")
+                    .map_or(Some(false), Value::as_bool)
+                    .ok_or("stretch.linked_corners must be a boolean")?,
                 pixels_per_unit: optional(object, "pixels_per_unit")
                     .map_or(Ok(1.0), |value| float(value, "stretch.pixels_per_unit"))?,
             }

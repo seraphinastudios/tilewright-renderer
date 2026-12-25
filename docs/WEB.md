@@ -367,6 +367,11 @@ world.setSlopeLight({ strength: 0.6 }); // shades slopes; level ground stays as 
 world.put({ id: 1, tile: [0, 0], anchor: 'ground', texture: grass, cliff: { texture: rock } });
 ```
 
+Where ground slopes along both axes, a `cliffThreshold` lower than its fall over
+two tiles opens cracks between neighbours. `linkedCorners: true` closes them, so
+that only steps past the threshold stay open; see
+[linked corners](WORLD-VIEW.md#linked-corners).
+
 `toward` turns the light: tile x, tile y and up, `[-0.5, 0.5, 1]` by default,
 from the left of an isometric view. Slopes facing right
 away from the light turn black at strength 1. A ground object's `cliff` art

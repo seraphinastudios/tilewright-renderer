@@ -1091,9 +1091,16 @@ impl WebWorld {
 
     /// Stages terrain stretching. `rule` is 0 for the mean, 1 for the
     /// highest and 2 for the lowest neighbour; a negative `cliff` means no
-    /// cliff threshold.
+    /// cliff threshold. `linked` joins corners by linked neighbours.
     #[wasm_bindgen(js_name = setStretch)]
-    pub fn set_stretch(&self, enabled: bool, rule: u32, cliff: i32, pixels_per_unit: f32) {
+    pub fn set_stretch(
+        &self,
+        enabled: bool,
+        rule: u32,
+        cliff: i32,
+        linked: bool,
+        pixels_per_unit: f32,
+    ) {
         self.staged.borrow_mut().stretch = Some(Stretch {
             enabled,
             rule: match rule {
@@ -1102,6 +1109,7 @@ impl WebWorld {
                 _ => CornerRule::Mean,
             },
             cliff_threshold: (cliff >= 0).then_some(cliff),
+            linked_corners: linked,
             pixels_per_unit,
         });
     }
