@@ -6,6 +6,8 @@ on the CPU, into one ordinary RGBA8 picture. Everything that works on a
 picture then works on the figure without knowing about layers: painter order,
 picking, shadows, glow, fading and see-through.
 
+In browsers, [`composeTexture`](WEB.md#figures-and-dyes) does this.
+
 The same function with one layer dyes an ordinary picture, such as an item,
 an animal or a banner.
 

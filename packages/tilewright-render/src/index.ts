@@ -38,6 +38,7 @@ export {
   type TextureIdentity,
   type TextureRect,
 } from './scene.js';
+export type { DyeInput, FigureInput, FigureLayerInput, FigurePartInput } from './figures.js';
 export {
   type World,
   type AmbientInput,

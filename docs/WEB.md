@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,361 KB | 382 KB |
-| `full` | WebGPU and WebGL2 | 4,801 KB | 1,310 KB |
+| `webgpu` | WebGPU | 1,437 KB | 408 KB |
+| `full` | WebGPU and WebGL2 | 4,876 KB | 1,337 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -188,6 +188,8 @@ requestAnimationFrame(frame);
   without a texture before removing it: the current scene may still draw it
   from the renderer's cache, or fail with `resource`, and `renderReference`
   fails.
+- `composeTexture({ id, revision, frame, layers, outline })` puts a new texture
+  together from uploaded ones; see [figures and dyes](#figures-and-dyes).
 - Quads name a texture by its full identity, the handle's ID, revision and
   digest, so a stale handle is refused (`unknown-texture`) rather than
   drawing other pixels. Reuse handles: digests are parsed once per handle.
@@ -250,12 +252,79 @@ requestAnimationFrame(frame);
   `create` is in progress is best effort: that promise may never settle.
 
 Errors are `TilewrightError`s with a stable `code` (see `src/errors.ts`),
-such as `invalid-scene`, `unknown-texture`, `resource` (including a frame
+such as `invalid-scene`, `invalid-figure`, `unknown-texture`, `resource` (including a frame
 outside its texture), `limit-exceeded`, `backend-unavailable`,
 `surface-lost`, `device-lost` (recreate the renderer; after a lost WebGL2
 context, on a new canvas), `busy` and
 `destroyed`. Arguments are checked before they reach WebAssembly, so a
 fractional or out-of-range size never wraps.
+
+## Figures and dyes
+
+`composeTexture` dyes a picture, or puts a figure together from layers, into an
+ordinary texture that quads and world objects draw like any other.
+[Figures](FIGURES.md) describes the sheets, which layer shows, and the dyes.
+
+```ts
+// Numbers, not colours: decode a guide sheet without colour correction.
+const guideSheet = await createImageBitmap(blob, {
+  colorSpaceConversion: 'none',
+  premultiplyAlpha: 'none',
+});
+const capeGuide = renderer.uploadImage(11, guideSheet);
+
+// An ordinary picture, with its first dye area red.
+const redCape = renderer.composeTexture({
+  id: 100,
+  layers: [{ texture: cape, guide: capeGuide, dyes: [{ color: 0xaa2024 }] }],
+});
+
+// Eight frames of a walk, side by side in one texture.
+const walk = renderer.composeTexture({
+  id: 101,
+  frame: [56, 64],
+  outline: 0x100c14,
+  layers: [
+    { texture: body, guide: bodyGuide, parts: bodyParts },
+    {
+      texture: mail,
+      guide: mailGuide,
+      lift: 1,
+      dyes: [{ color: 0x263e96, material: 'metal' }],
+      parts: mailParts, // one { source, size, at } or null a frame
+    },
+  ],
+});
+const frames = SpriteSheet.covering(walk, 56, 64);
+```
+
+- The result is stored as `uploadTexture` stores pixels: the same figure again
+  under the same `id` and `revision` is accepted, another one is refused.
+  Remove looks that are no longer drawn with `removeTexture`.
+- Sheets are read from the texture store, not the GPU. They count towards its
+  256 MiB, and must stay uploaded only until `composeTexture` returns.
+- It fails with `invalid-figure` for a part outside its sheet or frame, layers
+  with different numbers of frames, sheets of different sizes, or a guide that
+  marks an area above 4, which is what a colour-corrected guide often does.
+- It runs on the calling thread. Eight frames of ten layers took 0.6 ms at
+  40 × 50 pixels a frame, 0.7 ms at 64 × 72 and 1.5 ms at 80 × 100, SHA-256
+  and storing included (medians in Chrome 159 on a busy Ryzen 9 9950X3D). Make
+  many looks over several frames.
+
+A figure crosses into WebAssembly as one buffer of little-endian words: the
+frame's width and height, the number of frames and of layers, and the
+outline; then each layer, followed by its parts.
+
+| Word of a layer | Field |
+| --- | --- |
+| 0–16 | the colour sheet, as an object's frame without rectangle and time |
+| 17–33 | the guide sheet, likewise; ignored without the flag |
+| 34 | 1 with a guide sheet, else 0 |
+| 35 | lift (`i32`) |
+| 36–39 | dyes of areas 1 to 4: `0xMMRRGGBB` with material 1 cloth, 2 leather or 3 metal; 0 for none |
+
+A part is six words: its place in the sheet, its size and its place in the
+frame. A size of zero shows nothing. The outline is `0x01RRGGBB`, or 0 for none.
 
 ## Worlds
 
@@ -846,6 +915,10 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   on flat ground that world has to match in every pixel;
 - draws a small world with the [page helpers](#page-helpers), and lets
   `createRenderer` fall back from this backend to the other.
+
+`test/figures.test.mjs` composes, on both backends, the figure that a Rust test
+pins and expects the same digest, draws it, and checks that a guide sheet
+stored with a gamma value decodes unchanged.
 
 Another test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;

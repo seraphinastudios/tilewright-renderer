@@ -7,7 +7,7 @@
 
 use crate::{packed::DecodeError, textures::TextureError};
 use tilewright_render_api::Error as RenderError;
-use tilewright_render_resources::Error as ResourceError;
+use tilewright_render_resources::{Error as ResourceError, FigureError};
 use tilewright_render_world::{Error as WorldError, UpdateError};
 
 /// An error code and its human-readable detail.
@@ -65,6 +65,16 @@ impl From<&ResourceError> for CodedError {
             ),
             error => Self::new("resource", error.to_string()),
         }
+    }
+}
+
+impl From<FigureError> for CodedError {
+    fn from(error: FigureError) -> Self {
+        let code = match error {
+            FigureError::TooManyLayers | FigureError::TooLarge => "limit-exceeded",
+            _ => "invalid-figure",
+        };
+        Self::new(code, error.to_string())
     }
 }
 
