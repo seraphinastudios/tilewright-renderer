@@ -422,11 +422,13 @@ fn too_many_particles_get_fewer_and_never_an_error() {
         seed: 9,
         ..placed(fountain(4_000), [7.5, 7.5], 0.0)
     };
-    let alone = scene(&with(&view, [last()]));
+    let mut alone = with(&view, [last()]);
+    alone.effect_style.amount = 768.0 / 4_000.0;
+    let alone = scene(&alone);
     let all = scene(&with(&view, (0..8).map(|_| many()).chain([last()])));
-    let shows = |one: &&Particle| all.particles().contains(one);
-    let late = alone.particles()[2_000..].iter().filter(shows).count();
-    assert!((200..600).contains(&late), "{late}");
+    assert_eq!(all.particles().len(), 32_000 + alone.particles().len());
+    let mut shown = alone.particles().iter();
+    assert!(shown.all(|one| all.particles().contains(one)));
 
     // A scene without room for their samples does without them.
     let limits = SceneLimits {
