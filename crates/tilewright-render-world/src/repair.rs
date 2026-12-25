@@ -48,7 +48,8 @@ impl Order {
     /// Makes this the order of `objects`, of which only `changed` are not as
     /// they were when it was made, all of them [`repairable`], in a view whose
     /// other checks and keys still hold. Then it is what
-    /// [`draw_order`](crate::draw_order) gives, but for textures that nothing shows any more.
+    /// [`draw_order`](crate::draw_order) gives, but for textures that nothing
+    /// shows any more.
     ///
     /// Returns `false` if it has to be worked out anew, and is of no more use:
     /// if too much changed or a limit may be passed.
@@ -65,6 +66,8 @@ impl Order {
         let projector = Projector::new(view, limits);
         let whole =
             |object: &WorldObject| projector.quads_per_draw(view, object) * projector.draws(object);
+        // The limits here are those of a new order. Those on quads and draws only
+        // bound the work: what the scene counts afterwards passes them too.
         // Whose draws are made again.
         let mut again = vec![false; objects.len()];
         for (index, before) in changed {

@@ -20,7 +20,7 @@ use crate::{
     storeys::Charges,
 };
 use std::sync::Arc;
-use tilewright_scene::{Quad, Sampling, SceneLimits, SemanticId};
+use tilewright_scene::{MAXIMUM_SCENE_TEXTURES, Quad, Sampling, SceneLimits, SemanticId};
 
 const LIMIT: Error = Error::Scene(tilewright_scene::Error::LimitExceeded);
 const STOREY: i32 = 48;
@@ -1942,5 +1942,51 @@ fn only_plain_steps_are_repaired() {
         world.frame(update, start.camera, 0).unwrap();
         assert_eq!(REPAIRED.get() - before, usize::from(repaired), "{what}");
         world.assert_order(what);
+    }
+}
+
+#[test]
+fn a_step_past_a_limit_is_refused() {
+    let shown = |id: u32, textures: std::ops::Range<u64>| {
+        let mut object = art(4, 4);
+        object.semantic_id = SemanticId(id);
+        // Out of view, where only what is counted before can tell.
+        object.tile = [900, 900];
+        let frame = |id| AnimationFrame::whole(texture(id, 4, 4), 100);
+        object.animation.frames = textures.map(frame).collect();
+        object
+    };
+    let step = |object: WorldObject| {
+        let mut update = WorldUpdate::default();
+        update.put(object);
+        update
+    };
+    let most = MAXIMUM_SCENE_TEXTURES as u64;
+    let few = SceneLimits {
+        maximum_quads: 4,
+        ..SceneLimits::default()
+    };
+    // The first two show as many as they may; then one shows one more.
+    let cases = [
+        (SceneLimits::default(), most - 1, 1..2, 1..3, 2..3),
+        (few, 7, 1..2, 1..3, 3..4),
+    ];
+    for (limits, others, one, more, other) in cases {
+        let rest = (100..).zip((10..10 + others).step_by(50));
+        let mut objects: Vec<_> = rest
+            .map(|(id, from)| shown(id, from..(from + 50).min(10 + others)))
+            .collect();
+        objects.insert(0, shown(1, one));
+        let view = view(objects);
+        let mut world = RetainedWorld::new(view.camera, limits);
+        world.frame(update(&view), view.camera, 0).unwrap();
+        let too_many = world.frame(step(shown(1, more)), view.camera, 0);
+        assert!(too_many.is_err(), "{others}");
+        // Another instead of it is none more.
+        for _ in 0..2 {
+            let kept = world.frame(step(shown(1, other.clone())), view.camera, 0);
+            assert!(kept.is_ok(), "{others}");
+            world.assert_order("another");
+        }
     }
 }
