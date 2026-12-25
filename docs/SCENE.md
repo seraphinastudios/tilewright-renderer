@@ -315,6 +315,8 @@ Validation:
   working set at its first quad, before its envelope is inspected, and each
   quad's frame is checked before the next quad touches anything, so the
   first failure is the one the reference reaches, whatever the cache holds.
+  Textures of particles are loaded before every quad's, and a quad's relief
+  map right after its art.
   A texture's first frame is checked against its envelope header before the
   texture is admitted to the cache. No texture is
   uploaded and nothing is drawn until every frame has been checked. As with

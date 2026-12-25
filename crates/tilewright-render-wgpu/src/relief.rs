@@ -351,7 +351,38 @@ mod tests {
             provider
         };
         let all = [RELIEF_ART_ID, RELIEF_MAP_ID, LEVEL_MAP_ID];
+        // Two things are wrong in each of these. Textures of particles come
+        // before any quad's, and a quad's art before its map.
+        let large = TextureRect::whole(4_000, 1);
+        let map = scene.reliefs()[0].texture();
+        let particle = Particle {
+            center: [60, 60],
+            half: [60, 60],
+            turn: Particle::UPRIGHT,
+            color: [255; 4],
+            shine: 0,
+            shape: ParticleShape::Art(large),
+        };
+        let run = ParticleRun {
+            quads: 1,
+            count: 1,
+            texture: Some(ParticleTexture {
+                resource_id: map.0,
+                resource_revision: map.1,
+                resource_digest: map.2,
+            }),
+        };
+        let limits = SceneLimits::default();
+        let run_first = scene
+            .clone()
+            .with_particles(vec![particle], vec![run], limits);
+        let art_first = with_quads(&scene, |quad| Quad {
+            frame: Some(large),
+            ..quad
+        });
         for (scene, resources) in [
+            (&run_first.unwrap(), provider(&[RELIEF_MAP_ID])),
+            (&art_first.unwrap(), provider(&[RELIEF_ART_ID])),
             (&scene, provider(&[RELIEF_ART_ID])),
             (&scene, provider(&[RELIEF_MAP_ID])),
             (&origin([40, 0]), provider(&all)),
@@ -451,8 +482,6 @@ mod tests {
         assert_matches_reference(&row(reliefs, &places, |quad| quad), &resources);
     }
 
-    /// Texels that lean further than 1, steep points at a share of 2, lights
-    /// nearer than any that counts, and the clocked colours of effects.
     /// Particles change what a pass has bound, and split the batches.
     #[test]
     fn particles_between_quads_with_relief_match_the_reference() {
@@ -505,6 +534,8 @@ mod tests {
         }
     }
 
+    /// Texels that lean further than 1, steep points at a share of 2, lights
+    /// nearer than any that counts, and the clocked colours of effects.
     #[test]
     fn limits_match_the_reference() {
         let (resources, map) = with_map(blocks([[255, 255], [1, 1], [255, 128], [60, 200]]));
