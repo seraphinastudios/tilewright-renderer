@@ -48,8 +48,10 @@ The output path must not exist; the write is atomic and never overwrites.
   frame whether or not the clock selects it, so panning or advancing the clock
   never turns a valid view into an invalid one. Object IDs are nonzero and
   unique, and each object names exactly one of `texture` and `animation`.
+  A `pivot` goes with `texture`, or with a frame of an `animation`, and both its
+  numbers are from -16,384 to 16,384.
   Ground objects take no `offset`, `z`, `scale`, `rotation` or `glow`,
-  isometric ground keeps the 1 × 1 footprint, and no ground footprint covers
+  top-down ground takes no `pivot`, isometric ground keeps the 1 × 1 footprint, and no ground footprint covers
   a tile whose height is `null`. A glow radius is at most the width and height
   of every frame of its object. A frame `rect` is nonempty and lies inside its
   texture, an animation's frame durations sum to at most 4,294,967,295 ms, and
@@ -87,6 +89,7 @@ The output path must not exist; the write is atomic and never overwrites.
     "enabled": true,                  // default true
     "rule": "mean",                   // "mean", "max" or "min"
     "cliff_threshold": 24,            // optional
+    "linked_corners": false,          // default false; see "Linked corners"
     "pixels_per_unit": 1.0            // screen pixels per height unit
   },
   "ground_layer_ranks": 3,            // ranks below this are ground layers
@@ -112,6 +115,7 @@ The output path must not exist; the write is atomic and never overwrites.
       "animation": {"frames": [1, 2], "frame_millis": 200, "phase_millis": 0},
                                       // or frames from a sheet; see "Animation"
       "footprint": [2, 1],            // default [1, 1]
+      // "pivot": [8.0, 24.0],         // with "texture" only; see "Pivots"
       "sub_layer": 0,
       "offset": [0.0, -4.0],          // art pixels
       "z": 6,                         // extra height units
@@ -130,20 +134,69 @@ The output path must not exist; the write is atomic and never overwrites.
 
 The comments above are for this document only; view files are strict JSON.
 
+## Pivots
+
+Standing art has the middle of its bottom edge at the front of its footprint.
+A `"pivot": [x, y]` beside an object's `texture`, or in a frame of its
+animation, names another point of the picture to lie there: in the picture's own
+pixels to the right of and down from its top left corner, also outside it. Frames
+of different sizes hold still when each names the same point of what it shows.
+
+A pivot scales with the object and moves its picture, glow and picking, but not
+its shadows or its place in the order. The picture takes the light where it then
+lies, as with `offset`. `rotation` turns the placed picture around its own
+centre. In isometric views it also places ground art that is narrower than its
+tile, with the pivot on the tile's front corner. Top-down ground is stretched over
+its footprint and takes none.
+
+Pictures that must stay together, such as the layers of a figure or its standing
+and walking animations, should all name a pivot or none. Where a texel is not a
+whole number of pixels wide, one with a pivot and one without shift against each
+other by a pixel as the camera moves, even if the pivot is the middle of the
+bottom edge. At a zoom with many decimals, such as 1.3797, frames of other sizes
+may also differ in one row or column of pixels, since each edge is rounded to
+1/256 px.
+
+## Linked corners
+
+Without `linked_corners`, each tile leaves out the neighbours at a corner that
+differ from itself by more than `cliff_threshold`. On a hillside that rises
+along both axes, the tile across a corner is twice as far away as the ones
+beside it. With a tight threshold one tile then leaves it out and its
+neighbour does not, and a crack opens between the two.
+
+With `"linked_corners": true`, the tiles around a corner that share a side and
+differ by at most the threshold are linked, and all tiles linked to each other,
+even through others, give the corner one height by the `rule`. Tiles that are
+linked therefore always meet along their whole edge:
+
+- A difference of exactly the threshold links, as it blends without the option.
+- A tile whose height is `null` links to nothing and adds nothing.
+- A tile outside the field links as height 0, so ground there meets the
+  field's, but adds no height of its own: the field's edge does not sag.
+- A step past the threshold stays sharp, except at a corner where the other
+  tiles around it lead from one side to the other in steps within the
+  threshold. There the cliff runs out, and its faces narrow to nothing.
+- The slope light counts slopes between linked neighbours, not the cliffs
+  between tiles that are linked only through others.
+- Isometric standing art without `faces` stands on the bent ground at the front
+  corner of its tile, not at the tile's own height: on a slope it moves by up
+  to one step, or two where the ground rises along both axes.
+
 ## Animation
 
 An object's `animation` lists its frames in order. Each frame is either a
 texture ID, which shows the whole texture, or an object:
 
 ```jsonc
-{"texture": 4, "rect": [32, 0, 16, 24], "millis": 120}
+{"texture": 4, "rect": [32, 0, 16, 24], "millis": 120, "pivot": [8, 24]}
 ```
 
 - `rect` is `[x, y, width, height]` in texels: one frame of a sprite sheet or
   atlas. Without it the frame shows the whole texture. The rectangle must be
   nonempty and lie inside the texture. The frame then is art of the
-  rectangle's size: standing art puts the rectangle's bottom centre on the
-  front of its footprint, ground maps the rectangle onto its tile, and scale,
+  rectangle's size: standing art puts the rectangle's bottom centre, or the
+  frame's `pivot`, on the front of its footprint, ground maps the rectangle onto its tile, and scale,
   the glow radius limit and picking all use the rectangle, never the rest of
   the sheet. Frames from one sheet count as one texture.
 - `millis` is how long the frame shows. A frame without it lasts the
@@ -204,7 +257,9 @@ Rust API (`tilewright-render-world` 0.10):
 
 - `Animation` holds `frames: Vec<AnimationFrame>`, `mode: AnimationMode` and
   `phase_millis`. `frame_millis` is gone; each `AnimationFrame` has a
-  `texture`, an optional `rect` and its own `millis`.
+  `texture`, an optional `rect`, its own `millis` and, since 0.27, an optional
+  [`pivot`](#pivots). As that holds floats, `AnimationFrame` is no longer `Eq`
+  or `Hash`; code that builds one field by field adds `pivot: None`.
 - `Animation::still(texture)` is unchanged. Replace
   `Animation { frames, frame_millis, phase_millis }` with
   `Animation::uniform(frames, frame_millis, phase_millis)`, which builds the
@@ -231,11 +286,13 @@ Rust API (`tilewright-render-world` 0.10):
   - `validate(limits)`, which takes `SceneLimits` by value as `compile`
     does, runs the checks `compile` makes on an animation and returns an `AnimationError` naming the problem: no frames, too many, a
     bad texture identity, a rect empty or outside its texture (with the
-    frame index), a 0 ms frame among timed ones (with the frame index), or a
-    period past the bound. A consumer can lint with it before compiling.
-    It covers the animation on its own: `compile` still checks, per object,
+    frame index), a pivot that is not finite or lies more than 16,384 px away
+    (with the frame index), a 0 ms frame among timed ones (with the frame
+    index), or a period past the bound. A consumer can lint with it before compiling.
+    It covers the animation on its own: `compile` still refuses a pivot on
+    top-down ground and on an object with faces, and checks, per object,
     the glow radius against the smallest side of every frame, the span and
-    raster-sample limits for each frame size, and, across the view, the
+    raster-sample limits for each frame size and pivot, and, across the view, the
     frame and texture budgets, so a view can fail to compile even when
     every animation validates.
 - Still and uniform animations compile to byte-identical scenes, so their
@@ -243,7 +300,7 @@ Rust API (`tilewright-render-world` 0.10):
   `Quad.frame`.
 - A consumer that builds only `Animation::still`, as the editor's preview
   does with 0.9, needs no change beyond pinning every renderer crate to
-  `=0.26.0`; consumers that only pin the renderer crates, such as the shared
+  `=0.32.0`; consumers that only pin the renderer crates, such as the shared
   UI crates, bump their pins with it. Sheets, per-frame durations and modes are
   then available to it without a further renderer release.
 

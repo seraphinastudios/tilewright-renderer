@@ -5,12 +5,14 @@
 
 mod bloom;
 mod grade;
+mod particles;
 mod relief;
 mod vignette;
 mod water;
 
 pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
 pub use grade::{GradeMatrix, grade_rgba8};
+pub use particles::{check_particle_frames, draw_particle_rgba8, particle_rgba8};
 pub use relief::{
     HeightRelief, NormalRelief, RELIEF_LEVEL, relief_from_heights, relief_from_normals,
 };

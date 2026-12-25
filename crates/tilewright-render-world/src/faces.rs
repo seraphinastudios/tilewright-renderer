@@ -73,6 +73,7 @@ impl ObjectFace {
             texture: self.texture,
             rect: self.rect,
             millis: 0,
+            pivot: None,
         }
     }
 
@@ -128,6 +129,7 @@ pub(crate) fn faces_ok(object: &WorldObject, limits: SceneLimits) -> bool {
         || (object.faces.len() <= MAXIMUM_OBJECT_FACES
             && object.anchor == Anchor::Standing
             && object.animation.frames.len() == 1
+            && !object.animation.has_pivots()
             && object.scale == [1.0, 1.0]
             && object.rotation_degrees == 0.0
             && object.glow.is_none()
