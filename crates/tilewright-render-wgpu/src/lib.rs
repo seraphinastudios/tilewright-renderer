@@ -1311,10 +1311,8 @@ impl WgpuRenderer {
         resources: &dyn ResourceProvider,
     ) -> Result<(Vec<PreparedSprite>, Vec<u64>), Error> {
         let run_textures = || scene.particle_runs().iter().filter_map(|run| run.texture);
-        let distinct = scene
-            .quads()
-            .iter()
-            .map(key_of)
+        let distinct = runs(scene.quads())
+            .map(|run| key_of(&run[0]))
             .chain(run_textures().map(|texture| key_of_run(&texture)))
             .collect::<HashSet<_>>();
         if distinct.len() > MAXIMUM_CACHED_TEXTURES {
@@ -1361,12 +1359,15 @@ impl WgpuRenderer {
             }
         }
         let mut frames = Vec::with_capacity(scene.quads().len());
-        for quad in scene.quads() {
-            let (width, height) = size_of(self, key_of(quad), quad.frame)?;
-            frames.push(
-                frame_in_image(quad.frame, width, height)
-                    .map_err(|error| Error::Resource(error.to_string()))?,
-            );
+        for run in runs(scene.quads()) {
+            // The rest of a run would find what its first quad did.
+            let (width, height) = size_of(self, key_of(&run[0]), run[0].frame)?;
+            for quad in run {
+                frames.push(
+                    frame_in_image(quad.frame, width, height)
+                        .map_err(|error| Error::Resource(error.to_string()))?,
+                );
+            }
         }
         if staging.over_budget {
             // Unreachable: the working set always overflows first.
@@ -1466,26 +1467,30 @@ impl WgpuRenderer {
         uploads: &mut HashMap<TextureKey, u64>,
     ) -> Result<Vec<PreparedSprite>, Error> {
         let mut prepared = Vec::with_capacity(scene.quads().len());
-        for (quad, frame) in scene.quads().iter().zip(frames) {
-            let key = key_of(quad);
+        let mut frames = frames.into_iter();
+        for run in runs(scene.quads()) {
+            let key = key_of(&run[0]);
             let cached = self
                 .textures
                 .get(&key)
                 .ok_or_else(|| Error::Internal("texture cache insertion failed".to_owned()))?;
-            let bind_group = match quad.sampling {
-                Sampling::Nearest => cached.nearest.clone(),
-                Sampling::Linear => cached.linear.clone(),
-            };
-            prepared.push(PreparedSprite {
-                bind_group,
-                image: cached.image.clone(),
-                // The first quad naming a newly loaded texture carries its upload.
-                uploaded_bytes: uploads.remove(&key).unwrap_or(0),
-                key,
-                sampling: quad.sampling,
-                marks: marks_of(quad),
-                frame,
-            });
+            // The first quad naming a newly loaded texture carries its upload.
+            let mut uploaded_bytes = uploads.remove(&key).unwrap_or(0);
+            for (quad, frame) in run.iter().zip(frames.by_ref()) {
+                let bind_group = match quad.sampling {
+                    Sampling::Nearest => cached.nearest.clone(),
+                    Sampling::Linear => cached.linear.clone(),
+                };
+                prepared.push(PreparedSprite {
+                    bind_group,
+                    image: cached.image.clone(),
+                    uploaded_bytes: std::mem::take(&mut uploaded_bytes),
+                    key,
+                    sampling: quad.sampling,
+                    marks: marks_of(quad),
+                    frame,
+                });
+            }
         }
         Ok(prepared)
     }
@@ -2715,6 +2720,12 @@ const fn key_of(quad: &Quad) -> TextureKey {
     )
 }
 
+/// The quads in runs that show the same texture, which is looked up once for
+/// each: telling two alike is much cheaper than hashing their digests.
+fn runs(quads: &[Quad]) -> impl Iterator<Item = &[Quad]> {
+    quads.chunk_by(|quad, next| key_of(quad) == key_of(next))
+}
+
 /// Missing textures decoded for one scene, before any is uploaded, and the
 /// byte counts that bound them.
 #[derive(Default)]
@@ -3187,6 +3198,63 @@ mod tests {
         fill_texture_cache(&mut renderer);
         assert_eq!(render(&mut renderer).resource_requests, 0);
         assert!(renderer.textures.len() <= super::MAXIMUM_CACHED_TEXTURES);
+    }
+
+    /// Nothing about a texture is remembered from one frame to the next but
+    /// what the cache holds under its whole identity, digest included.
+    #[test]
+    fn a_texture_stored_again_under_its_number_shows_in_every_run() {
+        use tilewright_render_testkit::{FakeResourceProvider, texture_envelope};
+        use tilewright_scene::ResourceId;
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(4, 4)) else {
+            eprintln!("skipping GPU cache test: no supported adapter");
+            return;
+        };
+        let first = Large::new().quad(1, 0);
+        let mut draw = |second: [u8; 4]| {
+            let provider = FakeResourceProvider::default();
+            let stored: [(Vec<u8>, _); 2] =
+                [[250, 0, 0, 255], second].map(|color| texture_envelope(1, 1, &[color]));
+            let digests = stored.each_ref().map(|(_, digest)| *digest);
+            for (id, (bytes, _)) in (1..).zip(stored) {
+                provider.insert(ResourceId(id), 1, bytes).unwrap();
+            }
+            // A pixel each, of the textures 1, 1, 2, 2 and so on down the rows.
+            let quads = (0..16_u16).map(|at| {
+                let texture = usize::from(at / 2 % 2);
+                let [x, y] = [at % 4, at / 4].map(f32::from);
+                tilewright_scene::Quad {
+                    semantic_id: tilewright_scene::SemanticId(u32::from(at) + 1),
+                    painter_order: at.into(),
+                    resource_id: ResourceId(texture as u64 + 1),
+                    resource_digest: digests[texture],
+                    frame: None,
+                    positions: [[x, y], [x + 1.0, y], [x + 1.0, y + 1.0], [x, y + 1.0]],
+                    uvs: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                    ..first
+                }
+            });
+            let frame = renderer
+                .render(RenderRequest {
+                    scene: &tiny_scene(quads.collect()),
+                    resources: std::sync::Arc::new(provider),
+                })
+                .unwrap();
+            for (at, pixel) in frame.rgba8.chunks_exact(4).enumerate() {
+                let expected = if at / 2 % 2 == 0 {
+                    [250, 0, 0, 255]
+                } else {
+                    second
+                };
+                assert_eq!(pixel, expected, "{at}");
+            }
+            (frame.metrics.resource_requests, renderer.textures.len())
+        };
+        assert_eq!(draw([0, 240, 0, 255]), (2, 2));
+        assert_eq!(draw([0, 240, 0, 255]), (0, 2));
+        // Removed and stored again with other pixels.
+        assert_eq!(draw([0, 0, 230, 255]), (1, 3));
+        assert_eq!(draw([0, 240, 0, 255]), (0, 3));
     }
 
     #[test]

@@ -74,6 +74,14 @@ strip = "debuginfo"
 [profile.web.package.tilewright-render-world]
 opt-level = 3
 
+# So it does for checking a scene and turning its quads into vertices: a tenth
+# of a frame with some thousand objects for 1 KB more gzipped.
+[profile.web.package.tilewright-scene]
+opt-level = 3
+
+[profile.web.package.tilewright-render-wgpu]
+opt-level = 3
+
 # Putting figures together takes a fifth to two fifths less time this way, and the
 # bundles do not grow.
 [profile.web.package.tilewright-render-resources]
