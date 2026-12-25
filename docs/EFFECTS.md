@@ -107,8 +107,8 @@ update.effects.insert(7, Some(Arc::new(PlacedEffect {
 Setting `end_millis` ends one softly, and `None` for its number takes it away at
 once. Effects that are over count until they are taken away, and an update that
 would make more than 1,024 is refused. Effects never make a kept world sort
-again. Particles cannot be picked,
-and leave the picking of what is behind them alone.
+again. Particles cannot be picked, and leave the picking of what is behind them
+alone.
 
 **Height.** An effect starts from the drawn ground under its place. All its
 heights count from there, wherever its particles drift.

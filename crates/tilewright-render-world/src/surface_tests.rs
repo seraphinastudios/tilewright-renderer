@@ -407,7 +407,13 @@ fn the_shadow_of_a_large_piece_lies_where_it_stands() {
             footprint: [2, 2],
             ..person(2_000, [2, 0], 1)
         }];
-        quads(&view)
+        let standing = quads(&view);
+        // Lifting the art leaves its shadow on the ground.
+        view.objects[0].z = 20;
+        let lifted = quads(&view);
+        assert_eq!(lifted[0], standing[0]);
+        assert_ne!(lifted[1], standing[1]);
+        standing
     };
     let flat = HeightField {
         heights: vec![Some(16); 72],
@@ -532,6 +538,34 @@ fn nobody_holds_back_what_lies_under_level_ground() {
         view.objects.retain(|object| object.semantic_id.0 != 3_000);
         assert_eq!(order(&view, &ids), [ids[0], ids[2]]);
     }
+    // The uppermost of two decks frees the one below it, and that the water.
+    let tile = [2, 9];
+    let mut view = bridge(highest());
+    let bent = HeightField {
+        origin: [2, 8],
+        width: 1,
+        height: 2,
+        heights: vec![Some(8), Some(0)],
+    };
+    let level = HeightField {
+        origin: tile,
+        height: 1,
+        heights: vec![Some(0)],
+        ..bent
+    };
+    view.heights = bent.clone();
+    view.surfaces.insert((0, 1), Arc::new(bent));
+    view.surfaces.insert((0, 2), Arc::new(level));
+    view.objects.retain(|object| object.surface == 0);
+    view.objects.push(ground(3_000, tile, 1));
+    view.objects.push(ground(3_001, tile, 2));
+    view.objects.push(WorldObject {
+        contact: None,
+        animation: Animation::still(texture(3, 300, 46)),
+        ..person(2_000, [3, 7], 0)
+    });
+    let ids = [water_id(tile), 3_000, 3_001, 2_000];
+    assert_eq!(order(&view, &ids), ids);
 }
 
 #[test]
@@ -645,6 +679,18 @@ fn from_above_only_what_lies_above_somebody_covers_them() {
         ..person(2_000, [2, 8], 2)
     };
     assert_eq!(seen(sunk), [ledge, deck, 2_000]);
+    // Of two surfaces above somebody, the lower one follows them.
+    let ledge_above = HeightField {
+        heights: vec![Some(8); 4],
+        height: 1,
+        origin: [1, 8],
+        ..road()
+    };
+    view.surfaces.insert((0, 1), Arc::new(ledge_above));
+    view.objects.retain(|object| object.semantic_id.0 != ledge);
+    view.objects.push(ground(ledge, [2, 8], 1));
+    view.objects.push(under);
+    assert_eq!(order(&view, &[2_000, ledge, deck]), [2_000, ledge, deck]);
 }
 
 #[test]

@@ -181,7 +181,7 @@ linked therefore always meet along their whole edge:
   between tiles that are linked only through others.
 - Isometric standing art without `faces` stands on the bent ground at the front
   corner of its tile, not at the tile's own height: on a slope it moves by up
-  to one step.
+  to one step, or two where the ground rises along both axes.
 
 ## Animation
 
