@@ -30,6 +30,7 @@ import {
   addWater,
   changeIsoWorld,
   effectsWorld,
+  movingEffectsWorld,
   isoWorld,
   levelsWorld,
   lightFromSky,
@@ -448,6 +449,19 @@ async function run() {
   effects.gone = await codeOf(() =>
     renderer.effect(leaf, { leaf: { texture: { ...pillar, id: 999 }, frames: [half(0), half(20)] } }),
   );
+
+  const moving = movingEffectsWorld(renderer, textures);
+  effects.moving = (await comparison(renderer)).digests;
+  // One that is told to end burns out, and is then gone by itself.
+  moving.endEffect(1, 5_000).endEffect(2, 5_000);
+  renderer.submitWorld(moving, { clockMillis: 5_500 });
+  const ending = (await comparison(renderer)).digests.rgba8;
+  renderer.submitWorld(moving, { clockMillis: 7_000 });
+  const ended = (await comparison(renderer)).digests.rgba8;
+  // Nothing is left to move, or to come back with an earlier clock.
+  moving.moveEffect(1, { position: [2, 2] });
+  renderer.submitWorld(moving, { clockMillis: 5_500 });
+  effects.ends = [ending, ended, (await comparison(renderer)).digests.rgba8];
 
   renderer.resize(256, 192);
   renderer.submitWorld(storeyCutWorld(renderer, textures));

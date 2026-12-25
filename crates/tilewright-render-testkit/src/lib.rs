@@ -33,7 +33,7 @@ pub use crowd::{
     CROWD_ATLAS_ID, CROWD_FRAME, CROWD_LAYER_IDS, CROWD_SHEET, CROWD_TILE, CROWD_TILES_ID, Crowd,
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
 };
-pub use effects::effects_world_scene;
+pub use effects::{effects_world_scene, moving_effects_world_scene};
 pub use large_art::large_art_world_scene;
 pub use large_seams::{SeamCase, seam_cases};
 pub use particles::{art_and_quad_scenes, particles_scene};

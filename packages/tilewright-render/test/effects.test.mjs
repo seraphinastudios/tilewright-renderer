@@ -17,7 +17,7 @@ function subject(options = {}) {
     (name) =>
     (...values) =>
       calls.push([name, ...values]);
-  const names = ['discard', 'removeEffect', 'setCamera', 'setEffect', 'setEffectStyle'];
+  const names = ['discard', 'endEffects', 'moveEffects', 'removeEffect', 'setCamera', 'setEffect', 'setEffectStyle'];
   const binding = Object.fromEntries(names.map((name) => [name, log(name)]));
   const renderer = new TilewrightRenderer(
     {
@@ -271,6 +271,38 @@ test('an effect waits while the renderer is busy and goes when it is refused', (
   assert.deepEqual(submit(), []);
 });
 
+test('moves of a frame are one call and one step for each effect', () => {
+  const state = subject();
+  const { renderer, world, submit } = state;
+  const effect = renderer.effect(file(least));
+  world.setEffect(1, { effect, position: [0, 0] }).setEffect(2, { effect, position: [0, 0] });
+  submit();
+  const plain = (calls) => calls.map(([name, ...values]) => [name, ...values.map((value) => [...value])]);
+  const no = Number.NaN;
+  world.moveEffect(1, { position: [1.5, 2.5] });
+  world.moveEffect(2, { position: [1, 1], height: 5, to: { position: [2, 3] }, level: -1, surface: 4, jump: true });
+  world.moveEffect(2, { position: [3, 4], level: 2, subLayer: -7 }).endEffect(2, 900).endEffect(2, 950);
+  const sent = [
+    ['moveEffects', [1, 1.5, 2.5, no, no, no, no, no, no, no, 0, 2, 3, 4, 5, 2, 3, 0, 2, 0, -7, 1]],
+    ['endEffects', [2], [900]],
+  ];
+  // They wait while the renderer is busy.
+  state.fail = new Error('busy: reading back');
+  assert.throws(submit);
+  state.fail = undefined;
+  assert.deepEqual(plain(submit()), sent);
+  assert.deepEqual(submit(), []);
+
+  // A new effect knows nothing of earlier steps, and a refusal drops them.
+  world.moveEffect(1, { position: [1, 1] }).endEffect(1, 5).setEffect(1, null);
+  assert.deepEqual(submit(), [['removeEffect', 1]]);
+  world.moveEffect(2, { position: [1, 1] }).endEffect(2, 5);
+  state.fail = new Error('invalid-world: no');
+  assert.throws(submit);
+  state.fail = undefined;
+  assert.deepEqual(submit(), []);
+});
+
 test('a bad place or style changes nothing', () => {
   const { renderer, world, submit } = subject();
   const effect = renderer.effect(file(least));
@@ -303,6 +335,19 @@ test('a bad place or style changes nothing', () => {
     place({ [field]: null }, new RegExp(`^${field}\\b`));
   }
   place({ importance: 256 }, /importance/);
+  const move = (more, message) => refused(() => world.moveEffect(1, { position: [0, 0], ...more }), message);
+  refused(() => world.moveEffect(-1, { position: [0, 0] }), /effect id/);
+  refused(() => world.moveEffect(1, null), /^move: must be an object$/);
+  move({ position: [0, Number.NaN] }, /^move position: /);
+  move({ height: 4_097 }, /^move height: /);
+  move({ height: null }, /^move height: /);
+  move({ to: { position: [0] } }, /^to position: /);
+  move({ level: 0.5 }, /level/);
+  move({ surface: -1 }, /surface/);
+  move({ subLayer: null }, /subLayer/);
+  move({ jump: 1 }, /jump/);
+  refused(() => world.endEffect(1, -1), /clockMillis/);
+  refused(() => world.endEffect(1), /clockMillis/);
   refused(() => world.setEffectStyle({ amount: 1.1 }), /amount/);
   refused(() => world.setEffectStyle({ still: 'yes' }), /still/);
   refused(() => world.setEffectStyle({ amount: null }), /^amount: /);

@@ -11,7 +11,7 @@
 //! ends at its next poll.
 
 use crate::{
-    effects::{decode_art, decode_effect, decode_placed},
+    effects::{decode_art, decode_effect, decode_moves, decode_placed},
     errors::{CodedError, parse_digest, safe_integer},
     figures::compose_texture,
     packed::{SceneHeader, decode_scene},
@@ -1199,6 +1199,32 @@ impl WebWorld {
     #[wasm_bindgen(js_name = removeEffect)]
     pub fn remove_effect(&self, id: u32) {
         self.staged.borrow_mut().effects.insert(id, None);
+    }
+
+    /// Stages steps of effects, as `decode_moves` reads them.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`.
+    #[wasm_bindgen(js_name = moveEffects)]
+    pub fn move_effects(&self, moves: &[f64]) -> Result<(), JsError> {
+        let moves = decode_moves(moves).map_err(js_error)?;
+        self.staged.borrow_mut().effect_moves.extend(moves);
+        Ok(())
+    }
+
+    /// Stages the ends of effects that then go by themselves: the clock for
+    /// each ID.
+    ///
+    /// # Errors
+    /// Throws `invalid-argument`.
+    #[wasm_bindgen(js_name = endEffects)]
+    pub fn end_effects(&self, ids: &[u32], clocks: &[f64]) -> Result<(), JsError> {
+        let mut staged = self.staged.borrow_mut();
+        for (id, clock) in ids.iter().zip(clocks) {
+            let clock = safe_integer(*clock, "clockMillis").map_err(js_error)?;
+            staged.effect_ends.insert(*id, clock);
+        }
+        Ok(())
     }
 
     /// Stages how much of every effect shows, and whether it stands still.

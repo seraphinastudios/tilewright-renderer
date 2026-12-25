@@ -11,6 +11,7 @@
 
 mod effects;
 mod effects_placed;
+mod effects_way;
 mod faces;
 mod large;
 mod levels;
@@ -33,6 +34,7 @@ pub use effects::{
 };
 pub use effects_placed::{EffectArt, EffectStyle, MAXIMUM_WORLD_EFFECTS, PlacedEffect};
 use effects_placed::{Particles, effects_ok};
+pub use effects_way::{EffectMove, EffectWay};
 pub use faces::{MAXIMUM_LIGHT_TILE_DISTANCE, MAXIMUM_OBJECT_FACES, ObjectFace};
 use faces::{faces_ok, faces_reach};
 pub use levels::{
@@ -3596,6 +3598,8 @@ mod effects_parts_tests;
 mod effects_placed_tests;
 #[cfg(test)]
 mod effects_tests;
+#[cfg(test)]
+mod effects_way_tests;
 #[cfg(test)]
 mod face_tests;
 #[cfg(test)]

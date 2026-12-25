@@ -349,6 +349,10 @@ pub struct EffectParticle<'a> {
     pub lit: bool,
     /// See [`EmitterSpec::flat`].
     pub flat: bool,
+    /// See [`EmitterSpec::carried`].
+    pub(crate) carried: bool,
+    /// The clock of its birth.
+    pub(crate) birth_millis: u64,
     /// The height it comes from, for its whole life: that of its birth, or
     /// where that has gone with the effect. One that first goes up counts from
     /// its emitter, without the line it starts on, and one that never comes
@@ -612,6 +616,8 @@ impl Effect {
                     look: emitter.look(&luck, &from, (at, rests), old, life),
                     lit: spec.lit,
                     flat: spec.flat,
+                    carried: spec.carried,
+                    birth_millis: moment.start_millis + birth.millis,
                     born: if emitter.never_lands() {
                         f64::NEG_INFINITY
                     } else if luck.between(RISE, spec.rise) > 0.0 {

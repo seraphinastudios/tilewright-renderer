@@ -79,6 +79,7 @@ export {
   type Effect,
   type EffectArtInput,
   type EffectInput,
+  type EffectMoveInput,
   type EffectPointInput,
   type EffectPoints,
   type EffectRange,

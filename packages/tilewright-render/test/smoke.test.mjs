@@ -183,6 +183,9 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.equal(effects.refused, 'invalid-world');
     assert.equal(effects.kept, effects.still[0]);
     assert.deepEqual(effects.none, surfaces.digests);
+    assert.deepEqual(effects.moving, corpusCase('world-moving-effects').digests);
+    assert.notEqual(effects.ends[0], surfaces.digests.rgba8);
+    assert.deepEqual(effects.ends.slice(1), [surfaces.digests.rgba8, surfaces.digests.rgba8]);
     assert.deepEqual(effects.length, [900, 900, undefined]);
     assert.equal(effects.badArt, 'invalid-argument');
     assert.equal(effects.gone, 'unknown-texture');

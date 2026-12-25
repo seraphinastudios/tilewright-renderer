@@ -32,10 +32,11 @@ async function run() {
     }
   }
   /** The milliseconds of each frame: working it out, and all until the GPU is done. */
-  const measure = async () => {
+  const measure = async (move = () => {}) => {
     const samples = { submit: [], frame: [] };
     for (let index = -20; index < number('frames'); index += 1) {
       const started = performance.now();
+      move(index);
       renderer.submitWorld(world, { clockMillis: 5_000 + index * 16 });
       const submitted = performance.now();
       renderer.render();
@@ -57,7 +58,17 @@ async function run() {
     const position = [place(index % across), place(Math.floor(index / across))];
     world.setEffect(index, { effect, position, rank: 3 });
   }
-  const samples = { without, with: await measure() };
+  // Each walks around its place at three tiles a second.
+  const walk = (index) => {
+    const turn = (index * 16 * 3) / 1_000;
+    for (let id = 0; id < effects; id += 1) {
+      const place = (step) => SIDE / 2 - 10 + ((step + 0.5) * 20) / across;
+      const [x, y] = [place(id % across), place(Math.floor(id / across))];
+      world.moveEffect(id, { position: [x + Math.cos(turn + id), y + Math.sin(turn + id)] });
+    }
+  };
+  const standing = await measure();
+  const samples = { without, with: standing, moving: await measure(walk) };
   const result = { backend: renderer.backend, adapter: renderer.adapter, userAgent: navigator.userAgent, samples };
   renderer.destroy();
   return result;
