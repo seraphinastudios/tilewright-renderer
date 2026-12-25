@@ -1560,8 +1560,15 @@ fn what_fits_at_one_place_fits_wherever_the_camera_is() {
 }
 
 #[test]
-fn large_art_in_two_triangles_fits_wherever_the_camera_is() {
+fn art_in_two_triangles_fits_wherever_the_camera_is() {
     // Its edges lie on those of tiles, where moving it takes one strip more.
+    let wall = WorldObject {
+        faces: vec![super::ObjectFace {
+            shade: [1.0, 1.0, 1.0, 0.5],
+            ..south(48.0)
+        }],
+        ..art(1, 1)
+    };
     let uneven = WorldObject {
         footprint: [1, 2],
         faces: vec![super::ObjectFace {
@@ -1581,9 +1588,12 @@ fn large_art_in_two_triangles_fits_wherever_the_camera_is() {
         ..art(59, 196)
     };
     let mut numbers = Numbers(5);
-    for (index, art) in [uneven, turned].into_iter().enumerate() {
-        for (zoom, tile_width, tile_height) in [(1.37, 48, 24), (1.85, 48, 24), (1.85, 10, 6)] {
-            let mut view = view(vec![art.clone()]);
+    let kinds = [vec![wall, floor(1, [2, 2])], vec![uneven], vec![turned]];
+    for (index, objects) in kinds.into_iter().enumerate() {
+        for (zoom, tile_width, tile_height) in
+            [(0.9, 48, 24), (1.37, 48, 24), (1.85, 48, 24), (1.85, 10, 6)]
+        {
+            let mut view = view(objects.clone());
             view.lighting = Some(Lighting::default());
             view.camera = Camera {
                 projection: Projection::Isometric {
@@ -1605,6 +1615,77 @@ fn large_art_in_two_triangles_fits_wherever_the_camera_is() {
                 let place = view.camera.center;
                 assert!(compile(&view, limits).is_ok(), "{index}, {zoom}, {place:?}");
             }
+        }
+    }
+}
+
+#[test]
+fn turned_art_in_light_counts_little_more_than_it_draws() {
+    let pillar = |turn: f32, [width, height]: [u32; 2]| {
+        let mut view = view(vec![WorldObject {
+            footprint: [1, 3],
+            rotation_degrees: turn,
+            ..art(width, height)
+        }]);
+        view.lighting = Some(Lighting::default());
+        view
+    };
+    // Turned by quarters it is one flat picture wherever it lies, as upright
+    // art of that shape is, though none of it is upright rectangles.
+    let [tall, wide] = [[48, 144], [144, 48]].map(|size| least_quads(&pillar(0.0, size)));
+    for (turn, upright) in [(90.0, wide), (180.0, tall), (270.0, wide), (-90.0, wide)] {
+        let counted = least_quads(&pillar(turn, [48, 144]));
+        assert!(2 * counted < 3 * upright, "{turn}: {counted}, {upright}");
+    }
+    // Otherwise it counts as a picture or as two triangles, not as both.
+    let mut view = pillar(45.0, [48, 144]);
+    let counted = least_quads(&view);
+    let mut numbers = Numbers(9);
+    let drawn = (0..100).map(|_| {
+        view.camera.center = [0; 2].map(|_| 2.0 + f64::from(numbers.below(2_000)) / 1_000.0);
+        quads(&view).len()
+    });
+    let most = drawn.max().unwrap();
+    assert!((most..=2 * most).contains(&counted), "{counted}, {most}");
+}
+
+#[test]
+fn nothing_is_missing_at_the_edges_of_the_view() {
+    // What lies beside a small view is in the middle of a larger one.
+    const MORE: u32 = 100;
+    let mut numbers = Numbers(21);
+    for case in 0..400 {
+        let mut small = random_view(&mut numbers);
+        small.camera.center = [0; 2].map(|_| f64::from(numbers.below(9_000)) / 1_000.0 - 2.0);
+        let mut large = small.clone();
+        large.camera.width += 2 * MORE;
+        large.camera.height += 2 * MORE;
+        let size = [small.camera.width, small.camera.height].map(|size| size as f32);
+        let mut wanted = quads(&large);
+        for quad in &mut wanted {
+            quad.positions = quad.positions.map(|at| at.map(|at| at - MORE as f32));
+        }
+        // Not what only touches it, nor pieces too thin for any pixel.
+        let inside = |quad: &Quad| {
+            [0, 1].into_iter().all(|axis| {
+                let at = quad.positions.map(|at| at[axis]);
+                let low = at.into_iter().fold(f32::MAX, f32::min);
+                let high = at.into_iter().fold(f32::MIN, f32::max);
+                high > 0.01 && low < size[axis] - 0.01 && high - low > 0.01
+            })
+        };
+        let of = |quads: Vec<Quad>| -> Vec<_> {
+            let quads = quads.into_iter().filter(inside);
+            quads
+                .map(|quad| (quad.semantic_id, quad.positions))
+                .collect()
+        };
+        let [found, wanted] = [quads(&small), wanted].map(of);
+        assert_eq!(found.len(), wanted.len(), "{case}: {:?}", small.camera);
+        for (found, wanted) in found.iter().zip(&wanted) {
+            let corners = found.1.iter().flatten().zip(wanted.1.iter().flatten());
+            let near = corners.into_iter().all(|(a, b)| (a - b).abs() < 0.001);
+            assert!(near && found.0 == wanted.0, "{case}: {found:?} {wanted:?}");
         }
     }
 }
