@@ -615,11 +615,14 @@ mod tests {
             let kept = world
                 .order
                 .as_ref()
-                .map(|order| order.draws.clone())
+                .map(|order| order.entries.clone())
                 .clone();
             let scene = world.frame(update, camera, 0).unwrap();
             assert_matches_compile(&world, &scene);
-            assert_ne!(world.order.as_ref().map(|order| order.draws.clone()), kept);
+            assert_ne!(
+                world.order.as_ref().map(|order| order.entries.clone()),
+                kept
+            );
         }
         // The raster budget depends on the zoom and the viewport, and
         // charges art out of view, which the scene itself never sees.

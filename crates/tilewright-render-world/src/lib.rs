@@ -52,7 +52,7 @@ pub use sky::{MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Sky, SkyLight};
 pub use surfaces::MAXIMUM_SURFACES;
 pub use terrain::{CliffArt, SlopeLight};
 
-use large::{AllStrips, Part, Strips};
+use large::{AllStrips, Part};
 use levels::{cut_away, levels_ok, sight_ok};
 use light::{LightCache, TILE_OFFSET, level_name, light_ok, light_quads};
 use std::{
@@ -1089,16 +1089,17 @@ struct Draw {
     object: u32,
     repeat: bool,
     part: Part,
-    /// What [`Projector::ground_after`] gave for it, or for the floor that its
-    /// last pixels are under: see [`Projector::draw_key`].
-    after: Option<u16>,
 }
+
+/// A draw with its key. Last pixels under one floor follow each other by the
+/// second one, that of the art right above them.
+type Entry = (OrderKey, Option<OrderKey>, Draw);
 
 /// A view's draws in painter order, what its floors may cut and which art
 /// draws in strips.
 #[derive(Debug, Default)]
 struct Order {
-    draws: Vec<Draw>,
+    entries: Vec<Entry>,
     cuts: Cuts,
     /// What stands under floors that it is too short to reach.
     short: Cuts,
@@ -1144,24 +1145,31 @@ fn draw_order(
     let places = projector.ground_after(view, objects, &strips);
     let cut_at = large::places(objects.len(), &cuts, |cut| cut.object);
     let strips_at = large::places(objects.len(), &strips, |(object, _)| *object);
-    let mut entries: Vec<(OrderKey, Option<OrderKey>, Draw)> = Vec::with_capacity(draws);
+    let mut entries: Vec<Entry> = Vec::with_capacity(draws);
     for (index, object) in objects.iter().enumerate() {
         let sequence = u32::try_from(index).map_err(|_| Error::InvalidValue)?;
         let after = places.get(index).copied().flatten();
         let strips = large::find(&strips, &strips_at, index).map(|(_, strips)| *strips);
         for part in large::parts(strips) {
+            let place = large::place(object, part, strips);
             for repeat in [false, true] {
                 if repeat && !projector.repeats(object) {
                     continue;
                 }
-                let draw = Draw {
-                    object: sequence,
-                    repeat,
-                    part,
-                    after,
-                };
-                let key = projector.draw_key(view, objects, strips, &draw);
-                entries.push((key, None, draw));
+                let mut key = projector.order_key(view, object, place, repeat, after);
+                if matches!(part, Part::Band(..)) && !repeat {
+                    // After the ground there, before all that stands.
+                    (key.phase, key.rank) = (0, u32::MAX);
+                }
+                entries.push((
+                    key,
+                    None,
+                    Draw {
+                        object: sequence,
+                        repeat,
+                        part,
+                    },
+                ));
             }
         }
         if entries.len() > limits.maximum_quads.saturating_mul(2) {
@@ -1171,21 +1179,31 @@ fn draw_order(
             continue;
         };
         for (side, slot, floor) in cut.floors() {
-            let draw = Draw {
-                object: sequence,
-                repeat: false,
-                part: Part::LastPixels(side, slot, floor),
-                after: places.get(floor as usize).copied().flatten(),
-            };
+            let above = objects[floor as usize];
+            let mut tile =
+                [0, 1].map(|axis| object.tile[axis] + i64::from(object.footprint[axis]) - 1);
+            tile[side] -= i64::from(slot);
+            let after = places.get(floor as usize).copied().flatten();
             // Under one floor, objects follow each other as they do elsewhere.
-            let own = projector.strip_key(view, object, strips, side, slot);
-            let key = projector.draw_key(view, objects, strips, &draw);
-            entries.push((key, Some(own), draw));
+            let strip = strips.map_or(Part::Whole, |strips| {
+                Part::Strip(side, slot.min(strips.counts[side] - 1))
+            });
+            let own = large::place(object, strip, strips);
+            let own = projector.order_key(view, object, own, false, None);
+            entries.push((
+                projector.last_pixels_key(view, object, tile, above, after),
+                Some(own),
+                Draw {
+                    object: sequence,
+                    repeat: false,
+                    part: Part::LastPixels(side, slot, floor),
+                },
+            ));
         }
     }
     entries.sort_by_key(|(key, own, draw)| (*key, *own, draw.object, draw.repeat));
     Ok(Order {
-        draws: entries.into_iter().map(|(.., draw)| draw).collect(),
+        entries,
         cuts,
         short,
         strips,
@@ -1223,7 +1241,7 @@ fn emit_scene(
     // scene's sample budget.
     let mut raster_samples = 0_u64;
     let Order {
-        draws,
+        entries,
         cuts,
         strips,
         ..
@@ -1243,7 +1261,7 @@ fn emit_scene(
     let strips_at = large::places(objects.len(), strips, |(object, _)| *object);
     // Per object in strips, the quads of all of them and of their repeats.
     let mut worked: Vec<[Option<Pieces>; 2]> = vec![[None, None]; strips.len()];
-    for (order, draw) in draws.iter().enumerate() {
+    for (order, (.., draw)) in entries.iter().enumerate() {
         let object = objects
             .get(draw.object as usize)
             .copied()
@@ -1350,7 +1368,7 @@ fn emit_scene(
                 quads[first..]
                     .iter()
                     .filter(|quad| quad.reveal == Reveal::Seen)
-                    .map(|quad| shown_through(quad, object.show_through, draws.len())),
+                    .map(|quad| shown_through(quad, object.show_through, entries.len())),
             );
         }
         if quads.len() + copies.len() > limits.maximum_quads {
@@ -1966,45 +1984,6 @@ impl Projector {
                 column: front_x,
             },
         }
-    }
-
-    /// The painter-order key of a draw, whose object has these `strips`.
-    fn draw_key(
-        &self,
-        view: &WorldView,
-        objects: &[&WorldObject],
-        strips: Option<Strips>,
-        draw: &Draw,
-    ) -> OrderKey {
-        let object = objects[draw.object as usize];
-        if let Part::LastPixels(side, slot, floor) = draw.part {
-            let (tile, _) = large::place(object, Part::Strip(side, slot), None);
-            return self.last_pixels_key(view, object, tile, objects[floor as usize], draw.after);
-        }
-        let place = large::place(object, draw.part, strips);
-        let mut key = self.order_key(view, object, place, draw.repeat, draw.after);
-        if matches!(draw.part, Part::Band(..)) && !draw.repeat {
-            // After the ground there, before all that stands.
-            (key.phase, key.rank) = (0, u32::MAX);
-        }
-        key
-    }
-
-    /// The painter-order key of the art right above these last pixels: on which
-    /// side of the object's front, and how many tiles from the front one.
-    fn strip_key(
-        &self,
-        view: &WorldView,
-        object: &WorldObject,
-        strips: Option<Strips>,
-        side: usize,
-        slot: u16,
-    ) -> OrderKey {
-        let strip = strips.map_or(Part::Whole, |strips| {
-            Part::Strip(side, slot.min(strips.counts[side] - 1))
-        });
-        let place = large::place(object, strip, strips);
-        self.order_key(view, object, place, false, None)
     }
 
     /// The painter-order key of the last pixels of standing art under a floor

@@ -1041,7 +1041,7 @@ impl<'view> Around<'view> {
         let mut places = Vec::new();
         let mut all_ends = vec![None; objects.len()];
         let mut widest = 0.0_f64;
-        for (index, draw) in (0_u32..).zip(&order.draws) {
+        for (index, (.., draw)) in (0_u32..).zip(&order.entries) {
             let object = objects[draw.object as usize];
             // What the cutaway took away covers nothing, nor does somebody in
             // the fog.
@@ -1142,14 +1142,14 @@ impl<'view> Around<'view> {
         places
             .take_while(move |(_, ([x, y], _))| *x == first[0] && *y <= last)
             .map(move |(index, ([_, y], draw))| {
-                let object = self.order.draws[*draw as usize].object;
+                let object = self.order.entries[*draw as usize].2.object;
                 (start + index, *y, *draw, self.objects[object as usize])
             })
     }
 
     /// A draw, and the strips of its object.
     fn part(&self, draw: u32) -> (Draw, Option<Strips>) {
-        let draw = self.order.draws[draw as usize];
+        let draw = self.order.entries[draw as usize].2;
         (draw, large::strips_of(&self.order.strips, draw.object))
     }
 
@@ -1161,12 +1161,11 @@ impl<'view> Around<'view> {
             return rise.draw;
         }
         let [first, end] = *rise.last_pixels.get_or_init(|| {
-            let (floor, strips) = self.part(rise.draw);
             let first = OrderKey {
                 rank: 0,
                 sub_layer: i16::MIN,
                 column: i64::MIN,
-                ..(self.projector).draw_key(self.view, self.objects, strips, &floor)
+                ..self.order.entries[rise.draw as usize].0
             };
             let after = OrderKey {
                 column: i64::MIN + 1,
@@ -1174,24 +1173,13 @@ impl<'view> Around<'view> {
             };
             [self.before(&first), self.before(&after)]
         });
-        let last_pixels = &self.order.draws[first as usize..end as usize];
-        let behind = last_pixels.partition_point(|draw| !self.last_pixels_before(draw, standing));
+        let last_pixels = &self.order.entries[first as usize..end as usize];
+        let behind =
+            last_pixels.partition_point(|(_, own, _)| own.is_none_or(|own| own <= *standing));
         if behind == last_pixels.len() {
             return rise.draw;
         }
         u32::try_from(behind).map_or(rise.draw, |behind| rise.draw.min(first + behind))
-    }
-
-    /// Whether a draw shows the last pixels under a floor of something that is
-    /// in front of what sorts at `standing`, and so in front of that too.
-    fn last_pixels_before(&self, draw: &Draw, standing: &OrderKey) -> bool {
-        let Part::LastPixels(side, slot, _) = draw.part else {
-            return false;
-        };
-        let strips = large::strips_of(&self.order.strips, draw.object);
-        let object = self.objects[draw.object as usize];
-        let own = (self.projector).strip_key(self.view, object, strips, side, slot);
-        own > *standing
     }
 
     /// Whether a floor ends the art of a draw below what is on this level and
@@ -1236,11 +1224,8 @@ impl<'view> Around<'view> {
 
     /// How many draws come before a key.
     fn before(&self, key: &OrderKey) -> u32 {
-        let count = self.order.draws.partition_point(|draw| {
-            let strips = large::strips_of(&self.order.strips, draw.object);
-            let own = (self.projector).draw_key(self.view, self.objects, strips, draw);
-            own < *key
-        });
+        let entries = &self.order.entries;
+        let count = entries.partition_point(|(own, ..)| own < key);
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 
@@ -1420,7 +1405,7 @@ impl<'view> Around<'view> {
             let (own, _) = large::place(object, part, Some(strips));
             let mut on = self.on(own, own[1]);
             on.find_map(|(_, _, draw, _)| {
-                let other = self.order.draws[draw as usize];
+                let other = self.order.entries[draw as usize].2;
                 (other.object == index && other.part == part).then_some(draw)
             })
         });
@@ -1462,8 +1447,9 @@ impl<'view> Around<'view> {
                     continue;
                 }
                 let (part, strips) = self.part(draw);
-                let last_pixels = matches!(part.part, Part::LastPixels(..));
-                if last_pixels && !self.last_pixels_before(&part, standing) {
+                let (_, own, _) = self.order.entries[draw as usize];
+                // Last pixels of what is not in front.
+                if own.is_some_and(|own| own <= *standing) {
                     continue;
                 }
                 let near = match part.part {

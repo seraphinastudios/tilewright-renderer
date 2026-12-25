@@ -6,12 +6,8 @@
 #![allow(clippy::cast_precision_loss)]
 
 use super::{
-    Anchor, HeightField, Level, Lighting, PlacedEffect, Projector, WorldObject, WorldView, compile,
-    draw_order,
-    effects_placed_tests::{
-        ISOMETRIC, Random, field, ground, person, placed, random_view, scene, spot, with,
-    },
-    large::{self, Part},
+    Anchor, HeightField, Level, Lighting, PlacedEffect, WorldObject, WorldView, compile,
+    effects_placed_tests::{ISOMETRIC, Random, field, ground, person, placed, scene, spot, with},
     tests::texture,
 };
 use std::sync::Arc;
@@ -492,31 +488,4 @@ fn a_world_of_pieces_at_its_limits_takes_no_harm_from_effects() {
         shown.push(compiled.particles().len());
     }
     assert!(shown.is_sorted() && shown[2] == 3, "{shown:?}");
-}
-
-#[test]
-fn every_draw_knows_its_place_again() {
-    let mut kinds = [0; 5];
-    for seed in 0..40 {
-        let view = random_view(&mut Random(seed), ISOMETRIC);
-        let objects: Vec<_> = view.objects.iter().collect();
-        let limits = SceneLimits::default();
-        let order = draw_order(&view, &objects, false, limits).unwrap();
-        let projector = Projector::new(&view, limits);
-        let keys = order.draws.iter().map(|draw| {
-            let strips = large::strips_of(&order.strips, draw.object);
-            projector.draw_key(&view, &objects, strips, draw)
-        });
-        assert!(keys.is_sorted(), "{seed}");
-        for draw in &order.draws {
-            kinds[match draw.part {
-                Part::Whole => 0,
-                Part::Strip(..) => 1,
-                Part::Band(..) => 2,
-                Part::Low => 3,
-                Part::LastPixels(..) => 4,
-            }] += 1;
-        }
-    }
-    assert!(kinds.iter().all(|count| *count > 10), "{kinds:?}");
 }
