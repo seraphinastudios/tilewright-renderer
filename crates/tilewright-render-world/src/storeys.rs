@@ -53,7 +53,7 @@ const CUT_TIE_OFFSET_PX: f64 = 5.0 / 256.0;
 const SHIFT_PX: f64 = 2.0;
 
 /// A floor over one tile.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Floor {
     /// Its index among the view's objects.
     object: u32,
@@ -66,7 +66,7 @@ struct Floor {
 type Edge = (u32, [f64; 2]);
 
 /// An object that some floor of the view may cut.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Cut {
     pub object: u32,
     /// Per tile along the front of its footprint, to the left and to the right
@@ -89,6 +89,13 @@ impl Cut {
             })
         });
         floors.collect()
+    }
+
+    /// How many draws its last pixels are at most.
+    pub fn last_draws(&self) -> usize {
+        // Both sides begin with the front tile.
+        let floors = self.sides.iter().flatten().map(Vec::len).sum::<usize>();
+        floors - self.sides[1][0].len()
     }
 }
 
@@ -277,7 +284,8 @@ pub(crate) fn reaches(projector: &Projector, view: &WorldView, object: &WorldObj
 
 /// The floors that lie over tiles: ground and overhead art with something
 /// below it, one entry a tile, by tile and then as the view lists them.
-struct Floors(Vec<(GroundKey, u32)>);
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Floors(Vec<(GroundKey, u32)>);
 
 impl Floors {
     fn new(objects: &[&WorldObject]) -> Result<Self, Error> {
@@ -324,11 +332,27 @@ fn lowest_face(object: &WorldObject) -> f64 {
 }
 
 impl Projector {
-    /// Finds what the view's floors may cut.
+    /// The view's floors that may cut something.
     ///
     /// # Errors
-    /// Returns a limit error if the floors, and the sides of what stands under
-    /// them, hold more than [`MAXIMUM_CUTAWAY_TILES`] tiles together, or one
+    /// Returns a limit error if they, and the sides of what stands under
+    /// them, hold more than [`MAXIMUM_CUTAWAY_TILES`] tiles together.
+    pub(crate) fn floors(
+        &self,
+        view: &WorldView,
+        objects: &[&WorldObject],
+    ) -> Result<Floors, Error> {
+        let isometric = matches!(self.projection, Projection::Isometric { .. });
+        if !isometric || !view.cut_at_floors {
+            return Ok(Floors::default());
+        }
+        Floors::new(objects)
+    }
+
+    /// Finds what these floors may cut.
+    ///
+    /// # Errors
+    /// Returns a limit error if one
     /// object would fall into more pieces than there are part numbers for, or
     /// more floors lie over all of them together than `maximum_draws`, as the
     /// last pixels under each are a draw.
@@ -336,115 +360,125 @@ impl Projector {
         &self,
         view: &WorldView,
         objects: &[&WorldObject],
+        floors: &Floors,
         maximum_draws: usize,
     ) -> Result<Cuts, Error> {
-        let Projection::Isometric { tile_width, .. } = self.projection else {
-            return Ok(Vec::new());
-        };
-        if !view.cut_at_floors {
-            return Ok(Vec::new());
-        }
-        let floors = Floors::new(objects)?;
-        if floors.0.is_empty() {
-            return Ok(Vec::new());
-        }
-        let ppu = f64::from(self.stretch.pixels_per_unit);
-        // What the pixel grid may move, and the last pixel, in art pixels.
-        let margin = self.last_pixel() / self.zoom + 2.0 / self.zoom;
         let mut cuts = Vec::new();
+        if floors.0.is_empty() {
+            return Ok(cuts);
+        }
         let mut last_draws = 0_usize;
-        for (index, object) in (0_u32..).zip(objects) {
-            // Art that repeats has no floor above it but overhead art of a
-            // surface that lies nowhere.
-            if object.anchor != Anchor::Standing || self.repeats(object) {
+        for index in (0_u32..).take(objects.len()) {
+            let Some(cut) = self.cut_of(view, objects, floors, index)? else {
                 continue;
-            }
-            let [x, y] = object.tile;
-            let [across, down] = object.footprint.map(i64::from);
-            let front = [x + across - 1, y + down - 1];
-            let own = crate::Terrain::of(view, object);
-            // All heights here are in art pixels, as those of faces are. At a
-            // scale of 0 level floors thus lie above nothing, as they draw.
-            let ground = f64::from(own.heights.get(front[0], front[1]).unwrap_or(0));
-            let foot = (ground + own.elevation + f64::from(object.z)) * ppu + lowest_face(object);
-            let mut lowest = f64::INFINITY;
-            let mut above = |tile: [i64; 2], far: usize| {
-                let mut found: Vec<(f64, Floor)> = Vec::new();
-                for index in floors.over(tile) {
-                    let floor = objects[index as usize];
-                    if (floor.level, floor.surface) <= (object.level, object.surface) {
-                        continue;
-                    }
-                    let (height, ends) = if floor.anchor == Anchor::Ground {
-                        let corners = self.ground_corners(view, floor);
-                        let ends = [corners[2] * ppu, corners[far] * ppu];
-                        (Self::tile_height(view, floor) * ppu, ends)
-                    } else {
-                        // It lies over what stands lower than its tile, but
-                        // draws on the ground as stretched.
-                        let above = f64::from(floor.z) * ppu + lowest_face(floor);
-                        let drawn = self.standing_height(view, floor) * ppu + above;
-                        (Self::tile_height(view, floor) * ppu + above, [drawn; 2])
-                    };
-                    if height > foot {
-                        lowest = lowest.min(ends[0]).min(ends[1]);
-                        found.push((
-                            height,
-                            Floor {
-                                object: index,
-                                ends,
-                            },
-                        ));
-                    }
-                }
-                found.sort_by(|a, b| a.0.total_cmp(&b.0));
-                found.into_iter().map(|(_, floor)| floor).collect()
             };
-            let sides: [Vec<Vec<Floor>>; 2] = [
-                (0..across)
-                    .map(|i| above([front[0] - i, front[1]], 3))
-                    .collect(),
-                (0..down)
-                    .map(|i| above([front[0], front[1] - i], 1))
-                    .collect(),
-            ];
-            if lowest == f64::INFINITY {
-                continue;
-            }
-            let room = lowest - self.standing_height(view, object) * ppu - margin;
-            let half = f64::from(tile_width) / 2.0;
-            // How many strips its quads fall into, all told.
-            let strips = reaches(self, view, object)
-                .into_iter()
-                .filter(|reach| reach.up > room)
-                .fold(0.0, |sum, reach| {
-                    let [left, right] = reach.across;
-                    let strips =
-                        ((right + margin) / half).ceil() - ((left - margin) / half).floor();
-                    #[allow(clippy::cast_precision_loss)]
-                    let quads = reach.quads as f64;
-                    sum + strips * quads
-                });
-            if strips == 0.0 {
-                continue;
-            }
-            #[allow(clippy::cast_precision_loss)]
-            let limit = (MAXIMUM_PIECES[0] / STRIP_PIECES) as f64;
-            if strips > limit {
-                return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
-            }
-            // Both sides begin with the front tile.
-            let floors = sides.iter().flatten().map(Vec::len).sum::<usize>();
-            last_draws = last_draws.saturating_add(floors - sides[1][0].len());
+            last_draws = last_draws.saturating_add(cut.last_draws());
             if last_draws > maximum_draws {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }
-            cuts.push(Cut {
-                object: index,
-                sides,
-            });
+            cuts.push(cut);
         }
         Ok(cuts)
+    }
+
+    /// Which of the floors may cut one object, or `None` if none reaches it.
+    /// Nothing else of other objects counts.
+    pub(crate) fn cut_of(
+        &self,
+        view: &WorldView,
+        objects: &[&WorldObject],
+        floors: &Floors,
+        index: u32,
+    ) -> Result<Option<Cut>, Error> {
+        let Projection::Isometric { tile_width, .. } = self.projection else {
+            return Ok(None);
+        };
+        let object = objects[index as usize];
+        let ppu = f64::from(self.stretch.pixels_per_unit);
+        // What the pixel grid may move, and the last pixel, in art pixels.
+        let margin = self.last_pixel() / self.zoom + 2.0 / self.zoom;
+        // Art that repeats has no floor above it but overhead art of a
+        // surface that lies nowhere.
+        if floors.0.is_empty() || object.anchor != Anchor::Standing || self.repeats(object) {
+            return Ok(None);
+        }
+        let [x, y] = object.tile;
+        let [across, down] = object.footprint.map(i64::from);
+        let front = [x + across - 1, y + down - 1];
+        let own = crate::Terrain::of(view, object);
+        // All heights here are in art pixels, as those of faces are. At a
+        // scale of 0 level floors thus lie above nothing, as they draw.
+        let ground = f64::from(own.heights.get(front[0], front[1]).unwrap_or(0));
+        let foot = (ground + own.elevation + f64::from(object.z)) * ppu + lowest_face(object);
+        let mut lowest = f64::INFINITY;
+        let mut above = |tile: [i64; 2], far: usize| {
+            let mut found: Vec<(f64, Floor)> = Vec::new();
+            for index in floors.over(tile) {
+                let floor = objects[index as usize];
+                if (floor.level, floor.surface) <= (object.level, object.surface) {
+                    continue;
+                }
+                let (height, ends) = if floor.anchor == Anchor::Ground {
+                    let corners = self.ground_corners(view, floor);
+                    let ends = [corners[2] * ppu, corners[far] * ppu];
+                    (Self::tile_height(view, floor) * ppu, ends)
+                } else {
+                    // It lies over what stands lower than its tile, but
+                    // draws on the ground as stretched.
+                    let above = f64::from(floor.z) * ppu + lowest_face(floor);
+                    let drawn = self.standing_height(view, floor) * ppu + above;
+                    (Self::tile_height(view, floor) * ppu + above, [drawn; 2])
+                };
+                if height > foot {
+                    lowest = lowest.min(ends[0]).min(ends[1]);
+                    found.push((
+                        height,
+                        Floor {
+                            object: index,
+                            ends,
+                        },
+                    ));
+                }
+            }
+            found.sort_by(|a, b| a.0.total_cmp(&b.0));
+            found.into_iter().map(|(_, floor)| floor).collect()
+        };
+        let sides: [Vec<Vec<Floor>>; 2] = [
+            (0..across)
+                .map(|i| above([front[0] - i, front[1]], 3))
+                .collect(),
+            (0..down)
+                .map(|i| above([front[0], front[1] - i], 1))
+                .collect(),
+        ];
+        if lowest == f64::INFINITY {
+            return Ok(None);
+        }
+        let room = lowest - self.standing_height(view, object) * ppu - margin;
+        let half = f64::from(tile_width) / 2.0;
+        // How many strips its quads fall into, all told.
+        let strips = reaches(self, view, object)
+            .into_iter()
+            .filter(|reach| reach.up > room)
+            .fold(0.0, |sum, reach| {
+                let [left, right] = reach.across;
+                let strips = ((right + margin) / half).ceil() - ((left - margin) / half).floor();
+                #[allow(clippy::cast_precision_loss)]
+                let quads = reach.quads as f64;
+                sum + strips * quads
+            });
+        if strips == 0.0 {
+            return Ok(None);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let limit = (MAXIMUM_PIECES[0] / STRIP_PIECES) as f64;
+        if strips > limit {
+            return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+        }
+        Ok(Some(Cut {
+            object: index,
+            sides,
+        }))
     }
 
     /// The width of the part of cut art that draws before the floor, to either

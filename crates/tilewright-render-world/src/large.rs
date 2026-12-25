@@ -39,6 +39,20 @@ pub(crate) enum Part {
     LastPixels(usize, u16, u32),
 }
 
+impl Part {
+    /// Its place among the parts of one object: that in which [`parts`] and
+    /// [`Cut::floors`](crate::storeys::Cut::floors) list them.
+    pub fn rank(self) -> (u8, usize, u16, u32) {
+        match self {
+            Self::Whole => (0, 0, 0, 0),
+            Self::Strip(side, slot) => (1, side, slot, 0),
+            Self::Band(side, slot) => (1, side, slot, 1),
+            Self::Low => (2, 0, 0, 0),
+            Self::LastPixels(side, slot, floor) => (3, side, slot, floor),
+        }
+    }
+}
+
 /// How standing art over several tiles falls into strips.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Strips {
