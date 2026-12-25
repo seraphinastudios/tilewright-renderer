@@ -555,7 +555,7 @@ impl Projector {
             last: self.last_pixel(),
             shown,
             charges: false,
-            turned: object.rotation_degrees != 0.0 && self.bends(object),
+            turned: object.rotation_degrees % 90.0 != 0.0 && self.bends(object),
             pieces: 0,
             parts: Vec::new(),
             next: 0,
@@ -1023,9 +1023,9 @@ impl Projector {
         // corner may add a piece. The third is a margin that no test holds: with
         // two, 1 of some 100,000 random worlds took one quad more than charged.
         // Below a zoom of 1 what every strip adds makes up for it. Both ends of
-        // large art may reach into one more strip each, which takes several of
-        // each triangle.
-        cutter.pieces += if split { 5 * halves.len() } else { 3 - spare };
+        // large art may reach into one more strip each, which takes several.
+        // Two triangles may each take as many.
+        cutter.pieces += halves.len() * if split { 5 } else { 3 - spare };
         let sorted = split.then_some(cutter.last);
         let mut cost = 0_u64;
         for strip in &strips {
@@ -1148,6 +1148,8 @@ pub(crate) struct Cutter<'a> {
     /// Whether it is turned art over several tiles in light. Where that light
     /// bends lies on a corner here and beside it there, as corners move to whole
     /// pixels, so the art is one flat picture or two triangles by its place.
+    /// Turned by quarters its corners lie above each other in pairs, and it is
+    /// always flat.
     turned: bool,
     /// How many quads this draw takes at most, wherever the object lies. Known
     /// only if it charges.
