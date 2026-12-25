@@ -367,6 +367,11 @@ world.setSlopeLight({ strength: 0.6 }); // shades slopes; level ground stays as 
 world.put({ id: 1, tile: [0, 0], anchor: 'ground', texture: grass, cliff: { texture: rock } });
 ```
 
+Where ground slopes along both axes, a `cliffThreshold` lower than its fall over
+two tiles opens cracks between neighbours. `linkedCorners: true` closes them, so
+that only steps past the threshold stay open; see
+[linked corners](WORLD-VIEW.md#linked-corners).
+
 `toward` turns the light: tile x, tile y and up, `[-0.5, 0.5, 1]` by default,
 from the left of an isometric view. Slopes facing right
 away from the light turn black at strength 1. A ground object's `cliff` art
@@ -686,7 +691,8 @@ function update() {
 - Outside the window the world has its defaults: height 0, no walls, all ambient
   light, and *visible* fog. The point stays at least half a side less `step` from
   each edge, so make a side the tiles in view, with what reaches into it, and two
-  steps more.
+  steps more. Only the outermost tiles then bend and shade differently from those
+  of the whole map, as they do not know the heights beyond; keep them out of view.
 - An `area` as the last argument sends only that rectangle of the window, for
   levels with few tiles. The defaults then begin at its edge.
 - Set these things through the window only. If `submitWorld` refuses the changes,

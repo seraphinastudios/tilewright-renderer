@@ -46,7 +46,8 @@ const WHITE: readonly OutlineLine[] = [{ color: [1, 1, 1, 1] }];
  * opaque enough, holes too. It is `edge` pixels larger than the picture on each
  * side, so draw it that much further up and to the left. On a standing object,
  * whose art hangs from its bottom centre, that is an `offset` of `[0, edge]`
- * more than the picture's.
+ * more than the picture's. For a picture with a pivot, add `edge` to both numbers
+ * of the outline's pivot instead, and keep the picture's `offset`.
  *
  * Fails with `invalid-texture` for pixels that do not match their size, and with
  * `limit-exceeded` if the outline is too large for a texture.

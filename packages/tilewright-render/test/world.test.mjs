@@ -95,6 +95,15 @@ test('a submit sends each changed object once, then nothing but the camera', () 
   );
 });
 
+test('corners are linked only when asked to', () => {
+  const { world, submit } = subject();
+  const sent = () => submit(0).find(([name]) => name === 'setStretch');
+  world.setStretch({ rule: 'max', cliffThreshold: 8, linkedCorners: true });
+  assert.deepEqual(sent(), ['setStretch', true, 1, 8, true, 1]);
+  world.setStretch({ cliffThreshold: 8 });
+  assert.deepEqual(sent(), ['setStretch', true, 0, 8, false, 1]);
+});
+
 test('a contact shadow has a default size and strength', () => {
   const { world, submit } = subject();
   world.put(tree(1, { contact: {} })).put(tree(2)).put(tree(3, { contact: { radius: 0.2, strength: 1 } }));
@@ -357,7 +366,7 @@ test('a world keeps the settings it was made with until a submit sends them', ()
   state.fail = undefined;
   assert.deepEqual(submit(0), [
     ['setClearColor', 1, 0, 0, 1],
-    ['setStretch', false, 0, -1, 1],
+    ['setStretch', false, 0, -1, false, 1],
     ['setGroundRanks', 3],
     ['setCamera', 16, 0, 0, 0, 1, false],
     ['submit', 0],
@@ -459,6 +468,7 @@ test('arguments are checked before they are staged', () => {
   refused(() => world.setRoundFog({ center: [0, 0], clear: 1 }));
   refused(() => world.setRoundFog({ center: [0, 0], clear: 1, reach: 2, tint: [1, 1] }));
   refused(() => world.setStretch({ rule: 'median' }));
+  refused(() => world.setStretch({ linkedCorners: 1 }));
   refused(() => renderer.submitWorld(world, { clockMillis: -1 }));
   refused(() => renderer.submitWorld(subject().world));
 });
