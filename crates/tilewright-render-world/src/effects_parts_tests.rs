@@ -504,7 +504,7 @@ fn every_draw_knows_its_place_again() {
         let order = draw_order(&view, &objects, false, limits).unwrap();
         let projector = Projector::new(&view, limits);
         let keys = order.draws.iter().map(|draw| {
-            let strips = large::find(&order.strips, draw.object);
+            let strips = large::strips_of(&order.strips, draw.object);
             projector.draw_key(&view, &objects, strips, draw)
         });
         assert!(keys.is_sorted(), "{seed}");

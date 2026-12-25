@@ -178,7 +178,7 @@ impl Projector {
         painter_order: u32,
         repeat: bool,
         sight: Sight,
-        mut cutter: Option<&mut Cutter>,
+        mut cutter: Option<&mut Cutter<'_>>,
         mut quads: Option<&mut Vec<Quad>>,
     ) -> Result<u64, Error> {
         let mut samples = 0_u64;

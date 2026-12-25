@@ -1066,7 +1066,7 @@ impl<'view> Around<'view> {
             if (to[0] - from[0] + 1).saturating_mul(to[1] - from[1] + 1) > MOST_TILES {
                 from = to;
             }
-            let strips = large::find(&order.strips, draw.object);
+            let strips = large::strips_of(&order.strips, draw.object);
             let (own, _) = large::place(object, sorts(draw.part), strips);
             if isometric && object.anchor == Anchor::Standing {
                 let [column, _] = projector.world(own[0] as f64, own[1] as f64, 0.0);
@@ -1150,7 +1150,7 @@ impl<'view> Around<'view> {
     /// A draw, and the strips of its object.
     fn part(&self, draw: u32) -> (Draw, Option<Strips>) {
         let draw = self.order.draws[draw as usize];
-        (draw, large::find(&self.order.strips, draw.object))
+        (draw, large::strips_of(&self.order.strips, draw.object))
     }
 
     /// The place before a floor that covers a particle, and before the last
@@ -1188,7 +1188,7 @@ impl<'view> Around<'view> {
         let Part::LastPixels(side, slot, _) = draw.part else {
             return false;
         };
-        let strips = large::find(&self.order.strips, draw.object);
+        let strips = large::strips_of(&self.order.strips, draw.object);
         let object = self.objects[draw.object as usize];
         let own = (self.projector).strip_key(self.view, object, strips, side, slot);
         own > *standing
@@ -1201,7 +1201,11 @@ impl<'view> Around<'view> {
         if (object.level, object.surface) >= on {
             return false;
         }
-        let Some(floors) = storeys::over(&self.order.cuts, draw.object) else {
+        let lists = [&self.order.cuts, &self.order.short];
+        let mut found = lists
+            .into_iter()
+            .filter_map(|cuts| storeys::over(cuts, draw.object));
+        let Some(floors) = found.next() else {
             return false;
         };
         let counts = strips.map_or([1; 2], |strips| strips.counts);
@@ -1233,7 +1237,7 @@ impl<'view> Around<'view> {
     /// How many draws come before a key.
     fn before(&self, key: &OrderKey) -> u32 {
         let count = self.order.draws.partition_point(|draw| {
-            let strips = large::find(&self.order.strips, draw.object);
+            let strips = large::strips_of(&self.order.strips, draw.object);
             let own = (self.projector).draw_key(self.view, self.objects, strips, draw);
             own < *key
         });

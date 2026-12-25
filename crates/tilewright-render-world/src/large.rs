@@ -15,7 +15,7 @@ use crate::{
 
 /// Most strips to either side that sort on their own; those further out sort
 /// with the last one.
-const MAXIMUM_STRIPS: f64 = 64.0;
+pub(crate) const MAXIMUM_STRIPS: usize = 64;
 
 /// Most quads that a strip of one quad turns into, for pictures and for faces,
 /// whose two triangles may be cut on their own.
@@ -80,9 +80,26 @@ impl Strips {
 /// The strips of a view's objects, by ascending object.
 pub(crate) type AllStrips = Vec<(u32, Strips)>;
 
-pub(crate) fn find(strips: &AllStrips, object: u32) -> Option<Strips> {
+/// The strips of one object.
+pub(crate) fn strips_of(strips: &AllStrips, object: u32) -> Option<Strips> {
     let index = strips.binary_search_by_key(&object, |(index, _)| *index);
     index.ok().map(|index| strips[index].1)
+}
+
+/// Per object of a view, where among the entries of `list`, by ascending
+/// object, its own is.
+pub(crate) fn places<T>(count: usize, list: &[T], of: impl Fn(&T) -> u32) -> Vec<Option<u32>> {
+    let mut places = vec![None; if list.is_empty() { 0 } else { count }];
+    for (place, entry) in (0..).zip(list) {
+        places[of(entry) as usize] = Some(place);
+    }
+    places
+}
+
+/// The entry of `list` for an object, as [`places`] has it.
+pub(crate) fn find<'a, T>(list: &'a [T], places: &[Option<u32>], object: usize) -> Option<&'a T> {
+    let place = places.get(object).copied().flatten()?;
+    Some(&list[place as usize])
 }
 
 /// The draws of one object, without repeats and last pixels.
@@ -161,7 +178,7 @@ impl Projector {
             strips += (left + right + 1.0).max(0.0) * reach.quads as f64;
         }
         let counts = std::array::from_fn(|side| {
-            let most = f64::from(object.footprint[side]).min(MAXIMUM_STRIPS);
+            let most = f64::from(object.footprint[side]).min(MAXIMUM_STRIPS as f64);
             counts[side].min(most) as u16
         });
         let pieces = SPLIT_PIECES[usize::from(!object.faces.is_empty())];

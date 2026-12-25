@@ -32,8 +32,8 @@ the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
 world compiler takes about 240 KB gzipped of each, 17 of them for `shapes` and 35
 for effects. The sizes are for the `web` Cargo profile (size-optimised except the
-world compiler and the crate that puts figures together, link-time optimisation,
-one codegen unit) without a separate `wasm-opt` pass; `tools/build-web.sh` prints
+world compiler and the scene, wgpu and figure crates, link-time optimisation, one
+codegen unit) without a separate `wasm-opt` pass; `tools/build-web.sh` prints
 them for every build.
 
 ## Build
