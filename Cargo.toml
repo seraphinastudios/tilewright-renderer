@@ -74,6 +74,7 @@ strip = "debuginfo"
 [profile.web.package.tilewright-render-world]
 opt-level = 3
 
-# Putting figures together takes less than half the time this way.
+# Putting figures together takes a fifth to two fifths less time this way, and the
+# bundles do not grow.
 [profile.web.package.tilewright-render-resources]
 opt-level = 3
