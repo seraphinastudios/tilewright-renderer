@@ -602,9 +602,15 @@ impl<'a> Walls<'a> {
         around
     }
 
-    /// Whether the next level has a floor over a tile.
-    fn covered(&self, floor: usize, tile: [i64; 2]) -> bool {
-        floor + 1 < self.fields.len() && self.get(floor + 1, tile).floor > 0
+    /// How much light a floor right over the top of a storey stops, whichever
+    /// level it belongs to. More than one may begin at that height.
+    fn covered(&self, floor: usize, tile: [i64; 2]) -> u8 {
+        let top = self.space.floors[floor].top;
+        (floor + 1..self.fields.len())
+            .take_while(|above| self.space.floors[*above].bottom <= top)
+            .map(|above| self.get(above, tile).floor)
+            .max()
+            .unwrap_or(0)
     }
 
     /// Whether any walls are near enough to a chunk to matter to these ways.
@@ -640,7 +646,7 @@ impl<'a> Walls<'a> {
             TRACED.set(TRACED.get() + 1);
             let [column, row] = [index % CHUNK_SIDE, index / CHUNK_SIDE];
             let tile = [first[0] + column as i64, first[1] + row as i64];
-            let covered = kept.planes > 2 && self.covered(floor, tile);
+            let covered = kept.planes > 2 && self.covered(floor, tile) > 0;
             // A solid tile looks at those beside it and at its own top.
             let mut known: Vec<([i64; 2], usize, Needs)> = Vec::new();
             let mut seen = |tile: [i64; 2], at: [f32; 2], height: usize| {

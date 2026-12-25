@@ -1669,6 +1669,42 @@ fn a_wall_top_under_a_floor_keeps_the_light_on_the_ground() {
     }
 }
 
+/// Levels may begin at the same height. Which of them has the floor does not
+/// matter, nor that one comes or goes.
+#[test]
+fn a_level_without_a_floor_between_a_wall_top_and_one_changes_nothing() {
+    let faces = vec![flat(48.0, true), flat(24.0, true), flat(0.0, false)];
+    let mut view = slanted([5, 5], faces, [0.0, 1.0, 0.3]);
+    let floor = Wall {
+        floor: OPAQUE,
+        ..Wall::default()
+    };
+    view.walls = walls(&[4, 5, 6].map(|x| ([x, 5], floor)));
+    let floor = view.walls.remove(&0).unwrap();
+    view.walls.insert(2, Arc::clone(&floor));
+    add_level(&mut view, 2, 48);
+    let between = view.levels[&1].clone();
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut update = changes(&view);
+    update.sky = Some(view.sky);
+    update.walls.insert(2, Some(floor));
+    update.levels.insert(2, Some(view.levels[&2].clone()));
+    update.levels.insert(1, Some(between.clone()));
+    for comes in [true, false, true] {
+        view.levels.remove(&1);
+        if comes {
+            view.levels.insert(1, between.clone());
+        }
+        update.levels.insert(1, comes.then(|| between.clone()));
+        let kept = world.frame(std::mem::take(&mut update), view.camera, 0);
+        let kept = kept.unwrap();
+        for part in 0..3 {
+            assert_near(shown(&kept, part), [1.0; 4], "under the floor");
+        }
+        assert!(kept.light() == scene(&view).light(), "{comes}");
+    }
+}
+
 #[test]
 fn only_taller_objects_shade_the_top_of_a_wall() {
     // Off the diagonal, so that x and y cannot be mixed up.
@@ -2177,6 +2213,7 @@ fn a_wall_top_that_comes_back_is_lit_again() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One kind of change after another.
 fn kept_wall_tops_are_those_of_a_fresh_view() {
     let mut view = slanted([5, 5], vec![flat(48.0, true)], SUNS[0]);
     let texture = view.objects[0].animation.frames[0].texture;
@@ -2184,7 +2221,11 @@ fn kept_wall_tops_are_those_of_a_fresh_view() {
     let mut first = changes(&view);
     first.sky = Some(view.sky);
     first.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
-    first.levels.insert(1, Some(Arc::clone(&view.levels[&1])));
+    // Two levels that begin at the same height.
+    add_level(&mut view, 2, 48);
+    for (number, level) in &view.levels {
+        first.levels.insert(*number, Some(Arc::clone(level)));
+    }
     world.frame(first, view.camera, 0).unwrap();
     // Small, so that fields grow, shrink and move.
     (view.camera.width, view.camera.height) = (120, 100);
@@ -2208,7 +2249,7 @@ fn kept_wall_tops_are_those_of_a_fresh_view() {
                     let faces = vec![flat(12.0 * next(6) as f32, next(4) > 0), side(SOUTH)];
                     let object = WorldObject {
                         faces,
-                        level: i16::from(next(4) == 0),
+                        level: [0, 0, 0, 2][next(4) as usize],
                         shadow: (next(3) == 0).then_some(Shadow {
                             height: 70.0,
                             radius: 0.4,
@@ -2217,6 +2258,8 @@ fn kept_wall_tops_are_those_of_a_fresh_view() {
                         ..WorldObject::new(id, tile, 3, Anchor::Standing, texture)
                     };
                     view.objects.push(object.clone());
+                    // As a kept world has them, which decides what draws first.
+                    view.objects.sort_by_key(|object| object.semantic_id);
                     update.put(object);
                 }
             }
@@ -2238,7 +2281,7 @@ fn kept_wall_tops_are_those_of_a_fresh_view() {
                 let place = next(u32::try_from(field.tiles.len()).unwrap()) as usize;
                 field.tiles[place].sides[next(4) as usize] = [0, OPAQUE][next(2) as usize];
                 field.tiles[place].floor = [0, 90, OPAQUE][next(3) as usize];
-                let level = i16::from(next(3) == 0);
+                let level = [0, 0, 0, 1, 2, 2][next(6) as usize];
                 view.walls.insert(level, Arc::new(field));
                 update
                     .walls
@@ -2246,8 +2289,18 @@ fn kept_wall_tops_are_those_of_a_fresh_view() {
             }
             4 => {
                 // On the ground, level 0 has no walls to speak of.
-                add_level(&mut view, 1, [0, 36, 48, 60][next(4) as usize]);
-                update.levels.insert(1, Some(Arc::clone(&view.levels[&1])));
+                let up = [0, 36, 48, 60][next(4) as usize];
+                add_level(&mut view, 2, up);
+                view.levels.remove(&1);
+                match next(4) {
+                    0 => {}
+                    1 => add_level(&mut view, 1, up / 2),
+                    _ => add_level(&mut view, 1, up),
+                }
+                for number in [1, 2] {
+                    let level = view.levels.get(&number).map(Arc::clone);
+                    update.levels.insert(number, level);
+                }
             }
             5 => {
                 let mut lighting = view.lighting.unwrap();
@@ -2270,8 +2323,17 @@ fn kept_wall_tops_are_those_of_a_fresh_view() {
         let fresh = scene(&view);
         assert_eq!(kept.quads(), fresh.quads(), "step {step}");
         assert!(kept.light() == fresh.light(), "step {step}");
-        let part = fresh.light().map_or(0, |light| light.levels());
-        topped += u32::from(part > 2);
+        if step % 4 == 0 {
+            let mut plain = view.clone();
+            let faces = plain
+                .objects
+                .iter_mut()
+                .flat_map(|object| &mut object.faces);
+            faces.for_each(|face| face.wall_top = false);
+            let [marked, plain] = [&fresh, &scene(&plain)]
+                .map(|scene| scene.light().map_or(0, |light| light.levels()));
+            topped += u32::from(marked > plain);
+        }
     }
-    assert!(topped > 100, "{topped}");
+    assert!(topped > 50, "{topped}");
 }
