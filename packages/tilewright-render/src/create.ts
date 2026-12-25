@@ -13,7 +13,8 @@ import { type Backend, type RendererOptions, TilewrightRenderer } from './render
 
 const BACKENDS: readonly Backend[] = ['webgpu', 'webgl2'];
 
-export interface CreateOptions extends Pick<RendererOptions, 'wasm' | 'width' | 'height'> {
+export interface CreateOptions
+  extends Pick<RendererOptions, 'wasm' | 'width' | 'height' | 'maximumRasterSamples'> {
   /**
    * The backends to try, in this order; `['webgpu', 'webgl2']` by default.
    * Put the one a viewer chose first, and one that stopped drawing last.
@@ -58,7 +59,7 @@ export async function createRenderer<C extends HTMLCanvasElement | OffscreenCanv
   if (unknown !== undefined) {
     throw new TilewrightError('invalid-argument', `unknown backend ${String(unknown)}`);
   }
-  const { wasm, width, height } = options;
+  const { wasm, width, height, maximumRasterSamples } = options;
   const used = new Set<C>();
   const failures: BackendFailure[] = [];
   for (const backend of backends) {
@@ -73,7 +74,13 @@ export async function createRenderer<C extends HTMLCanvasElement | OffscreenCanv
     }
     used.add(target);
     try {
-      const renderer = await TilewrightRenderer.create(target, { backend, wasm, width, height });
+      const renderer = await TilewrightRenderer.create(target, {
+        backend,
+        wasm,
+        width,
+        height,
+        maximumRasterSamples,
+      });
       return { renderer, canvas: target, failures };
     } catch (thrown) {
       const error = TilewrightError.from(thrown);

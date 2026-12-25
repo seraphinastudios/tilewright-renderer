@@ -171,14 +171,14 @@ function frame(time: number) {
 requestAnimationFrame(frame);
 ```
 
-- `create(canvas, { backend, bundle, wasm, width, height })`. `backend` is
-  `auto` (default), `webgpu` or `webgl2`. An explicit backend never falls
-  back. A canvas keeps the first context type it gets, so a WebGPU failure
+- `create(canvas, { backend, bundle, wasm, width, height, maximumRasterSamples })`.
+  `backend` is `auto` (default), `webgpu` or `webgl2`. An explicit backend never
+  falls back. A canvas keeps the first context type it gets, so a WebGPU failure
   after `auto` chose WebGPU cannot switch that canvas to WebGL2;
   [`createRenderer`](#creating-a-renderer-with-a-fallback) tries the next
-  backend on a new one. With the
-  `webgpu` bundle, `auto` on a browser without WebGPU fails with
-  `backend-unavailable`.
+  backend on a new one. With the `webgpu` bundle, `auto` on a browser without
+  WebGPU fails with `backend-unavailable`. Raise `maximumRasterSamples` for a
+  dense world at high zoom; see [Limits](#limits).
 - `uploadTexture({ id, revision, width, height, rgba })` stores unpremultiplied
   RGBA8 pixels and returns a handle with the texture's SHA-256. The texture
   goes through the same verified resource contract as native textures. A
@@ -922,7 +922,14 @@ decoded quads then pass the full scene validation.
 ## Limits
 
 - Scenes have the native limits: 131,072 quads, 8,192 pixels per side,
-  16,777,216 pixels, 4,096 distinct textures and the raster-sample budget.
+  16,777,216 pixels, 4,096 distinct textures and, by default, 268,435,456 raster
+  samples.
+- Raster samples bound overdraw. A world counts every object as if it were in
+  view, and the count grows with the square of the zoom, so a dense world kept
+  around a player can reach the bound at high zoom although far less is drawn.
+  Raise it then with `maximumRasterSamples`, from 1 to 4,294,967,296, when you
+  create the renderer: the graphics card still draws only what is in view, but
+  `renderReference` may take long.
 - A texture is at most 8,192 pixels per side and 16 MiB as an envelope
   (about 4.2 megapixels, for example 2,047 × 2,048).
 - Each renderer has its own texture store, holding at most 256 MiB of
@@ -959,7 +966,9 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   narrow ground or a contact shadow changes the neighbours in the reference;
   on flat ground that world has to match in every pixel;
 - draws a small world with the [page helpers](#page-helpers), and lets
-  `createRenderer` fall back from this backend to the other.
+  `createRenderer` fall back from this backend to the other;
+- submits a scene and a world that need exactly `maximumRasterSamples`, and ones
+  that need more.
 
 Another test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;

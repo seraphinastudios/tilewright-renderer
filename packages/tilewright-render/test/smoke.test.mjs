@@ -388,8 +388,19 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual(different, []);
     assert.deepEqual(result.fading, [true, false]);
     assert.deepEqual([result.fadeCodes, result.ghostGone], [new Array(7).fill('none'), true]);
+    // Submitting the scene and the world, the world again elsewhere, the frame shown and its red.
+    const [refused, drawn] = [['limit-exceeded', 'limit-exceeded'], ['none', 'none', 'none', true, 255]];
+    assert.deepEqual(result.limits, {
+      without: refused,
+      fits: drawn,
+      raised: drawn,
+      short: refused,
+      lower: refused,
+      lowerFits: drawn,
+    });
     if (process.env.TILEWRIGHT_REQUIRE_WEBGPU !== '0') {
       assert.deepEqual(result.fallback, {
+        limited: 'limit-exceeded',
         backend: backend === 'webgpu' ? 'webgl2' : 'webgpu',
         failed: [[backend, 'string']],
         second: true,
