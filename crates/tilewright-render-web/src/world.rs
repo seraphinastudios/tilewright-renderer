@@ -580,7 +580,9 @@ pub fn decode_cutaway(tile: [f64; 2], level: i16, opacity: f32) -> Result<Cutawa
 }
 
 /// Packs one object. The TypeScript `World` writes the same bytes; Rust
-/// callers and tests use this to build buffers.
+/// callers and tests use this to build buffers. A pivot of twice NaN, which
+/// `compile` refuses, is how the record says that a frame has none, so it is
+/// packed as no pivot.
 #[must_use]
 #[allow(clippy::cast_precision_loss, clippy::too_many_lines)] // A list of fields.
 pub fn encode_object(object: &WorldObject) -> Vec<u8> {

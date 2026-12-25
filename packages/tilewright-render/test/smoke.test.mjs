@@ -168,9 +168,14 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.notDeepEqual(skyless.digests.rgba8, sky.digests.rgba8);
     assert.deepEqual(contact.digests, corpusCase('world-contact').digests);
     assert.deepEqual(pivots.digests, corpusCase('world-pivot').digests);
-    // Its narrow ground hides texels that bent ground beside it may shift to,
-    // so a shifted pixel need not match one near it. The same world on flat
-    // ground matches in every pixel.
+    // Two shifted pixels match none near them: at (115, 49) narrow ground hides
+    // the texel in the reference, and at (194, 82) a contact shadow shades the
+    // texel by another amount. The same world on flat ground matches in every
+    // pixel.
+    context.diagnostic(
+      `pivots: ${pivots.shifted} pixels take a neighbouring texel, ${pivots.unmatched} match none near them`,
+    );
+    assert.ok(pivots.unmatched <= 2, `${pivots.unmatched} pixels match nothing near them`);
     assert.ok(pivots.semanticEqual && pivots.depthEqual && pivots.coverageEqual);
     assert.ok(pivots.shifted < 256 * 192 * 0.03, `${pivots.shifted} pixels shift`);
     assert.ok(flatPivots.rgbaDifference <= 1, `RGBA differs by ${flatPivots.rgbaDifference}`);

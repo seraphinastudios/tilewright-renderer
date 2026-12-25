@@ -107,6 +107,40 @@ test('a contact shadow has a default size and strength', () => {
   assert.deepEqual(contact(2), [Math.fround(0.2), 1]);
 });
 
+test('a field updated to undefined goes back to its default', () => {
+  const { world, submit } = subject();
+  const sent = () => submit(0).find(([name]) => name === 'change')[1].slice();
+  world.put(tree(1));
+  const plain = sent();
+  const more = {
+    frame: { x: 0, y: 0, width: 4, height: 4 },
+    pivot: [1, 2],
+    rank: 3,
+    subLayer: -1,
+    footprint: [2, 1],
+    offset: [1, 2],
+    z: 4,
+    scale: [2, 2],
+    rotation: 5,
+    alpha: 0.5,
+    tint: [1, 0.5, 1],
+    grayscale: 0.5,
+    glow: { color: [1, 1, 1, 1], radius: 2 },
+    doubleDraw: true,
+    pickable: false,
+    level: 1,
+    overhead: true,
+    emissive: true,
+    shadow: { height: 20 },
+    contact: {},
+    showThrough: 0.5,
+  };
+  world.update(1, more);
+  assert.notDeepEqual(sent(), plain);
+  world.update(1, Object.fromEntries(Object.keys(more).map((name) => [name, undefined])));
+  assert.deepEqual(sent(), plain);
+});
+
 test('pivots follow the frames, and only where one is set', () => {
   const { world, submit } = subject();
   const sent = () => submit(0).find(([name]) => name === 'change')[1].slice();

@@ -298,8 +298,9 @@ renderer.render();
   ];
   ```
 
-  A pivot moves the picture, its glow and what is picked. Shadows, light and the
-  order stay with the object; `offset` moves the shadows too. It scales with the
+  A pivot moves the picture, its glow and what is picked. Shadows and the order
+  stay with the object, while `offset` moves the shadows too. The picture takes
+  the light where it then lies, as with `offset`. A pivot scales with the
   object, and `rotation` turns the placed picture about its own centre, not about
   the pivot. `update(id, { pivot: undefined })` takes it away.
 - A pivot also places ground art that is narrower than its tile, in an
@@ -683,7 +684,9 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   and checks them the same way, changes one and compares it with a world built
   afresh, and checks that a refused change leaves the world and scene as they
   were. In bent terrain a pixel may match a neighbouring pixel of the
-  reference instead.
+  reference instead. In the world with pivots two pixels may match none, where
+  narrow ground or a contact shadow changes the neighbours in the reference;
+  on flat ground that world has to match in every pixel.
 
 A third test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;

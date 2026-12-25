@@ -142,7 +142,8 @@ pixels to the right of and down from its top left corner, also outside it. Frame
 of different sizes hold still when each names the same point of what it shows.
 
 A pivot scales with the object and moves its picture, glow and picking, but not
-its place in the order. `rotation` turns the placed picture around its own
+its shadows or its place in the order. The picture takes the light where it then
+lies, as with `offset`. `rotation` turns the placed picture around its own
 centre. In isometric views it also places ground art that is narrower than its
 tile, with the pivot on the tile's front corner. Top-down ground is stretched over
 its footprint and takes none.
@@ -221,7 +222,9 @@ Rust API (`tilewright-render-world` 0.10):
 
 - `Animation` holds `frames: Vec<AnimationFrame>`, `mode: AnimationMode` and
   `phase_millis`. `frame_millis` is gone; each `AnimationFrame` has a
-  `texture`, an optional `rect` and its own `millis`.
+  `texture`, an optional `rect`, its own `millis` and, since 0.27, an optional
+  [`pivot`](#pivots). As that holds floats, `AnimationFrame` is no longer `Eq`
+  or `Hash`; code that builds one field by field adds `pivot: None`.
 - `Animation::still(texture)` is unchanged. Replace
   `Animation { frames, frame_millis, phase_millis }` with
   `Animation::uniform(frames, frame_millis, phase_millis)`, which builds the
@@ -248,11 +251,13 @@ Rust API (`tilewright-render-world` 0.10):
   - `validate(limits)`, which takes `SceneLimits` by value as `compile`
     does, runs the checks `compile` makes on an animation and returns an `AnimationError` naming the problem: no frames, too many, a
     bad texture identity, a rect empty or outside its texture (with the
-    frame index), a 0 ms frame among timed ones (with the frame index), or a
-    period past the bound. A consumer can lint with it before compiling.
-    It covers the animation on its own: `compile` still checks, per object,
+    frame index), a pivot that is not finite or lies more than 16,384 px away
+    (with the frame index), a 0 ms frame among timed ones (with the frame
+    index), or a period past the bound. A consumer can lint with it before compiling.
+    It covers the animation on its own: `compile` still refuses a pivot on
+    top-down ground and on an object with faces, and checks, per object,
     the glow radius against the smallest side of every frame, the span and
-    raster-sample limits for each frame size, and, across the view, the
+    raster-sample limits for each frame size and pivot, and, across the view, the
     frame and texture budgets, so a view can fail to compile even when
     every animation validates.
 - Still and uniform animations compile to byte-identical scenes, so their
@@ -260,7 +265,7 @@ Rust API (`tilewright-render-world` 0.10):
   `Quad.frame`.
 - A consumer that builds only `Animation::still`, as the editor's preview
   does with 0.9, needs no change beyond pinning every renderer crate to
-  `=0.26.0`; consumers that only pin the renderer crates, such as the shared
+  `=0.27.0`; consumers that only pin the renderer crates, such as the shared
   UI crates, bump their pins with it. Sheets, per-frame durations and modes are
   then available to it without a further renderer release.
 

@@ -99,8 +99,9 @@ export interface WorldObjectInput {
    * its front edge): in the picture's own pixels to the right of and down from
    * its top left, up to 16,384 away and also outside it. The middle of its
    * bottom edge when absent or `undefined`. It scales with the object and moves
-   * the picture, its glow and what is picked, but not the shadows, the light or
-   * the order. `rotation` still turns the placed picture about its centre.
+   * the picture, its glow and what is picked, but not the shadows or the order.
+   * The picture takes the light where it then lies, as with `offset`.
+   * `rotation` still turns the placed picture about its centre.
    *
    * Goes with `texture`; the frames of an `animation` have their own. Ground
    * takes one in an isometric world only, and `shapes` and `faces` take none.
@@ -214,6 +215,13 @@ export interface WorldObjectInput {
    */
   readonly shapes?: readonly ShapeInput[];
 }
+
+/** Changes to an object; a field given as `undefined` goes back to its default. */
+export type WorldObjectChanges = Partial<Pick<WorldObjectInput, 'tile' | 'anchor'>> & {
+  readonly [Field in Exclude<keyof WorldObjectInput, 'id' | 'tile' | 'anchor'>]?:
+    | WorldObjectInput[Field]
+    | undefined;
+};
 
 /** Tile x, tile y and up. */
 export type Point3 = readonly [number, number, number];
@@ -770,10 +778,10 @@ export class World {
   /**
    * Changes some fields of an object, such as its `tile` or `offset`. A field
    * given as `undefined` goes back to its default, so `{ pivot: undefined }`
-   * takes the pivot away. A new `texture` keeps the old `frame` and `pivot`
+   * takes the pivot away; only `tile` and `anchor` have none. A new `texture` keeps the old `frame` and `pivot`
    * unless they are given too.
    */
-  update(id: number, changes: Partial<Omit<WorldObjectInput, 'id'>>): this {
+  update(id: number, changes: WorldObjectChanges): this {
     const object = this.get(id);
     if (object === undefined) {
       throw new TilewrightError('invalid-argument', `the world has no object ${id}`);
