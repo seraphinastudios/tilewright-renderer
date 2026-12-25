@@ -2393,6 +2393,14 @@ fn a_step_under_too_many_floors_is_refused() {
     let mut three = start.clone();
     three.objects[62] = step(3);
     assert!(!takes(&three, limits, step(4)));
+    // What is too short to reach a floor has no last pixels.
+    let low = |id: usize| WorldObject {
+        animation: art(20, 20).animation,
+        ..step(id)
+    };
+    let mut lows = three.clone();
+    lows.objects[63] = low(4);
+    assert!(takes(&lows, limits, low(5)));
 }
 
 #[test]
