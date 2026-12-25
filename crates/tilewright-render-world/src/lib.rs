@@ -40,8 +40,9 @@ pub use light::{
 pub use retained::{GroundTile, RetainedWorld, UpdateError, WorldUpdate};
 pub use round_fog::{MAXIMUM_ROUND_FOG_REACH, RoundFog};
 pub use shapes::{
-    BlockShape, EaveShape, Frame, MAXIMUM_MOUND_STEPS, MAXIMUM_PANES, Material, MoundShape,
-    Opening, Pane, Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
+    BlockShape, EaveShape, Frame, MAXIMUM_MOUND_STEPS, MAXIMUM_PANES, MAXIMUM_ROCK_GRAIN,
+    MAXIMUM_ROCK_ROUGHNESS, Material, MoundShape, Opening, Pane, RockKind, RockShape, RockTile,
+    Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
 };
 pub use sky::{MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Sky, SkyLight};
 pub use surfaces::MAXIMUM_SURFACES;

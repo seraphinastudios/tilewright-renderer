@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Shapes: walls, blocks, eaves and mounds, described by what stands there
+//! Shapes: walls, blocks, eaves, mounds and rock, described by what stands there
 //! and what it is made of, and turned into the [`ObjectFace`]s that draw them.
 
 use crate::{
@@ -9,6 +9,11 @@ use crate::{
     TextureRef, faces::MAXIMUM_FACE_HEIGHT, finite,
 };
 use tilewright_scene::{MAXIMUM_SHADE, TextureRect};
+
+#[path = "rock.rs"]
+mod rock;
+
+pub use rock::{MAXIMUM_ROCK_GRAIN, MAXIMUM_ROCK_ROUGHNESS, RockKind, RockShape, RockTile};
 
 /// Most squares a mound has along each side of its tile.
 pub const MAXIMUM_MOUND_STEPS: u8 = 8;
@@ -233,6 +238,7 @@ pub enum Shape {
     Block(BlockShape),
     Eave(EaveShape),
     Mound(MoundShape),
+    Rock(Box<RockShape>),
 }
 
 /// Where shapes stand.
@@ -261,6 +267,7 @@ pub fn shape_faces(place: &ShapePlace, shapes: &[Shape]) -> Result<Vec<ObjectFac
             Shape::Block(block) => builder.block(block)?,
             Shape::Eave(eave) => builder.eave(eave)?,
             Shape::Mound(mound) => builder.mound(mound)?,
+            Shape::Rock(rock) => builder.rock(rock)?,
         }
     }
     Ok(builder.faces)
@@ -340,6 +347,7 @@ impl Shape {
                     && finite(&[mound.relief])
                     && positive(&mound.repeat)
             }
+            Self::Rock(rock) => rock.valid(),
         }
     }
 }
