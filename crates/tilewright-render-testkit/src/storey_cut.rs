@@ -563,7 +563,38 @@ mod tests {
                 };
                 let pillar = standing(front, [3, 3], 3);
                 covers(&hall, [&pillar, &gallery], &case("level between"));
+                for object in &mut hall.objects {
+                    if object.level == 2 {
+                        object.anchor = Anchor::Standing;
+                        object.overhead = true;
+                    }
+                }
+                covers(&hall, [&pillar, &gallery], &case("roof two levels up"));
             }
+        }
+    }
+
+    #[test]
+    fn last_pixels_under_an_overhead_tile_leave_the_floor_beside_it() {
+        let (texture, resources) = solid(48, 120);
+        for zoom in ZOOMS {
+            let mut view = floors(&hall(), zoom, [3.0, 3.0]);
+            for object in &mut view.objects {
+                if object.tile == [3, 3] {
+                    object.anchor = Anchor::Standing;
+                    object.overhead = true;
+                }
+            }
+            let floors = render(&view, &resources);
+            // Twice as wide as its tile.
+            let mut wide = WorldObject::new(SemanticId(ART), [3, 3], 3, Anchor::Standing, texture);
+            wide.scale = [2.0, 1.0];
+            view.objects.push(wide);
+            let both = render(&view, &resources);
+            assert!(both.semantic_ids.contains(&ART), "zoom {zoom}");
+            let ids = floors.semantic_ids.iter().zip(&both.semantic_ids);
+            let over = ids.filter(|(floor, both)| **floor != 0 && **both == ART);
+            assert_eq!(over.count(), 0, "zoom {zoom}");
         }
     }
 }

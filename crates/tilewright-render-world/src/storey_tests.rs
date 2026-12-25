@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #![allow(
+    clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::float_cmp,
     clippy::many_single_char_names
@@ -724,64 +725,365 @@ fn the_last_pixels_lie_on_what_is_behind_the_art() {
     assert_eq!(order(&view), [ART, 2, ART, 1, ART]);
 }
 
+/// What a screen shows of a town and a little around it: houses of 9 x 7 tiles,
+/// streets of 2, a wall on each tile of a house's edge, a picture without
+/// `faces`.
+fn town([width, height]: [u32; 2], zoom: f32, storeys: i16, faces: usize) -> WorldView {
+    let mut objects = Vec::new();
+    let mut put = |object: WorldObject| {
+        let id = SemanticId(u32::try_from(objects.len()).unwrap() + 1);
+        objects.push(WorldObject {
+            semantic_id: id,
+            ..object
+        });
+    };
+    let [across, down] = [width, height].map(|size| f64::from(size) / 2.0 / f64::from(zoom) + 72.0);
+    let on_screen = |x: i64, y: i64| {
+        ((x - y).abs() * 24) as f64 <= across && ((x + y).abs() * 12) as f64 <= down
+    };
+    let reach = ((across / 48.0 + down / 24.0) as i64) + 1;
+    for (x, y) in (-reach..reach).flat_map(|x| (-reach..reach).map(move |y| (x, y))) {
+        if !on_screen(x, y) {
+            continue;
+        }
+        let ground = |level| WorldObject {
+            level,
+            ..floor(1, [x, y])
+        };
+        put(ground(0));
+        let [a, b] = [x.rem_euclid(11), y.rem_euclid(9)];
+        if a >= 9 || b >= 7 {
+            continue;
+        }
+        for level in 0..storeys {
+            put(ground(level + 1));
+            if a == 0 || b == 0 || a == 8 || b == 6 {
+                put(WorldObject {
+                    tile: [x, y],
+                    level,
+                    faces: vec![south(48.0); faces],
+                    ..art(48, 72)
+                });
+            }
+        }
+    }
+    let mut view = view(objects);
+    for level in 1..=storeys {
+        let storey = Level {
+            elevation: STOREY * i32::from(level),
+            heights: HeightField::empty(),
+        };
+        view.levels.insert(level, Arc::new(storey));
+    }
+    view.camera = Camera {
+        center: [0.0, 0.0],
+        zoom,
+        width,
+        height,
+        ..view.camera
+    };
+    view
+}
+
 #[test]
-fn an_ordinary_town_fits_the_default_limits() {
-    // All on a screen of 1920 x 1080 and a little around it: houses of 9 x 7
-    // tiles, streets of 2, a wall picture on each tile of a house's edge.
-    for (storeys, faces) in [(1, false), (2, false), (2, true)] {
-        let mut objects = Vec::new();
-        let mut put = |object: WorldObject| {
-            let id = SemanticId(u32::try_from(objects.len()).unwrap() + 1);
-            objects.push(WorldObject {
-                semantic_id: id,
-                ..object
-            });
-        };
-        let on_screen = |x: i64, y: i64| (x - y).abs() * 24 <= 1_032 && (x + y).abs() * 12 <= 612;
-        for (x, y) in (-60..60).flat_map(|x| (-60..60).map(move |y| (x, y))) {
-            if !on_screen(x, y) {
-                continue;
-            }
-            let ground = |level| WorldObject {
-                level,
-                ..floor(1, [x, y])
-            };
-            put(ground(0));
-            let [a, b] = [x.rem_euclid(11), y.rem_euclid(9)];
-            if a >= 9 || b >= 7 {
-                continue;
-            }
-            for level in 0..storeys {
-                put(ground(level + 1));
-                if a == 0 || b == 0 || a == 8 || b == 6 {
-                    let sides = if faces { vec![south(48.0); 2] } else { vec![] };
-                    put(WorldObject {
-                        tile: [x, y],
-                        level,
-                        faces: sides,
-                        ..art(48, 72)
-                    });
-                }
-            }
-        }
-        let mut view = view(objects);
-        for level in 1..=storeys {
-            let storey = Level {
-                elevation: STOREY * i32::from(level),
-                heights: HeightField::empty(),
-            };
-            view.levels.insert(level, Arc::new(storey));
-        }
-        view.camera = Camera {
-            center: [0.0, 0.0],
-            width: 1_920,
-            height: 1_080,
-            ..view.camera
-        };
+fn ordinary_towns_fit_the_default_limits() {
+    let full_hd = [1_920, 1_080];
+    for (size, storeys, faces) in [
+        (full_hd, 1, 0),
+        (full_hd, 2, 0),
+        (full_hd, 2, 2),
+        ([2_560, 1_440], 2, 2),
+    ] {
+        let view = town(size, 1.0, storeys, faces);
         let scene = compile(&view, SceneLimits::default());
         let drawn = scene.expect("the town fits").quads().len();
-        assert!(drawn > uncut(&view).len(), "{storeys}");
+        assert!(drawn > uncut(&view).len(), "{size:?}, {storeys}, {faces}");
     }
+}
+
+/// Faces of a sign that hangs between two heights.
+fn hanging(low: f32, high: f32) -> Vec<super::ObjectFace> {
+    let mut face = south(high);
+    face.corners[0][2] = low;
+    face.corners[1][2] = low;
+    vec![face]
+}
+
+#[test]
+fn a_cut_lies_alike_at_every_scale_of_heights() {
+    let roof = WorldObject {
+        overhead: true,
+        level: 1,
+        faces: hanging(30.0, 31.0),
+        ..WorldObject::new(SemanticId(1), [2, 2], 3, Anchor::Standing, texture(1, 1, 1))
+    };
+    let sign = WorldObject {
+        faces: hanging(30.0, 70.0),
+        ..art(1, 1)
+    };
+    // The last one stands on high ground and only just reaches the floor.
+    for (ground, objects) in [
+        (0, vec![art(26, 120), roof]),
+        (0, vec![sign, floor(1, [2, 2])]),
+        (40, vec![art(26, 18), floor(1, [2, 2])]),
+    ] {
+        let mut view = view(objects);
+        view.surfaces.clear();
+        let mut at = |scale: f32| {
+            let units = |pixels: i32| (pixels as f32 / scale) as i32;
+            view.heights = field([0, 0], 5, 5, &[Some(units(ground)); 25]);
+            let storey = Level {
+                elevation: units(48),
+                heights: HeightField::empty(),
+            };
+            view.levels.insert(1, Arc::new(storey));
+            view.stretch.pixels_per_unit = scale;
+            (quads(&view), uncut(&view))
+        };
+        let (cut, whole) = at(1.0);
+        assert_ne!(cut, whole);
+        assert_eq!(at(0.5).0, cut);
+        assert_eq!(at(2.0).0, cut);
+    }
+    // Without height, a level floor lies above nothing.
+    let mut flat = view(vec![art(26, 120), floor(1, [2, 2])]);
+    flat.stretch.pixels_per_unit = 0.0;
+    assert_eq!(quads(&flat), uncut(&flat));
+}
+
+#[test]
+fn a_picture_overhead_cuts_where_it_is_drawn_on_uneven_ground() {
+    let mut heights = [Some(16); 9];
+    heights[4] = Some(0);
+    let uneven = field([1, 1], 3, 3, &heights);
+    let roof = |level, surface| WorldObject {
+        overhead: true,
+        level,
+        surface,
+        ..WorldObject::new(
+            SemanticId(1),
+            [2, 2],
+            3,
+            Anchor::Standing,
+            texture(1, 48, 23),
+        )
+    };
+    let mut view = view(vec![art(26, 120), roof(1, 0)]);
+    view.stretch.enabled = true;
+    view.stretch.linked_corners = true;
+    view.stretch.cliff_threshold = Some(16);
+    view.stretch.rule = super::CornerRule::Max;
+    let storey = Level {
+        elevation: STOREY,
+        heights: uneven.clone(),
+    };
+    view.levels.insert(1, Arc::new(storey));
+    let cut = quads(&view);
+    let kept: Vec<_> = cut
+        .into_iter()
+        .filter(|quad| quad.semantic_id.0 == ART && quad.part < 0x8000)
+        .collect();
+    let nearest = highest(&kept, STOREY + 16);
+    assert!((0.9..=1.1).contains(&nearest), "{nearest}");
+    // Who stands level with a deck on such ground is not under it.
+    view.heights = uneven.clone();
+    view.levels.clear();
+    view.surfaces = [((0, 1), Arc::new(uneven))].into();
+    view.objects[1] = roof(0, 1);
+    assert_eq!(quads(&view), uncut(&view));
+}
+
+#[test]
+fn moving_the_camera_never_refuses_a_kept_world() {
+    // The art touches the strip under the floor by less than a pixel, or not.
+    let edge = WorldObject {
+        tile: [1, 1],
+        footprint: [2, 2],
+        ..art(49, 100)
+    };
+    let mut view = view(vec![edge, floor(1, [2, 1])]);
+    view.surfaces.clear();
+    for center in [[3.001_37, 2.999_29], [3.0, 3.0]] {
+        view.camera.center = center;
+        let limits = SceneLimits {
+            maximum_quads: least_quads(&view),
+            maximum_raster_samples: charge(&view),
+            ..SceneLimits::default()
+        };
+        let mut world = RetainedWorld::new(view.camera, limits);
+        world.frame(update(&view), view.camera, 0).unwrap();
+        for step in 0..400 {
+            let by = f64::from(step) * 0.000_37;
+            let camera = camera([2.95 + by, 3.0 - by * 0.7]);
+            let kept = world.frame(WorldUpdate::default(), camera, 0);
+            assert!(kept.is_ok(), "{center:?}, {step}");
+        }
+    }
+}
+
+#[test]
+fn a_move_that_brings_out_more_of_wide_art_is_charged_before() {
+    // Both found by search: the first view shows less than the second one.
+    let halo = WorldObject {
+        footprint: [2, 2],
+        scale: [1.04, 0.81],
+        offset_px: [16.0, 16.0],
+        glow: Some(GlowEffect {
+            color: [1.0; 4],
+            radius_px: 8.0,
+            pulse_millis: 0,
+        }),
+        ..art(111, 74)
+    };
+    let under_halo = [
+        [0, 0],
+        [0, 2],
+        [1, 0],
+        [2, 1],
+        [2, 3],
+        [3, 0],
+        [3, 1],
+        [3, 3],
+        [4, 1],
+        [4, 3],
+        [4, 4],
+    ];
+    let small = WorldObject {
+        footprint: [3, 2],
+        scale: [1.27, 0.35],
+        offset_px: [-18.0, -14.0],
+        ..art(189, 123)
+    };
+    let under_small = [
+        [0, 0],
+        [0, 2],
+        [0, 3],
+        [1, 2],
+        [1, 4],
+        [2, 0],
+        [3, 0],
+        [4, 1],
+        [4, 2],
+        [4, 4],
+    ];
+    let cases = [
+        (
+            halo,
+            &under_halo[..],
+            (1.25, 241, 220),
+            [[0.173, 1.157], [0.545, 4.502]],
+        ),
+        (
+            small,
+            &under_small[..],
+            (0.35, 259, 200),
+            [[3.205, 0.911], [1.968, 3.056]],
+        ),
+    ];
+    for (art, floors, (zoom, width, height), [from, to]) in cases {
+        let mut objects = vec![WorldObject {
+            tile: [1, 1],
+            ..art
+        }];
+        objects.extend((1..).zip(floors).map(|(id, tile)| floor(id, *tile)));
+        let mut view = view(objects);
+        view.camera = Camera {
+            projection: Projection::Isometric {
+                tile_width: 16,
+                tile_height: 8,
+            },
+            center: from,
+            zoom,
+            width,
+            height,
+            ..view.camera
+        };
+        let limits = SceneLimits {
+            maximum_quads: least_quads(&view),
+            maximum_raster_samples: charge(&view),
+            ..SceneLimits::default()
+        };
+        let mut world = RetainedWorld::new(view.camera, limits);
+        world.frame(update(&view), view.camera, 0).unwrap();
+        let camera = Camera {
+            center: to,
+            ..view.camera
+        };
+        let kept = world.frame(WorldUpdate::default(), camera, 0);
+        assert!(kept.is_ok(), "zoom {zoom}");
+    }
+}
+
+#[test]
+fn piles_under_many_floors_are_refused_before_they_are_ordered() {
+    let pile = |count: u32| {
+        let things = (0..count).map(|index| WorldObject {
+            semantic_id: SemanticId(10_000 + index),
+            ..art(26, 100)
+        });
+        let floors = (0..count).map(|index| floor(1 + index, [2, 2]));
+        view(things.chain(floors).collect())
+    };
+    let limits = SceneLimits::default();
+    assert!(compile(&pile(100), limits).is_ok());
+    let pile = pile(400);
+    let objects: Vec<_> = pile.objects.iter().collect();
+    let error = super::draw_order(&pile, &objects, false, limits).unwrap_err();
+    assert_eq!(error, LIMIT);
+}
+
+#[test]
+fn a_floor_that_the_fog_uncovers_is_charged_at_once() {
+    let fog = |sight| {
+        let tile = FogField {
+            origin: [2, 2],
+            width: 1,
+            height: 1,
+            tiles: vec![sight],
+        };
+        [(1, Arc::new(tile))]
+    };
+    let mut view = view(vec![art(48, 100), floor(1, [2, 2])]);
+    let seen = least_quads(&view);
+    view.fog = fog(Visibility::Unseen).into();
+    let hidden = least_quads(&view);
+    assert!(hidden < seen);
+    let limits = SceneLimits {
+        maximum_quads: seen - 1,
+        ..SceneLimits::default()
+    };
+    let cover = |sight| WorldUpdate {
+        fog: fog(sight).map(|(level, tile)| (level, Some(tile))).into(),
+        ..WorldUpdate::default()
+    };
+    let mut world = RetainedWorld::new(view.camera, limits);
+    let first = WorldUpdate {
+        fog: cover(Visibility::Unseen).fog,
+        ..update(&view)
+    };
+    world.frame(first, view.camera, 0).unwrap();
+    let uncovered = world.frame(cover(Visibility::Visible), view.camera, 0);
+    assert!(uncovered.is_err());
+}
+
+#[test]
+fn last_pixels_under_a_roof_lie_on_the_art_behind() {
+    let roof = WorldObject {
+        semantic_id: SemanticId(1),
+        surface: 1,
+        overhead: true,
+        ..art(48, 23)
+    };
+    let behind = WorldObject {
+        semantic_id: SemanticId(5),
+        tile: [2, 1],
+        ..art(26, 20)
+    };
+    let quads = quads(&view(vec![art(48, 90), behind, roof]));
+    let at = |wanted: &dyn Fn(&Quad) -> bool| quads.iter().position(wanted).unwrap();
+    let last = at(&|quad| quad.semantic_id.0 == ART && quad.part >= 0x8000);
+    assert!(at(&|quad| quad.semantic_id.0 == 5) < last);
+    assert!(last < at(&|quad| quad.semantic_id.0 == 1));
 }
 
 /// The least limit of quads a view fits into.

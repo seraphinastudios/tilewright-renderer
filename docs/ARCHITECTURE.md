@@ -426,6 +426,7 @@ never depends on the order of earlier updates.
   over the floors in front of its rear tiles, as it draws after them.
   The cut applies to faces, turned and scaled art, halos, contact shadows and
   the copies that show through alike, and cut art cannot be picked there.
+  Where heights take no pixels (a scale of 0), level floors cut nothing.
   Light, texture and shade stay where they were. The foot of an object with
   faces, and the height of overhead art with faces, is their lowest corner.
 
@@ -440,11 +441,29 @@ never depends on the order of earlier updates.
   That leaves neither a gap nor a rim, but a floor with holes at its edge shows
   that pixel there, and so does, faintly, one with an `alpha` from 0.5 to below
   1. The last pixels under one floor follow each other as their objects do.
-  Pieces count against the scene's quads, as many as the art can take in view:
-  about 6 for a wall picture under a floor. An object may fall
-  into at most 14,336 of them, and the floors of a view that uses this, with
-  the front sides of what stands in it, may cover at most 262,144 tiles. Views without the option, or with
-  nothing on a higher level or surface, do no extra work.
+  Where one tile of a deck is overhead art and those beside it are ground of the
+  same level, art under it that is wider than its tile shows a thin line on that
+  ground, on both sides of the overhead tile.
+
+  Pieces count against the scene's quads, as many as the art may take in view
+  and some to spare: a wall picture under a floor draws about 6 and counts 13.
+  Moving the camera alone never makes a world that was accepted fail. How much
+  is counted can differ a little with the place of the camera in the first
+  frame, though. With the default limits, a town of houses of 9 × 7 tiles, with
+  tiles of 48 × 24 and only what a screen shows of it, fits as far as this:
+
+  | Screen | Zoom | Fits | Refused |
+  |---|---|---|---|
+  | 1920 × 1080 | 1 | 3 storeys of pictures or of walls of two faces, 2 storeys of three faces | 3 storeys of three faces |
+  | 2560 × 1440 | 1 | 3 storeys of pictures, 2 storeys of two faces | 3 storeys of two faces, 2 storeys of three faces |
+  | 3840 × 2160 | 1 | 1 storey of pictures or of one face | 1 storey of two faces, 2 storeys |
+  | 3840 × 2160 | 2 | 2 storeys of pictures or of two faces | 3 storeys of pictures or of two faces, 2 storeys of three faces |
+
+  All of these fit without the option. An object may fall into at most 14,336
+  pieces. The floors of a view that uses this, with the front sides of what
+  stands in it, may cover at most 262,144 tiles, and the floors over each cut
+  object may not add up to more than the scene's quad limit. Views without the
+  option, or with nothing on a higher level or surface, do no extra work.
 
   Seen from above, whatever lies under a higher surface draws right before the
   ground of the lowest one above it, and each surface's ground draws whole;
@@ -582,7 +601,8 @@ never depends on the order of earlier updates.
   object's costliest frame as if it were in view (its box widened a pixel and
   capped at the viewport, doubled when skewed). Every object and every
   animation frame is validated before culling or frame selection, so a view's
-  validity never depends on the camera or clock: semantic IDs are nonzero and
+  validity never depends on the camera or clock, but for the spare pieces that
+  `cut_at_floors` counts (see above): semantic IDs are nonzero and
   unique, frames carry full resource identities within the scene's dimension
   limit, frame rectangles are nonempty and inside their texture, frame
   durations sum to at most 2³² − 1 ms with no 0 ms frame in a multi-frame
