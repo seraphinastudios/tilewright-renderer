@@ -859,8 +859,8 @@ decoded quads then pass the full scene validation.
   around a player can reach the bound at high zoom although far less is drawn.
   Raise it then with `maximumRasterSamples`, from 1 to 4,294,967,296, when you
   create the renderer: the graphics card still draws only what is in view, but
-  `readFrame` and `renderReference` go through every layer in view on the CPU
-  and may take long.
+  `readFrame` and `renderReference` go through all of that on the CPU and can
+  block the page for seconds.
 - A texture is at most 8,192 pixels per side and 16 MiB as an envelope
   (about 4.2 megapixels, for example 2,047 × 2,048).
 - Each renderer has its own texture store, holding at most 256 MiB of
