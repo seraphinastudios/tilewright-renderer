@@ -1741,8 +1741,9 @@ fn step(numbers: &mut Numbers, projection: Projection, known: &WorldObject) -> W
     }
 }
 
-/// Uneven ground with a deck, some floors, walls and people.
-fn crowd(numbers: &mut Numbers, top_down: bool) -> WorldView {
+/// Uneven ground, some walls and people; and unless it is `flat`, a deck and
+/// floors.
+fn crowd(numbers: &mut Numbers, flat: bool, top_down: bool) -> WorldView {
     let people = 1..40;
     let mut objects: Vec<_> = people.map(|id| anything(numbers, id)).collect();
     let tiles = (0..7).flat_map(|x| (0..7).map(move |y| [x, y]));
@@ -1758,6 +1759,16 @@ fn crowd(numbers: &mut Numbers, top_down: bool) -> WorldView {
             });
         }
     }
+    if flat {
+        // Where nothing lies above, art may draw twice.
+        objects.retain(|object| object.level == 0 && object.surface == 0);
+        for object in &mut objects {
+            if object.anchor == Anchor::Standing {
+                let whole = object.alpha >= 1.0 && object.faces.is_empty();
+                object.double_draw = whole && !object.overhead;
+            }
+        }
+    }
     if top_down {
         // Faces and shadows are for the other projection.
         objects.retain(|object| object.faces.is_empty());
@@ -1770,12 +1781,16 @@ fn crowd(numbers: &mut Numbers, top_down: bool) -> WorldView {
     let (ground, deck) = (uneven(9, 0), uneven(6, 8));
     view.heights = field([0, 0], 9, 9, &ground);
     let deck = field([0, 0], 6, 6, &deck);
-    view.surfaces.insert((0, 1), Arc::new(deck));
     let second = Level {
         elevation: 2 * STOREY,
         heights: HeightField::empty(),
     };
-    view.levels.insert(2, Arc::new(second));
+    if flat {
+        (view.levels, view.surfaces) = Default::default();
+    } else {
+        view.surfaces.insert((0, 1), Arc::new(deck));
+        view.levels.insert(2, Arc::new(second));
+    }
     if top_down {
         view.camera.projection = Projection::TopDown { tile_size: 32 };
     }
@@ -1807,7 +1822,7 @@ fn the_order_after_steps_is_a_new_one() {
     let before = REPAIRED.get();
     let mut frames = 0;
     for town in 0..60 {
-        let start = crowd(&mut numbers, town % 5 == 4);
+        let start = crowd(&mut numbers, town % 3 == 2, town % 5 == 4);
         let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
         world.frame(all_of(&start), start.camera, 0).unwrap();
         for frame in 0..60 {
@@ -1836,7 +1851,7 @@ fn steps_are_refused_like_a_new_world() {
     let mut numbers = Numbers(29);
     let mut refused = [0; 2];
     for town in 0..120 {
-        let start = crowd(&mut numbers, false);
+        let start = crowd(&mut numbers, false, false);
         let most = least_quads(&start) + numbers.below(6) as usize;
         let limits = SceneLimits {
             maximum_quads: most,
@@ -1876,7 +1891,7 @@ fn steps_are_refused_like_a_new_world() {
 #[test]
 fn only_plain_steps_are_repaired() {
     let mut numbers = Numbers(31);
-    let start = crowd(&mut numbers, false);
+    let start = crowd(&mut numbers, false, false);
     let somebody = WorldObject {
         semantic_id: SemanticId(500),
         ..art(20, 40)
