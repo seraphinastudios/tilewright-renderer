@@ -6,7 +6,7 @@
 
 use crate::{
     Anchor, Cut, Entry, Order, Projector, WorldObject, WorldView, by_place, counted,
-    large::{self, Part},
+    large::{Part, Strips},
     textures_of,
 };
 use std::sync::Arc;
@@ -95,8 +95,7 @@ impl Order {
         if last_draws > limits.maximum_quads {
             return false;
         }
-        let strips_at = large::places(objects.len(), &self.strips, |(index, _)| *index);
-        let moved = self.place_ground(&projector, view, objects, changed, &strips_at);
+        let moved = self.place_ground(&projector, view, objects, changed);
         for index in &moved {
             again[*index as usize] = true;
         }
@@ -118,8 +117,7 @@ impl Order {
             true
         });
         for index in changed.iter().map(|(index, _)| *index).chain(moved) {
-            let at = index as usize;
-            let strips = large::find(&self.strips, &strips_at, at).map(|(_, strips)| *strips);
+            let strips = self.strips_of(index);
             let cut = self.cuts.binary_search_by_key(&index, |cut| cut.object);
             let cut = cut.ok().map(|cut| &self.cuts[cut]);
             projector.entries(view, objects, index, strips, cut, &self.after, &mut fresh);
@@ -134,6 +132,11 @@ impl Order {
         true
     }
 
+    fn strips_of(&self, index: u32) -> Option<Strips> {
+        let at = self.strips.binary_search_by_key(&index, |(of, _)| *of);
+        at.ok().map(|at| self.strips[at].1)
+    }
+
     /// Finds anew what the ground near the changed objects draws after. Returns
     /// that which now draws elsewhere.
     fn place_ground(
@@ -142,7 +145,6 @@ impl Order {
         view: &WorldView,
         objects: &[&WorldObject],
         changed: &[Changed],
-        strips_at: &[Option<u32>],
     ) -> Vec<u32> {
         // Seen from above, ground has no such place.
         if self.after.is_empty() {
@@ -165,10 +167,7 @@ impl Order {
             .map(|(index, _)| index)
             .collect();
         let there: Vec<_> = near.iter().map(|index| objects[*index as usize]).collect();
-        let strips = |at: usize| {
-            let strips = large::find(&self.strips, strips_at, near[at] as usize);
-            strips.map(|(_, strips)| *strips)
-        };
+        let strips = |at: usize| self.strips_of(near[at]);
         let after = projector.ground_after(view, &there, &strips, self.ground_reach);
         let mut moved = Vec::new();
         for ((index, object), after) in near.iter().zip(&there).zip(after) {

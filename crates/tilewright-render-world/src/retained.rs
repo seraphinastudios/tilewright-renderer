@@ -104,7 +104,8 @@ impl std::error::Error for UpdateError {}
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
 /// nothing but the camera centre, the clock, the cutaway, the fog, the
 /// round fog, the light, the bloom or the grade changed, the kept draw order is
-/// reused and objects are only projected again.
+/// reused and objects are only projected again. When besides a few standing
+/// objects changed, but not their footprint, level or surface, it is repaired.
 ///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
 /// on what the world holds and never on the order of past updates.
