@@ -8,8 +8,9 @@
 )]
 
 use super::{
-    Anchor, Camera, ContactShadow, Cutaway, Error, FogField, GlowEffect, HeightField, Level,
-    Projection, RetainedWorld, Visibility, WorldObject, WorldUpdate, WorldView, compile,
+    Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, Error, FogField, GlowEffect,
+    HeightField, Level, Lighting, Projection, RetainedWorld, Visibility, WorldObject, WorldUpdate,
+    WorldView, compile,
     face_tests::south,
     tests::{field, texture},
 };
@@ -632,7 +633,7 @@ fn pieces_out_of_view_count_against_the_quads() {
     let mut view = view(vec![art(200, 90), floor(1, [2, 2])]);
     view.camera.center = [90.0, 3.0];
     let limits = SceneLimits {
-        maximum_quads: 20,
+        maximum_quads: 4,
         ..SceneLimits::default()
     };
     assert_eq!(compile(&view, limits).unwrap_err(), LIMIT);
@@ -689,4 +690,270 @@ fn the_last_pixels_lie_on_what_is_behind_the_art() {
     view.objects.remove(1);
     view.objects.push(floor(2, [2, 1]));
     assert_eq!(order(&view), [ART, 2, ART, 1, ART]);
+}
+
+#[test]
+fn an_ordinary_town_fits_the_default_limits() {
+    // All on a screen of 1920 x 1080 and a little around it: houses of 9 x 7
+    // tiles, streets of 2, a wall picture on each tile of a house's edge.
+    for (storeys, faces) in [(1, false), (2, false), (2, true)] {
+        let mut objects = Vec::new();
+        let mut put = |object: WorldObject| {
+            let id = SemanticId(u32::try_from(objects.len()).unwrap() + 1);
+            objects.push(WorldObject {
+                semantic_id: id,
+                ..object
+            });
+        };
+        let on_screen = |x: i64, y: i64| (x - y).abs() * 24 <= 1_032 && (x + y).abs() * 12 <= 612;
+        for (x, y) in (-60..60).flat_map(|x| (-60..60).map(move |y| (x, y))) {
+            if !on_screen(x, y) {
+                continue;
+            }
+            let ground = |level| WorldObject {
+                level,
+                ..floor(1, [x, y])
+            };
+            put(ground(0));
+            let [a, b] = [x.rem_euclid(11), y.rem_euclid(9)];
+            if a >= 9 || b >= 7 {
+                continue;
+            }
+            for level in 0..storeys {
+                put(ground(level + 1));
+                if a == 0 || b == 0 || a == 8 || b == 6 {
+                    let sides = if faces { vec![south(48.0); 2] } else { vec![] };
+                    put(WorldObject {
+                        tile: [x, y],
+                        level,
+                        faces: sides,
+                        ..art(48, 72)
+                    });
+                }
+            }
+        }
+        let mut view = view(objects);
+        for level in 1..=storeys {
+            let storey = Level {
+                elevation: STOREY * i32::from(level),
+                heights: HeightField::empty(),
+            };
+            view.levels.insert(level, Arc::new(storey));
+        }
+        view.camera = Camera {
+            center: [0.0, 0.0],
+            width: 1_920,
+            height: 1_080,
+            ..view.camera
+        };
+        let scene = compile(&view, SceneLimits::default());
+        let drawn = scene.expect("the town fits").quads().len();
+        assert!(drawn > uncut(&view).len(), "{storeys}");
+    }
+}
+
+/// Numbers that look random and are the same in every run.
+struct Numbers(u64);
+
+impl Numbers {
+    fn below(&mut self, end: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        u32::try_from((self.0 >> 11) % u64::from(end)).unwrap()
+    }
+
+    fn one_in(&mut self, count: u32) -> bool {
+        self.below(count) == 0
+    }
+}
+
+/// Some art under some floors.
+fn random_view(numbers: &mut Numbers) -> WorldView {
+    let mut art = art(10 + numbers.below(180), 20 + numbers.below(160));
+    art.tile = [1, 1];
+    art.footprint = [0; 2].map(|_| 1 + u16::try_from(numbers.below(3)).unwrap());
+    if numbers.one_in(4) {
+        art.faces = vec![south(20.0 + numbers.below(60) as f32)];
+        art.footprint = [1, 1];
+    } else {
+        if numbers.one_in(3) {
+            art.rotation_degrees = numbers.below(360) as f32;
+        }
+        art.glow = numbers.one_in(3).then_some(GlowEffect {
+            color: [1.0; 4],
+            radius_px: 8.0,
+            pulse_millis: 0,
+        });
+        art.contact = numbers.one_in(3).then_some(ContactShadow {
+            radius: 0.5,
+            strength: 1.0,
+        });
+        if numbers.one_in(3) {
+            art.show_through = 0.5;
+        }
+    }
+    let mut objects = vec![art];
+    for (id, tile) in (1..).zip((0..5).flat_map(|x| (0..5).map(move |y| [x, y]))) {
+        if numbers.one_in(2) {
+            objects.push(floor(id, tile));
+        }
+    }
+    let mut view = view(objects);
+    view.camera.zoom = [1.0, 2.0, 1.37, 0.6][numbers.below(4) as usize];
+    view.camera.width = 161 + numbers.below(200);
+    view.camera.height = 121 + numbers.below(100);
+    view.lighting = numbers.one_in(2).then(|| Lighting {
+        ambient: [0.5; 3],
+        ..Lighting::default()
+    });
+    view
+}
+
+#[test]
+fn a_kept_world_is_a_fresh_one_wherever_the_camera_goes() {
+    let mut numbers = Numbers(7);
+    for case in 0..300 {
+        let view = random_view(&mut numbers);
+        let limits = |maximum_quads| SceneLimits {
+            maximum_quads,
+            ..SceneLimits::default()
+        };
+        // Only what the first frame needs, so that it must have counted all.
+        let (mut below, mut fitting) = (0, 20_000);
+        while below + 1 < fitting {
+            let middle = usize::midpoint(below, fitting);
+            if compile(&view, limits(middle)).is_ok() {
+                fitting = middle;
+            } else {
+                below = middle;
+            }
+        }
+        let mut world = RetainedWorld::new(view.camera, limits(fitting));
+        let start = WorldUpdate {
+            lighting: Some(view.lighting.clone()),
+            ..update(&view)
+        };
+        world.frame(start, view.camera, 0).unwrap();
+        for frame in 0..30 {
+            let mut camera = view.camera;
+            camera.center = [0; 2].map(|_| f64::from(numbers.below(6_000)) / 1_000.0);
+            let kept = world.frame(WorldUpdate::default(), camera, 0);
+            let kept = kept.unwrap_or_else(|_| panic!("{case}, {frame}: refused"));
+            let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+            assert!(kept == fresh, "{case}, {frame}: {:?}", camera.center);
+        }
+    }
+}
+
+#[test]
+fn frames_of_one_size_are_charged_by_where_they_reach() {
+    // Only the second one reaches the floor.
+    let mut art = art(200, 30);
+    let frame = |down| AnimationFrame {
+        pivot: Some([100.0, down]),
+        ..AnimationFrame::whole(texture(2, 200, 30), 100)
+    };
+    art.animation.frames = vec![frame(30.0), frame(66.0)];
+    let mut view = view(vec![art, floor(1, [2, 2])]);
+    let charges = [0, 100].map(|clock| {
+        view.clock_millis = clock;
+        charge(&view)
+    });
+    assert_eq!(charges[0], charges[1]);
+}
+
+#[test]
+fn double_drawn_art_under_a_surface_that_lies_nowhere_stays_whole() {
+    let wall = WorldObject {
+        double_draw: true,
+        ..art(48, 100)
+    };
+    let roof = WorldObject {
+        surface: 1,
+        z: 40,
+        overhead: true,
+        ..WorldObject::new(
+            SemanticId(1),
+            [2, 2],
+            3,
+            Anchor::Standing,
+            texture(1, 48, 23),
+        )
+    };
+    let mut view = view(vec![wall, roof]);
+    view.levels.clear();
+    let nowhere = field([2, 2], 1, 1, &[None]);
+    view.surfaces.insert((0, 1), Arc::new(nowhere));
+    assert_eq!(quads(&view), uncut(&view));
+}
+
+#[test]
+fn tiles_without_a_floor_take_no_draws() {
+    let long = WorldObject {
+        tile: [2, -997],
+        footprint: [1, 1_000],
+        ..art(48, 100)
+    };
+    let view = view(vec![long, floor(1, [2, 2])]);
+    let scene = compile(&view, SceneLimits::default()).unwrap();
+    let last = scene.quads().iter().map(|quad| quad.painter_order).max();
+    assert!(last < Some(4), "{last:?}");
+}
+
+#[test]
+fn faces_stand_as_high_as_their_lowest_corner() {
+    // A roof high above its level leaves all under it whole.
+    let mut roof = WorldObject {
+        level: 1,
+        overhead: true,
+        faces: vec![super::ObjectFace {
+            corners: [
+                [0.0, 0.0, 50.0],
+                [1.0, 0.0, 50.0],
+                [1.0, 1.0, 50.0],
+                [0.0, 1.0, 50.0],
+            ],
+            ..south(0.0)
+        }],
+        ..art(1, 1)
+    };
+    roof.semantic_id = SemanticId(1);
+    let mut view = view(vec![art(26, 80), roof]);
+    assert_eq!(quads(&view), uncut(&view));
+    view.objects[0] = art(26, 120);
+    assert_ne!(quads(&view), uncut(&view));
+    // A wall that hangs above a floor is not under it.
+    let mut wall = south(48.0);
+    for corner in &mut wall.corners {
+        corner[2] += 48.0;
+    }
+    let hanging = WorldObject {
+        faces: vec![wall],
+        ..art(1, 1)
+    };
+    view.objects = vec![hanging, floor(1, [2, 2])];
+    assert_eq!(quads(&view), uncut(&view));
+}
+
+#[test]
+fn a_contact_shadow_on_a_slope_ends_at_a_low_deck() {
+    let low = WorldObject {
+        contact: Some(ContactShadow {
+            radius: 0.5,
+            strength: 1.0,
+        }),
+        ..art(8, 6)
+    };
+    let mut view = view(vec![low, deck(1, [2, 2])]);
+    // The ground rises by 30 behind the tile.
+    let heights = (0..5).flat_map(|y| (0..5).map(move |x| Some(if x + y < 4 { 30 } else { 0 })));
+    view.heights = field([0, 0], 5, 5, &heights.collect::<Vec<_>>());
+    view.stretch.rule = super::CornerRule::Max;
+    view.stretch.linked_corners = true;
+    let deck = field([2, 2], 1, 1, &[Some(34)]);
+    view.surfaces.insert((0, 1), Arc::new(deck));
+    let [before, after] = around_floor(&quads(&view));
+    assert!(!before.is_empty());
+    assert!(highest(&after, 34) > 0.9, "{}", highest(&after, 34));
 }

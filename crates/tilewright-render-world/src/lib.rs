@@ -964,6 +964,11 @@ pub struct WorldView {
     /// cuts nothing: one the [`Cutaway`] opens, the fog hides or whose `alpha`,
     /// times its opacity, is below 0.5.
     ///
+    /// A wall that goes on past a floor over its own tile must be split by
+    /// storey, each part on its own level. Faces beyond the object's footprint
+    /// are cut as if the outer floor went on in steps, so a long wall must be
+    /// one object a tile.
+    ///
     /// Only for isometric views; seen from above, each level covers the ones
     /// below it.
     pub cut_at_floors: bool,
@@ -1057,9 +1062,9 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
 struct Draw {
     object: u32,
     repeat: bool,
-    /// Whether it only shows the last pixels under the floors this many
-    /// diagonals behind the object's front.
-    last_pixels: Option<u16>,
+    /// Whether it only shows the last pixels under one floor: how many
+    /// diagonals behind the object's front it lies, and its index.
+    last_pixels: Option<(u16, u32)>,
 }
 
 /// A view's draws in painter order, and what its floors may cut.
@@ -1099,9 +1104,9 @@ fn draw_order(
     validate(view, objects, known, limits)?;
     let projector = Projector::new(view, limits);
     let cuts = projector.cuts(view, objects)?;
-    check_emission(view, objects, &projector, &cuts, limits)?;
+    check_emission(view, objects, &projector, limits)?;
     let places = projector.ground_after(view, objects);
-    let mut entries: Vec<(OrderKey, Draw)> = Vec::with_capacity(draws);
+    let mut entries: Vec<(OrderKey, Option<OrderKey>, Draw)> = Vec::with_capacity(draws);
     for (index, object) in objects.iter().enumerate() {
         let sequence = u32::try_from(index).map_err(|_| Error::InvalidValue)?;
         let after = places.get(index).copied().flatten();
@@ -1111,6 +1116,7 @@ fn draw_order(
             }
             entries.push((
                 projector.order_key(view, object, repeat, after),
+                None,
                 Draw {
                     object: sequence,
                     repeat,
@@ -1121,21 +1127,25 @@ fn draw_order(
         let Some(cut) = storeys::find(&cuts, sequence) else {
             continue;
         };
-        for slot in 0..cut.slots() {
-            let under_surface = cut.under_surface;
+        // Under one floor, objects follow each other as they do elsewhere.
+        let own = projector.order_key(view, object, false, None);
+        for (slot, floor) in cut.floors() {
+            let above = objects[floor as usize];
+            let after = places.get(floor as usize).copied().flatten();
             entries.push((
-                Projector::last_pixels_key(object, slot, under_surface),
+                projector.last_pixels_key(view, object, slot, above, after),
+                Some(own),
                 Draw {
                     object: sequence,
                     repeat: false,
-                    last_pixels: Some(slot),
+                    last_pixels: Some((slot, floor)),
                 },
             ));
         }
     }
-    entries.sort_by_key(|(key, draw)| (*key, draw.object, draw.repeat));
+    entries.sort_by_key(|(key, own, draw)| (*key, *own, draw.object, draw.repeat));
     Ok(Order {
-        draws: entries.into_iter().map(|(_, draw)| draw).collect(),
+        draws: entries.into_iter().map(|(.., draw)| draw).collect(),
         cuts,
     })
 }
@@ -1167,6 +1177,12 @@ fn emit_scene(
     // costliest frame, so panning or the clock cannot push a view over the
     // scene's sample budget.
     let mut raster_samples = 0_u64;
+    // So are the pieces of cut art, on top of every whole quad.
+    let mut most_quads = if check {
+        whole_quads(view, objects, &projector)
+    } else {
+        0
+    };
     let Order { draws, cuts } = order;
     for (order, draw) in draws.iter().enumerate() {
         let object = objects
@@ -1178,7 +1194,9 @@ fn emit_scene(
         animation.ends_into(&mut ends);
         let shown = animation.frames[animation.locate(&ends, view.clock_millis).0];
         let sight = Sight::of(view, object, cut.get(draw.object as usize) == Some(&true));
-        let pass = draw.last_pixels.map_or(CutPass::Rest, CutPass::LastPixels);
+        let pass = draw.last_pixels.map_or(CutPass::Rest, |(slot, floor)| {
+            CutPass::LastPixels(slot, floor)
+        });
         let mut cutter = storeys::find(cuts, draw.object)
             .and_then(|found| projector.cutter(view, objects, cut, found, pass, check));
         if cutter.is_none() && draw.last_pixels.is_some() {
@@ -1216,12 +1234,13 @@ fn emit_scene(
             );
         }
         if check && !draw.repeat {
+            let mut pieces = cutter.as_ref().map_or(0, |cutter| cutter.pieces);
             // Frames of other kinds give other quads at another clock, so
             // check those quads too, without drawing them.
             if animation.frames.len() > 1 {
-                let mut kinds = HashSet::from([projector.kind(object, shown)]);
+                let mut kinds = HashSet::from([projector.kind(object, shown, cutter.is_some())]);
                 for frame in &animation.frames {
-                    if kinds.insert(projector.kind(object, *frame)) {
+                    if kinds.insert(projector.kind(object, *frame, cutter.is_some())) {
                         if let Some(cutter) = &mut cutter {
                             cutter.restart();
                         }
@@ -1236,13 +1255,16 @@ fn emit_scene(
                             None,
                         )?;
                         costliest = costliest.max(samples);
+                        pieces = pieces.max(cutter.as_ref().map_or(0, |cutter| cutter.pieces));
                     }
                 }
             }
             let draws = projector.draws(object) as u64;
             raster_samples = raster_samples
                 .saturating_add(costliest.saturating_add(faces).saturating_mul(draws));
-            if raster_samples > limits.maximum_raster_samples {
+            let copied = object.show_through > 0.0 && draw.last_pixels.is_none();
+            most_quads = most_quads.saturating_add(pieces * (1 + usize::from(copied)));
+            if raster_samples > limits.maximum_raster_samples || most_quads > limits.maximum_quads {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }
         }
@@ -1295,29 +1317,27 @@ fn shown_through(quad: &Quad, strength: f32, draws: usize) -> Quad {
     }
 }
 
+/// Every quad each draw will emit, but for the pieces of cut art, counted
+/// before culling from the view's own geometry, so that the budget does not
+/// depend on the camera.
+fn whole_quads(view: &WorldView, objects: &[&WorldObject], projector: &Projector) -> usize {
+    objects.iter().fold(0_usize, |total, object| {
+        let quads = projector.quads_per_draw(view, object) * projector.draws(object);
+        total.saturating_add(quads)
+    })
+}
+
 /// Checks, before culling, that every quad the view's draws will emit fits
 /// the quad budget and that all its frames name few enough textures.
 fn check_emission(
     view: &WorldView,
     objects: &[&WorldObject],
     projector: &Projector,
-    cuts: &Cuts,
     limits: SceneLimits,
 ) -> Result<(), Error> {
-    // Every quad each draw will emit is counted before culling, from the
-    // view's own geometry, so the budget does not depend on the camera.
-    let pieces = cuts
-        .iter()
-        .fold(0_usize, |total, cut| total.saturating_add(cut.quads));
-    objects
-        .iter()
-        .try_fold(pieces, |total, object| {
-            let draws = projector.draws(object);
-            total
-                .checked_add(projector.quads_per_draw(view, object) * draws)
-                .filter(|total| *total <= limits.maximum_quads)
-        })
-        .ok_or(Error::Scene(tilewright_scene::Error::LimitExceeded))?;
+    if whole_quads(view, objects, projector) > limits.maximum_quads {
+        return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+    }
     // Every texture any frame may show counts, so which ones survive culling
     // or the clock cannot change whether the scene fits every renderer.
     // A sheet is one texture however many of its rectangles are frames.
@@ -1853,25 +1873,36 @@ impl Projector {
         }
     }
 
-    /// The painter-order key of the last pixels of standing art under the floor
-    /// `slot` diagonals behind its front: right before that floor. Levels follow
-    /// the object's own; a further surface of it lies among its ground.
-    fn last_pixels_key(object: &WorldObject, slot: u16, under_surface: bool) -> OrderKey {
+    /// The painter-order key of the last pixels of standing art under a floor
+    /// `slot` diagonals behind its front: right before that floor, which draws
+    /// after the surface `after` if it is ground. Overhead art stands, and so
+    /// draws later than all of the object's level there.
+    fn last_pixels_key(
+        &self,
+        view: &WorldView,
+        object: &WorldObject,
+        slot: u16,
+        floor: &WorldObject,
+        after: Option<u16>,
+    ) -> OrderKey {
+        if floor.anchor == Anchor::Ground {
+            return OrderKey {
+                rank: 0,
+                sub_layer: i16::MIN,
+                column: i64::MIN,
+                ..self.order_key(view, floor, false, after)
+            };
+        }
         let front_x = object.tile[0] + i64::from(object.footprint[0]) - 1;
         let front_y = object.tile[1] + i64::from(object.footprint[1]) - 1;
-        let (after, phase, surface) = if under_surface {
-            (0, 0, object.surface.saturating_add(1))
-        } else {
-            (u16::MAX, 3, 0)
-        };
         OrderKey {
             storey: 0,
             group: 1,
             primary: front_x + front_y - i64::from(slot),
             level: object.level,
-            after,
-            phase,
-            surface,
+            after: u16::MAX,
+            phase: 3,
+            surface: 0,
             rank: 0,
             sub_layer: i16::MIN,
             row: 0,
@@ -2151,9 +2182,15 @@ impl Projector {
     }
 
     /// What the size and cost of a frame's quads depend on: the frame's size,
-    /// and its pivot if they are cut or bent at the object's place.
-    fn kind(&self, object: &WorldObject, frame: AnimationFrame) -> ((u32, u32), Option<[u32; 2]>) {
-        let placed = object.anchor == Anchor::Ground || self.bends(object);
+    /// and its pivot if they are cut or bent at the object's place. `cut` says
+    /// whether a floor cuts the object.
+    fn kind(
+        &self,
+        object: &WorldObject,
+        frame: AnimationFrame,
+        cut: bool,
+    ) -> ((u32, u32), Option<[u32; 2]>) {
+        let placed = object.anchor == Anchor::Ground || self.bends(object) || cut;
         let pivot = frame.pivot.filter(|_| placed);
         (frame.size(), pivot.map(|pivot| pivot.map(f32::to_bits)))
     }

@@ -518,6 +518,8 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   deck shows over the deck. A floor is ground or `overhead` art of a higher
   level or surface. One the cutaway opens, or drawn at less than half `alpha`,
   cuts nothing. Of art on several tiles only the part under a floor ends there.
+  With it, split a wall that goes on past a floor over its own tile by storey,
+  each part on its own level, and make a long wall one object a tile.
 - `setCutaway` hides the roof or floor connected over a tile and the walls on
   it, or fades them with `opacity`. Moving it to a tile nothing covers costs
   about as much as moving the camera; opening a surface also takes time for
