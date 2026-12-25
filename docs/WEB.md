@@ -23,7 +23,7 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,267 KB | 476 KB |
+| `webgpu` | WebGPU | 1,268 KB | 477 KB |
 | `full` | WebGPU and WebGL2 | 3,484 KB | 1,254 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
