@@ -241,6 +241,14 @@ never depends on the order of earlier updates.
     shaft when it stands high enough. Where the caller has no upper level to
     draw, a level with floors alone still covers what is below. Rock with rock
     all around it shows its top.
+  - *Blocked tiles.* A solid tile shows the light in front of its sides towards
+    the viewer. Where those are solid too, as at the back corner of a fort,
+    it shows the lamplight of the next tile towards the viewer, diagonally in
+    isometric views and straight ahead from above: of an open one the nearest
+    corner, which its neighbours show there as well, and of a solid one with an
+    open side what that shows. It looks two tiles far, enough for 3 × 3 solid
+    ones; behind that nothing changes. The light of the sky and shares of ambient
+    light do not follow this, as the sky lights such a top from above.
   - *Tops of walls.* A face marked as the top of a wall (`ObjectFace::wall_top`,
     which wall shapes set on theirs) is not shaded by walls of its own level. It
     goes evenly from the light on the ground to the sky's light above the walls

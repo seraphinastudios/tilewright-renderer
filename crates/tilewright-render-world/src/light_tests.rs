@@ -2744,3 +2744,161 @@ fn kept_wall_tops_are_those_of_a_fresh_view() {
     }
     assert!(topped > 50, "{topped}");
 }
+
+const ISOMETRIC: Projection = Projection::Isometric {
+    tile_width: 16,
+    tile_height: 8,
+};
+
+/// Solid tiles in the dark with a lamp, and their light sample by sample.
+fn rocks(projection: Projection, tiles: &[[i64; 2]], lamp: [f64; 2], radius: f32) -> WorldView {
+    let mut view = with_light(Light::new(lamp, radius, [1.0; 3]));
+    view.camera.projection = projection;
+    (view.camera.width, view.camera.height) = (400, 400);
+    let tiles: Vec<_> = tiles.iter().map(|tile| (*tile, solid())).collect();
+    view.walls = walls(&tiles);
+    view
+}
+
+fn whole(scene: &SceneBundle, tile: [i64; 2]) -> Vec<[f32; 4]> {
+    let steps = scene.light().unwrap().steps();
+    let at = (0..steps).flat_map(|y| (0..steps).map(move |x| [x, y]));
+    at.map(|at| sample(scene, tile, at, 0)).collect()
+}
+
+/// The walls of a closed room from tile 4 to tile 8.
+fn fort() -> Vec<[i64; 2]> {
+    let tiles = (4..=8).flat_map(|y| (4..=8).map(move |x| [x, y]));
+    tiles
+        .filter(|tile| tile.iter().any(|side| [4, 8].contains(side)))
+        .collect()
+}
+
+#[test]
+fn the_back_corner_of_a_fort_is_lit_as_its_neighbours_are() {
+    let mut view = rocks(ISOMETRIC, &fort(), [6.75, 6.25], 4.0);
+    let lit = scene(&view);
+    let steps = lit.light().unwrap().steps();
+    let corner = sample(&lit, [5, 5], [0, 0], 0);
+    assert!(corner[0] > 0.3);
+    assert!(whole(&lit, [4, 4]).iter().all(|light| *light == corner));
+    // So nothing changes across the lines to both neighbours.
+    for step in 0..steps {
+        assert_eq!(sample(&lit, [5, 4], [0, step], 0), corner);
+        assert_eq!(sample(&lit, [4, 5], [step, 0], 0), corner);
+    }
+    // Tops show it whether they are marked or not, at any height.
+    let tops = [0.0, 20.0, 48.0].map(|height| [flat(height, true), flat(height, false)]);
+    stand(&mut view, [4, 4], tops.concat());
+    for scene in [scene(&view), faced(&view)] {
+        for part in 0..6 {
+            assert_eq!(on_face(&scene, part, 0), [corner; 4]);
+        }
+    }
+    // A light behind it, near enough for its back, leaves it dark.
+    view.lights
+        .insert(1, Light::new([3.25, 3.5], 4.0, [1.0; 3]));
+    let behind = scene(&view);
+    assert!(sample(&behind, [3, 4], [3, 1], 0)[0] > 0.5);
+    for part in 0..6 {
+        assert_eq!(on_face(&behind, part, 0), [[0.0; 4]; 4]);
+        assert_eq!(on_face(&behind, part, 1), [[0.0; 4]; 4]);
+    }
+}
+
+#[test]
+fn a_block_of_rock_is_lit_from_its_front_to_its_back() {
+    let tiles: Vec<_> = (5..=7).flat_map(|y| (5..=7).map(move |x| [x, y])).collect();
+    let from_above = Projection::TopDown { tile_size: 16 };
+    // Also by a lamp that reaches no farther than the front tiles.
+    for (lamp, radius) in [([8.75, 8.5], 6.0), ([7.5, 9.25], 1.5)] {
+        let lit = scene(&rocks(ISOMETRIC, &tiles, lamp, radius));
+        for tile in &tiles {
+            let steps = 7 - tile[0].max(tile[1]);
+            let front = tile.map(|side| side + steps);
+            assert_eq!(whole(&lit, *tile), whole(&lit, front), "{tile:?}");
+        }
+        assert!(whole(&lit, [5, 5]).iter().any(|light| light[0] > 0.2));
+        let lit = scene(&rocks(from_above, &tiles, lamp, radius));
+        for tile in &tiles {
+            assert_eq!(whole(&lit, *tile), whole(&lit, [tile[0], 7]), "{tile:?}");
+        }
+        assert!(whole(&lit, [7, 5]).iter().any(|light| light[0] > 0.2));
+    }
+    // Farther back than that it stays dark.
+    let deep: Vec<_> = (3..=7).flat_map(|y| (3..=7).map(move |x| [x, y])).collect();
+    let lit = scene(&rocks(ISOMETRIC, &deep, [8.5, 8.5], 9.0));
+    assert!(whole(&lit, [5, 5])[0][0] > 0.2);
+    assert!(whole(&lit, [4, 4]).iter().all(|light| light[0] == 0.0));
+}
+
+#[test]
+fn a_wall_that_turns_back_is_lit_from_the_gap_in_it() {
+    // One tile thick around a gap that is one tile wide.
+    let tiles = [[7, 5], [6, 5], [5, 5], [5, 6], [5, 7], [6, 7], [7, 7]];
+    let lit = scene(&rocks(ISOMETRIC, &tiles, [6.75, 6.5], 3.0));
+    let corner = sample(&lit, [6, 6], [0, 0], 0);
+    assert!(corner[0] > 0.3);
+    assert!(whole(&lit, [5, 5]).iter().all(|light| *light == corner));
+    // The other turn has the ground in front of it.
+    assert_eq!(whole(&lit, [5, 7])[0], sample(&lit, [5, 8], [0, 0], 0));
+}
+
+#[test]
+fn kept_light_on_blocked_tiles_is_that_of_a_fresh_view() {
+    let mut lit = 0;
+    for projection in [ISOMETRIC, Projection::TopDown { tile_size: 16 }] {
+        let mut view = rocks(projection, &fort(), [6.5, 6.5], 4.0);
+        let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+        let mut update = changes(&view);
+        update.lights.insert(1, Some(view.lights[&1]));
+        update.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+        let mut state = 11_u32;
+        let mut next = |bound: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % bound
+        };
+        for step in 0..400 {
+            let kept = world.frame(update, view.camera, 0).unwrap();
+            assert!(kept.light() == scene(&view).light(), "step {step}");
+            lit += u32::from(whole(&kept, [4, 4])[0][0] > 0.0);
+            update = WorldUpdate::default();
+            match next(4) {
+                0 | 1 => {
+                    let mut field = WallField::clone(&view.walls[&0]);
+                    let [x, y] = [next(6), next(6)].map(|side| side as usize + 3);
+                    let tile = &mut field.tiles[y * SIDE as usize + x];
+                    *tile = if next(3) > 0 {
+                        solid()
+                    } else {
+                        Wall::default()
+                    };
+                    view.walls.insert(0, Arc::new(field));
+                    update.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+                }
+                2 => {
+                    let at = [next(48), next(48)].map(|side| f64::from(side) / 4.0);
+                    let light = Light::new(at, 1.5 + next(4) as f32, [1.0; 3]);
+                    view.lights.insert(next(2), light);
+                    let lights = view.lights.iter();
+                    update.lights = lights.map(|(id, light)| (*id, Some(*light))).collect();
+                }
+                _ => view.camera.center = [next(12), next(12)].map(f64::from),
+            }
+        }
+    }
+    assert!(lit > 30, "{lit}");
+}
+
+#[test]
+fn a_blocked_tile_is_lit_the_same_without_those_ahead_in_view() {
+    let tiles: Vec<_> = (7..=9).flat_map(|y| (7..=9).map(move |x| [x, y])).collect();
+    for lamp in [[11.5, 5.5], [5.5, 11.5], [11.0, 10.5]] {
+        let mut view = rocks(ISOMETRIC, &tiles, lamp, 6.0);
+        let all = whole(&scene(&view), [7, 7]);
+        assert!(all.iter().any(|light| light[0] > 0.1), "{lamp:?}");
+        let near = |object: &WorldObject| object.tile.iter().all(|side| *side < 8);
+        view.objects.retain(near);
+        assert_eq!(whole(&scene(&view), [7, 7]), all, "{lamp:?}");
+    }
+}

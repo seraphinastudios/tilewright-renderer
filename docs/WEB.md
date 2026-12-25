@@ -394,7 +394,9 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   of its shadows are; 0 makes them sharp.
 - `setWalls` takes how much each tile stops, 0 to 255: `bodies` for whole tiles
   and `sides` for thin walls, four a tile, towards lower y, higher x, higher y
-  and lower x. A tile whose body is 255 shows the light on its front.
+  and lower x. A tile whose body is 255 shows the light on its front;
+  where that is blocked too, as at the back corner of a fort, it shows the
+  lamplight of the next tile towards the viewer, at most two away.
 - `tileHeight` in `setLighting` lets lights reach other levels, up and down. It
   is how many art pixels are as high as a tile is wide, about 0.6 of
   `tileWidth` in isometric views. Each light then has a `height` in art pixels

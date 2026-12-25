@@ -146,7 +146,9 @@ pub struct Flicker {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Wall {
     /// The whole tile. A tile of 255 is solid: it shows the light that falls
-    /// on its sides towards the viewer.
+    /// on its sides towards the viewer. If those are solid as well, it shows the
+    /// lamplight of the next tile towards the viewer, at most two away, that is
+    /// open or has such a side open.
     pub body: u8,
     /// Thin walls along its sides: towards lower y, higher x, higher y and
     /// lower x. The neighbour's wall on the same line counts too.
@@ -301,6 +303,31 @@ impl Reach {
             origin: first,
             size: [0, 1].map(|axis| usize::try_from(last[axis] - first[axis] + 1).unwrap_or(0)),
         }
+    }
+
+    /// With the tiles behind it, if blocked ones there may show its light.
+    fn behind(light: &Light, front: &[usize], walls: &[Option<&WallField>]) -> Self {
+        let Self { origin, size } = Self::of(light);
+        let more = MOST_BLOCKED;
+        let behind = more as i64;
+        let [across, down] = size.map(|side| (side + more) as i64);
+        let first = origin.map(|side| side - behind);
+        let mut tiles = (0..down)
+            .flat_map(|y| (0..across).map(move |x| [x, y]))
+            .filter(|[x, y]| *x.min(y) < behind)
+            .map(|[x, y]| [first[0] + x, first[1] + y]);
+        let blocked = |tile| {
+            let mut walls = walls.iter().flatten();
+            walls.any(|walls| ahead(|tile| walls.get(tile), front, tile).is_some())
+        };
+        if tiles.any(blocked) {
+            let size = size.map(|side| side + more);
+            return Self {
+                origin: first,
+                size,
+            };
+        }
+        Self { origin, size }
     }
 }
 
@@ -497,6 +524,27 @@ pub(crate) fn lookups(
     found.into_iter().flatten()
 }
 
+/// Steps towards the viewer to look for the lamplight of a blocked tile: enough
+/// for all of 3 × 3 solid ones.
+const MOST_BLOCKED: usize = 2;
+
+/// For a solid tile whose sides towards the viewer are blocked, the tile in front
+/// of it whose lamplight it shows, and whether that is open: of an open one it
+/// shows the nearest corner, as its neighbours do there.
+fn ahead(
+    wall: impl Fn([i64; 2]) -> Wall,
+    front: &[usize],
+    tile: [i64; 2],
+) -> Option<([i64; 2], bool)> {
+    let blocked =
+        |tile| solid(wall(tile)) && front.iter().all(|side| solid(wall(beside(tile, *side))));
+    let next = |tile: &[i64; 2]| Some(front.iter().fold(*tile, |tile, side| beside(tile, *side)));
+    let mut tiles = std::iter::successors(Some(tile), next).take(MOST_BLOCKED + 1);
+    tiles.next().filter(|tile| blocked(*tile))?;
+    let found = tiles.find(|tile| !blocked(*tile))?;
+    Some((found, !solid(wall(found))))
+}
+
 /// One light's reach over its samples, before its colour: falloff times how
 /// much of its source each sample sees.
 #[derive(Clone, Debug)]
@@ -578,11 +626,11 @@ impl Lit {
 }
 
 impl Mask {
-    fn walls(light: &Light, field: Option<&WallField>) -> Vec<Wall> {
+    fn walls(reach: Reach, field: Option<&WallField>) -> Vec<Wall> {
         let Some(field) = field else {
             return Vec::new();
         };
-        let Reach { origin, size } = Reach::of(light);
+        let Reach { origin, size } = reach;
         let [across, down] = size.map(|side| i64::try_from(side).unwrap_or(0));
         let mut any = false;
         let walls = (-1..=down)
@@ -600,6 +648,7 @@ impl Mask {
         light: &Light,
         steps: u32,
         front: &'static [usize],
+        reach: Reach,
         stack: Stack,
         walls: Vec<Vec<Wall>>,
     ) -> Self {
@@ -609,7 +658,7 @@ impl Mask {
             softness: light.softness,
             steps,
             front,
-            reach: Reach::of(light),
+            reach,
             lit: vec![None; stack.storeys.len()],
             stack,
             walls,
@@ -621,12 +670,13 @@ impl Mask {
     /// Whether this is still the mask of `light`, but for the walls and the
     /// levels it reaches.
     #[allow(clippy::float_cmp)]
-    fn holds(&self, light: &Light, steps: u32, front: &[usize]) -> bool {
+    fn holds(&self, light: &Light, steps: u32, front: &[usize], reach: Reach) -> bool {
         self.position == light.position
             && self.radius == light.radius
             && self.softness == light.softness
             && self.steps == steps
             && self.front == front
+            && self.reach == reach
     }
 
     /// Makes this the mask of the same light that reaches other levels, if its
@@ -736,7 +786,8 @@ impl Mask {
         if let [Some((first, _)), Some((last, _))] = [missing.first(), missing.last()] {
             let most = [*first, *last];
             let maze = maze.unwrap_or_else(|| Maze::new(self, None));
-            // A solid tile looks at those beside it.
+            // A solid tile looks at those beside it, or beside one ahead.
+            let last = maze.size.map(|side| side - 1);
             let mut area = [[usize::MAX; 2], [0; 2]];
             for (_, missing) in &missing {
                 for index in (0..missing.len()).filter(|index| missing[*index]) {
@@ -744,7 +795,7 @@ impl Mask {
                     for axis in 0..2 {
                         let at = place[axis] + Maze::MARGIN;
                         area[0][axis] = area[0][axis].min(at - 1);
-                        area[1][axis] = area[1][axis].max(at + 1);
+                        area[1][axis] = area[1][axis].max((at + 1 + MOST_BLOCKED).min(last[axis]));
                     }
                 }
             }
@@ -797,8 +848,15 @@ impl Mask {
             let tile = [index % across, index / across].map(|side| side as i64);
             // A solid tile shows the light beside it, so its neighbours count.
             let near = SIDES.map(|[x, y]| [tile[0] + x, tile[1] + y]);
+            let far = MOST_BLOCKED as i64 + 1;
+            let mut ahead =
+                (0..=far).flat_map(|y| (0..=far).map(move |x| [tile[0] + x, tile[1] + y]));
+            let end = self.reach.size.map(|side| side as i64 + 1);
             if lit.done[index]
-                && (stale[maze.place(tile)] || near.iter().any(|tile| stale[maze.place(*tile)]))
+                && (solid(self.wall(storey, tile))
+                    && ahead.any(|[x, y]| stale[maze.place([x.min(end[0]), y.min(end[1])])])
+                    || stale[maze.place(tile)]
+                    || near.iter().any(|tile| stale[maze.place(*tile)]))
             {
                 lit.done[index] = false;
                 let light = lit.take(self.first(index), across * steps, steps);
@@ -1238,9 +1296,14 @@ impl<'a> Sight<'a> {
                 return;
             }
         }
+        let ahead = ahead(wall, self.mask.front, tile);
         for sample in samples {
             let mut brightest = [0.0_f32; 2];
-            for (tile, at) in lookups(wall, self.mask.front, tile, sample.map(step)) {
+            let (tile, at) = match ahead {
+                Some((tile, true)) => (tile, [0.0; 2]),
+                ahead => (ahead.map_or(tile, |(tile, _)| tile), sample.map(step)),
+            };
+            for (tile, at) in lookups(wall, self.mask.front, tile, at) {
                 let corner = tile.map(|value| value as f32);
                 let light = falloff([corner[0] + at[0], corner[1] + at[1]]);
                 let inside = at.map(|value| value.clamp(NUDGE, 1.0 - NUDGE));
@@ -2451,15 +2514,18 @@ fn refresh(
             changes.lamp(&gone);
         }
         let old = kept.next_if(|(old, _)| old == id).map(|(_, mask)| mask);
-        let Reach { origin, size } = Reach::of(light);
         let stack = Stack::of(light, &inputs.lighting, &inputs.storeys);
+        let field = |storey: &Storey| inputs.walls.get(&storey.level).map(Arc::as_ref);
+        let fields: Vec<_> = stack.storeys.iter().map(field).collect();
+        let reach = Reach::behind(light, inputs.front, &fields);
+        let Reach { origin, size } = reach;
         let shown = |storey: &Storey| inputs.levels.binary_search(&storey.level).is_ok();
         let in_view = [0, 1].into_iter().all(|axis| {
             origin[axis] < inputs.origin[axis] + i64::from(inputs.size[axis])
                 && origin[axis] + size[axis] as i64 > inputs.origin[axis]
         }) && stack.storeys.iter().any(shown);
         let old = old.and_then(|mask| {
-            if mask.holds(light, steps, inputs.front) {
+            if mask.holds(light, steps, inputs.front, reach) {
                 return mask.restacked(stack.clone(), changes);
             }
             changes.lamp(&mask);
@@ -2476,11 +2542,8 @@ fn refresh(
             }));
             continue;
         }
-        let walls = |storey: &Storey| {
-            let field = inputs.walls.get(&storey.level).map(Arc::as_ref);
-            Mask::walls(light, field)
-        };
-        let walls = || stack.storeys.iter().map(walls).collect::<Vec<_>>();
+        let walls = |field| Mask::walls(reach, field);
+        let walls = || fields.iter().copied().map(walls).collect::<Vec<_>>();
         let mask = if let Some(mut mask) = old {
             // The same in another colour.
             let place = before.binary_search_by_key(id, |(id, _)| *id);
@@ -2499,7 +2562,7 @@ fn refresh(
             mask
         } else {
             let walls = walls();
-            let mut mask = Mask::new(light, steps, inputs.front, stack, walls);
+            let mut mask = Mask::new(light, steps, inputs.front, reach, stack, walls);
             mask.light(&inputs.shown, None, changes);
             mask
         };
@@ -3207,7 +3270,7 @@ mod tests {
             let count = Reach::of(light).size.map(|side| side + 2);
             let mut storey = |_: &Storey| (0..count[0] * count[1]).map(|_| self.wall()).collect();
             let walls = stack.storeys.iter().map(&mut storey).collect();
-            Mask::new(light, 4, FRONT, stack, walls)
+            Mask::new(light, 4, FRONT, Reach::of(light), stack, walls)
         }
     }
 
@@ -3285,7 +3348,14 @@ mod tests {
                 let tile = usize::from(dice.roll(u16::MAX)) % walls[storey].len();
                 walls[storey][tile] = dice.wall();
             }
-            let mut fresh = Mask::new(&light, 4, FRONT, old.stack.clone(), walls.clone());
+            let mut fresh = Mask::new(
+                &light,
+                4,
+                FRONT,
+                old.reach,
+                old.stack.clone(),
+                walls.clone(),
+            );
             fresh.light(&shown, None, &mut changes);
             for squares in &mut changes.squares {
                 squares.fill(false);
