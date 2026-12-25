@@ -132,6 +132,24 @@ fn on_its_tile_a_particle_goes_by_rank_and_then_by_side() {
 }
 
 #[test]
+fn what_stands_on_more_tiles_is_under_a_higher_rank_on_each_of_them() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let mut view = field(projection);
+        view.objects.push(WorldObject {
+            footprint: [2, 2],
+            ..person(900, [3, 3])
+        });
+        for (rank, shows) in [(2, false), (4, true)] {
+            let effect = PlacedEffect {
+                layer_rank: rank,
+                ..placed(spot(4.0), [3.4, 3.4], 10.0)
+            };
+            assert_eq!(over(&with(&view, [effect]), 900), shows, "{projection:?}");
+        }
+    }
+}
+
+#[test]
 fn what_stands_on_other_tiles_is_behind_or_in_front() {
     for projection in [ISOMETRIC, TOP_DOWN] {
         let mut view = field(projection);
@@ -398,6 +416,17 @@ fn too_many_particles_get_fewer_and_never_an_error() {
             .step_by(37)
             .all(|one| count(one) > 0)
     );
+
+    // The last one is thin all over, not cut short.
+    let last = || PlacedEffect {
+        seed: 9,
+        ..placed(fountain(4_000), [7.5, 7.5], 0.0)
+    };
+    let alone = scene(&with(&view, [last()]));
+    let all = scene(&with(&view, (0..8).map(|_| many()).chain([last()])));
+    let shows = |one: &&Particle| all.particles().contains(one);
+    let late = alone.particles()[2_000..].iter().filter(shows).count();
+    assert!((200..600).contains(&late), "{late}");
 
     // A scene without room for their samples does without them.
     let limits = SceneLimits {
