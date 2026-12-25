@@ -371,6 +371,10 @@ impl RetainedWorld {
             && update.stretch.is_none()
             && update.slope_light.is_none()
             && update.ground_layer_ranks.is_none()
+            // Bent ground reaches further with smooth edges.
+            && update
+                .smooth_edges
+                .is_none_or(|on| on == self.settings.smooth_edges)
             // Wide art takes two quads in light and one without.
             && update
                 .lighting
@@ -612,6 +616,40 @@ mod tests {
         let mut world = RetainedWorld::new(far, limits);
         world.frame(update, far, 0).unwrap();
         assert!(world.frame(WorldUpdate::default(), small, 0).is_err());
+    }
+
+    /// Far out, bent ground reaches further with smooth edges, so that more of
+    /// it may have to wait for art.
+    #[test]
+    fn smooth_edges_drop_the_kept_order() {
+        let far = Camera {
+            zoom: 0.25,
+            ..camera([4.0, 4.0])
+        };
+        let mut changed = 0;
+        for aside in -48..=48_i16 {
+            let mut update = filled();
+            update.objects.retain(|id, _| id.0 <= 100);
+            update.put(WorldObject {
+                animation: Animation::still(texture(4, 2, 40)),
+                offset_px: [aside.into(), 0.0],
+                z: -20,
+                ..tree(101, [3, 3])
+            });
+            let mut world = RetainedWorld::new(far, SceneLimits::default());
+            world.frame(update, far, 0).unwrap();
+            for on in [true, false] {
+                let kept = world.draws.clone();
+                let update = WorldUpdate {
+                    smooth_edges: Some(on),
+                    ..WorldUpdate::default()
+                };
+                let scene = world.frame(update, far, 0).unwrap();
+                assert_matches_compile(&world, &scene);
+                changed += u32::from(world.draws != kept);
+            }
+        }
+        assert!(changed > 0);
     }
 
     #[test]
