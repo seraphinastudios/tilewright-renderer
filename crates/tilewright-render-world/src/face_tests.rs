@@ -555,3 +555,36 @@ fn faces_count_towards_the_limits() {
     assert_eq!(raster(2 * 25 * 54), Ok(()));
     assert_eq!(raster(2 * 25 * 54 - 1), Err(LIMIT));
 }
+
+#[test]
+fn smooth_edges_raise_faces_alone_by_a_quarter_pixel() {
+    let wall = object(2, [2, 2], vec![south(40.0)]);
+    let mut view = view(vec![ground(1, [2, 2]), wall.clone()]);
+    for zoom in [1.0, 1.5, 3.0] {
+        view.camera.zoom = zoom;
+        view.smooth_edges = false;
+        let plain = quads(&view);
+        view.smooth_edges = true;
+        let raised = quads(&view);
+        assert_eq!(plain[0], raised[0]);
+        for (plain, raised) in plain[1].positions.iter().zip(raised[1].positions) {
+            assert_eq!([plain[0], plain[1] - 0.25], raised);
+        }
+        assert_eq!(plain[1].light, raised[1].light);
+    }
+
+    // A kept world changes with it, and keeps it until told otherwise.
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut frame = |smooth_edges, objects: Vec<WorldObject>| {
+        let mut update = WorldUpdate {
+            smooth_edges,
+            ..WorldUpdate::default()
+        };
+        objects.into_iter().for_each(|object| update.put(object));
+        world.frame(update, view.camera, 0).unwrap().quads()[0].positions[0][1]
+    };
+    let low = frame(None, vec![wall]);
+    assert_eq!(frame(Some(true), Vec::new()), low - 0.25);
+    assert_eq!(frame(None, Vec::new()), low - 0.25);
+    assert_eq!(frame(Some(false), Vec::new()), low);
+}

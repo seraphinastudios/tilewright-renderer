@@ -87,6 +87,7 @@ fn view(standing: Option<WorldObject>, heights: HeightField, ground: TextureRef)
         bloom: None,
         grade: None,
         round_fog: None,
+        smooth_edges: false,
         lights: std::collections::BTreeMap::new(),
         walls: std::collections::BTreeMap::new(),
         ambient: std::collections::BTreeMap::new(),

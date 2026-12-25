@@ -31,6 +31,9 @@ const FLAG_SPOT: u32 = 8u;
 // Water does not glow, so its time, ripple and glint are in the glow's colour
 // and its corners' points in the glow's radius.
 const FLAG_WATER: u32 = 16u;
+// With several samples a pixel, a pixel's centre can lie outside the quad, and
+// its texture coordinate past the art. Matches holds_uvs.
+const FLAG_HELD: u32 = 32u;
 // Must match tilewright_render_resources::SHADE_STEPS.
 const SHADE_STEPS: f32 = 32767.0;
 override NEAREST: bool = true;
@@ -145,7 +148,7 @@ fn sample_inside(uv: vec2<f32>, frame: vec4<f32>) -> vec4<f32> {
     return bytes(fma(top, vec4<f32>(1.0 - amount.y), bottom * amount.y));
 }
 
-fn pixel_uv(input: VertexOutput) -> vec2<f32> {
+fn free_uv(input: VertexOutput) -> vec2<f32> {
     if ((input.flags & FLAG_ALIGNED) != 0u) {
         // Hardware coverage can include a snapped edge while interpolated UV
         // is slightly negative after the NDC round trip. Use the same physical
@@ -156,6 +159,14 @@ fn pixel_uv(input: VertexOutput) -> vec2<f32> {
     }
     // Rotated/skewed geometry or non-aligned UVs retain triangle interpolation.
     return input.uv;
+}
+
+fn pixel_uv(input: VertexOutput) -> vec2<f32> {
+    let uv = free_uv(input);
+    if ((input.flags & FLAG_HELD) != 0u) {
+        return clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    }
+    return uv;
 }
 
 // Matches spot_rgba8.

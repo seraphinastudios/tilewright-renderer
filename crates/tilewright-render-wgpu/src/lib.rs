@@ -5,10 +5,12 @@
 
 mod finish;
 mod relief;
+mod smooth;
 
 use bytemuck::{Pod, Zeroable};
 use finish::{FinishFrame, FinishPasses};
 use relief::ReliefVertex;
+use smooth::{SmoothDraws, SmoothEdges};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -27,8 +29,8 @@ use tilewright_render_api::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES,
     MAXIMUM_SCENE_TEXTURES, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
-    add_working_set_bytes, for_each_quad_pixel, frame_in_image, packed_shade, relief_part,
-    sample_quad_rgba8, shade_quad_rgba8, subpixel_position,
+    add_working_set_bytes, for_each_quad_pixel, frame_in_image, holds_uvs, packed_shade,
+    relief_part, sample_quad_rgba8, shade_quad_rgba8, subpixel_position,
 };
 use tilewright_scene::{Layer, LightField, Quad, Reveal, Sampling, SceneBundle, TextureRect};
 
@@ -37,6 +39,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStenci
 /// The cache holds at most one scene's distinct textures.
 const MAXIMUM_CACHED_TEXTURES: usize = MAXIMUM_SCENE_TEXTURES;
 type TextureKey = tilewright_scene::TextureIdentity;
+/// A target's format, the channels drawn, what is read and the samples a pixel.
+type PipelineKey = (wgpu::TextureFormat, wgpu::ColorWrites, Inputs, u32);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdapterDescription {
@@ -68,12 +72,12 @@ pub struct WgpuRenderer {
     queue: wgpu::Queue,
     pipelines: Pipelines,
     surface_pipelines: HashMap<wgpu::TextureFormat, Pipelines>,
-    /// Pipelines for scenes with light and for quads with a relief map, made
-    /// when first needed.
-    lit_pipelines: HashMap<(wgpu::TextureFormat, wgpu::ColorWrites, Inputs), Pipelines>,
+    /// Pipelines for scenes with light, for quads with a relief map and for
+    /// smooth edges, made when first needed.
+    lit_pipelines: HashMap<PipelineKey, Pipelines>,
     /// Pipelines for scenes that show art through what covers it, made when
     /// first needed.
-    marking_pipelines: HashMap<(wgpu::TextureFormat, wgpu::ColorWrites, Inputs), MarkingPipelines>,
+    marking_pipelines: HashMap<PipelineKey, MarkingPipelines>,
     light_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     /// Nearest and linear samplers shared by every texture's bindings.
@@ -88,6 +92,8 @@ pub struct WgpuRenderer {
     light: Option<LightCache>,
     /// Passes for scenes with bloom, a vignette or a grade, made when first needed.
     finish: Option<FinishPasses>,
+    /// The option for smooth edges.
+    smooth: SmoothEdges,
     textures: HashMap<TextureKey, TextureCacheEntry>,
     texture_bytes: u64,
     /// Target bounds narrowed to what the device was created with.
@@ -432,6 +438,7 @@ impl WgpuRenderer {
             ..TargetLimits::default()
         };
         let target = target.validate(limits)?;
+        let smooth = SmoothEdges::new(&adapter_handle);
         let texture_layout = create_texture_layout(&device);
         let light_layout = create_light_layout(&device);
         let samplers = [
@@ -446,6 +453,7 @@ impl WgpuRenderer {
             OUTPUT_FORMAT,
             wgpu::ColorWrites::ALL,
             Marks::Keep,
+            1,
         );
         // wgpu-core reports pipeline-creation errors as uncaptured errors.
         health.check()?;
@@ -471,6 +479,7 @@ impl WgpuRenderer {
             relief_vertices: None,
             light: None,
             finish: None,
+            smooth,
             textures: HashMap::new(),
             texture_bytes: 0,
             limits,
@@ -647,8 +656,15 @@ impl WgpuRenderer {
         // an acquired WebGPU canvas texture is presented even if dropped.
         self.check_vertex_stream(request.scene)?;
         let prepared = self.prepare_sprites(request.scene, request.resources.as_ref())?;
-        let vertices = vertices(request.scene, &prepared)?;
+        self.smooth.check(configuration.format);
+        let vertices = vertices(request.scene, &prepared, self.smooth.on())?;
         let pipelines = self.scene_pipelines(
+            request.scene,
+            configuration.format,
+            wgpu::ColorWrites::COLOR,
+            1,
+        );
+        let (smooth, smooth_allocated) = self.ensure_smooth(
             request.scene,
             configuration.format,
             wgpu::ColorWrites::COLOR,
@@ -687,6 +703,7 @@ impl WgpuRenderer {
                 vertices: &vertex_buffer,
                 light: light.as_ref(),
                 sprites: &prepared,
+                smooth: smooth.as_ref(),
             },
             finish.as_ref(),
             [red, green, blue, 1.0],
@@ -717,8 +734,8 @@ impl WgpuRenderer {
                 .ok_or(Error::LimitExceeded)?
         } else {
             0
-        } + finish
-            .map_or(0, |finish| finish.frame.allocated);
+        } + smooth_allocated
+            + finish.map_or(0, |finish| finish.frame.allocated);
         self.metrics.readback_bytes = 0;
         self.metrics.frame_cpu_micros = started.elapsed_micros();
         Ok(PresentationDescription {
@@ -808,12 +825,16 @@ impl WgpuRenderer {
         scene: &SceneBundle,
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
+        samples: u32,
     ) -> ScenePipelines {
         let draws_world = writes == wgpu::ColorWrites::ALL || !has_finish(scene);
         let marks = scene.reveals() && draws_world;
         let (plain, inputs) = if scene.light().is_some() {
-            let plain = self.ensure_lit_pipelines(format, writes, Inputs::Lit);
+            let plain = self.ensure_lit_pipelines(format, writes, Inputs::Lit, samples);
             (plain, Inputs::Lit)
+        } else if samples > 1 {
+            let plain = self.ensure_lit_pipelines(format, writes, Inputs::Plain, samples);
+            (plain, Inputs::Plain)
         } else if writes == wgpu::ColorWrites::ALL {
             (self.pipelines.clone(), Inputs::Plain)
         } else {
@@ -822,12 +843,14 @@ impl WgpuRenderer {
         ScenePipelines {
             plain: PipelineSet {
                 plain,
-                marking: marks.then(|| self.ensure_marking_pipelines(format, writes, inputs)),
+                marking: marks
+                    .then(|| self.ensure_marking_pipelines(format, writes, inputs, samples)),
             },
             relief: relief::has_relief(scene).then(|| PipelineSet {
-                plain: self.ensure_lit_pipelines(format, writes, Inputs::Relief),
-                marking: marks
-                    .then(|| self.ensure_marking_pipelines(format, writes, Inputs::Relief)),
+                plain: self.ensure_lit_pipelines(format, writes, Inputs::Relief, samples),
+                marking: marks.then(|| {
+                    self.ensure_marking_pipelines(format, writes, Inputs::Relief, samples)
+                }),
             }),
         }
     }
@@ -837,9 +860,10 @@ impl WgpuRenderer {
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
         inputs: Inputs,
+        samples: u32,
     ) -> MarkingPipelines {
         self.marking_pipelines
-            .entry((format, writes, inputs))
+            .entry((format, writes, inputs, samples))
             .or_insert_with(|| {
                 let create = |marks| {
                     create_pipelines(
@@ -850,6 +874,7 @@ impl WgpuRenderer {
                         format,
                         writes,
                         marks,
+                        samples,
                     )
                 };
                 MarkingPipelines {
@@ -872,6 +897,7 @@ impl WgpuRenderer {
                     format,
                     wgpu::ColorWrites::COLOR,
                     Marks::Keep,
+                    1,
                 )
             })
             .clone()
@@ -882,9 +908,10 @@ impl WgpuRenderer {
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
         inputs: Inputs,
+        samples: u32,
     ) -> Pipelines {
         self.lit_pipelines
-            .entry((format, writes, inputs))
+            .entry((format, writes, inputs, samples))
             .or_insert_with(|| {
                 create_pipelines(
                     &self.device,
@@ -894,6 +921,7 @@ impl WgpuRenderer {
                     format,
                     writes,
                     Marks::Keep,
+                    samples,
                 )
             })
             .clone()
@@ -997,7 +1025,8 @@ impl WgpuRenderer {
             return None;
         }
         // The world is drawn into a picture of its own first.
-        let pipelines = self.scene_pipelines(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
+        let samples = self.smooth.samples();
+        let pipelines = self.scene_pipelines(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL, samples);
         let size = target_extent(self.target);
         let passes = self
             .finish
@@ -1097,10 +1126,12 @@ impl WgpuRenderer {
         // resource is loaded or the cache changes.
         self.check_vertex_stream(scene)?;
         let prepared = self.prepare_sprites(scene, resources)?;
-        let vertices = vertices(scene, &prepared)?;
+        let vertices = vertices(scene, &prepared, self.smooth.on())?;
         let (vertex_buffer, vertex_allocation_bytes) = self.ensure_vertex_buffer(&vertices)?;
         let light = self.ensure_light(scene)?;
-        let pipelines = self.scene_pipelines(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
+        let pipelines = self.scene_pipelines(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL, 1);
+        let (smooth, smooth_allocated) =
+            self.ensure_smooth(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
         let finish = self.ensure_finish(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
         let allocated = self.ensure_offscreen_target()?;
         let target = self
@@ -1121,6 +1152,7 @@ impl WgpuRenderer {
                 vertices: &vertex_buffer,
                 light: light.as_ref(),
                 sprites: &prepared,
+                smooth: smooth.as_ref(),
             },
             finish.as_ref(),
             scene.clear_color(),
@@ -1146,7 +1178,8 @@ impl WgpuRenderer {
                 pixel_count.checked_mul(12).ok_or(Error::LimitExceeded)?
             } else {
                 0
-            } + finish.map_or(0, |finish| finish.frame.allocated),
+            } + smooth_allocated
+                + finish.map_or(0, |finish| finish.frame.allocated),
             readback_bytes: 0,
         };
         Ok((encoder, prepared, work))
@@ -1595,6 +1628,7 @@ impl Renderer for WgpuRenderer {
         self.metrics.surface_reconfigurations += 1;
         self.offscreen = None;
         self.surface_depth = None;
+        self.smooth.release();
         if let Some(passes) = &mut self.finish {
             passes.release();
         }
@@ -2245,6 +2279,7 @@ enum Inputs {
 
 /// The scene pipelines for one output format. Offscreen targets write
 /// every channel; presented surfaces write colour only.
+#[allow(clippy::too_many_arguments)]
 fn create_pipelines(
     device: &wgpu::Device,
     texture_layout: &wgpu::BindGroupLayout,
@@ -2253,6 +2288,7 @@ fn create_pipelines(
     format: wgpu::TextureFormat,
     writes: wgpu::ColorWrites,
     marks: Marks,
+    samples: u32,
 ) -> Pipelines {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Tilewright sprite shader"),
@@ -2281,14 +2317,18 @@ fn create_pipelines(
         blend: Some(wgpu::BlendState::ALPHA_BLENDING),
         write_mask: writes,
     };
-    let create =
-        |sampling| create_pipeline(device, &shader, &layout, &target, sampling, inputs, marks);
+    let create = |sampling| {
+        create_pipeline(
+            device, &shader, &layout, &target, sampling, inputs, marks, samples,
+        )
+    };
     Pipelines {
         nearest: create(Sampling::Nearest),
         linear: create(Sampling::Linear),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -2297,6 +2337,7 @@ fn create_pipeline(
     sampling: Sampling,
     inputs: Inputs,
     marks: Marks,
+    samples: u32,
 ) -> wgpu::RenderPipeline {
     let (vertex_entry, fragment_entry, buffers) = match inputs {
         Inputs::Plain => ("vertex_main", "fragment_main", vec![Some(Vertex::layout())]),
@@ -2362,7 +2403,10 @@ fn create_pipeline(
             stencil,
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..wgpu::MultisampleState::default()
+        },
         multiview_mask: None,
         cache: None,
     })
@@ -2373,6 +2417,8 @@ struct SceneDraws<'a> {
     vertices: &'a wgpu::Buffer,
     light: Option<&'a LightBinding>,
     sprites: &'a [PreparedSprite],
+    /// Where the world is drawn first, if edges are smooth.
+    smooth: Option<&'a SmoothDraws>,
 }
 
 /// Whether anything changes the finished world of a scene.
@@ -2402,11 +2448,18 @@ fn encode_frame(
 ) -> Result<(), Error> {
     let count = draws.sprites.len();
     let Some(finish) = finish else {
+        if let Some(smooth) = draws.smooth {
+            return smooth.encode(encoder, pipelines, color_view, depth_view, draws, clear);
+        }
         let mut pass = begin_scene_pass(encoder, color_view, depth_view, clear);
         return draws.encode(&mut pass, pipelines, 0..count);
     };
     {
-        let mut pass = begin_scene_pass(encoder, &finish.frame.world, depth_view, clear);
+        let world = &finish.frame.world;
+        let mut pass = match draws.smooth {
+            Some(smooth) => smooth.begin_world(encoder, world, clear),
+            None => begin_scene_pass(encoder, world, depth_view, clear),
+        };
         draws.encode(&mut pass, &finish.pipelines, 0..finish.world)?;
     }
     finish.frame.encode_blocks(encoder);
@@ -2421,31 +2474,49 @@ fn begin_scene_pass<'encoder>(
     depth_view: &wgpu::TextureView,
     clear: [f32; 4],
 ) -> wgpu::RenderPass<'encoder> {
+    let load = wgpu::LoadOp::Clear(clear_color(clear));
+    begin_pass(encoder, [color_view, depth_view], None, load)
+}
+
+fn clear_color([red, green, blue, alpha]: [f32; 4]) -> wgpu::Color {
+    wgpu::Color {
+        r: f64::from(red),
+        g: f64::from(green),
+        b: f64::from(blue),
+        a: f64::from(alpha),
+    }
+}
+
+/// Begins a pass over a colour and a depth target, with fresh depth and marks.
+/// Targets of several samples keep nothing but their mean, in `resolve`.
+fn begin_pass<'encoder>(
+    encoder: &'encoder mut wgpu::CommandEncoder,
+    [color_view, depth_view]: [&wgpu::TextureView; 2],
+    resolve: Option<&wgpu::TextureView>,
+    load: wgpu::LoadOp<wgpu::Color>,
+) -> wgpu::RenderPass<'encoder> {
+    let store = if resolve.is_some() {
+        wgpu::StoreOp::Discard
+    } else {
+        wgpu::StoreOp::Store
+    };
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("Tilewright scene pass"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: color_view,
             depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color {
-                    r: f64::from(clear[0]),
-                    g: f64::from(clear[1]),
-                    b: f64::from(clear[2]),
-                    a: f64::from(clear[3]),
-                }),
-                store: wgpu::StoreOp::Store,
-            },
+            resolve_target: resolve,
+            ops: wgpu::Operations { load, store },
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: depth_view,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(0.0),
-                store: wgpu::StoreOp::Store,
+                store,
             }),
             stencil_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(0),
-                store: wgpu::StoreOp::Store,
+                store,
             }),
         }),
         timestamp_writes: None,
@@ -2593,6 +2664,9 @@ const FLAG_ALIGNED: u32 = 2;
 const FLAG_SHADED: u32 = 4;
 const FLAG_SPOT: u32 = 8;
 const FLAG_WATER: u32 = 16;
+/// With several samples a pixel, the quad holds its texture coordinates
+/// within its art, as [`holds_uvs`] says.
+const FLAG_HELD: u32 = 32;
 
 impl Vertex {
     const ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
@@ -2643,7 +2717,11 @@ struct FrameWork {
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn vertices(scene: &SceneBundle, prepared: &[PreparedSprite]) -> Result<Vec<Vertex>, Error> {
+fn vertices(
+    scene: &SceneBundle,
+    prepared: &[PreparedSprite],
+    smooth: bool,
+) -> Result<Vec<Vertex>, Error> {
     let viewport = scene.viewport();
     let mut output = Vec::with_capacity(scene.quads().len().saturating_mul(6));
     for (quad, prepared) in scene.quads().iter().zip(prepared) {
@@ -2687,6 +2765,9 @@ fn vertices(scene: &SceneBundle, prepared: &[PreparedSprite]) -> Result<Vec<Vert
                 ],
             )
         });
+        if smooth && quad.layer != Layer::Interface && holds_uvs(quad) {
+            flags |= FLAG_HELD;
+        }
         if quad.spot {
             flags |= FLAG_SPOT;
         }

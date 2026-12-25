@@ -106,7 +106,7 @@ fn fragment_relief(input: ReliefVertexOutput) -> @location(0) vec4<f32> {
     plain.effect = input.tone.x;
     plain.grayscale = input.tone.y;
     // Such a quad neither glows nor is a spot or water.
-    plain.flags = input.flags & (FLAG_ALIGNED | FLAG_SHADED);
+    plain.flags = input.flags & (FLAG_ALIGNED | FLAG_SHADED | FLAG_HELD);
     plain.frame = input.frame;
     plain.screen_rect = input.screen_rect;
     plain.uv_rect = input.uv_rect;

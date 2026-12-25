@@ -35,6 +35,9 @@ pub const MAXIMUM_LIGHT_TILE_DISTANCE: i8 = 8;
 /// 2:1 tile) or 768 px wide on screen, the margin outgrows them near the edges.
 const FACE_TIE_OFFSET_PX: [f64; 2] = [3.0 / 256.0, 1.0 / 256.0];
 
+/// How much further up they move with [`WorldView::smooth_edges`], in pixels.
+const SMOOTH_RISE_PX: f64 = 0.25;
+
 /// One flat face of an object, drawn from either side.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ObjectFace {
@@ -181,6 +184,11 @@ impl Projector {
             };
             snapped - FACE_TIE_OFFSET_PX[axis]
         });
+        let rise = if self.smooth_edges {
+            SMOOTH_RISE_PX
+        } else {
+            0.0
+        };
         let offset = object.offset_px.map(|value| f64::from(value) * self.zoom);
         let head = object.tile.map(|value| value as f64);
         // Light follows the object's offset and rise, as it does for sprites.
@@ -199,7 +207,10 @@ impl Projector {
             let corners = points.map(|[x, y, z]| {
                 let [across, down] = self.world(head[0] + x, head[1] + y, ground);
                 let [across, down] = self.screen([across, down - z]);
-                [across + shift[0] + offset[0], down + shift[1] + offset[1]]
+                [
+                    across + shift[0] + offset[0],
+                    down + shift[1] + offset[1] - rise,
+                ]
             });
             // From their own geometry, so that it does not depend on the place.
             let local = points.map(|[x, y, z]| {

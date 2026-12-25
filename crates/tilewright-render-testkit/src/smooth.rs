@@ -1,0 +1,297 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Smooth edges in the reference renderer, and a scene to look at them.
+
+use crate::{
+    QuadArt, blend,
+    world::{compiled, shapes_world_view},
+};
+use tilewright_render_resources::for_each_smooth_pixel;
+use tilewright_scene::{Reveal, SceneBundle};
+
+/// The world of one frame, one picture and one set of marks a sample.
+pub struct SmoothFrame<'a> {
+    places: &'a [[i64; 2]],
+    samples: Vec<(Vec<u8>, Vec<bool>)>,
+}
+
+impl<'a> SmoothFrame<'a> {
+    pub fn new(places: &'a [[i64; 2]], clear: [u8; 4], pixels: usize) -> Self {
+        let samples = places
+            .iter()
+            .map(|_| (clear.repeat(pixels), vec![false; pixels]))
+            .collect();
+        Self { places, samples }
+    }
+
+    /// Draws a quad into every sample it covers. Each keeps marks of its own,
+    /// as a stencil does. Particles go here too: they blend like a quad.
+    pub fn draw(&mut self, art: &QuadArt<'_>, [width, height]: [u32; 2]) {
+        if self.places.is_empty() {
+            return;
+        }
+        let quad = art.quad;
+        let relief = art.relief.map(|(relief, ..)| relief);
+        let visit =
+            |index: usize, covered: tilewright_render_resources::CoveredSamples, u, v, surface| {
+                let source = art.color(u, v, surface);
+                if source[3] == 0 {
+                    return;
+                }
+                let samples = self.samples.iter_mut().enumerate();
+                for (_, (rgba8, marks)) in samples.filter(|(sample, _)| covered.holds(*sample)) {
+                    if !quad.leaves_marks() {
+                        if marks[index] && quad.reveal == Reveal::Copy {
+                            continue;
+                        }
+                        marks[index] = quad.reveal != Reveal::None;
+                    }
+                    blend(&mut rgba8[index * 4..index * 4 + 4], source);
+                }
+            };
+        for_each_smooth_pixel(quad, relief, self.places, width, height, visit);
+    }
+
+    /// Replaces a picture by the mean of the samples, if edges are smooth.
+    pub fn resolve(&self, rgba8: &mut [u8]) {
+        let Ok(count @ 1..) = u32::try_from(self.samples.len()) else {
+            return;
+        };
+        for (index, value) in rgba8.iter_mut().enumerate() {
+            let sum: u32 = self
+                .samples
+                .iter()
+                .map(|(rgba8, _)| u32::from(rgba8[index]))
+                .sum();
+            *value = u8::try_from((sum + count / 2) / count).unwrap_or(u8::MAX);
+        }
+    }
+
+    /// Bytes of colour, depth and marks the samples take on a GPU.
+    pub fn allocated(&self) -> u64 {
+        self.samples
+            .iter()
+            .map(|(rgba8, _)| rgba8.len() as u64 * 2)
+            .sum()
+    }
+}
+
+/// [`crate::shapes_world_scene`] at a zoom, compiled for smooth edges or not.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn smooth_world_scene(
+    width: u32,
+    height: u32,
+    zoom: f32,
+    smooth_edges: bool,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = shapes_world_view(width, height)?;
+    view.camera.zoom = zoom;
+    view.smooth_edges = smooth_edges;
+    compiled(&view)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        FakeResourceProvider, ReferenceRenderer, offscreen_target, world_provider, world_texture,
+    };
+    use std::sync::Arc;
+    use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
+    use tilewright_render_resources::SMOOTH_SAMPLES;
+    use tilewright_render_world::{
+        Anchor, Camera, Material, Projection, RetainedWorld, Shape, ShapeArt, ShapePlace,
+        WallShape, WallSide, WorldObject, WorldView, compile, shape_faces,
+    };
+    use tilewright_scene::{Sampling, SceneBundle, SceneLimits, SemanticId};
+
+    const ISO: Projection = Projection::Isometric {
+        tile_width: 48,
+        tile_height: 24,
+    };
+
+    fn draw(scene: &SceneBundle, samples: &[[i64; 2]]) -> FrameOutput {
+        draw_from(world_provider().unwrap(), scene, samples)
+    }
+
+    fn draw_from(
+        resources: Arc<FakeResourceProvider>,
+        scene: &SceneBundle,
+        samples: &[[i64; 2]],
+    ) -> FrameOutput {
+        let viewport = scene.viewport();
+        let mut renderer =
+            ReferenceRenderer::new(offscreen_target(viewport.width, viewport.height)).unwrap();
+        renderer.set_samples(samples);
+        renderer.render(RenderRequest { scene, resources }).unwrap()
+    }
+
+    /// 256 samples in a square, 16 pixel parts apart.
+    fn many() -> Vec<[i64; 2]> {
+        (0..256)
+            .map(|index| [index % 16 * 16 + 8, index / 16 * 16 + 8])
+            .collect()
+    }
+
+    /// Opaque walls on these tiles, with a south and an east side or not.
+    fn walls(tiles: &[([i64; 2], [bool; 2], f32)], zoom: f32, center: [f64; 2]) -> WorldView {
+        let camera = Camera {
+            projection: ISO,
+            center,
+            zoom,
+            width: 128,
+            height: 96,
+            sampling: Sampling::Nearest,
+        };
+        let art = ShapeArt {
+            texture: world_texture(106),
+            rect: None,
+        };
+        let side = |there| {
+            if there {
+                WallSide::Solid
+            } else {
+                WallSide::Open
+            }
+        };
+        let objects = (1..).zip(tiles).map(|(id, (tile, sides, thickness))| {
+            let wall = Shape::Wall(WallShape {
+                south: side(sides[0]),
+                east: side(sides[1]),
+                height: 21.0,
+                base: 0.0,
+                thickness: *thickness,
+                material: Material {
+                    south: art,
+                    east: art,
+                    top: art,
+                    tiles: [1.0, 1.0],
+                    rise: 16.0,
+                },
+                coping: None,
+                soften: 0.0,
+            });
+            let place = ShapePlace {
+                tile: *tile,
+                projection: ISO,
+            };
+            WorldObject {
+                faces: shape_faces(&place, &[wall]).unwrap(),
+                ..WorldObject::new(SemanticId(id), *tile, 3, Anchor::Standing, art.texture)
+            }
+        });
+        WorldView {
+            revision: 1,
+            objects: objects.collect(),
+            ..RetainedWorld::new(camera, SceneLimits::default()).view()
+        }
+    }
+
+    /// How much of each pixel the walls cover, of 255.
+    fn covered(view: &mut WorldView, samples: &[[i64; 2]]) -> Vec<u8> {
+        view.clear_color = [0.0; 4];
+        let scene = compile(view, SceneLimits::default()).unwrap();
+        let drawn = draw(&scene, samples).rgba8;
+        drawn.chunks_exact(4).map(|pixel| pixel[3]).collect()
+    }
+
+    /// The mean miss at the pixels an edge passes, against 256 samples.
+    fn miss(view: &mut WorldView, samples: &[[i64; 2]]) -> f64 {
+        let (drawn, exact) = (covered(view, samples), covered(view, &many()));
+        let edges = drawn.iter().zip(&exact);
+        let edges = edges.filter(|(_, exact)| (1..255).contains(*exact));
+        let (count, sum) = edges.fold((0.0, 0.0), |(count, sum), (drawn, exact)| {
+            (count + 1.0, sum + f64::from(drawn.abs_diff(*exact)))
+        });
+        sum / count
+    }
+
+    #[test]
+    fn edges_are_smooth_whichever_way_they_fall() {
+        // A south side falls to the right, an east side to the left.
+        for sides in [[true, false], [false, true]] {
+            let run = |step: i64| if sides[0] { [step, 3] } else { [3, step] };
+            let tiles: Vec<_> = (2..5).map(|step| (run(step), sides, 0.25)).collect();
+            for zoom in [1.0, 1.5, 2.0, 3.0] {
+                let mut view = walls(&tiles, zoom, [3.5, 3.5]);
+                let hard = miss(&mut view, &[]);
+                let low = miss(&mut view, &SMOOTH_SAMPLES);
+                view.smooth_edges = true;
+                let smooth = miss(&mut view, &SMOOTH_SAMPLES);
+                println!("{sides:?} at zoom {zoom}: {hard:.1}, {low:.1}, {smooth:.1}");
+                assert!(smooth < 0.25 * hard, "{sides:?} at zoom {zoom}: {smooth}");
+                if sides[0] && zoom.fract() == 0.0 {
+                    // What the quarter pixel is for: these stay stepped.
+                    assert!(low > 0.75 * hard, "at zoom {zoom}: {low}");
+                }
+            }
+        }
+    }
+
+    /// Where walls meet nothing behind them shows, but for tips of real gaps,
+    /// which even 256 samples a pixel see a little of.
+    #[test]
+    fn smooth_edges_open_no_seams() {
+        let mut state = 7_u64;
+        let mut random = |choices: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % choices
+        };
+        let (mut inner, mut doubtful) = (0, 0);
+        for map in 0..16_u8 {
+            let thickness = [0.25, 0.5, 1.0][random(3) as usize];
+            let mut tiles = Vec::new();
+            for slot in 0..49 {
+                // Runs and corners, some with a piece missing.
+                let sides = [random(4) > 0, random(4) > 0];
+                if sides != [false; 2] {
+                    tiles.push(([slot % 7, slot / 7], sides, thickness));
+                }
+            }
+            let zoom = [1.0, 1.5, 2.0, 3.0][usize::from(map % 4)];
+            let part = |random: u64| 3.0 + f64::from(u32::try_from(random).unwrap()) / 97.0;
+            let mut view = walls(&tiles, zoom, [part(random(97)), part(random(97))]);
+            view.smooth_edges = true;
+            let exact = covered(&mut view, &many());
+            for (drawn, exact) in covered(&mut view, &SMOOTH_SAMPLES).iter().zip(exact) {
+                if exact >= 247 {
+                    inner += 1;
+                    if *drawn < 255 {
+                        println!("map {map} zoom {zoom} exact {exact} drawn {drawn}");
+                    }
+                    assert!(exact < 255 || *drawn == 255, "a seam on map {map}");
+                    doubtful += u32::from(*drawn < 255);
+                }
+            }
+        }
+        println!("{doubtful} of {inner}");
+        assert!(inner > 100_000);
+        assert!(doubtful <= 1, "{doubtful} of {inner}");
+    }
+
+    #[test]
+    fn planes_and_the_interface_do_not_change() {
+        for zoom in [1.0, 1.5] {
+            let scene = super::smooth_world_scene(128, 96, zoom, true).unwrap();
+            let (hard, smooth) = (draw(&scene, &[]), draw(&scene, &SMOOTH_SAMPLES));
+            assert_ne!(hard.rgba8, smooth.rgba8);
+            assert_eq!(hard.semantic_ids, smooth.semantic_ids);
+            assert_eq!(hard.depth, smooth.depth);
+            assert_eq!(hard.coverage, smooth.coverage);
+        }
+        let scene = crate::with_quads(&crate::synthetic_scene(31, 17).unwrap(), |quad| {
+            tilewright_scene::Quad {
+                layer: tilewright_scene::Layer::Interface,
+                ..quad
+            }
+        });
+        let scene = scene.unwrap();
+        let drawn =
+            |samples| draw_from(crate::synthetic_provider().unwrap(), &scene, samples).rgba8;
+        assert_eq!(drawn(&[]), drawn(&SMOOTH_SAMPLES));
+    }
+}

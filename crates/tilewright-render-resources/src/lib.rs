@@ -6,6 +6,7 @@
 mod bloom;
 mod grade;
 mod relief;
+mod smooth;
 mod vignette;
 mod water;
 
@@ -16,6 +17,9 @@ pub use relief::{
     relief_bend, relief_from_heights, relief_from_normals, relief_lean, relief_part,
 };
 use sha2::{Digest, Sha256};
+pub use smooth::{
+    CoveredSamples, MAXIMUM_SAMPLES, SMOOTH_SAMPLES, for_each_smooth_pixel, holds_uvs,
+};
 use std::fmt;
 use tilewright_scene::{
     Digest256, Glow, LIGHT_STEPS, Layer, LightField, Quad, QuadLight, QuadRelief, ResourceId,

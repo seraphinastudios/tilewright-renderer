@@ -854,6 +854,11 @@ pub struct WorldView {
     /// Fog around a clearing, over the finished view with its bloom, before
     /// its grade.
     pub round_fog: Option<RoundFog>,
+    /// Draws [`WorldObject::faces`] a quarter pixel higher, for a renderer
+    /// whose option for smooth edges is on. Its four samples a pixel lie in
+    /// pairs along edges that fall one pixel for every two to the right, and
+    /// from whole pixels such an edge would never cover a quarter of one.
+    pub smooth_edges: bool,
     /// The lights, by an identity of their own.
     pub lights: BTreeMap<u32, Light>,
     /// Per level, what stops light.
@@ -1369,6 +1374,7 @@ struct Projector {
     stretch: Stretch,
     clock_millis: u64,
     sampling: Sampling,
+    smooth_edges: bool,
     /// Largest span a quad may have on either axis, checked before culling.
     maximum_span: f64,
     /// The highest level in the view.
@@ -1429,6 +1435,7 @@ impl Projector {
             stretch: view.stretch,
             clock_millis: view.clock_millis,
             sampling: view.camera.sampling,
+            smooth_edges: view.smooth_edges,
             maximum_span: f64::from(limits.maximum_dimension) - SPAN_MARGIN_PX,
             top_level: view.levels.keys().copied().fold(0, i16::max),
             lighting: view.lighting,
