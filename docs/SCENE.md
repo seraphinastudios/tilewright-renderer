@@ -19,7 +19,8 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 8 | Optional grading of the world's colours. |
 | 9 | Quads that show through what is drawn over them. |
 | 10 | An optional vignette: an ellipse in which the world is clear, with another look around it. |
-| 11 | Optional relief: a map over a quad's texture, and where the quad's light comes from. |
+| 11 | Particles, in runs between the quads. |
+| 12 | Optional relief: a map over a quad's texture, and where the quad's light comes from. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -31,7 +32,8 @@ version 5, with `spot: false`, version 6, as a scene has no bloom unless
 `SceneBundle::with_bloom` gives it one, version 7, with `water: None`,
 version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one,
 version 9, with `reveal: Reveal::None`, version 10, as a scene has no vignette
-unless `SceneBundle::with_vignette` gives it one, and version 11, with
+unless `SceneBundle::with_vignette` gives it one, version 11, as a scene has no
+particles unless `SceneBundle::with_particles` gives it some, and version 12, with
 `relief: None`.
 
 ## Quads
@@ -171,6 +173,64 @@ cannot be `Seen` or `Copy`. A copy
 cannot be pickable, so picking stays as it is. Copies count as quads and in
 `maximum_raster_samples` like any other. A scene without copies costs nothing
 extra. In one with copies, the GPU keeps the marks in the stencil buffer.
+
+## Particles
+
+A scene can carry up to 32,768 `Particle`s: small pictures for fire, smoke,
+sparks and snow. They are much cheaper than quads, 32 bytes each instead of 672,
+and can add light instead of covering what is behind them. They have no
+identity, are never pickable, and leave the marks of [showing through](#showing-through)
+alone.
+
+```rust
+let scene = scene.with_particles(particles, runs, limits)?;
+```
+
+A `ParticleRun` takes the next `count` particles and says after how many of
+`SceneBundle::quads()`, in their sorted order, they are drawn. So a run can lie
+behind one wall and before another. No run lies over the interface: particles are
+part of the world, under its bloom, vignette and grade.
+
+- `center` and `half` place and size it, in eighths of a pixel, up to 2,048 pixels
+  across.
+- `turn` is where its first axis points, as a vector 16,384 long.
+  `Particle::turn_toward` makes one from any direction.
+- `color` is red, green, blue and opacity.
+- `shine` at 255 adds the colour to what is behind it, and at 0 covers that.
+  Between them it does some of both, so fire can turn into smoke.
+- `shape` is `Spot`, `Ring`, `Streak`, `Flake`, or `Art`: a rectangle of the run's
+  texture, sampled as `Nearest`. Art that is not turned shows the pixels that a
+  quad of the same size in the same place would.
+
+A shape is looked at in the middle of each pixel. A tiny one that moves would
+blink as it passes between them, so one with a half below the least for its shape
+is drawn at the least, and as much fainter as it is larger: it adds as much light
+in all. `Particle::drawn` gives that form, which every renderer uses.
+
+| Shape | Least half, in eighths of a pixel | What it adds over the places in a pixel |
+| --- | --- | --- |
+| `Spot` | 8 | 0.8 to 1.2 of the mean |
+| `Streak` | 10 long, 8 wide | 0.7 to 1.3 |
+| `Ring` | 16 | 0.7 to 1.35 |
+| `Flake` | 24 | 0.5 to 2 |
+
+The table is for opaque particles and leaves rounding aside: the fainter and
+smaller one is, the coarser its steps are.
+
+So a flake under about 6 pixels across is drawn faint: use `Spot` for small snow.
+Art keeps its size, and art smaller than a pixel may blink as a quad does.
+
+Everything about a pixel is worked out in whole numbers, and the colour is
+multiplied with the opacity before it reaches the blending unit. That leaves it a
+single product to round, which no value puts in doubt. Where the unit rounds it to
+the nearest, particles give the same picture as the reference to the last bit,
+however many lie on each other. Mesa's software renderer in version 25.2 rounds 24
+of the 65,536 products the wrong way, by one step. Sums end at 255: many bright particles in one spot burn out to white.
+
+A particle takes no light. Callers multiply light into the colour of smoke or
+snow. Its bounds count towards `maximum_raster_samples`, and the textures of runs
+towards the 4,096 a scene may name. Renderers load those textures before any of
+the quads', and reject art outside its texture with `FrameOutOfBounds`.
 
 ## Bloom
 

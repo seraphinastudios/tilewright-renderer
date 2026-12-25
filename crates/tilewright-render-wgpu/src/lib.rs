@@ -4,11 +4,13 @@
 #![forbid(unsafe_code)]
 
 mod finish;
+mod particles;
 mod relief;
 mod smooth;
 
 use bytemuck::{Pod, Zeroable};
 use finish::{FinishFrame, FinishPasses};
+use particles::{ParticleDraws, ParticlePasses, key_of_run};
 use relief::ReliefVertex;
 use smooth::{SmoothDraws, SmoothEdges};
 use std::{
@@ -29,8 +31,8 @@ use tilewright_render_api::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES,
     MAXIMUM_SCENE_TEXTURES, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
-    add_working_set_bytes, for_each_quad_pixel, frame_in_image, holds_uvs, packed_shade,
-    relief_part, sample_quad_rgba8, shade_quad_rgba8, subpixel_position,
+    add_working_set_bytes, check_particle_frames, for_each_quad_pixel, frame_in_image, holds_uvs,
+    packed_shade, relief_part, sample_quad_rgba8, shade_quad_rgba8, subpixel_position,
 };
 use tilewright_scene::{Layer, LightField, Quad, Reveal, Sampling, SceneBundle, TextureRect};
 
@@ -92,6 +94,8 @@ pub struct WgpuRenderer {
     light: Option<LightCache>,
     /// Passes for scenes with bloom, a vignette or a grade, made when first needed.
     finish: Option<FinishPasses>,
+    /// What particles draw with, made when a scene first has any.
+    particles: Option<ParticlePasses>,
     /// The option for smooth edges.
     smooth: SmoothEdges,
     textures: HashMap<TextureKey, TextureCacheEntry>,
@@ -479,6 +483,7 @@ impl WgpuRenderer {
             relief_vertices: None,
             light: None,
             finish: None,
+            particles: None,
             smooth,
             textures: HashMap::new(),
             texture_bytes: 0,
@@ -655,7 +660,8 @@ impl WgpuRenderer {
         // before a frame is acquired, so a scene that fails presents nothing:
         // an acquired WebGPU canvas texture is presented even if dropped.
         self.check_vertex_stream(request.scene)?;
-        let prepared = self.prepare_sprites(request.scene, request.resources.as_ref())?;
+        let (prepared, run_uploads) =
+            self.prepare_sprites(request.scene, request.resources.as_ref())?;
         self.smooth.check(configuration.format);
         let vertices = vertices(request.scene, &prepared, self.smooth.on())?;
         let pipelines = self.scene_pipelines(
@@ -681,6 +687,11 @@ impl WgpuRenderer {
             configuration.format,
             wgpu::ColorWrites::COLOR,
         );
+        let particles = self.ensure_particles(
+            request.scene,
+            configuration.format,
+            wgpu::ColorWrites::COLOR,
+        )?;
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -703,6 +714,7 @@ impl WgpuRenderer {
                 vertices: &vertex_buffer,
                 light: light.as_ref(),
                 sprites: &prepared,
+                particles: particles.as_ref(),
                 smooth: smooth.as_ref(),
             },
             finish.as_ref(),
@@ -716,17 +728,21 @@ impl WgpuRenderer {
         self.metrics.resource_requests = prepared
             .iter()
             .map(|sprite| u64::from(sprite.resource_requests))
-            .sum();
+            .sum::<u64>()
+            + run_uploads.len() as u64;
         self.metrics.uploaded_bytes = prepared
             .iter()
+            .map(|sprite| sprite.uploaded_bytes)
+            .chain(run_uploads)
             .try_fold(
                 light.as_ref().map_or(0, |light| light.uploaded),
-                |total, sprite| total.checked_add(sprite.uploaded_bytes),
+                u64::checked_add,
             )
             .ok_or(Error::LimitExceeded)?;
         self.metrics.vertex_count = vertices.len() as u64;
-        self.metrics.vertex_allocation_bytes =
-            vertex_allocation_bytes + light.as_ref().map_or(0, |light| light.allocated);
+        self.metrics.vertex_allocation_bytes = vertex_allocation_bytes
+            + light.as_ref().map_or(0, |light| light.allocated)
+            + particles.map_or(0, |particles| particles.allocated);
         self.metrics.target_allocation_bytes = if depth_allocated {
             u64::from(self.target.width)
                 .checked_mul(u64::from(self.target.height))
@@ -1125,7 +1141,7 @@ impl WgpuRenderer {
         // The device must be able to hold the vertex stream before any
         // resource is loaded or the cache changes.
         self.check_vertex_stream(scene)?;
-        let prepared = self.prepare_sprites(scene, resources)?;
+        let (prepared, run_uploads) = self.prepare_sprites(scene, resources)?;
         let vertices = vertices(scene, &prepared, self.smooth.on())?;
         let (vertex_buffer, vertex_allocation_bytes) = self.ensure_vertex_buffer(&vertices)?;
         let light = self.ensure_light(scene)?;
@@ -1133,6 +1149,7 @@ impl WgpuRenderer {
         let (smooth, smooth_allocated) =
             self.ensure_smooth(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
         let finish = self.ensure_finish(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
+        let particles = self.ensure_particles(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL)?;
         let allocated = self.ensure_offscreen_target()?;
         let target = self
             .offscreen
@@ -1152,16 +1169,20 @@ impl WgpuRenderer {
                 vertices: &vertex_buffer,
                 light: light.as_ref(),
                 sprites: &prepared,
+                particles: particles.as_ref(),
                 smooth: smooth.as_ref(),
             },
             finish.as_ref(),
             scene.clear_color(),
         )?;
-        let uploaded_bytes = prepared
-            .iter()
+        let uploads = || {
+            let quads = prepared.iter().map(|sprite| sprite.uploaded_bytes);
+            quads.chain(run_uploads.iter().copied())
+        };
+        let uploaded_bytes = uploads()
             .try_fold(
                 light.as_ref().map_or(0, |light| light.uploaded),
-                |total, sprite| total.checked_add(sprite.uploaded_bytes),
+                u64::checked_add,
             )
             .ok_or(Error::LimitExceeded)?;
         let pixel_count = u64::from(self.target.width) * u64::from(self.target.height);
@@ -1169,11 +1190,13 @@ impl WgpuRenderer {
             resource_requests: prepared
                 .iter()
                 .map(|sprite| u64::from(sprite.resource_requests))
-                .sum(),
+                .sum::<u64>()
+                + run_uploads.len() as u64,
             uploaded_bytes,
             vertex_count: vertices.len() as u64,
             vertex_allocation_bytes: vertex_allocation_bytes
-                + light.as_ref().map_or(0, |light| light.allocated),
+                + light.as_ref().map_or(0, |light| light.allocated)
+                + particles.map_or(0, |particles| particles.allocated),
             target_allocation_bytes: if allocated {
                 pixel_count.checked_mul(12).ok_or(Error::LimitExceeded)?
             } else {
@@ -1348,15 +1371,19 @@ impl WgpuRenderer {
         )
     }
 
+    /// Loads every texture a scene names. Returns what its quads draw with, and
+    /// the bytes uploaded for each new texture that only particles show.
     fn prepare_sprites(
         &mut self,
         scene: &SceneBundle,
         resources: &dyn ResourceProvider,
-    ) -> Result<Vec<PreparedSprite>, Error> {
+    ) -> Result<(Vec<PreparedSprite>, Vec<u64>), Error> {
+        let run_textures = || scene.particle_runs().iter().filter_map(|run| run.texture);
         let distinct = scene
             .quads()
             .iter()
             .flat_map(|quad| scene.textures_of(quad))
+            .chain(run_textures().map(|texture| key_of_run(&texture)))
             .collect::<HashSet<_>>();
         if distinct.len() > MAXIMUM_CACHED_TEXTURES {
             return Err(Error::LimitExceeded);
@@ -1380,6 +1407,19 @@ impl WgpuRenderer {
         // whatever the cache holds. Every missing texture is decoded before
         // any is uploaded, so the scene's whole working set is known and
         // bounded first.
+        // Particles come first, run after run, there as here.
+        let mut particles = scene.particles();
+        for run in scene.particle_runs() {
+            let (own, rest) = particles.split_at(run.count);
+            particles = rest;
+            if let Some(texture) = &run.texture {
+                let key = key_of_run(texture);
+                let (width, height) =
+                    self.checked_size(key, None, resources, &distinct, &mut staging)?;
+                check_particle_frames(own, width, height)
+                    .map_err(|error| Error::Resource(error.to_string()))?;
+            }
+        }
         let mut frames = Vec::with_capacity(scene.quads().len());
         for quad in scene.quads() {
             let key = quad.texture();
@@ -1407,7 +1447,8 @@ impl WgpuRenderer {
         for (key, image) in staging.decoded {
             uploads.insert(key, self.upload_texture(key, image)?);
         }
-        self.prepared_sprites(scene, frames, uploads)
+        let sprites = self.prepared_sprites(scene, frames, &mut uploads)?;
+        Ok((sprites, uploads.into_values().collect()))
     }
 
     /// Charges a texture at its first use in the scene, staging it if it is
@@ -1420,15 +1461,27 @@ impl WgpuRenderer {
         distinct: &HashSet<TextureKey>,
         staging: &mut Staging,
     ) -> Result<TextureRect, Error> {
-        let (width, height) = if let Some(size) = staging.size(key) {
-            size
+        let (width, height) = self.checked_size(key, frame, resources, distinct, staging)?;
+        frame_in_image(frame, width, height).map_err(|error| Error::Resource(error.to_string()))
+    }
+
+    /// The same without the check, returning the texture's size.
+    fn checked_size(
+        &mut self,
+        key: TextureKey,
+        frame: Option<TextureRect>,
+        resources: &dyn ResourceProvider,
+        distinct: &HashSet<TextureKey>,
+        staging: &mut Staging,
+    ) -> Result<(u32, u32), Error> {
+        if let Some(size) = staging.size(key) {
+            Ok(size)
         } else if let Some(cached) = self.textures.get(&key) {
             staging.charge_cached(key, &cached.image)?;
-            (cached.image.width(), cached.image.height())
+            Ok((cached.image.width(), cached.image.height()))
         } else {
-            self.stage_texture(key, frame, resources, distinct, staging)?
-        };
-        frame_in_image(frame, width, height).map_err(|error| Error::Resource(error.to_string()))
+            self.stage_texture(key, frame, resources, distinct, staging)
+        }
     }
 
     /// Loads, checks and decodes the missing texture `key`, returning
@@ -1505,9 +1558,10 @@ impl WgpuRenderer {
         &self,
         scene: &SceneBundle,
         frames: Vec<TextureRect>,
-        mut uploads: HashMap<TextureKey, u64>,
+        uploads: &mut HashMap<TextureKey, u64>,
     ) -> Result<Vec<PreparedSprite>, Error> {
         let mut prepared = Vec::with_capacity(scene.quads().len());
+        let mut bent = 0;
         for (quad, frame) in scene.quads().iter().zip(frames) {
             let key = quad.texture();
             let cached = self.cached(key)?;
@@ -1523,8 +1577,10 @@ impl WgpuRenderer {
                 Some(relief) => {
                     let key = relief.texture();
                     loaded[1] = uploads.remove(&key);
+                    bent += 1;
                     Some(Box::new(PreparedRelief {
                         key,
+                        place: bent - 1,
                         binding: self.cached(key)?.nearest.clone(),
                     }))
                 }
@@ -2417,6 +2473,7 @@ struct SceneDraws<'a> {
     vertices: &'a wgpu::Buffer,
     light: Option<&'a LightBinding>,
     sprites: &'a [PreparedSprite],
+    particles: Option<&'a ParticleDraws>,
     /// Where the world is drawn first, if edges are smooth.
     smooth: Option<&'a SmoothDraws>,
 }
@@ -2452,7 +2509,7 @@ fn encode_frame(
             return smooth.encode(encoder, pipelines, color_view, depth_view, draws, clear);
         }
         let mut pass = begin_scene_pass(encoder, color_view, depth_view, clear);
-        return draws.encode(&mut pass, pipelines, 0..count);
+        return draws.encode_world(&mut pass, pipelines, 0..count);
     };
     {
         let world = &finish.frame.world;
@@ -2460,7 +2517,7 @@ fn encode_frame(
             Some(smooth) => smooth.begin_world(encoder, world, clear),
             None => begin_scene_pass(encoder, world, depth_view, clear),
         };
-        draws.encode(&mut pass, &finish.pipelines, 0..finish.world)?;
+        draws.encode_world(&mut pass, &finish.pipelines, 0..finish.world)?;
     }
     finish.frame.encode_blocks(encoder);
     let mut pass = begin_scene_pass(encoder, color_view, depth_view, clear);
@@ -2526,6 +2583,27 @@ fn begin_pass<'encoder>(
 }
 
 impl SceneDraws<'_> {
+    /// Draws the first quads with every particle between them; no particle
+    /// comes after the world.
+    fn encode_world(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipelines: &ScenePipelines,
+        range: std::ops::Range<usize>,
+    ) -> Result<(), Error> {
+        let mut start = range.start;
+        if let Some(particles) = self.particles {
+            for (run, quads) in particles.places().enumerate() {
+                if quads > start {
+                    self.encode(pass, pipelines, start..quads)?;
+                    start = quads;
+                }
+                particles.draw(pass, run);
+            }
+        }
+        self.encode(pass, pipelines, start..range.end)
+    }
+
     /// Draws a range of the quads.
     fn encode(
         &self,
@@ -2552,10 +2630,6 @@ impl SceneDraws<'_> {
         // same way share one draw call; order is unchanged.
         let mut current = None;
         let mut start = range.start;
-        // Quads with a relief map before `start`: only those have relief
-        // vertices.
-        let is_bent = |sprite: &&PreparedSprite| sprite.relief.is_some();
-        let mut bent = sprites[..start].iter().filter(is_bent).count();
         // Whether the first two vertex buffers are bound from their start.
         let mut whole = false;
         while start < sprites.len() {
@@ -2603,10 +2677,9 @@ impl SceneDraws<'_> {
                     1,
                     light.vertices.slice(bytes_before::<LightVertex>(start)..),
                 );
-                pass.set_vertex_buffer(2, ways.slice(bytes_before::<ReliefVertex>(bent)..));
+                pass.set_vertex_buffer(2, ways.slice(bytes_before::<ReliefVertex>(map.place)..));
                 pass.set_bind_group(2, &map.binding, &[]);
                 pass.draw(0..vertex_index(end - start)?, 0..1);
-                bent += end - start;
                 whole = false;
             } else {
                 if !whole {
@@ -2687,6 +2760,8 @@ impl Vertex {
 /// The relief map of a sprite.
 struct PreparedRelief {
     key: TextureKey,
+    /// How many quads before it have one too: only those have relief vertices.
+    place: usize,
     binding: wgpu::BindGroup,
 }
 
@@ -3075,9 +3150,9 @@ mod tests {
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
         fog_world_scene, grade_world_scene, graded_bloom_world_scene, iso_world_scene,
         levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
-        offscreen_target, show_through_world_scene, sky_world_scene, storeys_world_scene,
-        synthetic_provider, synthetic_scene, terrain_world_scene, top_down_world_scene,
-        water_world_scene, world_provider,
+        offscreen_target, pivot_world_scene, show_through_world_scene, sky_world_scene,
+        storeys_world_scene, surfaces_world_scene, synthetic_provider, synthetic_scene,
+        terrain_world_scene, top_down_world_scene, water_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -3306,26 +3381,9 @@ mod tests {
         assert_eq!(decode_admission(BYTES - 8, 4, 0, 16), Admission::Exceeds);
     }
 
-    #[test]
-    fn scenes_reuse_and_evict_cached_textures_by_working_set() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(16, 16)) else {
-            eprintln!("skipping GPU cache test: no supported adapter");
-            return;
-        };
-        let scene = synthetic_scene(16, 16).unwrap();
-        let render = |renderer: &mut WgpuRenderer| {
-            renderer
-                .render(RenderRequest {
-                    scene: &scene,
-                    resources: synthetic_provider().unwrap(),
-                })
-                .unwrap()
-                .metrics
-        };
-        assert_eq!(render(&mut renderer).resource_requests, 1);
-        assert_eq!(render(&mut renderer).resource_requests, 0);
-        // A full cache of unused textures is evicted, but the scene's own
-        // texture stays cached and is not requested again.
+    /// Adds as many textures as the cache may hold, which no scene uses, so
+    /// the next frame evicts. There must be one to copy.
+    pub(crate) fn fill_texture_cache(renderer: &mut WgpuRenderer) {
         let unused = renderer.textures.values().next().map(|entry| {
             (
                 entry.image.clone(),
@@ -3348,6 +3406,29 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn scenes_reuse_and_evict_cached_textures_by_working_set() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(16, 16)) else {
+            eprintln!("skipping GPU cache test: no supported adapter");
+            return;
+        };
+        let scene = synthetic_scene(16, 16).unwrap();
+        let render = |renderer: &mut WgpuRenderer| {
+            renderer
+                .render(RenderRequest {
+                    scene: &scene,
+                    resources: synthetic_provider().unwrap(),
+                })
+                .unwrap()
+                .metrics
+        };
+        assert_eq!(render(&mut renderer).resource_requests, 1);
+        assert_eq!(render(&mut renderer).resource_requests, 0);
+        // A full cache of unused textures is evicted, but the scene's own
+        // texture stays cached and is not requested again.
+        fill_texture_cache(&mut renderer);
         assert_eq!(render(&mut renderer).resource_requests, 0);
         assert!(renderer.textures.len() <= super::MAXIMUM_CACHED_TEXTURES);
     }
@@ -4089,10 +4170,12 @@ mod tests {
             top_down_world_scene(96, 64).unwrap(),
             levels_world_scene(224, 160).unwrap(),
             terrain_world_scene(224, 192).unwrap(),
+            surfaces_world_scene(288, 224).unwrap(),
             lit_world_scene(256, 192).unwrap(),
             storeys_world_scene(256, 192).unwrap(),
             sky_world_scene(256, 192).unwrap(),
             contact_world_scene(192, 128).unwrap(),
+            pivot_world_scene(256, 192).unwrap(),
             bloom_world_scene(255, 190).unwrap(),
             water_world_scene(192, 128).unwrap(),
             lit_water_world_scene(255, 190).unwrap(),

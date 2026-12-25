@@ -8,12 +8,16 @@ mod corpus;
 mod crowd;
 #[cfg(test)]
 mod ground_first;
+mod particles;
+#[cfg(test)]
+mod pivots;
 mod relief;
 #[cfg(test)]
 mod seams;
 #[cfg(test)]
 mod sheet_frames;
 mod smooth;
+mod surfaces;
 mod ui;
 mod world;
 pub use atlas::{
@@ -25,19 +29,21 @@ pub use crowd::{
     CROWD_ATLAS_ID, CROWD_FRAME, CROWD_LAYER_IDS, CROWD_SHEET, CROWD_TILE, CROWD_TILES_ID, Crowd,
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
 };
+pub use particles::{art_and_quad_scenes, particles_scene};
 pub use relief::{
     LEVEL_MAP_ID, RELIEF_ART_ID, RELIEF_MAP_ID, digest_of, level_map, leveled, relief_art,
     relief_map, relief_provider, relief_scene, with_quads, with_reliefs,
 };
 pub use smooth::smooth_world_scene;
+pub use surfaces::surfaces_world_scene;
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
 pub use world::{
     GroundArt, bloom_world_scene, contact_world_scene, faces_world_scene, facing_world_scene,
     fog_world_scene, grade_world_scene, graded_bloom_world_scene, ground_grid_provider,
     ground_grid_scene, ground_grid_view, iso_world_scene, levels_world_scene,
-    lit_show_through_world_scene, lit_water_world_scene, lit_world_scene, shapes_world_scene,
-    show_through_world_scene, sky_world_scene, storeys_world_scene, terrain_world_scene,
-    top_down_world_scene, water_world_scene, world_provider, world_texture,
+    lit_show_through_world_scene, lit_water_world_scene, lit_world_scene, pivot_world_scene,
+    shapes_world_scene, show_through_world_scene, sky_world_scene, storeys_world_scene,
+    terrain_world_scene, top_down_world_scene, water_world_scene, world_provider, world_texture,
 };
 
 use sha2::{Digest, Sha256};
@@ -74,6 +80,49 @@ pub const LIGHT_VERTEX_BYTES: u64 = 24;
 /// relief map: three ways of four `i16` and the map's origin as two `u16`. In
 /// a scene with such a quad, all quads take light bytes too.
 pub const RELIEF_VERTEX_BYTES: u64 = 28;
+/// The decoded textures of one scene, loaded when first asked for.
+pub(crate) struct Images<'a> {
+    resources: &'a dyn ResourceProvider,
+    loaded: HashMap<TextureIdentity, Arc<Rgba8Image>>,
+    bytes: u64,
+}
+
+impl<'a> Images<'a> {
+    fn new(resources: &'a dyn ResourceProvider) -> Self {
+        Self {
+            resources,
+            loaded: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    pub(crate) fn get(&mut self, key: TextureIdentity) -> Result<Arc<Rgba8Image>, RenderError> {
+        if let Some(image) = self.loaded.get(&key) {
+            return Ok(image.clone());
+        }
+        let blob = self
+            .resources
+            .load(ResourceRequest {
+                id: key.0,
+                revision: key.1,
+                digest: key.2,
+                maximum_bytes: DEFAULT_MAXIMUM_RESOURCE_BYTES,
+            })
+            .map_err(|error| RenderError::Resource(error.to_string()))?;
+        charge_before_decoding(self.bytes, &blob)?;
+        let image = Arc::new(
+            Rgba8Image::decode(&blob, 8_192, 16_777_216)
+                .map_err(|error| RenderError::Resource(error.to_string()))?,
+        );
+        self.bytes = add_working_set_bytes(self.bytes, image.pixels().len() as u64)
+            .map_err(|_| RenderError::LimitExceeded)?;
+        self.loaded.insert(key, image.clone());
+        Ok(image)
+    }
+}
+
+/// Bytes the shared WGPU backend sends for each particle.
+pub const PARTICLE_BYTES: u64 = 32;
 
 #[derive(Default)]
 pub struct FakeResourceProvider {
@@ -242,50 +291,30 @@ impl Renderer for ReferenceRenderer {
             .quads()
             .iter()
             .flat_map(|quad| request.scene.textures_of(quad))
+            .chain(particles::run_textures(request.scene))
             .collect::<std::collections::HashSet<_>>();
         if distinct.len() > MAXIMUM_SCENE_TEXTURES {
             return Err(RenderError::LimitExceeded);
         }
-        let mut uploaded_bytes = 0_u64;
-        let mut resource_requests = 0_u64;
-        let mut images: HashMap<TextureIdentity, Arc<Rgba8Image>> =
-            HashMap::with_capacity(distinct.len());
-        let mut load = |key: TextureIdentity| {
-            if let Some(image) = images.get(&key) {
-                return Ok(image.clone());
-            }
-            let blob = request
-                .resources
-                .load(ResourceRequest {
-                    id: key.0,
-                    revision: key.1,
-                    digest: key.2,
-                    maximum_bytes: DEFAULT_MAXIMUM_RESOURCE_BYTES,
-                })
-                .map_err(resource_error)?;
-            charge_before_decoding(uploaded_bytes, &blob)?;
-            let image =
-                Arc::new(Rgba8Image::decode(&blob, 8_192, 16_777_216).map_err(resource_error)?);
-            uploaded_bytes = add_working_set_bytes(uploaded_bytes, image.pixels().len() as u64)
-                .map_err(|_| RenderError::LimitExceeded)?;
-            resource_requests += 1;
-            images.insert(key, image.clone());
-            Ok(image)
-        };
+        let mut images = Images::new(request.resources.as_ref());
+        // The textures of particles are loaded and checked before any quad's.
+        let runs = particles::prepare(request.scene, &mut images)?;
+        let mut runs = runs.iter().peekable();
         let world = request.scene.world_quads();
         // Where art that may show through what covers it is in sight.
         let mut marks = vec![false; pixel_count];
         let mut smooth = SmoothFrame::new(&self.samples, clear, pixel_count);
         for (index, quad) in request.scene.quads().iter().enumerate() {
+            particles::draw_before(index, &mut runs, &mut output, &mut smooth);
             if index == world {
                 smooth.resolve(&mut output.rgba8);
                 finish(&mut output, request.scene);
             }
-            let image = load(quad.texture())?;
+            let image = images.get(quad.texture())?;
             let frame = quad_frame(quad, &image).map_err(resource_error)?;
             // A quad's map is loaded and checked right after its art.
             let relief = request.scene.relief_of(quad).map(|relief| {
-                let map = load(relief.texture())?;
+                let map = images.get(relief.texture())?;
                 let part = Some(relief_part(relief, frame));
                 let part =
                     frame_in_image(part, map.width(), map.height()).map_err(resource_error)?;
@@ -307,13 +336,19 @@ impl Renderer for ReferenceRenderer {
                 smooth.draw(&art, [self.target.width, self.target.height]);
             }
         }
+        particles::draw_before(
+            request.scene.quads().len(),
+            &mut runs,
+            &mut output,
+            &mut smooth,
+        );
         if world == request.scene.quads().len() {
             smooth.resolve(&mut output.rgba8);
             finish(&mut output, request.scene);
         }
         output.metrics.frames_submitted = 1;
-        output.metrics.resource_requests = resource_requests;
-        output.metrics.uploaded_bytes = uploaded_bytes;
+        output.metrics.resource_requests = images.loaded.len() as u64;
+        output.metrics.uploaded_bytes = images.bytes;
         output.metrics.vertex_count = (request.scene.quads().len() as u64) * 6;
         let quads = request.scene.quads();
         let bent = quads.iter().filter(|quad| quad.relief.is_some()).count() as u64;
@@ -324,7 +359,8 @@ impl Renderer for ReferenceRenderer {
         };
         output.metrics.vertex_allocation_bytes = output.metrics.vertex_count
             * (VERTEX_BYTES + light_bytes)
-            + bent * 6 * RELIEF_VERTEX_BYTES;
+            + bent * 6 * RELIEF_VERTEX_BYTES
+            + request.scene.particles().len() as u64 * PARTICLE_BYTES;
         output.metrics.target_allocation_bytes = (pixel_count as u64) * 11 + smooth.allocated();
         output.validate()?;
         Ok(output)

@@ -13,7 +13,7 @@ use tilewright_scene::{
     SemanticId, TextureRect, WATER_REPEAT,
 };
 
-fn texture(id: u64, width: u32, height: u32) -> TextureRef {
+pub(crate) fn texture(id: u64, width: u32, height: u32) -> TextureRef {
     TextureRef {
         id: ResourceId(id),
         revision: 1,
@@ -23,7 +23,7 @@ fn texture(id: u64, width: u32, height: u32) -> TextureRef {
     }
 }
 
-fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
+pub(crate) fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
     WorldView {
         revision: 1,
         clock_millis: 0,
@@ -43,6 +43,7 @@ fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
         stretch: Stretch::default(),
         ground_layer_ranks: 2,
         levels: std::collections::BTreeMap::new(),
+        surfaces: std::collections::BTreeMap::new(),
         cutaway: None,
         fog: std::collections::BTreeMap::new(),
         fog_style: crate::FogStyle::default(),
@@ -60,11 +61,16 @@ fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
     }
 }
 
-fn ground(id: u32, tile: [i64; 2]) -> WorldObject {
+pub(crate) fn ground(id: u32, tile: [i64; 2]) -> WorldObject {
     WorldObject::new(SemanticId(id), tile, 1, Anchor::Ground, texture(1, 48, 23))
 }
 
-fn field(origin: [i64; 2], width: u32, height: u32, heights: &[Option<i32>]) -> HeightField {
+pub(crate) fn field(
+    origin: [i64; 2],
+    width: u32,
+    height: u32,
+    heights: &[Option<i32>],
+) -> HeightField {
     HeightField {
         origin,
         width,
@@ -84,7 +90,7 @@ fn painter_ids(view: &WorldView) -> Vec<u32> {
     order
 }
 
-fn quads_of(view: &WorldView, id: u32) -> Vec<Quad> {
+pub(crate) fn quads_of(view: &WorldView, id: u32) -> Vec<Quad> {
     compile(view, SceneLimits::default())
         .unwrap()
         .quads()
@@ -1314,7 +1320,7 @@ fn ground_tie_offset_and_margin_keep_their_reviewed_values() {
 
 /// A larger isometric view centred near the origin, so no test tile is
 /// culled.
-fn ground_first_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
+pub(crate) fn ground_first_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
     let mut view = iso_view(objects, heights);
     view.camera.width = 320;
     view.camera.height = 240;
@@ -1691,7 +1697,7 @@ fn huge_offsets_cannot_overflow_the_ground_first_columns() {
 /// on (0, 0) sunk below the flat ground so any tile it reaches is held
 /// back. (2, -1) and (-1, 2) are on diagonal 1 at columns 3 and -3, 72 px
 /// either side of the object's foot.
-fn reached(object: WorldObject, zoom: f32, heights: HeightField) -> Vec<bool> {
+pub(crate) fn reached(object: WorldObject, zoom: f32, heights: HeightField) -> Vec<bool> {
     let mut view = ground_first_view(
         vec![
             object,
@@ -1706,7 +1712,7 @@ fn reached(object: WorldObject, zoom: f32, heights: HeightField) -> Vec<bool> {
         .ground_first(&view, &view.objects.iter().collect::<Vec<_>>())
 }
 
-fn sunk(width: u32, height: u32) -> WorldObject {
+pub(crate) fn sunk(width: u32, height: u32) -> WorldObject {
     let mut object = WorldObject::new(
         SemanticId(10),
         [0, 0],

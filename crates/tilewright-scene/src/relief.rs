@@ -118,8 +118,8 @@ pub fn entry<'list>(reliefs: &'list [QuadRelief], quad: &Quad) -> Option<&'list 
 mod tests {
     use super::*;
     use crate::{
-        Error, Glow, Layer, QuadWater, Sampling, SceneBundle, SceneLimits, SemanticId, Sprite,
-        Viewport,
+        Error, Glow, Layer, Particle, ParticleRun, ParticleShape, ParticleTexture, QuadWater,
+        Sampling, SceneBundle, SceneLimits, SemanticId, Sprite, Viewport,
     };
 
     fn relief() -> QuadRelief {
@@ -340,6 +340,48 @@ mod tests {
                 .is_ok()
             );
         }
+    }
+
+    /// Particles are checked after the quads, and may not go past what the
+    /// quads with their maps leave.
+    #[test]
+    fn maps_count_beside_the_textures_of_particles() {
+        let maps = (0..4_095).map(|index| QuadRelief {
+            resource_id: ResourceId(index + 2),
+            ..relief()
+        });
+        let quads = (0_u16..4_095).map(|part| Quad {
+            part,
+            relief: Some(part.into()),
+            ..quad()
+        });
+        let limits = SceneLimits::default();
+        let full = scene(maps.collect(), quads, limits.maximum_raster_samples).unwrap();
+        let showing = |texture: TextureIdentity| {
+            let particle = Particle {
+                center: [8, 8],
+                half: [8, 8],
+                turn: Particle::UPRIGHT,
+                color: [255; 4],
+                shine: 0,
+                shape: ParticleShape::Spot,
+            };
+            let run = ParticleRun {
+                quads: 0,
+                count: 1,
+                texture: Some(ParticleTexture {
+                    resource_id: texture.0,
+                    resource_revision: texture.1,
+                    resource_digest: texture.2,
+                }),
+            };
+            let with = full.clone();
+            with.with_particles(vec![particle], vec![run], limits).err()
+        };
+        let known = full.reliefs()[9].texture();
+        assert_eq!(showing(known), None);
+        let new = (ResourceId(1 << 40), known.1, known.2);
+        assert_eq!(showing(new), Some(Error::LimitExceeded));
     }
 
     #[test]

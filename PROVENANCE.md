@@ -7,8 +7,9 @@ compatible with MIT and record the exact source, revision, destination,
 transformation, and notice here. GPL/AGPL material is never copied, adapted, or
 used as a build or runtime dependency.
 
-The only adapted implementation technique is the SDL3 raw-window-handle bridge
-identified in `THIRD_PARTY_NOTICES.md`. Its exact source is the MIT-licensed
+Two parts adapt outside code, both identified in `THIRD_PARTY_NOTICES.md`: the
+[browser page helpers](#browser-page-helpers) and the SDL3 raw-window-handle
+bridge. The bridge's exact source is the MIT-licensed
 `sdl3` crate version 0.18.4 from crates.io, file
 `examples/raw-window-handle-with-wgpu/main.rs`. Dependency identity and checksum
 are fixed by `Cargo.lock`; the dependency is also retained normally rather than
@@ -27,6 +28,27 @@ any game or third-party art. `corpus/manifest.json` records every fixture
 texture's identity, size, SHA-256, source, author, license, transformation
 and notice; validation regenerates the identities and digests and checks the
 provenance fields.
+
+## Browser page helpers
+
+Five modules in `packages/tilewright-render/src/` are adapted from the
+MIT-licensed TypeScript of
+[`atrinik/web-client`](https://github.com/atrinik/web-client) at revision
+`189ba782c5650c5bbaf007fa7f6405c533d6fdc7`, Copyright (c) 2026 Atrinik
+contributors. `THIRD_PARTY_NOTICES.md` retains its notice.
+
+| Destination | Source | Changes |
+| --- | --- | --- |
+| `create.ts` | `web/src/renderer.ts` | A function without state in place of a class: the caller orders the backends. It returns the canvas and every failure, passes over WebGPU without an adapter, and does not retry the caller's mistakes. Preloading is left out. |
+| `window.ts` | `web/src/world/grid.ts` | Sizes and steps are options, and it follows a point. The window and the record of what was sent are one class with a setter for each kind, which copies its values, checks them and takes an optional area. Finding a level's area and spreading values over edges are left out. |
+| `fades.ts` | `web/src/world/fades.ts` | Object IDs in place of names; the duration and shadow steps are options. Fades are worked out from their start, not added up. |
+| `outline.ts` | `web/src/assets/outline.ts` | Colours, widths and the alpha limit are options; lines grow from their rim; sizes are checked. Choosing points on a picture is left out. |
+| `png.ts` | `web/src/assets/pixels.ts` | Takes bytes too, checks the first chunk's length, and returns the size or a typed error. Decoding is left out. |
+
+Their tests in `packages/tilewright-render/test/` (`create`, `window`, `fades`
+and `pictures`) are new; the cases follow `web/test/version.test.ts`,
+`web/test/grid.test.ts` and the fading cases of `web/test/scene.test.ts` at the
+same revision. No art, game data or other file of that repository was used.
 
 ## Bundled UI font data
 

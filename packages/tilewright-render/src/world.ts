@@ -60,6 +60,14 @@ export interface StretchInput {
   readonly rule?: 'mean' | 'max' | 'min';
   /** Neighbours whose heights differ by more keep a hard edge. */
   readonly cliffThreshold?: number;
+  /**
+   * Whether tiles that differ by at most `cliffThreshold` always meet along
+   * their whole edge, however the ground lies around them; false by default.
+   * Set it with a `cliffThreshold` lower than a slope's fall over two tiles,
+   * where neighbours can otherwise tear apart. Isometric standing art without
+   * `faces` then stands on the bent ground at the front corner of its tile.
+   */
+  readonly linkedCorners?: boolean;
   /** Screen pixels per height unit at zoom 1; 1 by default. */
   readonly pixelsPerUnit?: number;
 }
@@ -71,6 +79,8 @@ export interface FrameInput {
   readonly frame?: TextureRect;
   /** How long the frame shows, in milliseconds. */
   readonly millis?: number;
+  /** As the `pivot` of an object, for this frame. */
+  readonly pivot?: Point | undefined;
 }
 
 export interface AnimationInput {
@@ -91,6 +101,25 @@ export interface WorldObjectInput {
   readonly texture?: TextureIdentity;
   /** The part of `texture` shown; all of it when absent. */
   readonly frame?: TextureRect;
+  /**
+   * The point of the picture that lies where standing art is anchored, on the
+   * front corner of the object's footprint (in a top-down world, the middle of
+   * its front edge): in the picture's own pixels to the right of and down from
+   * its top left, up to 16,384 away and also outside it. The middle of its
+   * bottom edge when absent or `undefined`. It scales with the object and moves
+   * the picture, its glow and what is picked, but not the shadows or the order.
+   * The picture takes the light where it then lies, as with `offset`.
+   * `rotation` still turns the placed picture about its centre.
+   *
+   * Pictures that must stay together, such as the layers of a figure or its
+   * standing and walking animations, all name a pivot or none: where a texel is
+   * not a whole number of pixels wide, one with a pivot and one without shift
+   * against each other by a pixel as the camera moves.
+   *
+   * Goes with `texture`; the frames of an `animation` have their own. Ground
+   * takes one in an isometric world only, and `shapes` and `faces` take none.
+   */
+  readonly pivot?: Point | undefined;
   readonly animation?: AnimationInput;
   /** Layer order within a tile, 0 (the default) to 65,535; higher draws later. */
   readonly rank?: number;
@@ -118,13 +147,19 @@ export interface WorldObjectInput {
   };
   /**
    * Draw opaque tall art again after its next neighbours. Isometric worlds
-   * ignore this for objects below their highest level.
+   * ignore this for objects below their highest level, or below the highest
+   * surface of their level.
    */
   readonly doubleDraw?: boolean;
   /** Whether picking reports the object; true by default. */
   readonly pickable?: boolean;
   /** The level the object is on: 0 (the default) or one set with `setLevel`. */
   readonly level?: number;
+  /**
+   * The ground of its level the object is on: 0 (the default) for the level's
+   * own, or one set with `setSurface`.
+   */
+  readonly surface?: number;
   /** Covers its own level, as a roof does, so a cutaway there can open it. */
   readonly overhead?: boolean;
   /**
@@ -187,9 +222,9 @@ export interface WorldObjectInput {
   /**
    * Draws these flat faces, in this order, for things with a shape such as
    * walls and roofs; at most 1,024. Only for `standing` objects, and without
-   * `scale`, `rotation`, `glow`, `contact`, `showThrough` or `doubleDraw`. The
-   * object draws at one place in the order, so a long wall is best one object a
-   * tile.
+   * `pivot`, `scale`, `rotation`, `glow`, `contact`, `showThrough` or
+   * `doubleDraw`. The object draws at one place in the order, so a long wall is
+   * best one object a tile.
    */
   readonly faces?: readonly FaceInput[];
   /**
@@ -199,6 +234,13 @@ export interface WorldObjectInput {
    */
   readonly shapes?: readonly ShapeInput[];
 }
+
+/** Changes to an object; a field given as `undefined` goes back to its default. */
+export type WorldObjectChanges = Partial<Pick<WorldObjectInput, 'tile' | 'anchor'>> & {
+  readonly [Field in Exclude<keyof WorldObjectInput, 'id' | 'tile' | 'anchor'>]?:
+    | WorldObjectInput[Field]
+    | undefined;
+};
 
 /** Tile x, tile y and up. */
 export type Point3 = readonly [number, number, number];
@@ -419,6 +461,9 @@ const FLAG_EMISSIVE = 1 << 8;
 const FLAG_SHADOW = 1 << 9;
 const FLAG_CONTACT = 1 << 10;
 const FLAG_WATER = 1 << 11;
+const FLAG_PIVOTS = 1 << 12;
+const PIVOT_WORDS = 2;
+const MAXIMUM_PIVOT = 16_384;
 const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
@@ -500,6 +545,21 @@ function choice<T extends object>(table: T, value: string, name: string): T[keyo
   return table[value as keyof T];
 }
 
+/** Writes a pivot, or twice NaN where a frame has none. */
+function writePivot(floats: Float32Array, base: number, pivot: Point | undefined): void {
+  if (pivot === undefined) {
+    floats.fill(Number.NaN, base, base + PIVOT_WORDS);
+    return;
+  }
+  writeNumbers(floats, base, pivot, PIVOT_WORDS, 'pivot');
+  if (!(Math.abs(floats[base]) <= MAXIMUM_PIVOT && Math.abs(floats[base + 1]) <= MAXIMUM_PIVOT)) {
+    throw new TilewrightError(
+      'invalid-argument',
+      `pivot must be two numbers from -${MAXIMUM_PIVOT} to ${MAXIMUM_PIVOT}`,
+    );
+  }
+}
+
 /** Packs one object; `docs/WEB.md` documents the record. */
 function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   const { animation, glow, faces = [], shapes = [] } = object;
@@ -513,21 +573,42 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   if (object.texture === undefined && object.frame !== undefined) {
     throw new TilewrightError('invalid-argument', 'only a texture takes a frame here');
   }
+  if (object.texture === undefined && object.pivot !== undefined) {
+    throw new TilewrightError(
+      'invalid-argument',
+      'only a texture takes a pivot here; the frames of an animation have their own',
+    );
+  }
   const frames: readonly FrameInput[] =
     animation?.frames ??
-    [{ texture: texture as TextureIdentity, ...(object.frame && { frame: object.frame }) }];
+    [
+      {
+        texture: texture as TextureIdentity,
+        ...(object.frame && { frame: object.frame }),
+        pivot: object.pivot,
+      },
+    ];
   if (frames.length > MAXIMUM_FRAMES) {
     throw new TilewrightError('limit-exceeded', `an animation holds at most ${MAXIMUM_FRAMES} frames`);
   }
   if (object.anchor !== 'ground' && object.anchor !== 'standing') {
     throw new TilewrightError('invalid-argument', `unknown anchor ${String(object.anchor)}`);
   }
+  const pivots = frames.some((frame) => frame.pivot !== undefined) ? frames : [];
+  if (pivots.length > 0 && object.anchor === 'ground' && projection.kind === 'top-down') {
+    throw new TilewrightError(
+      'invalid-argument',
+      'top-down ground is stretched over its footprint and takes no pivot',
+    );
+  }
   const records: readonly FrameInput[] = object.cliff ? [...frames, object.cliff] : frames;
   if (faces.length > MAXIMUM_FACES) {
     throw new TilewrightError('limit-exceeded', `an object holds at most ${MAXIMUM_FACES} faces`);
   }
   const packed = packShapes(shapes, projection);
-  const end = HEAD_WORDS + records.length * FRAME_WORDS + faces.length * FACE_WORDS;
+  const pivotBase = HEAD_WORDS + records.length * FRAME_WORDS;
+  const faceBase = pivotBase + pivots.length * PIVOT_WORDS;
+  const end = faceBase + faces.length * FACE_WORDS;
   const words = new Uint32Array(end + packed.length);
   words.set(packed, end);
   const floats = new Float32Array(words.buffer);
@@ -544,6 +625,7 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     (object.shadow ? FLAG_SHADOW : 0) |
     (object.contact ? FLAG_CONTACT : 0) |
     (object.water ? FLAG_WATER : 0) |
+    (pivots.length > 0 ? FLAG_PIVOTS : 0) |
     choice(MODES, animation?.mode ?? 'loop', 'animation mode');
   const subLayer = integer(object.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
   words[2] = integer(object.rank ?? 0, 'rank', 0, 0xffff) | (subLayer << 16);
@@ -567,7 +649,8 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     words[25] = integer(glow.pulseMillis ?? 0, 'pulseMillis', 0, U32_MAX);
   }
   words[26] = frames.length;
-  words[27] = levelNumber(object.level ?? 0);
+  const surface = integer(object.surface ?? 0, 'surface', 0, 0xffff);
+  words[27] = (levelNumber(object.level ?? 0) & 0xffff) | (surface << 16);
   if (object.shadow) {
     floats[28] = finite(object.shadow.height, 'shadow height');
     floats[29] = finite(object.shadow.radius ?? 0.35, 'shadow radius');
@@ -589,8 +672,9 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   words[40] = faces.length;
   words[41] = shapes.length;
   records.forEach((frame, index) => writeFrame(words, HEAD_WORDS + index * FRAME_WORDS, frame));
+  pivots.forEach((frame, index) => writePivot(floats, pivotBase + index * PIVOT_WORDS, frame.pivot));
   faces.forEach((face, index) => {
-    const base = HEAD_WORDS + records.length * FRAME_WORDS + index * FACE_WORDS;
+    const base = faceBase + index * FACE_WORDS;
     if (face.normal && face.normals) {
       throw new TilewrightError('invalid-argument', 'a face takes a normal or normals, not both');
     }
@@ -644,6 +728,8 @@ export class World {
   #changes = new Map<number, Changed | null>();
   #cleared = false;
   #size = 0;
+  /** Objects on their way out, which a submit may do without. */
+  readonly #ghosts = new Set<number>();
   /** Settings to send, by name, so the last of each wins. */
   #settings = new Map<string, (world: WebWorld) => void>();
   /** The settings the world was made with, until a submit has sent them. */
@@ -711,8 +797,13 @@ export class World {
     return this;
   }
 
-  /** Changes some fields of an object, such as its `tile` or `offset`. */
-  update(id: number, changes: Partial<Omit<WorldObjectInput, 'id'>>): this {
+  /**
+   * Changes some fields of an object, such as its `tile` or `offset`. A field
+   * given as `undefined` goes back to its default, so `{ pivot: undefined }`
+   * takes the pivot away; only `tile` and `anchor` have none. A new `texture` keeps the old `frame` and `pivot`
+   * unless they are given too.
+   */
+  update(id: number, changes: WorldObjectChanges): this {
     const object = this.get(id);
     if (object === undefined) {
       throw new TilewrightError('invalid-argument', `the world has no object ${id}`);
@@ -727,6 +818,7 @@ export class World {
       this.#changes.set(id, null);
       this.#size -= 1;
     }
+    this.#ghosts.delete(id);
     return had;
   }
 
@@ -734,6 +826,7 @@ export class World {
   clear(): this {
     this.#cleared = true;
     this.#changes.clear();
+    this.#ghosts.clear();
     this.#size = 0;
     return this;
   }
@@ -801,6 +894,27 @@ export class World {
     const elevation = integer(input.elevation, 'elevation', -0x8000_0000, 0x7fff_ffff);
     const values = heightsArguments(input.heights ?? FLAT);
     this.#settings.set(`level ${level}`, (world) => world.setLevel(level, elevation, ...values));
+    return this;
+  }
+
+  /**
+   * Adds or replaces more ground over a level's own, such as a bridge, or
+   * removes it with `null`. `surface` is its number, from 1 up; a higher one
+   * draws later, so it should lie higher. Heights are relative to the level's
+   * elevation. The surface lies only where it has a height, so ground may
+   * not be put on its other tiles. Every object's surface must exist when the
+   * changes are submitted.
+   */
+  setSurface(level: number, surface: number, heights: HeightsInput | null): this {
+    levelNumber(level);
+    integer(surface, 'surface', 1, 0xffff);
+    const key = `surface ${level} ${surface}`;
+    if (heights === null) {
+      this.#settings.set(key, (world) => world.removeSurface(level, surface));
+      return this;
+    }
+    const values = heightsArguments(heights);
+    this.#settings.set(key, (world) => world.setSurface(level, surface, ...values));
     return this;
   }
 
@@ -1022,7 +1136,11 @@ export class World {
         : integer(stretch.cliffThreshold, 'cliffThreshold', 0, 0x7fff_ffff);
     const pixels = finite(stretch.pixelsPerUnit ?? 1, 'pixelsPerUnit');
     const enabled = stretch.enabled ?? true;
-    this.#settings.set('stretch', (world) => world.setStretch(enabled, rule, cliff, pixels));
+    const linked = stretch.linkedCorners ?? false;
+    if (typeof linked !== 'boolean') {
+      throw new TilewrightError('invalid-argument', 'linkedCorners must be a boolean');
+    }
+    this.#settings.set('stretch', (world) => world.setStretch(enabled, rule, cliff, linked, pixels));
     return this;
   }
 
@@ -1039,6 +1157,32 @@ export class World {
   }
 
   /**
+   * The IDs of objects that are only there to fade away. A submit that is refused
+   * with them is tried again without them. Not part of the public API: only
+   * `Fades` uses it.
+   */
+  static ghosts(self: World): Set<number> {
+    return self.#ghosts;
+  }
+
+  /** Takes the ghosts out of `changes` after a refusal; returns whether there were any. */
+  #dropGhosts(changes: Map<number, Changed | null>, cleared: boolean, error: unknown): boolean {
+    if (error instanceof WebAssembly.RuntimeError || TilewrightError.from(error).code === 'busy') {
+      return false;
+    }
+    let dropped = false;
+    for (const id of this.#ghosts) {
+      if (changes.has(id) ? changes.get(id) !== null : !cleared && this.#objects.has(id)) {
+        changes.set(id, null);
+        this.#size -= 1;
+        dropped = true;
+      }
+    }
+    this.#ghosts.clear();
+    return dropped;
+  }
+
+  /**
    * Stages every change on `world`, submits them with `submit` and keeps
    * them. If they are refused, every change is dropped. Not part of the public API:
    * only `TilewrightRenderer.submitWorld` calls it.
@@ -1050,7 +1194,7 @@ export class World {
     self.#changes = new Map();
     self.#cleared = false;
     self.#settings = new Map();
-    try {
+    const send = (): void => {
       for (const apply of settings.values()) {
         apply(world);
       }
@@ -1066,6 +1210,19 @@ export class World {
         world.change(...packed(changes));
       }
       submit();
+    };
+    try {
+      try {
+        send();
+      } catch (error) {
+        // A page that takes away ground, a level or a texture cannot know that
+        // a fading object still needs it.
+        if (!self.#dropGhosts(changes, cleared, error)) {
+          throw error;
+        }
+        world.discard();
+        send();
+      }
     } catch (error) {
       if (TilewrightError.from(error).code === 'busy') {
         self.#changes = changes;

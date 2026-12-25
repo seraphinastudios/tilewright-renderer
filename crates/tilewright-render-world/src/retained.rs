@@ -27,6 +27,9 @@ pub struct WorldUpdate {
     pub clear_color: Option<[f32; 4]>,
     /// Per level number, its new terrain, or `None` to remove it.
     pub levels: BTreeMap<i16, Option<Arc<Level>>>,
+    /// Per level and number, the new heights of a further surface, or `None`
+    /// to remove it.
+    pub surfaces: BTreeMap<(i16, u16), Option<Arc<HeightField>>>,
     /// The new cutaway; `Some(None)` closes it.
     pub cutaway: Option<Option<Cutaway>>,
     /// Per level number, its new fog, or `None` to see all of it.
@@ -71,6 +74,8 @@ impl WorldUpdate {
 pub struct GroundTile {
     pub tile: [i64; 2],
     pub level: i16,
+    /// 0 for the level's own ground, or the number of a further surface.
+    pub surface: u16,
 }
 
 /// Why a frame of a [`RetainedWorld`] was refused.
@@ -132,6 +137,7 @@ impl RetainedWorld {
                 stretch: Stretch::default(),
                 ground_layer_ranks: 0,
                 levels: BTreeMap::new(),
+                surfaces: BTreeMap::new(),
                 cutaway: None,
                 fog: BTreeMap::new(),
                 fog_style: FogStyle::default(),
@@ -208,6 +214,7 @@ impl RetainedWorld {
         Some(GroundTile {
             tile: projector.tile_at(&self.settings, object, pixel),
             level: object.level,
+            surface: object.surface,
         })
     }
 
@@ -246,6 +253,7 @@ impl RetainedWorld {
                 .unwrap_or(self.settings.ground_layer_ranks),
             heights: HeightField::empty(),
             levels: replaced(&self.settings.levels, update.levels),
+            surfaces: replaced(&self.settings.surfaces, update.surfaces),
             cutaway: update.cutaway.unwrap_or(self.settings.cutaway),
             fog: replaced(&self.settings.fog, update.fog),
             slope_light: update.slope_light.unwrap_or(self.settings.slope_light),
@@ -359,6 +367,7 @@ impl RetainedWorld {
             && update.objects.is_empty()
             && update.heights.is_none()
             && update.levels.is_empty()
+            && update.surfaces.is_empty()
             && update.stretch.is_none()
             && update.slope_light.is_none()
             && update.ground_layer_ranks.is_none()

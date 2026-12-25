@@ -7,8 +7,8 @@ use crate::{
     QuadArt, blend,
     world::{compiled, shapes_world_view},
 };
-use tilewright_render_resources::for_each_smooth_pixel;
-use tilewright_scene::{Reveal, SceneBundle};
+use tilewright_render_resources::{Rgba8Image, draw_particle_rgba8, for_each_smooth_pixel};
+use tilewright_scene::{Particle, Reveal, SceneBundle};
 
 /// The world of one frame, one picture and one set of marks a sample.
 pub struct SmoothFrame<'a> {
@@ -26,7 +26,7 @@ impl<'a> SmoothFrame<'a> {
     }
 
     /// Draws a quad into every sample it covers. Each keeps marks of its own,
-    /// as a stencil does. Particles go here too: they blend like a quad.
+    /// as a stencil does.
     pub fn draw(&mut self, art: &QuadArt<'_>, [width, height]: [u32; 2]) {
         if self.places.is_empty() {
             return;
@@ -51,6 +51,20 @@ impl<'a> SmoothFrame<'a> {
                 }
             };
         for_each_smooth_pixel(quad, relief, self.places, width, height, visit);
+    }
+
+    /// Draws a particle into every sample. It is worked out at pixel centres,
+    /// and what it is drawn on reaches two pixels past it, so that no sample
+    /// near its edge goes without.
+    pub fn draw_particle(
+        &mut self,
+        particle: &Particle,
+        image: Option<&Rgba8Image>,
+        [width, height]: [u32; 2],
+    ) {
+        for (rgba8, _) in &mut self.samples {
+            draw_particle_rgba8(rgba8, width, height, particle, image);
+        }
     }
 
     /// Replaces a picture by the mean of the samples, if edges are smooth.

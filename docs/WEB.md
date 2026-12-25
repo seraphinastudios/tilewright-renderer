@@ -167,7 +167,9 @@ requestAnimationFrame(frame);
 - `create(canvas, { backend, bundle, wasm, width, height })`. `backend` is
   `auto` (default), `webgpu` or `webgl2`. An explicit backend never falls
   back. A canvas keeps the first context type it gets, so a WebGPU failure
-  after `auto` chose WebGPU cannot switch that canvas to WebGL2. With the
+  after `auto` chose WebGPU cannot switch that canvas to WebGL2;
+  [`createRenderer`](#creating-a-renderer-with-a-fallback) tries the next
+  backend on a new one. With the
   `webgpu` bundle, `auto` on a browser without WebGPU fails with
   `backend-unavailable`.
 - `uploadTexture({ id, revision, width, height, rgba })` stores unpremultiplied
@@ -284,6 +286,37 @@ renderer.render();
   `size` count changes not yet submitted. Changes to one object between two
   frames are sent once. `WorldObjectInput` documents every field. Do not
   change an input's arrays afterwards: a later `update` reads them again.
+- Standing art has the middle of its bottom edge on the front corner of its
+  footprint (from above, on the middle of its front edge). A `pivot` names
+  another point of the picture to lie there, in the picture's own pixels from
+  its top left: `{ texture: hero, pivot: [24, 48] }`. Each frame of an animation
+  has its own, so a figure whose frames differ in width does not slide, and
+  trimmed frames keep their place:
+
+  ```ts
+  const frames = [
+    { texture: sheet, frame: { x: 0, y: 0, width: 33, height: 48 }, millis: 120, pivot: [24, 48] },
+    { texture: sheet, frame: { x: 33, y: 0, width: 29, height: 47 }, millis: 120, pivot: [24, 47] },
+  ];
+  ```
+
+  A pivot moves the picture, its glow and what is picked. Shadows and the order
+  stay with the object, while `offset` moves the shadows too. The picture takes
+  the light where it then lies, as with `offset`. A pivot scales with the
+  object, and `rotation` turns the placed picture about its own centre, not about
+  the pivot. `update(id, { pivot: undefined })` takes it away.
+
+  Pictures that must stay together, such as the layers of a figure or its
+  standing and walking animations, should all name a pivot or none. Where a texel
+  is not a whole number of pixels wide, one with a pivot and one without shift
+  against each other by a pixel as the camera moves, even if the pivot is the
+  middle of the bottom edge. At a zoom with many decimals, as in a pinch, frames
+  of other sizes may also differ in one row or column of pixels, since each edge
+  is rounded to 1/256 px.
+- A pivot also places ground art that is narrower than its tile, in an
+  isometric world, flat or bent. Without one, such art lies in the middle.
+  Ground seen from above is stretched over its footprint, so a pivot there is
+  refused, as is one on an object with `shapes` or `faces`.
 - Ground art covers its tile, so a ground object with an `offset`, `z`,
   `scale`, `rotation` or `glow` is refused, and so is one of several tiles in
   an isometric world.
@@ -338,14 +371,15 @@ do to each part of a picture.
 canvas.addEventListener('pointermove', (event) => {
   const scale = canvas.width / canvas.clientWidth;
   const { object, ground } = renderer.pick(event.offsetX * scale, event.offsetY * scale);
-  // object: 1001, ground: { object: 1, tile: [0, 0], level: 0 }
+  // object: 1001, ground: { object: 1, tile: [0, 0], level: 0, surface: 0 }
 });
 ```
 
 `object` is the topmost pickable object; transparent texels let what is behind
 them through. `ground` is the topmost ground art under the point, whatever
 stands in front of it, and allows for height, levels and cliff faces, which
-belong to their tile. Ground counts even if it is not `pickable`, but not where
+belong to their tile. Its `surface` tells a [bridge](#bridges-and-other-surfaces)
+from what lies below. Ground counts even if it is not `pickable`, but not where
 the cutaway opened it. Both answer for the last submitted frame, so submit a
 moved camera before picking with it, and submit again after `resize()`.
 
@@ -356,6 +390,11 @@ world.setStretch({ cliffThreshold: 20 }); // steeper steps keep a hard edge
 world.setSlopeLight({ strength: 0.6 }); // shades slopes; level ground stays as it is
 world.put({ id: 1, tile: [0, 0], anchor: 'ground', texture: grass, cliff: { texture: rock } });
 ```
+
+Where ground slopes along both axes, a `cliffThreshold` lower than its fall over
+two tiles opens cracks between neighbours. `linkedCorners: true` closes them, so
+that only steps past the threshold stay open; see
+[linked corners](WORLD-VIEW.md#linked-corners).
 
 `toward` turns the light: tile x, tile y and up, `[-0.5, 0.5, 1]` by default,
 from the left of an isometric view. Slopes facing right
@@ -447,6 +486,42 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   is lighting: `setLighting` can then be refused for lights set before it. With
   `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
   within reach.
+
+### Bridges and other surfaces
+
+```ts
+world.setHeights(heights); // the water and its banks
+world.setSurface(0, 1, { origin: [4, 9], width: 2, height: 5, values: road }); // over it, on level 0
+world.put({ id: 3000, tile: [4, 9], surface: 1, anchor: 'ground', texture: planks });
+world.update(player, { tile: [4, 9], surface: 1 }); // steps onto the bridge
+```
+
+- A surface is more ground on the tiles of a level, with its own heights. It
+  bends, takes slope light and contact shadows and is picked as the level's own
+  ground is, and does not join it. Use a level instead for a storey that a
+  cutaway should open or that has its own fog, light and walls.
+- `surface` in `put` says which one an object is on. Without it, it is on the
+  level's own ground. The page decides when somebody changes from one to the
+  other: do so where both have the same height.
+- A surface lies only where `values` has a number. Ground on its other tiles is
+  refused with `invalid-world`, and so are objects on a surface that is not
+  there. `null` removes a surface.
+- Number surfaces from the lowest up. Whoever is on a lower one goes under a
+  higher one where that lies above them.
+- Light, walls and cast shadows stay the level's: a `shadow` falls on a bridge and
+  again on the water below it. Give people on a bridge only a `contact` shadow.
+- `doubleDraw` does nothing for objects below any higher surface of their level: one
+  bridge turns it off for all of its level's own ground.
+- For a road whose steps all bend, set `cliffThreshold` to its largest step and
+  `linkedCorners`: `world.setStretch({ rule: 'max', cliffThreshold: 8, linkedCorners: true })`.
+  Isometric standing art then stands on the bent ground at the front corner of
+  its tile instead of at the tile's own height. Between two tiles, move `z` by
+  the difference of those corners' heights. A `z` below 0 lowers the picture,
+  but the ground then covers only part of what lies below the foot; to sink
+  somebody evenly, clip the art instead.
+- Bridges want `max`: with `mean` or `min`, a bank within the threshold of the
+  water bends down at the corner beside it, and the deck then covers a little of
+  who stands there.
 
 ### Levels, cutaways and fog
 
@@ -548,14 +623,14 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 168-byte head followed by 68 bytes per animation frame, 220 bytes per
-face and the object's shapes. Rust code can
+each a 168-byte head followed by 68 bytes per animation frame, 8 bytes per
+animation frame if any has a pivot, 220 bytes per face and the object's shapes. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -567,13 +642,17 @@ use `tilewright_render_web::world::encode_object`.
 | 16–19 | tint (`f32` RGB), greyscale (`f32`) |
 | 20–25 | glow colour (`f32` RGBA), radius (`f32`), pulse in milliseconds (`u32`); zero without the glow flag |
 | 26 | number of frames (`u32`) |
-| 27 | level (`i32`, within `i16`) |
+| 27 | level (`i16`, low half) and surface (`u16`, high half) |
 | 28–30 | shadow height, radius and strength (`f32`); zero without the shadow flag |
 | 31–32 | contact shadow radius and strength (`f32`); zero without the contact flag |
 | 33–38 | water size, speed, flow x and y, ripple and glint (`f32`); zero without the water flag |
 | 39 | how strongly it shows through what covers it (`f32`) |
 | 40 | number of faces (`u32`) |
 | 41 | number of shapes (`u32`) |
+
+Up to 0.28, word 27 was the level alone, as an `i32`. For level 0 and above such
+a record still reads the same; one below 0 now names surface 65535 and is
+refused, so write the level as an `i16` and the surface as 0.
 
 With bit 7, one more frame record with no duration follows the animation's:
 the cliff art.
@@ -585,6 +664,9 @@ the cliff art.
 | 4–7 | texture rectangle x, y, width, height (`u32`; all zero for the whole texture) |
 | 8 | milliseconds shown (`u32`) |
 | bytes 36–67 | the texture's SHA-256 digest |
+
+With bit 12, two `f32` for each of the animation's frames come next: its pivot x
+and y, or twice NaN for a frame without one.
 
 The faces come next. An object with faces or shapes still has one frame, which
 is not drawn; `World` gives it the art of the first shape or face.
@@ -612,6 +694,148 @@ down, its rise, and its art for south, east and top.
 | block | 2; 4 heights; 2 south, 2 east; base; 4 shades; flag for sides; material; sides, if any |
 | eave | 3; side (0 north, 1 east, 2 south, 3 west); height, over, fall, 2 ends, shade, trim height; flag for trim; material; trim, if any |
 | mound | 4; steps (`u32`); relief; 2 repeats; flag for shades; art; `(steps + 3)²` heights; `(steps + 1)²` shades, if any |
+
+## Page helpers
+
+Small modules for what most pages that draw a world need. The renderer does not
+use them, and bundlers leave out those that a page does not import.
+
+### Creating a renderer with a fallback
+
+A browser may offer a backend that then does not work, and a canvas that one
+backend has begun with is of no use to the other. `createRenderer` takes a
+function that makes canvases, and tries each backend on a new one:
+
+```ts
+const { renderer, canvas, failures } = await createRenderer(() => document.createElement('canvas'), {
+  width: 1280,
+  height: 720,
+});
+document.body.append(canvas);
+for (const { backend, error } of failures) console.warn(`${backend} does not work: ${error.message}`);
+console.log(`drawing with ${renderer.backend}`);
+```
+
+- `backends` is the order, `['webgpu', 'webgl2']` by default. Put the backend a
+  viewer chose first. If one stops drawing (`device-lost`, `internal`), call
+  `createRenderer` again with that one last.
+- Each backend loads its own bundle. WebGPU without an adapter counts as failed
+  before its bundle is loaded or a canvas made.
+- If no backend works, it rejects with the code of the first and a message with
+  every reason; `cause` is an `AggregateError` of them all. `invalid-argument`
+  rejects at once, as another backend would not mend it.
+
+### Sending only what changed
+
+Heights, walls, ambient light and fog go to the renderer as rectangles, and a
+change of any works out light again. A `TileWindow` is the part of a large map
+around a point, moves in steps, and sends a list only if it differs from the last:
+
+```ts
+const tiles = new TileWindow(world, { width: 64, height: 48, step: 8, center: player });
+const fog = new Uint8Array(tiles.size);
+
+function update() {
+  tiles.follow(player); // true when it moved
+  fog.fill(0);
+  for (const [x, y] of seen) {
+    const at = tiles.index(x, y);
+    if (at >= 0) fog[at] = 2; // -1: outside the window
+  }
+  tiles.setFog(0, fog); // true when it was sent
+}
+```
+
+- `setHeights`, `setLevel`, `setFog`, `setWalls` and `setAmbient` take what the
+  world's setters take, for the whole window row by row. They copy what they
+  send, so lists can be filled again. `null` takes a level, its fog, walls or
+  ambient light away.
+- When `follow` returns true, the places in every list belong to other tiles: fill
+  and send all of them again.
+- Outside the window the world has its defaults: height 0, no walls, all ambient
+  light, and *visible* fog. The point stays at least half a side less `step` from
+  each edge, so make a side the tiles in view, with what reaches into it, and two
+  steps more. Only the outermost tiles then bend and shade differently from those
+  of the whole map, as they do not know the heights beyond; keep them out of view.
+- An `area` as the last argument sends only that rectangle of the window, for
+  levels with few tiles. The defaults then begin at its edge.
+- Set these things through the window only. If `submitWorld` refuses the changes,
+  call `forget()` and send everything again; after `busy` that is not needed. Do the
+  same for another map: `forget()` takes away all levels, fog, walls and ambient light
+  that the window sent, so objects on those levels have to go too.
+
+### Fades
+
+`Fades` lets objects appear and go over a time. `show` and `hide` replace `put`
+and `remove`:
+
+```ts
+const fades = new Fades(world, { millis: 250 });
+fades.show({ id: 900, tile: [12, 9], anchor: 'standing', texture: wolf }, now);
+fades.hide(901, now);
+// …then, each frame:
+const fading = fades.frame(now); // false once nothing fades any more
+renderer.submitWorld(world, { clockMillis: Math.floor(now) });
+```
+
+- `show` changes an object that is there already without a fade, and one that is
+  on its way out comes back from as far as it is. Its third argument is the part
+  that shows at once: 1 for no fade, or what `remove` returned for an object with
+  another ID that this one replaces.
+- `pick` does not report an object on its way out as `object`; ground still counts as
+  `ground`, with its old ID. It stays in the world until `frame` removes it.
+  `remove` and `removeGhosts` do so at once.
+- If a submit is refused while objects are on their way out, for example because
+  their ground, level or texture is gone, it is made without them: all of them
+  are gone at once. To keep the others, remove the ghosts of a level before it.
+- Shadows fade in `shadowSteps`, 4 by default, since each step works out the
+  light around the object again. `contact` shadows fade with the art.
+- `World.update` may change an object that fades, but not its `alpha`, `shadow`,
+  `pickable` or `doubleDraw`; `show` it again for those. `doubleDraw` is off meanwhile.
+- `millis: 0` turns fading off, for viewers who prefer reduced motion.
+- Whenever you call `world.clear()`, call `fades.clear()` too, or an old fade goes on
+  with a new object of the same ID. After a submit that is refused all the same, call
+  both and show everything again.
+
+### Outlines
+
+`outline` makes the outline of a picture from its pixels, as a texture to draw
+over it, for example under the pointer:
+
+```ts
+const line = outline({ width, height, rgba }, {
+  lines: [{ color: [1, 0.85, 0.35, 1] }, { color: [0, 0, 0, 0.8] }], // from the inside out
+});
+const texture = renderer.uploadTexture({ id: 50, ...line });
+world.put({ id: 1900, tile: [12, 9], anchor: 'standing', rank: 6, pickable: false, texture, offset: [0, line.edge] });
+```
+
+It is `edge` pixels larger than the picture on each side. Standing art hangs from
+its bottom centre, so add `edge` to the picture's own vertical `offset`, times its
+`scale`.
+
+For a picture with a [`pivot`](#worlds) `[px, py]`, give the outline the pivot
+`[px + line.edge, py + line.edge]` and the same `offset` as the picture. That goes
+for flat ground too, and keeps the two together at every `scale` and at zooms such
+as 1.25, where without pivots they can lie a pixel apart.
+
+`minimumAlpha`, 128 by default, is what counts as part of the picture.
+
+### Checking a PNG
+
+A small file can claim a huge picture, which the browser makes room for when it
+decodes it. `checkPng` reads the size it states, from a `Blob` or bytes, and
+refuses what is not a PNG (`invalid-texture`) or too large (`limit-exceeded`):
+
+```ts
+await checkPng(blob, { maximumSide: 1024 });
+renderer.uploadImage(1, await createImageBitmap(blob));
+```
+
+With `maximumSide` that is the only limit. A picture of 2,048 × 2,048 passes here, but
+is a few bytes too large for one texture. Without it the picture must fit a
+texture: 8,192 pixels a side and 16 MiB. Only the first bytes are read, so
+decoding can still fail.
 
 ## Packed scenes
 
@@ -681,9 +905,13 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   and checks them the same way, changes one and compares it with a world built
   afresh, and checks that a refused change leaves the world and scene as they
   were. In bent terrain a pixel may match a neighbouring pixel of the
-  reference instead.
+  reference instead. In the world with pivots two pixels may match none, where
+  narrow ground or a contact shadow changes the neighbours in the reference;
+  on flat ground that world has to match in every pixel;
+- draws a small world with the [page helpers](#page-helpers), and lets
+  `createRenderer` fall back from this backend to the other.
 
-A third test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
+Another test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;
 and with the loss hidden from the renderer, where only `destroy` ends the
 waiting readback, with `destroyed`. It checks that `create` on a lost canvas

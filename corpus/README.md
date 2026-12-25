@@ -31,7 +31,7 @@ error classes.
 
 RGBA comparisons use a measured per-case allowance in absolute RGBA8 channel
 steps: `structural-fog-ui` and `shared-ui-dpi-125` permit at most 2/255;
-the other seven cases retain at most 1/255. The testkit's
+all other cases retain at most 1/255. The testkit's
 `corpus_maximum_rgba_channel_difference` supplies the same named contract to
 the manifest producer, CLI comparison and affected backend regression test.
 Unknown names default to one step. Other backend and sampling regression tests

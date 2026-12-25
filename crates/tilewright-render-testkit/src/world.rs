@@ -9,23 +9,23 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
-    AmbientField, Anchor, Animation, BlockShape, Camera, CliffArt, ContactShadow, Cutaway,
-    EaveShape, Flicker, FogField, FogStyle, Frame, GlowEffect, HeightField, Level, Light, Lighting,
-    Material, MoundShape, ObjectFace, Opening, Pane, Projection, RoundFog, Shadow, Shape, ShapeArt,
-    ShapePlace, Side, Sky, SkyLight, SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField,
-    WallShape, WallSide, Water, WorldObject, WorldView, compile, shape_faces,
+    AmbientField, Anchor, Animation, AnimationFrame, BlockShape, Camera, CliffArt, ContactShadow,
+    Cutaway, EaveShape, Flicker, FogField, FogStyle, Frame, GlowEffect, HeightField, Level, Light,
+    Lighting, Material, MoundShape, ObjectFace, Opening, Pane, Projection, RoundFog, Shadow, Shape,
+    ShapeArt, ShapePlace, Side, Sky, SkyLight, SlopeLight, Stretch, TextureRef, Visibility, Wall,
+    WallField, WallShape, WallSide, Water, WorldObject, WorldView, compile, shape_faces,
 };
 use tilewright_scene::{
     Bloom, Digest256, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
     TextureRect,
 };
 
-const GRASS: u64 = 101;
-const SAND: u64 = 102;
-const PILLAR: u64 = 103;
-const ORB: u64 = 104;
-const MEADOW: u64 = 105;
-const STONE: u64 = 106;
+pub(crate) const GRASS: u64 = 101;
+pub(crate) const SAND: u64 = 102;
+pub(crate) const PILLAR: u64 = 103;
+pub(crate) const ORB: u64 = 104;
+pub(crate) const MEADOW: u64 = 105;
+pub(crate) const STONE: u64 = 106;
 const GROUND_GRID: u64 = 201;
 
 fn atx1(width: u32, height: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
@@ -185,6 +185,66 @@ pub fn contact_world_scene(
     compiled(&view)
 }
 
+/// [`iso_world_scene`] with a pivot in every standing object, one of them
+/// animated with frames of other sizes, and narrow ground art on slopes and
+/// level ground. Contact shadows show where the objects still stand.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn pivot_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = iso_world_view(width, height);
+    let part = |texture, [x, y, width, height]: [u32; 4], millis, pivot| AnimationFrame {
+        pivot: Some(pivot),
+        ..AnimationFrame::part(
+            world_texture(texture),
+            TextureRect {
+                x,
+                y,
+                width,
+                height,
+            },
+            millis,
+        )
+    };
+    for object in &mut view.objects {
+        let frames = match object.semantic_id.0 {
+            37 => vec![part(PILLAR, [0, 0, 16, 40], 0, [4.0, 38.0])],
+            38 => vec![part(ORB, [0, 0, 10, 10], 0, [5.0, 14.5])],
+            // The same point of the pillar, whatever a frame shows of it.
+            39 => vec![
+                part(PILLAR, [0, 0, 16, 40], 100, [8.0, 40.0]),
+                part(PILLAR, [3, 2, 10, 38], 100, [5.0, 38.0]),
+                part(PILLAR, [3, 10, 7, 30], 100, [5.0, 30.0]),
+            ],
+            40 => vec![part(ORB, [0, 0, 10, 10], 0, [1.0, 10.0])],
+            _ => continue,
+        };
+        object.animation.frames = frames;
+        object.contact = Some(ContactShadow {
+            radius: 0.3,
+            strength: 0.75,
+        });
+    }
+    let whole = [0, 0, 48, 23];
+    for (id, tile, rank, texture, rect, pivot) in [
+        (41, [6, 6], 1, GRASS, whole, [24.0, 23.0]),
+        (42, [6, 6], 2, SAND, [0, 0, 14, 23], [24.0, 23.0]),
+        (43, [1, 1], 2, SAND, [0, 0, 20, 23], [24.0, 23.0]),
+        (44, [3, 4], 2, GRASS, [30, 0, 18, 23], [-6.0, 23.0]),
+    ] {
+        let mut ground = WorldObject::new(
+            SemanticId(id),
+            tile,
+            rank,
+            Anchor::Ground,
+            world_texture(texture),
+        );
+        ground.animation.frames = vec![part(texture, rect, 0, pivot)];
+        view.objects.push(ground);
+    }
+    compiled(&view)
+}
+
 /// [`iso_world_scene`] with all of its ground under flowing water, on slopes
 /// and level ground.
 ///
@@ -224,7 +284,7 @@ fn flood(view: &mut WorldView) {
 }
 
 #[allow(clippy::too_many_lines)] // Mostly one literal.
-fn iso_world_view(width: u32, height: u32) -> WorldView {
+pub(crate) fn iso_world_view(width: u32, height: u32) -> WorldView {
     let size = 6_i64;
     let mut heights = Vec::new();
     for row in 0..size {
@@ -313,6 +373,7 @@ fn iso_world_view(width: u32, height: u32) -> WorldView {
         stretch: Stretch::default(),
         ground_layer_ranks: 3,
         levels: BTreeMap::new(),
+        surfaces: BTreeMap::new(),
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
@@ -400,6 +461,7 @@ pub fn top_down_world_scene(
         },
         ground_layer_ranks: 3,
         levels: BTreeMap::new(),
+        surfaces: BTreeMap::new(),
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
@@ -462,7 +524,7 @@ pub fn lit_show_through_world_scene(
     compiled(&view)
 }
 
-fn show_through_world_view(width: u32, height: u32) -> WorldView {
+pub(crate) fn show_through_world_view(width: u32, height: u32) -> WorldView {
     let mut view = levels_world_view(width, height);
     for object in &mut view.objects {
         match object.semantic_id.0 {
@@ -487,7 +549,7 @@ fn show_through_world_view(width: u32, height: u32) -> WorldView {
     view
 }
 
-fn levels_world_view(width: u32, height: u32) -> WorldView {
+pub(crate) fn levels_world_view(width: u32, height: u32) -> WorldView {
     let mut objects = Vec::new();
     let mut put = |tile, level, rank, anchor, texture| {
         let id = SemanticId(u32::try_from(objects.len() + 1).unwrap_or(u32::MAX));
@@ -538,6 +600,7 @@ fn levels_world_view(width: u32, height: u32) -> WorldView {
         heights: HeightField::empty(),
         stretch: Stretch::default(),
         ground_layer_ranks: 2,
+        surfaces: BTreeMap::new(),
         levels: BTreeMap::from([(
             1,
             Arc::new(Level {
@@ -646,6 +709,7 @@ pub fn terrain_world_scene(
         },
         ground_layer_ranks: 2,
         levels: BTreeMap::new(),
+        surfaces: BTreeMap::new(),
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: FogStyle::default(),
@@ -1167,7 +1231,7 @@ pub(crate) fn shapes_world_view(
 }
 
 #[allow(clippy::too_many_lines)]
-fn lit_world_view(width: u32, height: u32) -> WorldView {
+pub(crate) fn lit_world_view(width: u32, height: u32) -> WorldView {
     const SIDE: usize = 9;
     let mut objects = Vec::new();
     let mut put = |tile, level, rank, anchor, texture| {
@@ -1259,6 +1323,7 @@ fn lit_world_view(width: u32, height: u32) -> WorldView {
         heights: HeightField::empty(),
         stretch: Stretch::default(),
         ground_layer_ranks: 2,
+        surfaces: BTreeMap::new(),
         levels: BTreeMap::from([(
             1,
             Arc::new(Level {
@@ -1490,6 +1555,7 @@ pub fn ground_grid_view(
         stretch: Stretch::default(),
         ground_layer_ranks: 1,
         levels: BTreeMap::new(),
+        surfaces: BTreeMap::new(),
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),

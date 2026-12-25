@@ -108,7 +108,7 @@ impl SmoothDraws {
         };
         {
             let mut pass = self.begin_world(encoder, color_view, clear);
-            draws.encode(&mut pass, pipelines, 0..self.world)?;
+            draws.encode_world(&mut pass, pipelines, 0..self.world)?;
         }
         let count = draws.sprites.len();
         if self.world < count {

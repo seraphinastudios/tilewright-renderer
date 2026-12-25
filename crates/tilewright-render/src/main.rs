@@ -12,10 +12,11 @@ use tilewright_render_api::{
 use tilewright_render_testkit::{
     ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
     dense_scene, faces_world_scene, facing_world_scene, fog_world_scene, grade_world_scene,
-    iso_world_scene, levels_world_scene, lit_world_scene, relief_provider, relief_scene,
-    shapes_world_scene, shared_ui_provider, shared_ui_scene, show_through_world_scene,
-    sky_world_scene, storeys_world_scene, structural_scene, synthetic_provider, synthetic_scene,
-    terrain_world_scene, top_down_world_scene, water_world_scene, world_provider,
+    iso_world_scene, levels_world_scene, lit_world_scene, particles_scene, pivot_world_scene,
+    relief_provider, relief_scene, shapes_world_scene, shared_ui_provider, shared_ui_scene,
+    show_through_world_scene, sky_world_scene, storeys_world_scene, structural_scene,
+    surfaces_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
+    top_down_world_scene, water_world_scene, world_provider,
 };
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SceneLimits;
@@ -163,7 +164,8 @@ type CorpusCase = (
     >,
 );
 
-fn corpus_cases() -> [CorpusCase; 24] {
+#[allow(clippy::too_many_lines)] // A list.
+fn corpus_cases() -> [CorpusCase; 27] {
     [
         (
             "overlap-square",
@@ -205,6 +207,11 @@ fn corpus_cases() -> [CorpusCase; 24] {
             terrain_world_scene(224, 192),
             world_provider(),
         ),
+        (
+            "world-surfaces",
+            surfaces_world_scene(288, 224),
+            world_provider(),
+        ),
         ("world-light", lit_world_scene(256, 192), world_provider()),
         (
             "world-light-storeys",
@@ -229,6 +236,7 @@ fn corpus_cases() -> [CorpusCase; 24] {
             fog_world_scene(256, 192),
             world_provider(),
         ),
+        ("world-pivot", pivot_world_scene(256, 192), world_provider()),
         (
             "world-show-through",
             show_through_world_scene(224, 160),
@@ -250,6 +258,7 @@ fn corpus_cases() -> [CorpusCase; 24] {
             atlas_scene(112, 64),
             atlas_provider(),
         ),
+        ("particles", particles_scene(200, 120), atlas_provider()),
         ("relief-lamps", relief_scene(192, 128), relief_provider()),
         (
             "shared-ui-dpi-125",
@@ -660,6 +669,30 @@ mod tests {
     }
 
     #[test]
+    fn linked_corners_are_off_unless_a_view_asks_for_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = write_view(directory.path(), None);
+        let text = fs::read_to_string(&path).unwrap();
+        let linked = |stretch: &str| {
+            fs::write(&path, text.replace("{\"enabled\": false}", stretch)).unwrap();
+            view_file::load(&path).map(|loaded| loaded.view.stretch.linked_corners)
+        };
+        assert_eq!(linked("{}"), Ok(false));
+        let bare = text.replace("  \"stretch\": {\"enabled\": false},\n", "");
+        assert_ne!(bare, text);
+        fs::write(&path, bare).unwrap();
+        let stretch = view_file::load(&path).unwrap().view.stretch;
+        assert_eq!(stretch, tilewright_render_world::Stretch::default());
+        assert!(!stretch.linked_corners);
+        assert_eq!(linked("{\"linked_corners\": true}"), Ok(true));
+        let error = linked("{\"linked_corners\": 1}").unwrap_err();
+        assert!(
+            error.contains("linked_corners must be a boolean"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn repeated_json_keys_are_rejected() {
         let directory = tempfile::tempdir().unwrap();
         let view = write_view(directory.path(), None);
@@ -829,6 +862,60 @@ mod tests {
         animated(r#"{"frames": [{"texture": 7, "rect": [1, 1, 2, 2]}]}"#).unwrap();
         let output = directory.path().join("frame.png");
         render_world(&view, &output, true).unwrap();
+    }
+
+    #[test]
+    fn stills_and_frames_take_pivots() {
+        let directory = tempfile::tempdir().unwrap();
+        let view = write_view(directory.path(), None);
+        let text = fs::read_to_string(&view).unwrap();
+        assert!(text.contains("\"anchor\": \"ground\""));
+        let loaded = |anchor: &str, art: &str| {
+            let changed = text
+                .replace(
+                    "\"anchor\": \"ground\"",
+                    &format!("\"anchor\": \"{anchor}\""),
+                )
+                .replace("\"texture\": 7}", &format!("{art}}}"));
+            assert_ne!(changed, text);
+            fs::write(&view, changed).unwrap();
+            view_file::load(&view).map(|loaded| {
+                let frames = &loaded.view.objects[0].animation.frames;
+                frames.iter().map(|frame| frame.pivot).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            loaded("standing", r#""texture": 7, "pivot": [1.5, -2]"#),
+            Ok(vec![Some([1.5, -2.0])])
+        );
+        let animated = r#""animation": {"frames": [7, {"texture": 7, "pivot": [0, 9]}]}"#;
+        assert_eq!(
+            loaded("standing", animated),
+            Ok(vec![None, Some([0.0, 9.0])])
+        );
+        let output = directory.path().join("frame.png");
+        render_world(&view, &output, true).unwrap();
+        for (anchor, art, expected) in [
+            ("standing", r#""texture": 7, "pivot": [1]"#, "objects[0]"),
+            (
+                "standing",
+                r#""texture": 7, "pivot": [1, 20000]"#,
+                "objects[0].texture: pivot is not two numbers from -16384 to 16384",
+            ),
+            (
+                "standing",
+                r#""animation": {"frames": [7]}, "pivot": [1, 2]"#,
+                "an animation's frames have their own",
+            ),
+            (
+                "ground",
+                r#""texture": 7, "pivot": [1, 2]"#,
+                "top-down ground is stretched over its footprint and takes no pivot",
+            ),
+        ] {
+            let error = loaded(anchor, art).unwrap_err();
+            assert!(error.contains(expected), "{art}: {error}");
+        }
     }
 
     #[test]
