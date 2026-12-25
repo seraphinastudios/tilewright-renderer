@@ -366,12 +366,10 @@ impl RetainedWorld {
     ) -> Result<(SceneBundle, Option<Vec<bool>>), Error> {
         let mut kept = false;
         if let (Some(order), Some(changed)) = (&mut *order, changed) {
-            sight_ok(view)?;
-            light_ok(view)?;
-            if !camera_ok(view) {
-                return Err(Error::InvalidValue);
-            }
-            kept = changed.is_empty() || order.repair(view, objects, changed, self.limits);
+            // If one is wrong, a new order names the error.
+            let valid = sight_ok(view).is_ok() && light_ok(view).is_ok() && camera_ok(view);
+            kept =
+                valid && (changed.is_empty() || order.repair(view, objects, changed, self.limits));
         }
         if !kept {
             // Each object was checked when it came, in the last projection.

@@ -9,7 +9,7 @@
 )]
 
 use super::{
-    Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, Error, FogField, GlowEffect,
+    Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, Error, FogField, FogStyle, GlowEffect,
     HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection, RetainedWorld, UpdateError,
     Visibility, WorldObject, WorldUpdate, WorldView, compile,
     face_tests::south,
@@ -2220,6 +2220,61 @@ fn a_step_past_two_limits_names_the_same_one() {
     // it is also larger than any quad may be.
     assert!(!takes(&start, limits, shaded(16.0)));
     assert!(!takes(&start, SceneLimits::default(), shaded(16.0)));
+}
+
+#[test]
+fn a_step_past_a_limit_hides_no_other_error() {
+    let limits = SceneLimits {
+        maximum_quads: 2,
+        ..SceneLimits::default()
+    };
+    let one = WorldObject {
+        semantic_id: SemanticId(1),
+        ..art(20, 90)
+    };
+    let twice = WorldObject {
+        double_draw: true,
+        ..one.clone()
+    };
+    let start = view(vec![one.clone(), floor(100, [5, 5])]);
+    let nowhere = camera([f64::NAN, 0.0]);
+    let gray = FogStyle {
+        grayscale: 3.0,
+        ..FogStyle::default()
+    };
+    for (next, error) in [(twice, LIMIT), (one, Error::InvalidValue)] {
+        for (camera, style) in [(nowhere, None), (start.camera, Some(gray))] {
+            let mut world = RetainedWorld::new(start.camera, limits);
+            world.frame(all_of(&start), start.camera, 0).unwrap();
+            let mut update = WorldUpdate::default();
+            update.put(next.clone());
+            update.fog_style = style;
+            let mut view = world.view();
+            view.camera = camera;
+            view.fog_style = style.unwrap_or(view.fog_style);
+            view.objects[0] = next.clone();
+            assert_eq!(compile(&view, limits).err(), Some(error));
+            let kept = world.frame(update, camera, 0);
+            assert_eq!(kept.err(), Some(UpdateError::World(error)));
+        }
+    }
+}
+
+#[test]
+fn a_step_into_too_many_pieces_is_refused() {
+    // Over far more half tiles than there are part numbers for.
+    let wide = |tile: [i64; 2]| WorldObject {
+        semantic_id: SemanticId(1),
+        tile,
+        ..art(2_000, 90)
+    };
+    let mut start = view(vec![wide([5, 5]), floor(100, [1, 1])]);
+    start.camera.projection = Projection::Isometric {
+        tile_width: 4,
+        tile_height: 2,
+    };
+    assert!(takes(&start, SceneLimits::default(), wide([4, 4])));
+    assert!(!takes(&start, SceneLimits::default(), wide([1, 1])));
 }
 
 #[test]
