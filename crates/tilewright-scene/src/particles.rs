@@ -281,7 +281,7 @@ mod tests {
         ParticleTexture,
     };
     use crate::{
-        Digest256, Error, Layer, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
+        Digest256, Error, Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
         Sprite, TextureRect, Viewport,
     };
 
@@ -458,6 +458,30 @@ mod tests {
         let tight = |most| scene().with_particles(vec![SPOT; 10], vec![run(0, 10)], limits(most));
         assert_eq!(tight(300), Err(Error::LimitExceeded));
         assert!(tight(300 + 10 * 49).is_ok());
+        // Textures of quads and runs count together, each once.
+        let quads = (0_u16..4_096).map(|index| Quad {
+            part: index,
+            resource_id: ResourceId(u64::from(index) + 1),
+            ..scene().quads()[0]
+        });
+        let all = SceneLimits::default();
+        let full = SceneBundle::from_quads(1, 0, scene().viewport(), [0.0; 4], quads, all).unwrap();
+        let showing = |id, digest| {
+            let texture = Some(ParticleTexture {
+                resource_id: ResourceId(id),
+                resource_digest: digest,
+                ..TEXTURE
+            });
+            let run = ParticleRun {
+                texture,
+                ..run(0, 1)
+            };
+            full.clone().with_particles(vec![SPOT], vec![run], all)
+        };
+        let known = full.quads()[6];
+        assert!(showing(known.resource_id.0, known.resource_digest).is_ok());
+        let new = showing(1 << 40, known.resource_digest);
+        assert_eq!(new, Err(Error::LimitExceeded));
         // One that is out of sight costs nothing.
         let away = Particle {
             center: [-800, 80],
