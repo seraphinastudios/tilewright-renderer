@@ -752,6 +752,38 @@ fn an_ordinary_town_fits_the_default_limits() {
     }
 }
 
+/// The least limit of quads a view fits into.
+fn least_quads(view: &WorldView) -> usize {
+    let (mut below, mut fitting) = (0, 20_000);
+    while below + 1 < fitting {
+        let middle = usize::midpoint(below, fitting);
+        let limits = SceneLimits {
+            maximum_quads: middle,
+            ..SceneLimits::default()
+        };
+        if compile(view, limits).is_ok() {
+            fitting = middle;
+        } else {
+            below = middle;
+        }
+    }
+    fitting
+}
+
+#[test]
+fn the_frame_with_most_pieces_counts() {
+    let mut view = view(vec![art(200, 90), floor(1, [2, 2])]);
+    let most = least_quads(&view);
+    let frames = [(20, 60), (200, 90), (60, 60)];
+    view.objects[0].animation.frames = frames
+        .map(|(width, height)| AnimationFrame::whole(texture(2, width, height), 100))
+        .to_vec();
+    for clock in [0, 100, 200] {
+        view.clock_millis = clock;
+        assert_eq!(least_quads(&view), most, "{clock}");
+    }
+}
+
 /// Numbers that look random and are the same in every run.
 struct Numbers(u64);
 
@@ -815,21 +847,12 @@ fn a_kept_world_is_a_fresh_one_wherever_the_camera_goes() {
     let mut numbers = Numbers(7);
     for case in 0..300 {
         let view = random_view(&mut numbers);
-        let limits = |maximum_quads| SceneLimits {
-            maximum_quads,
+        // Only what the first frame needs, so that it must have counted all.
+        let limits = SceneLimits {
+            maximum_quads: least_quads(&view),
             ..SceneLimits::default()
         };
-        // Only what the first frame needs, so that it must have counted all.
-        let (mut below, mut fitting) = (0, 20_000);
-        while below + 1 < fitting {
-            let middle = usize::midpoint(below, fitting);
-            if compile(&view, limits(middle)).is_ok() {
-                fitting = middle;
-            } else {
-                below = middle;
-            }
-        }
-        let mut world = RetainedWorld::new(view.camera, limits(fitting));
+        let mut world = RetainedWorld::new(view.camera, limits);
         let start = WorldUpdate {
             lighting: Some(view.lighting),
             ..update(&view)
