@@ -6,8 +6,8 @@
 
 use crate::{
     Anchor, Cut, Entry, Order, Projector, WorldObject, WorldView, by_place, counted,
-    large::{Part, Strips},
-    textures_of,
+    large::{self, Part},
+    storeys, textures_of,
 };
 use std::sync::Arc;
 use tilewright_scene::{MAXIMUM_SCENE_TEXTURES, SceneLimits};
@@ -66,9 +66,6 @@ impl Order {
         let projector = Projector::new(view, limits);
         let whole =
             |object: &WorldObject| projector.quads_per_draw(view, object) * projector.draws(object);
-        // The limits here are those of a new order. The scene checks that on quads
-        // too, but later: here it names the same error as a new world, where
-        // something else is wrong besides.
         // Whose draws are made again.
         let mut again = vec![false; objects.len()];
         for (index, before) in changed {
@@ -77,19 +74,29 @@ impl Order {
             self.quads = (self.quads - whole(before)).saturating_add(whole(object));
             self.textures.extend(textures_of(object));
         }
+        // The limits here are those of a new order. The scene checks that on quads
+        // too, but later: here it names the same error as a new world, where
+        // something else is wrong besides.
         if self.quads > limits.maximum_quads || self.textures.len() > MAXIMUM_SCENE_TEXTURES {
             return false;
         }
-        self.cuts.retain(|cut| !again[cut.object as usize]);
+        for cuts in [&mut self.cuts, &mut self.short] {
+            cuts.retain(|cut| !again[cut.object as usize]);
+        }
         self.strips.retain(|(index, _)| !again[*index as usize]);
         for (index, _) in changed {
             let Ok(cut) = projector.cut_of(view, objects, &self.floors, *index) else {
                 return false;
             };
             // Put in one by one, as code to sort them takes 11 KB in browsers.
-            if let Some(cut) = cut {
-                let at = self.cuts.partition_point(|other| other.object < *index);
-                self.cuts.insert(at, cut);
+            if let Some((cut, reaches)) = cut {
+                let cuts = if reaches {
+                    &mut self.cuts
+                } else {
+                    &mut self.short
+                };
+                let at = cuts.partition_point(|other| other.object < *index);
+                cuts.insert(at, cut);
             }
             if let Some(strips) = projector.strips_of(view, objects[*index as usize]) {
                 let at = self.strips.partition_point(|(other, _)| other < index);
@@ -122,9 +129,8 @@ impl Order {
             true
         });
         for index in changed.iter().map(|(index, _)| *index).chain(moved) {
-            let strips = self.strips_of(index);
-            let cut = self.cuts.binary_search_by_key(&index, |cut| cut.object);
-            let cut = cut.ok().map(|cut| &self.cuts[cut]);
+            let strips = large::strips_of(&self.strips, index);
+            let cut = storeys::over(&self.cuts, index);
             projector.entries(view, objects, index, strips, cut, &self.after, &mut fresh);
         }
         if self.entries.len() + fresh.len() > limits.maximum_quads.saturating_mul(2) {
@@ -135,11 +141,6 @@ impl Order {
         #[cfg(test)]
         REPAIRED.with(|count| count.set(count.get() + 1));
         true
-    }
-
-    fn strips_of(&self, index: u32) -> Option<Strips> {
-        let at = self.strips.binary_search_by_key(&index, |(of, _)| *of);
-        at.ok().map(|at| self.strips[at].1)
     }
 
     /// Finds anew what the ground near the changed objects draws after. Returns
@@ -172,7 +173,7 @@ impl Order {
             .map(|(index, _)| index)
             .collect();
         let there: Vec<_> = near.iter().map(|index| objects[*index as usize]).collect();
-        let strips = |at: usize| self.strips_of(near[at]);
+        let strips = |at: usize| large::strips_of(&self.strips, near[at]);
         let after = projector.ground_after(view, &there, &strips, self.ground_reach);
         let mut moved = Vec::new();
         for ((index, object), after) in near.iter().zip(&there).zip(after) {

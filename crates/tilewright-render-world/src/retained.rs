@@ -5,10 +5,10 @@
 
 use crate::repair::{Changed, MOST, repairable};
 use crate::{
-    AmbientField, Anchor, Camera, Charges, Cutaway, Error, FogField, FogStyle, HeightField, Level,
-    Light, LightCache, Lighting, Order, Projector, RoundFog, Sky, SlopeLight, Stretch, WallField,
-    WorldObject, WorldView, camera_ok, cut_away, draw_order, emit_scene, light_ok, object_ok,
-    sight_ok,
+    AmbientField, Anchor, Camera, Charges, Cutaway, EffectStyle, Error, FogField, FogStyle,
+    HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projector, RoundFog, Sky,
+    SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away, draw_order,
+    effects_ok, emit_scene, light_ok, object_ok, sight_ok,
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
 use tilewright_scene::{Bloom, Grade, SceneBundle, SceneLimits, SemanticId};
@@ -55,6 +55,9 @@ pub struct WorldUpdate {
     /// Per level number, its new share of ambient light, or `None` for all
     /// of it.
     pub ambient: BTreeMap<i16, Option<Arc<AmbientField>>>,
+    /// Per identity, the effect's new state, or `None` to remove it at once.
+    pub effects: BTreeMap<u32, Option<Arc<PlacedEffect>>>,
+    pub effect_style: Option<EffectStyle>,
 }
 
 impl WorldUpdate {
@@ -103,9 +106,10 @@ impl std::error::Error for UpdateError {}
 /// Each [`Self::frame`] applies one [`WorldUpdate`] and returns the scene
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
 /// nothing but the camera centre, the clock, the cutaway, the fog, the
-/// round fog, the light, the bloom or the grade changed, the kept draw order is
-/// reused and objects are only projected again. When besides a few standing
-/// objects changed, but not their footprint, level or surface, it is repaired.
+/// round fog, the light, the bloom, the grade or the effects changed, the kept
+/// draw order is reused and objects are only projected again. When besides a
+/// few standing objects changed, but not their footprint, level or surface, it
+/// is repaired.
 ///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
 /// on what the world holds and never on the order of past updates.
@@ -154,6 +158,8 @@ impl RetainedWorld {
                 lights: BTreeMap::new(),
                 walls: BTreeMap::new(),
                 ambient: BTreeMap::new(),
+                effects: BTreeMap::new(),
+                effect_style: EffectStyle::default(),
                 objects: Vec::new(),
             },
             objects: Vec::new(),
@@ -289,6 +295,8 @@ impl RetainedWorld {
             lights: replaced(&self.settings.lights, update.lights),
             walls: replaced(&self.settings.walls, update.walls),
             ambient: replaced(&self.settings.ambient, update.ambient),
+            effects: replaced(&self.settings.effects, update.effects),
+            effect_style: update.effect_style.unwrap_or(self.settings.effect_style),
             objects: Vec::new(),
         };
         let opens = |view: &WorldView| view.cutaway.map(|cutaway| (cutaway.tile, cutaway.level));
@@ -367,7 +375,10 @@ impl RetainedWorld {
         let mut kept = false;
         if let (Some(order), Some(changed)) = (&mut *order, changed) {
             // If one is wrong, a new order names the error.
-            let valid = sight_ok(view).is_ok() && light_ok(view).is_ok() && camera_ok(view);
+            let valid = sight_ok(view).is_ok()
+                && light_ok(view).is_ok()
+                && camera_ok(view)
+                && effects_ok(view, self.limits).is_ok();
             kept =
                 valid && (changed.is_empty() || order.repair(view, objects, changed, self.limits));
         }
@@ -397,6 +408,13 @@ impl RetainedWorld {
         Ok((scene, cut))
     }
 
+    /// Where the kept draw order lies in memory. That of a new one, which is
+    /// made while the last is there, is another.
+    #[cfg(test)]
+    pub(crate) fn order_place(&self) -> Option<*const crate::Entry> {
+        self.order.as_ref().map(|order| order.entries.as_ptr())
+    }
+
     /// Checks that the kept draw order is what a new one would be.
     #[cfg(test)]
     pub(crate) fn assert_order(&self, what: &str) {
@@ -408,6 +426,7 @@ impl RetainedWorld {
         assert_eq!(draws(kept), draws(&new), "{what}");
         assert!(kept.entries == new.entries, "{what}: keys");
         assert_eq!(kept.cuts, new.cuts, "{what}");
+        assert_eq!(kept.short, new.short, "{what}: short");
         assert_eq!(kept.strips, new.strips, "{what}");
         assert_eq!(kept.floors, new.floors, "{what}");
         assert_eq!(kept.after, new.after, "{what}");
@@ -435,8 +454,8 @@ impl RetainedWorld {
     /// Whether the kept draw order, and the checks made with it, still hold
     /// after `update` as `camera` sees it, but for the objects that change: only
     /// the camera centre, the sampling, the clear colour, the clock, the
-    /// cutaway, the fog and the light may differ, but light may not begin or
-    /// end.
+    /// cutaway, the fog, the effects and the light may differ, but light may not
+    /// begin or end.
     ///
     /// [`Charges`] follow the same comparison. They need less: the slope light,
     /// the ground ranks and `cut_at_floors` itself are here only for the order.

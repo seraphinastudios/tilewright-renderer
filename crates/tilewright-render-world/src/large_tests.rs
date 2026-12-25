@@ -3,7 +3,8 @@
 
 use super::{
     Anchor, AnimationFrame, Camera, Error, Projection, RetainedWorld, WorldObject, WorldUpdate,
-    WorldView, compile,
+    WorldView, compile, draw_order,
+    large::Part,
     tests::{field, texture},
 };
 use tilewright_scene::{Quad, Sampling, SceneLimits, SemanticId};
@@ -154,6 +155,36 @@ fn strips_draw_after_the_ground_under_them_and_before_what_rises_in_front() {
     for quad in &parts[..2] {
         if (middle(quad)[0] - middle(raised)[0]).abs() < 13.0 {
             assert!(raised.painter_order > quad.painter_order);
+        }
+    }
+}
+
+#[test]
+fn last_pixels_of_strips_draw_after_the_ground_before_them_and_under_all_who_stand_there() {
+    for (footprint, side) in [([3, 1], 0), ([1, 3], 1)] {
+        for slot in [1_u16, 2] {
+            // On the tile before this strip, somebody of a lower rank.
+            let mut tile = [2, 2];
+            tile[side] = 3 - i64::from(slot);
+            let ground = WorldObject {
+                anchor: Anchor::Ground,
+                layer_rank: 1,
+                ..thing(3, tile, [1, 1], [48, 23])
+            };
+            let person = WorldObject {
+                layer_rank: 2,
+                ..thing(2, tile, [1, 1], [20, 40])
+            };
+            let view = view(vec![person, thing(1, [1, 1], footprint, [160, 60]), ground]);
+            let objects: Vec<_> = view.objects.iter().collect();
+            let order = draw_order(&view, &objects, false, SceneLimits::default()).unwrap();
+            let at = |object, part| {
+                let mut draws = order.entries.iter().map(|(.., draw)| draw);
+                draws.position(|draw| (draw.object, draw.part) == (object, part))
+            };
+            let band = at(1, Part::Band(side, slot)).unwrap();
+            assert!(at(2, Part::Whole).unwrap() < band, "{tile:?}");
+            assert!(band < at(0, Part::Whole).unwrap(), "{tile:?}");
         }
     }
 }

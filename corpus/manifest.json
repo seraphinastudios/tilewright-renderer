@@ -360,6 +360,28 @@
       }
     },
     {
+      "name": "world-effects",
+      "width": 288,
+      "height": 224,
+      "clock_millis": 5000,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 352,
+        "resource_requests": 4,
+        "uploaded_bytes": 11792,
+        "vertex_count": 2112,
+        "vertex_allocation_bytes": 245760,
+        "target_allocation_bytes": 709632
+      },
+      "digests": {
+        "rgba8": "6a483ef4793a57fee972cf0ca5f1c9bef2ec967505191dce15c40f60e52deaac",
+        "semantic_u32le": "0ad1e32ac65aacb2efbb3d2897eca054bc9c24aefc2f538e17e84393250cbde4",
+        "depth_i16le": "dbb6e7f7bfe125f92b8524118352a89f1902feab6f32033cc54aeefd6531384d",
+        "coverage_u8": "f4990cfbfdb3bfa09434f4328fdb1b43d147bf70c45a093ae980fe05e37b9d63"
+      }
+    },
+    {
       "name": "world-large-art",
       "width": 320,
       "height": 224,

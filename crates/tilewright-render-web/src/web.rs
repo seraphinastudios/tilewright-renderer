@@ -11,6 +11,7 @@
 //! ends at its next poll.
 
 use crate::{
+    effects::{decode_art, decode_effect, decode_placed},
     errors::{CodedError, parse_digest, safe_integer},
     figures::compose_texture,
     packed::{SceneHeader, decode_scene},
@@ -23,6 +24,7 @@ use crate::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     rc::Rc,
     sync::Arc,
 };
@@ -31,8 +33,8 @@ use tilewright_render_api::{
 };
 use tilewright_render_wgpu::{LossSignal, WgpuRenderer};
 use tilewright_render_world::{
-    Camera, CornerRule, Flicker, FogStyle, Level, Light, Lighting, Projection, RetainedWorld,
-    RoundFog, SlopeLight, Stretch, WorldUpdate,
+    Camera, CornerRule, Effect, EffectArt, EffectStyle, Flicker, FogStyle, Level, Light, Lighting,
+    PlacedEffect, Projection, RetainedWorld, RoundFog, SlopeLight, Stretch, WorldUpdate,
 };
 use tilewright_scene::{
     Bloom, Digest256, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
@@ -499,6 +501,30 @@ impl WebRenderer {
         })
     }
 
+    /// Checks a particle effect: its numbers and names as `decode_effect`
+    /// takes them, and its pictures as `decode_art` does.
+    ///
+    /// # Errors
+    /// Throws `invalid-argument` for an effect that breaks a rule, else
+    /// `invalid-world`, `unknown-texture`, `busy` or `destroyed`.
+    #[wasm_bindgen(js_name = createEffect)]
+    pub fn create_effect(
+        &self,
+        numbers: &[f64],
+        names: &str,
+        art_names: &str,
+        counts: &[u32],
+        frames: &[u8],
+    ) -> Result<WebEffect, JsError> {
+        self.ready()?;
+        let effect = decode_effect(numbers, names).map_err(js_error)?;
+        let art = decode_art(art_names, counts, frames, &self.textures).map_err(js_error)?;
+        Ok(WebEffect {
+            effect: Arc::new(effect),
+            art: Arc::new(art),
+        })
+    }
+
     /// Applies a world's staged changes together and makes the result the
     /// scene that [`WebRenderer::render`] and [`WebRenderer::read_frame`]
     /// draw. Whether it succeeds or not, nothing stays staged.
@@ -747,6 +773,31 @@ impl WebRenderer {
             readback_bytes: number(metrics.readback_bytes),
             frame_cpu_micros: number(metrics.frame_cpu_micros),
         })
+    }
+}
+
+/// A checked particle effect with its pictures, for any number of worlds.
+#[wasm_bindgen]
+pub struct WebEffect {
+    effect: Arc<Effect>,
+    art: Arc<BTreeMap<String, EffectArt>>,
+}
+
+#[wasm_bindgen]
+impl WebEffect {
+    /// How long it lasts, or nothing for one that goes on.
+    #[wasm_bindgen(getter, js_name = lengthMillis)]
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Two 32-bit numbers and a life.
+    pub fn length_millis(&self) -> Option<f64> {
+        self.effect.length_millis().map(|length| length as f64)
+    }
+
+    /// The longest any of its particles lives.
+    #[wasm_bindgen(getter, js_name = longestLifeMillis)]
+    #[must_use]
+    pub fn longest_life_millis(&self) -> u32 {
+        self.effect.longest_life_millis()
     }
 }
 
@@ -1102,6 +1153,58 @@ impl WebWorld {
     #[wasm_bindgen(js_name = removeLight)]
     pub fn remove_light(&self, id: u32) {
         self.staged.borrow_mut().lights.insert(id, None);
+    }
+
+    /// Stages a particle effect under a number of its own. `place` and the
+    /// times are as `decode_placed` takes them.
+    ///
+    /// # Errors
+    /// Throws `invalid-world` or `invalid-argument`.
+    #[wasm_bindgen(js_name = setEffect)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_effect(
+        &self,
+        id: u32,
+        effect: &WebEffect,
+        place: &[f64],
+        level: i16,
+        surface: u16,
+        overhead: bool,
+        rank: u16,
+        sub_layer: i16,
+        start_millis: f64,
+        end_millis: f64,
+        seed: f64,
+        importance: u8,
+    ) -> Result<(), JsError> {
+        let times = [start_millis, end_millis, seed];
+        let (effect, art) = (effect.effect.clone(), effect.art.clone());
+        let placed = PlacedEffect {
+            level,
+            surface,
+            overhead,
+            layer_rank: rank,
+            sub_layer,
+            importance,
+            ..decode_placed(effect, art, place, times).map_err(js_error)?
+        };
+        self.staged
+            .borrow_mut()
+            .effects
+            .insert(id, Some(Arc::new(placed)));
+        Ok(())
+    }
+
+    /// Stages taking an effect away at once.
+    #[wasm_bindgen(js_name = removeEffect)]
+    pub fn remove_effect(&self, id: u32) {
+        self.staged.borrow_mut().effects.insert(id, None);
+    }
+
+    /// Stages how much of every effect shows, and whether it stands still.
+    #[wasm_bindgen(js_name = setEffectStyle)]
+    pub fn set_effect_style(&self, amount: f64, still: bool) {
+        self.staged.borrow_mut().effect_style = Some(EffectStyle { amount, still });
     }
 
     /// Stages what stops light on a level, 6 bytes a tile: the body, the

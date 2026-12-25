@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod effects;
 pub mod errors;
 pub mod figures;
 pub mod packed;
@@ -25,4 +26,4 @@ pub mod world;
 mod web;
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{WebFrame, WebMetrics, WebRenderer, WebWorld, set_trap_handler};
+pub use web::{WebEffect, WebFrame, WebMetrics, WebRenderer, WebWorld, set_trap_handler};

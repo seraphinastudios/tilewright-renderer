@@ -1194,7 +1194,7 @@ fn a_floor_that_the_fog_uncovers_is_charged_at_once() {
 }
 
 #[test]
-fn last_pixels_under_a_roof_lie_on_the_art_behind() {
+fn last_pixels_under_a_roof_or_a_deck_lie_on_the_art_behind() {
     let roof = WorldObject {
         semantic_id: SemanticId(1),
         surface: 1,
@@ -1206,11 +1206,14 @@ fn last_pixels_under_a_roof_lie_on_the_art_behind() {
         tile: [2, 1],
         ..art(26, 20)
     };
-    let quads = quads(&view(vec![art(48, 90), behind, roof]));
-    let at = |wanted: &dyn Fn(&Quad) -> bool| quads.iter().position(wanted).unwrap();
-    let last = at(&|quad| quad.semantic_id.0 == ART && quad.part >= 0x8000);
-    assert!(at(&|quad| quad.semantic_id.0 == 5) < last);
-    assert!(last < at(&|quad| quad.semantic_id.0 == 1));
+    // A deck draws after who stands behind it, and so do they.
+    for floor in [roof, deck(1, [2, 2])] {
+        let quads = quads(&view(vec![art(48, 90), behind.clone(), floor]));
+        let at = |wanted: &dyn Fn(&Quad) -> bool| quads.iter().position(wanted).unwrap();
+        let last = at(&|quad| quad.semantic_id.0 == ART && quad.part >= 0x8000);
+        assert!(at(&|quad| quad.semantic_id.0 == 5) < last);
+        assert!(last < at(&|quad| quad.semantic_id.0 == 1));
+    }
 }
 
 /// The least limit of quads a view fits into.

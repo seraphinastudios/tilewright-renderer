@@ -386,8 +386,9 @@ fn a_figure_looks_like_its_layers_one_over_the_other() {
         )
     });
     let body = world_texture(PILLAR);
-    // Somebody behind it, beside it and in front. None is as near as the figure:
-    // there `sub_layer` says who is in front, and only one of the layers has 0.
+    // Somebody behind it, beside it and in front. None is as near as the front of
+    // the figure: there `sub_layer` says who is in front, and only one of the
+    // layers has 0.
     let others = [[1, 2], [4, 1], [3, 4]];
     for tiles in [vec![], hall(), vec![[2, 3], [3, 2]]] {
         for zoom in ZOOMS {
@@ -461,6 +462,7 @@ fn a_kept_world_shows_a_figure_as_a_fresh_one() {
     let mut before = None;
     for (step, figure) in steps.into_iter().enumerate() {
         let mut update = std::mem::take(&mut hall);
+        let shows = figure.is_some();
         match figure {
             Some(figure) => update.put(figure),
             None => update.remove(FIGURE),
@@ -471,7 +473,11 @@ fn a_kept_world_shows_a_figure_as_a_fresh_one() {
             let scene = kept.frame(update, camera, clock).unwrap();
             let fresh = compile(&kept.view(), SceneLimits::default()).unwrap();
             assert_eq!(scene, fresh, "step {step}, {clock}, {center:?}");
-            assert!(before.replace(scene.clone()) != Some(scene), "step {step}");
+            // Where only floors remain, the clock changes nothing.
+            let quads = scene.quads().to_vec();
+            let same = before.as_ref() == Some(&quads);
+            assert!(!shows || !same, "step {step}, {clock}, {center:?}");
+            before = Some(quads);
         }
     }
 }

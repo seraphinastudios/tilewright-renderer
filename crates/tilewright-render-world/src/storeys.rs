@@ -69,7 +69,7 @@ struct Floor {
 /// A floor by its index, and the heights of the ends of its edge over one tile.
 type Edge = (u32, [f64; 2]);
 
-/// An object that some floor of the view may cut.
+/// An object under some floor of the view.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Cut {
     pub object: u32,
@@ -100,6 +100,38 @@ impl Cut {
         // Both sides begin with the front tile.
         let floors = self.sides.iter().flatten().map(Vec::len).sum::<usize>();
         floors - self.sides[1][0].len()
+    }
+
+    /// Whether the floors drawn end all of its art on these tiles below what
+    /// stands on this level and surface.
+    pub fn ends_below(
+        &self,
+        view: &WorldView,
+        objects: &[&WorldObject],
+        cut: &[bool],
+        mut tiles: impl Iterator<Item = (usize, usize)>,
+        on: (i16, u16),
+    ) -> bool {
+        tiles.all(|(side, slot)| {
+            let floors = self.sides[side].get(slot);
+            let mut floors = floors.into_iter().flatten();
+            let lowest = floors.find(|floor| floor.covers(view, objects, cut));
+            lowest.is_some_and(|floor| {
+                let floor = objects[floor.object as usize];
+                (floor.level, floor.surface) <= on
+            })
+        })
+    }
+}
+
+impl Floor {
+    /// Whether it is drawn, and so cuts what is under it.
+    fn covers(&self, view: &WorldView, objects: &[&WorldObject], cut: &[bool]) -> bool {
+        let index = self.object as usize;
+        let opened = cut.get(index) == Some(&true);
+        let floor = objects[index];
+        let alpha = Sight::of(view, floor, opened).opacity * floor.alpha;
+        !opened && alpha >= COVERING_ALPHA
     }
 }
 
@@ -188,10 +220,16 @@ impl Charges {
     }
 }
 
-/// The view's cuts, by ascending object; empty without the option, in
+/// Objects under floors, by ascending object; empty without the option, in
 /// top-down views and where nothing lies above anything. They depend on
 /// neither the camera's place nor the clock, the cutaway or the fog.
 pub(crate) type Cuts = Vec<Cut>;
+
+/// The floors over an object, if it is in `cuts`.
+pub(crate) fn over(cuts: &[Cut], object: u32) -> Option<&Cut> {
+    let index = cuts.binary_search_by_key(&object, |cut| cut.object);
+    index.ok().map(|index| &cuts[index])
+}
 
 /// How far an object's art reaches, in art pixels from the front corner of its
 /// footprint at the height it stands at: to the left and right, and up.
@@ -353,7 +391,8 @@ impl Projector {
         Floors::new(objects)
     }
 
-    /// Finds what these floors may cut.
+    /// Finds what these floors may cut, and then what stands under one but is
+    /// too short to reach it.
     ///
     /// # Errors
     /// Returns a limit error if one
@@ -366,34 +405,39 @@ impl Projector {
         objects: &[&WorldObject],
         floors: &Floors,
         maximum_draws: usize,
-    ) -> Result<Cuts, Error> {
-        let mut cuts = Vec::new();
+    ) -> Result<[Cuts; 2], Error> {
+        let [mut cuts, mut short] = [Vec::new(), Vec::new()];
         if floors.0.is_empty() {
-            return Ok(cuts);
+            return Ok([cuts, short]);
         }
         let mut last_draws = 0_usize;
         for index in (0_u32..).take(objects.len()) {
-            let Some(cut) = self.cut_of(view, objects, floors, index)? else {
+            let Some((cut, reaches)) = self.cut_of(view, objects, floors, index)? else {
                 continue;
             };
+            if !reaches {
+                short.push(cut);
+                continue;
+            }
             last_draws = last_draws.saturating_add(cut.last_draws());
             if last_draws > maximum_draws {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }
             cuts.push(cut);
         }
-        Ok(cuts)
+        Ok([cuts, short])
     }
 
-    /// Which of the floors may cut one object, or `None` if none reaches it.
-    /// Nothing else of other objects counts.
+    /// The floors above one object, and whether it reaches one, which may then
+    /// cut it, or `None` if there are none. Nothing else of other objects
+    /// counts.
     pub(crate) fn cut_of(
         &self,
         view: &WorldView,
         objects: &[&WorldObject],
         floors: &Floors,
         index: u32,
-    ) -> Result<Option<Cut>, Error> {
+    ) -> Result<Option<(Cut, bool)>, Error> {
         let Projection::Isometric { tile_width, .. } = self.projection else {
             return Ok(None);
         };
@@ -471,18 +515,16 @@ impl Projector {
                 let quads = reach.quads as f64;
                 sum + strips * quads
             });
-        if strips == 0.0 {
-            return Ok(None);
-        }
         #[allow(clippy::cast_precision_loss)]
         let limit = (MAXIMUM_PIECES / STRIP_PIECES) as f64;
         if strips > limit {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
-        Ok(Some(Cut {
+        let cut = Cut {
             object: index,
             sides,
-        }))
+        };
+        Ok(Some((cut, strips > 0.0)))
     }
 
     /// The width of the part of cut art that draws before the floor, to either
@@ -500,16 +542,11 @@ impl Projector {
         cuts: &[Cut],
     ) -> Edges {
         let mut edges = Edges::default();
-        let drawn = |floor: &&Floor| {
-            let index = floor.object as usize;
-            let opened = cut.get(index) == Some(&true);
-            let floor = objects[index];
-            !opened && Sight::of(view, floor, opened).opacity * floor.alpha >= COVERING_ALPHA
-        };
         for found in cuts {
             edges.starts.push(edges.all.len());
             for floors in found.sides.iter().flatten() {
-                let floor = floors.iter().find(drawn);
+                let mut floors = floors.iter();
+                let floor = floors.find(|floor| floor.covers(view, objects, cut));
                 edges
                     .all
                     .push(floor.map(|floor| (floor.object, floor.ends)));

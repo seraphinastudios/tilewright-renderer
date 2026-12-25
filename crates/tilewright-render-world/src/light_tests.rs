@@ -58,6 +58,8 @@ pub(crate) fn dark() -> WorldView {
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: crate::EffectStyle::default(),
         objects: (0..SIDE * SIDE)
             .map(|index| {
                 WorldObject::new(
@@ -1523,7 +1525,7 @@ fn faced_light_is_that_of_a_fresh_view_on_any_level() {
 }
 
 /// A level face over all of a tile, at a height, in the tile's own light.
-fn flat(height: f32, wall_top: bool) -> ObjectFace {
+pub(crate) fn flat(height: f32, wall_top: bool) -> ObjectFace {
     ObjectFace {
         corners: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|[x, y]| [x, y, height]),
         normals: [[0.0, 0.0, 1.0]; 4],
@@ -1534,7 +1536,7 @@ fn flat(height: f32, wall_top: bool) -> ObjectFace {
 }
 
 /// The light one of object 5,000's faces shows at its corners.
-fn shown(scene: &SceneBundle, part: u16) -> [f32; 4] {
+pub(crate) fn shown(scene: &SceneBundle, part: u16) -> [f32; 4] {
     let mut quads = scene.quads().iter();
     let quad = quads.find(|quad| quad.semantic_id == SemanticId(5_000) && quad.part == part);
     let blends = quad.unwrap().light.unwrap().at;
@@ -1547,7 +1549,7 @@ fn shown(scene: &SceneBundle, part: u16) -> [f32; 4] {
 
 /// A wall 48 high that slants from (3, 7) to (7, 3), all corners, and these
 /// faces on a tile. Light fades up to twice as high.
-fn slanted(tile: [i64; 2], faces: Vec<ObjectFace>, toward: [f32; 3]) -> WorldView {
+pub(crate) fn slanted(tile: [i64; 2], faces: Vec<ObjectFace>, toward: [f32; 3]) -> WorldView {
     let mut view = dark();
     let lighting = view.lighting.as_mut().unwrap();
     (lighting.tile_height, lighting.fade_height) = (36.0, 96.0);

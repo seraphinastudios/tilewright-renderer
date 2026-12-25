@@ -52,6 +52,7 @@
     "build": "tsc -p tsconfig.json",
     "test": "node --test test/*.test.mjs",
     "bench": "node bench/frame-time.mjs",
+    "bench:effects": "node bench/effects.mjs",
     "bench:figures": "node bench/figures.mjs"
   },
   "engines": {

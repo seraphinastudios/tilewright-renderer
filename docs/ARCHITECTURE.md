@@ -85,11 +85,11 @@ between frames instead: each `frame` applies a `WorldUpdate` (objects put or
 removed by semantic ID, heights, settings) and returns exactly the scene
 `compile` gives for the resulting view. An update applies whole or not at all.
 Draw order is kept while only the camera centre, sampling, clear colour,
-cutaway, fog, light and clock change. When besides only a few standing objects
-change, and each keeps its footprint, level and surface, as people who walk do,
-the kept order is repaired: their draws, and those of ground beside their old
-and new places, are taken out and put in anew (`repair.rs`). Any other change
-works the whole order out again. What an object cut into pieces counts
+cutaway, fog, light, effects and clock change. When besides only a few standing
+objects change, and each keeps its footprint, level and surface, as people who
+walk do, the kept order is repaired: their draws, and those of ground beside
+their old and new places, are taken out and put in anew (`repair.rs`). Any other
+change works the whole order out again. What an object cut into pieces counts
 towards the limits is kept until it or the floors that cut it change, or the
 heights, levels, surfaces, stretch, slope light, ground ranks, projection, zoom
 or viewport size, or light begins or ends. Objects count as listed in ascending
@@ -583,6 +583,9 @@ semantic ID, so a scene never depends on the order of earlier updates.
   click where tall art used to be cut by flat ground now picks the art.
 - **Effects.** Offset, scale, rotation, alpha, tint, greyscale, a pulsing glow,
   and clocked animation frames are compiled into the quad fields.
+- **Particle effects.** Fire, smoke and the like are worked out from their data
+  and the clock, and find their places in the painter order without changing
+  it. See [particle effects](EFFECTS.md#in-a-world).
 - **Animation.** Each frame is a texture, or one rectangle of it (a sprite
   sheet or atlas frame) that becomes the quad's texture frame, with its own
   duration. A frame is art of its rectangle's size wherever the compiler uses

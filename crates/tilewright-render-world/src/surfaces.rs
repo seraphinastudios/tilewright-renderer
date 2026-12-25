@@ -30,18 +30,23 @@ impl<'view> Terrain<'view> {
     /// The surface an object names. One the view does not have, which no
     /// valid view leads to, has no height anywhere.
     pub(crate) fn of(view: &'view WorldView, object: &WorldObject) -> Self {
+        Self::at(view, object.level, object.surface)
+    }
+
+    /// As [`Self::of`], by the surface's level and number.
+    pub(crate) fn at(view: &'view WorldView, level: i16, surface: u16) -> Self {
         static NOWHERE: HeightField = HeightField::empty();
         let (own, elevation) = view
             .levels
-            .get(&object.level)
+            .get(&level)
             .map_or((&view.heights, 0.0), |level| {
                 (&level.heights, f64::from(level.elevation))
             });
-        let open = object.surface == 0;
+        let open = surface == 0;
         let heights = if open {
             own
         } else {
-            let further = view.surfaces.get(&(object.level, object.surface));
+            let further = view.surfaces.get(&(level, surface));
             further.map_or(&NOWHERE, Arc::as_ref)
         };
         Self {

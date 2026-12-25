@@ -31,7 +31,7 @@ export TILEWRIGHT_WEB_TEST_HOOKS=1
 tools/build-web.sh
 (cd packages/tilewright-render && TILEWRIGHT_REQUIRE_WEBGPU="${TILEWRIGHT_REQUIRE_WEBGPU:-1}" npm test)
 
-# Keep the browser frame-time harness working; its numbers are not checked.
+# Keep the browser frame-time harnesses working; their numbers are not checked.
 # With TILEWRIGHT_REQUIRE_WEBGPU=0 it runs on WebGL2 only, so a browser
 # without WebGPU passes here too.
 bench_backend=all
@@ -41,3 +41,5 @@ fi
 (cd packages/tilewright-render \
   && npm run bench -- --backend "${bench_backend}" --width 320 --height 180 --characters 50 \
     --frames 5 --warmup 1)
+(cd packages/tilewright-render \
+  && npm run bench:effects -- --width 320 --height 180 --effects 4 --frames 5)
