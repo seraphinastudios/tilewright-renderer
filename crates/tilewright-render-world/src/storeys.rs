@@ -16,10 +16,10 @@
 use crate::{
     Anchor, Error, GroundKey, MAXIMUM_CUTAWAY_TILES, Projection, Projector, Sight, WorldObject,
     WorldView,
-    large::{Part, Strips, place},
+    large::{AllStrips, MAXIMUM_STRIPS, Part, Strips, place},
 };
-use std::collections::BTreeSet;
-use tilewright_scene::Quad;
+use std::collections::{BTreeSet, HashSet};
+use tilewright_scene::{Quad, SemanticId};
 
 /// The lowest opacity at which a floor still hides what is under it, as for
 /// [`WorldObject::show_through`].
@@ -68,7 +68,7 @@ type Edge = (u32, [f64; 2]);
 /// An object that some floor of the view may cut.
 #[derive(Debug)]
 pub(crate) struct Cut {
-    object: u32,
+    pub object: u32,
     /// Per tile along the front of its footprint, to the left and to the right
     /// from its front corner, the floors above it, lowest first.
     sides: [Vec<Vec<Floor>>; 2],
@@ -92,15 +92,95 @@ impl Cut {
     }
 }
 
+/// The floors that cut objects in one frame.
+#[derive(Default)]
+pub(crate) struct Edges {
+    /// Per cut and tile along both sides of its front, in their order.
+    all: Vec<Option<Edge>>,
+    /// Where each cut's begin.
+    starts: Vec<usize>,
+}
+
+/// Per side of an object's front and tile along it, the floor that cuts there.
+pub(crate) type Sides<'a> = [&'a [Option<Edge>]; 2];
+
+impl Edges {
+    /// Those of `cut`, the one at `place` in the view's.
+    pub fn of(&self, place: usize, cut: &Cut) -> Sides<'_> {
+        let [left, right] = cut.sides.each_ref().map(Vec::len);
+        let own = &self.all[self.starts[place]..];
+        [&own[..left], &own[left..left + right]]
+    }
+}
+
+/// No floors over any of the strips that large art may have.
+const NO_EDGES: [Option<Edge>; MAXIMUM_STRIPS] = [None; MAXIMUM_STRIPS];
+
+/// The heights of the floors that cut an object, all that its charge takes
+/// from other objects.
+fn heights(sides: Option<Sides>) -> impl Iterator<Item = Option<[f64; 2]>> {
+    let edges = sides.into_iter().flatten().flatten();
+    edges.map(|edge| edge.map(|(_, ends)| ends))
+}
+
+/// What something counts towards a view's limits.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Charge {
+    pub samples: u64,
+    pub quads: usize,
+}
+
+impl Charge {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            samples: self.samples.saturating_add(other.samples),
+            quads: self.quads.saturating_add(other.quads),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Kept {
+    id: SemanticId,
+    edges: Box<[Option<[f64; 2]>]>,
+    charge: Charge,
+}
+
+/// The charges of a kept world's objects in pieces, by ascending identity.
+///
+/// A charge is worked out from
+/// - the object itself,
+/// - the floors that cut it: per tile along its front, whether one is drawn and
+///   the heights of its edge. An entry holds them, and counts only for the same;
+///   which floor it is, and why another is not drawn, does not matter,
+/// - the heights, levels and surfaces, how heights and slopes draw, the
+///   projection, the zoom, the size of the view and whether there is light, but
+///   not which: all of a view that
+///   [`RetainedWorld::frame`](crate::RetainedWorld::frame) compares before it
+///   lends these, and
+/// - the limits, which a kept world never changes.
+///
+/// It is not worked out from the camera's place, the clock, the sampling, the
+/// opacity of the object or whether it is in view: whether a view compiles must
+/// not depend on those.
+///
+/// [`Self::forget`] drops those of objects that change, [`Projector::charges`]
+/// those of objects that are gone or no longer in pieces or cut elsewhere, a
+/// change to the rest all of them, and so does a refused frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Charges(Vec<Kept>);
+
+impl Charges {
+    /// Forgets those of objects that change.
+    pub fn forget(&mut self, changes: impl Fn(SemanticId) -> bool) {
+        self.0.retain(|kept| !changes(kept.id));
+    }
+}
+
 /// The view's cuts, by ascending object; empty without the option, in
 /// top-down views and where nothing lies above anything. They depend on
 /// neither the camera's place nor the clock, the cutaway or the fog.
 pub(crate) type Cuts = Vec<Cut>;
-
-pub(crate) fn find(cuts: &[Cut], object: u32) -> Option<&Cut> {
-    let index = cuts.binary_search_by_key(&object, |cut| cut.object);
-    index.ok().map(|index| &cuts[index])
-}
 
 /// How far an object's art reaches, in art pixels from the front corner of its
 /// footprint at the height it stands at: to the left and right, and up.
@@ -373,52 +453,58 @@ impl Projector {
         self.zoom.max(1.0)
     }
 
-    /// The lines to cut an object along in this frame, or `None` if it draws
-    /// at one place and no floor above it is drawn. `cut` says which objects the
-    /// cutaway opens.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn cutter(
-        &self,
+    /// The floors that cut in this frame: of those over each tile, the lowest
+    /// that is drawn. `cut` says which objects the cutaway opens.
+    pub(crate) fn edges(
         view: &WorldView,
         objects: &[&WorldObject],
         cut: &[bool],
+        cuts: &[Cut],
+    ) -> Edges {
+        let mut edges = Edges::default();
+        let drawn = |floor: &&Floor| {
+            let index = floor.object as usize;
+            let opened = cut.get(index) == Some(&true);
+            let floor = objects[index];
+            !opened && Sight::of(view, floor, opened).opacity * floor.alpha >= COVERING_ALPHA
+        };
+        for found in cuts {
+            edges.starts.push(edges.all.len());
+            for floors in found.sides.iter().flatten() {
+                let floor = floors.iter().find(drawn);
+                edges
+                    .all
+                    .push(floor.map(|floor| (floor.object, floor.ends)));
+            }
+        }
+        edges
+    }
+
+    /// The lines to cut an object along in this frame, or `None` if it draws
+    /// at one place and no floor above it is drawn, or shows nothing in view.
+    /// `sides` are the floors that cut it.
+    pub(crate) fn cutter<'a>(
+        &self,
+        view: &WorldView,
         object: &WorldObject,
-        found: Option<&Cut>,
+        sides: Option<Sides<'a>>,
         strips: Option<Strips>,
         shown: Part,
-        check: bool,
-    ) -> Option<Cutter> {
+    ) -> Option<Cutter<'a>> {
         let [x, y] = object.tile;
         let [across, down] = object.footprint.map(i64::from);
         let front = [x + across, y + down];
-        let sides = found.map(|found| {
-            found.sides.each_ref().map(|side| {
-                side.iter()
-                    .map(|floors| {
-                        let drawn = |floor: &&Floor| {
-                            let index = floor.object as usize;
-                            let opened = cut.get(index) == Some(&true);
-                            let floor = objects[index];
-                            let alpha = Sight::of(view, floor, opened).opacity * floor.alpha;
-                            !opened && alpha >= COVERING_ALPHA
-                        };
-                        let floor = floors.iter().find(drawn)?;
-                        Some((floor.object, floor.ends))
-                    })
-                    .collect::<Vec<_>>()
-            })
-        });
-        let cuts = |ends: &[Vec<Option<(u32, _)>>; 2]| match shown {
-            Part::LastPixels(side, slot, under) => {
-                let floor = ends[side].get(usize::from(slot)).copied().flatten();
-                floor.is_some_and(|(object, _)| object == under)
+        if let Part::LastPixels(side, slot, under) = shown {
+            let sides = sides.as_ref()?;
+            let (floor, _) = (*sides[side].get(usize::from(slot))?)?;
+            if floor != under || !self.shows_edge(front, sides, side, usize::from(slot)) {
+                return None;
             }
-            _ => ends.iter().flatten().any(Option::is_some),
-        };
-        let ends = match sides.filter(cuts) {
-            Some(ends) => ends,
-            None if matches!(shown, Part::LastPixels(..)) => return None,
-            None => strips?.counts.map(|count| vec![None; usize::from(count)]),
+        }
+        let ends = match sides.filter(|sides| sides.iter().copied().flatten().any(Option::is_some))
+        {
+            Some(sides) => sides,
+            None => strips?.counts.map(|count| &NO_EDGES[..usize::from(count)]),
         };
         Some(Cutter {
             front,
@@ -429,11 +515,181 @@ impl Projector {
             }),
             last: self.last_pixel(),
             shown,
-            check,
+            charges: false,
             pieces: 0,
             parts: Vec::new(),
             next: 0,
         })
+    }
+
+    /// Whether the edge of a floor over one tile along the front of a footprint
+    /// can lie in view, with the last pixels around it.
+    #[allow(clippy::cast_precision_loss)]
+    fn shows_edge(&self, front: [i64; 2], sides: &Sides, side: usize, slot: usize) -> bool {
+        let Projection::Isometric {
+            tile_width,
+            tile_height,
+        } = self.projection
+        else {
+            return true;
+        };
+        let [x, y] = front.map(|value| value as f64);
+        let [x, y] = self.screen(self.world(x, y, 0.0));
+        let half = [tile_width, tile_height].map(|size| f64::from(size) / 2.0 * self.zoom);
+        let margin = self.last_pixel() + SHIFT_PX;
+        // Both sides start with the front tile, and end with what lies past it.
+        let slot_at = slot as f64;
+        let reach = |own: usize| {
+            if slot > 0 && own != side {
+                f64::NEG_INFINITY
+            } else if slot + 1 == sides[own].len() {
+                f64::INFINITY
+            } else {
+                (slot_at + 1.0) * half[0]
+            }
+        };
+        let near = if slot == 0 { 0.0 } else { slot_at * half[0] };
+        let across = match (slot, side) {
+            (0, _) => [x - reach(0), x + reach(1)],
+            (_, 0) => [x - reach(0), x - near],
+            _ => [x + near, x + reach(1)],
+        };
+        let heights = [0, 1]
+            .into_iter()
+            .filter(|own| slot == 0 || *own == side)
+            .filter_map(|own| sides[own][slot])
+            .flat_map(|(_, ends)| ends)
+            .map(|height| height * self.zoom);
+        let [low, high] = heights.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], at| {
+            [low.min(at), high.max(at)]
+        });
+        across[0] - margin < self.viewport[0]
+            && across[1] + margin > 0.0
+            && y - (slot_at + 1.0) * half[1] - high - margin < self.viewport[1]
+            && y - slot_at * half[1] - low + margin > 0.0
+    }
+
+    /// What every object in pieces counts towards a view's limits, as long as
+    /// `edges` are the floors that cut: the raster samples and the quads of its
+    /// costliest frame, wherever it lies. What did not change is taken from
+    /// `kept`, which then holds all of them.
+    ///
+    /// # Errors
+    /// Returns an error if a frame of any of them is invalid.
+    pub(crate) fn charges(
+        &self,
+        view: &WorldView,
+        objects: &[&WorldObject],
+        cuts: &[Cut],
+        edges: &Edges,
+        strips: &AllStrips,
+        kept: &mut Charges,
+    ) -> Result<Charge, Error> {
+        let mut projector = self.clone();
+        let mut before = std::mem::take(kept).0.into_iter().peekable();
+        let mut total = Charge::default();
+        let mut cuts = cuts.iter().enumerate().peekable();
+        let mut strips = strips.iter().peekable();
+        loop {
+            let next = [
+                cuts.peek().map(|(_, cut)| cut.object),
+                strips.peek().map(|(index, _)| *index),
+            ];
+            let Some(index) = next.into_iter().flatten().min() else {
+                return Ok(total);
+            };
+            let found = cuts.next_if(|(_, cut)| cut.object == index);
+            let sides = found.map(|(place, cut)| edges.of(place, cut));
+            let strips = strips.next_if(|(object, _)| *object == index);
+            let strips = strips.map(|(_, strips)| *strips);
+            let object = objects[index as usize];
+            let id = object.semantic_id;
+            // Objects without a kept order may come in any other.
+            while before.next_if(|kept| kept.id < id).is_some() {}
+            let same = before.next_if(|kept| {
+                let known = kept.edges.iter().copied();
+                kept.id == id && known.eq(heights(sides))
+            });
+            let entry = if let Some(same) = same {
+                same
+            } else {
+                Kept {
+                    id,
+                    edges: heights(sides).collect(),
+                    charge: projector.charge(view, object, sides, strips)?,
+                }
+            };
+            total = total.plus(entry.charge);
+            kept.0.push(entry);
+        }
+    }
+
+    /// The charge of one object, worked out with it in the middle of the view:
+    /// where the camera is must not decide whether a view compiles.
+    #[allow(clippy::cast_precision_loss)]
+    fn charge(
+        &mut self,
+        view: &WorldView,
+        object: &WorldObject,
+        sides: Option<Sides>,
+        strips: Option<Strips>,
+    ) -> Result<Charge, Error> {
+        let [x, y] = object.tile;
+        self.light_origin = object.tile;
+        self.camera_world = self.world(x as f64, y as f64, 0.0);
+        let last_pixels = sides.into_iter().flat_map(|sides| {
+            let sides = sides.into_iter().enumerate();
+            sides.flat_map(|(side, edges)| {
+                let edges = (0..).zip(edges);
+                // Both sides start with the front tile.
+                let edges = edges.filter(move |(slot, _)| side == 0 || *slot > 0);
+                edges.filter_map(move |(slot, edge)| {
+                    let (floor, _) = (*edge)?;
+                    Some(Part::LastPixels(side, slot, floor))
+                })
+            })
+        });
+        let mut total = Charge::default();
+        // Whichever part of it, as all strips are worked out at once.
+        for part in [Part::Whole].into_iter().chain(last_pixels) {
+            let shown = matches!(part, Part::LastPixels(..)).then_some(part);
+            // No part of the last pixels is out of view here, but its edge may be.
+            let Some(mut cutter) = self.cutter(view, object, sides, strips, Part::Whole) else {
+                continue;
+            };
+            cutter.shown = shown.unwrap_or(Part::Whole);
+            cutter.charges = true;
+            // Frames of other kinds give other quads at another clock.
+            let mut kinds = HashSet::new();
+            let mut most = Charge::default();
+            for frame in &object.animation.frames {
+                if !kinds.insert(self.kind(object, *frame, true)) {
+                    continue;
+                }
+                cutter.pieces = 0;
+                let sight = Sight::plain();
+                let samples = self.emit(
+                    view,
+                    object,
+                    *frame,
+                    0,
+                    false,
+                    sight,
+                    Some(&mut cutter),
+                    None,
+                )?;
+                most.samples = most.samples.max(samples);
+                most.quads = most.quads.max(cutter.pieces);
+            }
+            let draws = self.draws(object);
+            most.samples = most.samples.saturating_mul(draws as u64);
+            // Last pixels neither repeat nor show through.
+            if shown.is_none() {
+                most.quads *= draws;
+            }
+            total = total.plus(most);
+        }
+        Ok(total)
     }
 
     /// Per side and strip, the height of the drawn ground that starts below it,
@@ -467,7 +723,7 @@ impl Projector {
     }
 
     /// The strip `index` half tiles to one side of the front corner.
-    fn strip(&self, cutter: &Cutter, side: usize, index: usize) -> Strip {
+    fn strip(&self, cutter: &Cutter<'_>, side: usize, index: usize) -> Strip {
         let tilt = match self.projection {
             Projection::Isometric {
                 tile_width,
@@ -564,7 +820,7 @@ impl Projector {
     }
 
     /// The strips, `half` pixels wide, that take part in a span of the screen.
-    fn strips(&self, cutter: &Cutter, [first, last]: [f64; 2], half: f64) -> Vec<Strip> {
+    fn strips(&self, cutter: &Cutter<'_>, [first, last]: [f64; 2], half: f64) -> Vec<Strip> {
         #[allow(clippy::cast_precision_loss)]
         let [x, y] = cutter.front.map(|value| value as f64);
         let middle = self.screen(self.world(x, y, 0.0))[0];
@@ -587,11 +843,12 @@ impl Projector {
 
     /// Adds the pieces of a quad with these `corners` that `cutter` leaves of
     /// it, or the whole quad if no floor reaches it. As [`Self::push`]
-    /// otherwise.
-    #[allow(clippy::large_types_passed_by_value, clippy::too_many_lines)]
+    /// otherwise, but returns what it counts only if the cutter charges, and
+    /// then adds nothing.
+    #[allow(clippy::large_types_passed_by_value)]
     pub(crate) fn push_cut(
         &self,
-        cutter: &mut Cutter,
+        cutter: &mut Cutter<'_>,
         mut quads: Option<&mut Vec<Quad>>,
         quad: Quad,
         corners: [[f64; 2]; 4],
@@ -601,111 +858,48 @@ impl Projector {
         let Projection::Isometric { tile_width, .. } = self.projection else {
             return self.push(quads, quad, corners, span, skewed);
         };
+        let half = f64::from(tile_width) / 2.0 * self.zoom;
         // Checked as a whole, wherever it is cut.
         let whole = self.push(None, quad, corners, span, skewed)?;
-        let half = f64::from(tile_width) / 2.0 * self.zoom;
-        let low = corners.map(|[x, _]| x).into_iter().fold(f64::MAX, f64::min);
-        let high = corners.map(|[x, _]| x).into_iter().fold(f64::MIN, f64::max);
-        let top = corners.map(|[_, y]| y).into_iter().fold(f64::MAX, f64::min);
+        if cutter.charges {
+            return Ok(self.charge_cut(
+                cutter,
+                whole,
+                &off_ties(quad, corners),
+                corners,
+                skewed,
+                half,
+            ));
+        }
+        let [[low, top], [high, bottom]] = bounds(corners);
+        // Nothing of it is in view, but for what rounding may bring there.
+        if quads.is_none() || top > self.viewport[1] + 1.0 || bottom < -1.0 {
+            return Ok(0);
+        }
         // Only strips in view are worked out; the first ones past its edges
-        // take part, as what lies beyond is culled. To charge a quad wherever
-        // it lies, all of them are.
-        let view = [low.max(-1.0), high.min(self.viewport[0] + 1.0)];
-        let [first, last] = if cutter.check { [low, high] } else { view };
+        // take part, as what lies beyond is culled.
+        let [first, last] = [low.max(-1.0), high.min(self.viewport[0] + 1.0)];
         if first >= last {
-            return Ok(whole);
+            return Ok(0);
         }
         let strips = self.strips(cutter, [first, last], half);
         let edge = cutter.last + CUT_TIE_OFFSET_PX;
-        // A frame that does not charge knows no other strips.
-        let in_view = |strip: &Strip| {
-            view[0] < view[1] && strip.between[0] < view[1] && strip.between[1] > view[0]
-        };
         let last_pixels = matches!(cutter.shown, Part::LastPixels(..));
         let split = cutter.strips.is_some() && !last_pixels;
-        let reaches = |strip: &Strip, by: f64| {
-            let line = strip.line.iter().flatten();
-            line.into_iter().any(|[_, y]| *y + by > top)
-        };
-        let mut shown = strips.iter().filter(|strip| in_view(strip));
-        let uncut = !split && !shown.any(|strip| reaches(strip, edge));
-        let drawn = if uncut && !last_pixels {
-            self.push(quads.as_deref_mut(), quad, corners, span, skewed)?
-        } else {
-            0
-        };
-        // What no floor reaches here, one may reach a part of a pixel on, up or
-        // to the side.
-        let near = if cutter.check && !split {
-            &self.strips(cutter, [first - SHIFT_PX, last + SHIFT_PX], half)
-        } else {
-            &strips
-        };
-        if !split && !near.iter().any(|strip| reaches(strip, edge + SHIFT_PX)) {
-            return Ok(drawn);
+        if !split && !strips.iter().any(|strip| strip.reaches(edge, top)) {
+            if !last_pixels {
+                self.push(quads, quad, corners, span, skewed)?;
+            }
+            return Ok(0);
         }
         // What the pieces show is worked out from the whole.
         let quad = off_ties(quad, corners);
-        // Below a zoom of 1 every strip's corners may add a piece.
-        let spare = usize::from(self.zoom < 1.0);
-        // An edge right between two strips may lie in either of them, and a
-        // corner may add a piece. The third is a margin that no test holds: with
-        // two, 1 of some 100,000 random worlds took one quad more than charged.
-        // Below a zoom of 1 what every strip adds makes up for it. Both ends of
-        // large art may reach into one more strip each, which takes several.
-        cutter.pieces += if split { 5 } else { 3 - spare };
-        let mut cost = 0_u64;
-        let halves: &[&[usize]] = if flat(&quad, corners) {
-            &[&[0, 1, 2, 3]]
-        } else {
-            &[&[0, 1, 2], &[0, 2, 3]]
-        };
-        let draw = cutter.shown;
+        let sorted = split.then_some(cutter.last);
         for strip in &strips {
-            let in_view = in_view(strip);
-            for half in halves {
-                let mut shape: Vec<Point> = half
-                    .iter()
-                    .map(|corner| Point::corner(corners, *corner))
-                    .collect();
+            for half in halves(&quad, corners) {
+                let mut shape = shape(corners, half);
                 strip.keep_between(&mut shape);
-                let wanted = |index: usize| match draw {
-                    Part::LastPixels(side, slot, floor) => {
-                        index == 1
-                            && strip.floor == Some(floor)
-                            && strip.slot == usize::from(slot)
-                            && (slot == 0 || strip.side == side)
-                    }
-                    _ => true,
-                };
-                let sorted = split.then_some(cutter.last);
-                if cutter.check {
-                    // The most each part takes wherever the lines end up.
-                    let mut most = [(0, 0); 4];
-                    for shift in [-SHIFT_PX, 0.0, SHIFT_PX] {
-                        let clear = !skewed && !reaches(strip, edge + shift + SHIFT_PX);
-                        let lines = (edge, shift);
-                        let shapes = strip.shapes(shape.clone(), last_pixels, lines, sorted, clear);
-                        for (index, (most, shape)) in most.iter_mut().zip(&shapes).enumerate() {
-                            most.0 = most.0.max(pieces(shape));
-                            most.1 = most.1.max(if index == 0 {
-                                self.rectangle_cost(shape, quad.glow)
-                            } else {
-                                self.piece_cost(shape, quad.glow)
-                            });
-                        }
-                    }
-                    for (index, (most, costliest)) in most.into_iter().enumerate() {
-                        if wanted(index) && most > 0 {
-                            cost = cost.saturating_add(costliest);
-                            cutter.pieces += most + if index == 0 { 0 } else { spare };
-                        }
-                    }
-                }
-                if uncut || !in_view {
-                    continue;
-                }
-                let clear = !skewed && !reaches(strip, edge + SHIFT_PX);
+                let clear = !skewed && !strip.reaches(edge + SHIFT_PX, top);
                 let shapes = strip.shapes(shape, last_pixels, (edge, 0.0), sorted, clear);
                 for (index, shape) in shapes.iter().enumerate() {
                     let part = match index {
@@ -715,7 +909,7 @@ impl Projector {
                         // The front strip of other art lies as far in front.
                         _ => Part::Strip(0, 0),
                     };
-                    let wanted = wanted(index);
+                    let wanted = strip.shows(cutter.shown, index);
                     for start in (1..shape.len().saturating_sub(1)).step_by(2) {
                         let last = (start + 2).min(shape.len() - 1);
                         let points = [0, start, start + 1, last].map(|index| shape[index]);
@@ -737,7 +931,78 @@ impl Projector {
                 }
             }
         }
-        Ok(cost.max(drawn))
+        Ok(0)
+    }
+
+    /// The raster samples of the pieces of a quad, which costs `whole` in one
+    /// piece, and counts the pieces: the most of either wherever it lies.
+    fn charge_cut(
+        &self,
+        cutter: &mut Cutter<'_>,
+        whole: u64,
+        quad: &Quad,
+        corners: [[f64; 2]; 4],
+        skewed: bool,
+        half: f64,
+    ) -> u64 {
+        let [[low, top], [high, _]] = bounds(corners);
+        let last_pixels = matches!(cutter.shown, Part::LastPixels(..));
+        let split = cutter.strips.is_some() && !last_pixels;
+        if low >= high {
+            return whole;
+        }
+        let strips = self.strips(cutter, [low, high], half);
+        let edge = cutter.last + CUT_TIE_OFFSET_PX;
+        // It draws whole where no strip in view is reached.
+        let drawn = if split || last_pixels { 0 } else { whole };
+        // What no floor reaches here, one may reach a part of a pixel on, up or
+        // to the side.
+        let near = if split {
+            Vec::new()
+        } else {
+            self.strips(cutter, [low - SHIFT_PX, high + SHIFT_PX], half)
+        };
+        if !split && !near.iter().any(|strip| strip.reaches(edge + SHIFT_PX, top)) {
+            return drawn;
+        }
+        // Below a zoom of 1 every strip's corners may add a piece.
+        let spare = usize::from(self.zoom < 1.0);
+        // An edge right between two strips may lie in either of them, and a
+        // corner may add a piece. The third is a margin that no test holds: with
+        // two, 1 of some 100,000 random worlds took one quad more than charged.
+        // Below a zoom of 1 what every strip adds makes up for it. Both ends of
+        // large art may reach into one more strip each, which takes several.
+        cutter.pieces += if split { 5 } else { 3 - spare };
+        let sorted = split.then_some(cutter.last);
+        let mut cost = 0_u64;
+        for strip in &strips {
+            for half in halves(quad, corners) {
+                let mut shape = shape(corners, half);
+                strip.keep_between(&mut shape);
+                // The most each part takes wherever the lines end up.
+                let mut most = [(0, 0); 4];
+                for shift in [-SHIFT_PX, 0.0, SHIFT_PX] {
+                    let clear = !skewed && !strip.reaches(edge + shift + SHIFT_PX, top);
+                    let lines = (edge, shift);
+                    let shapes = strip.shapes(shape.clone(), last_pixels, lines, sorted, clear);
+                    for (index, (most, shape)) in most.iter_mut().zip(&shapes).enumerate() {
+                        most.0 = most.0.max(pieces(shape));
+                        most.1 = most.1.max(if index == 0 {
+                            self.rectangle_cost(shape, quad.glow)
+                        } else {
+                            self.piece_cost(shape, quad.glow)
+                        });
+                    }
+                }
+                for (index, (most, costliest)) in most.into_iter().enumerate() {
+                    if strip.shows(cutter.shown, index) && most > 0 {
+                        cost = cost.saturating_add(costliest);
+                        cutter.pieces += most + if index == 0 { 0 } else { spare };
+                    }
+                }
+            }
+        }
+        cost.max(drawn)
     }
 
     /// The same as below for an upright rectangle, which only others cut.
@@ -764,6 +1029,33 @@ impl Projector {
     }
 }
 
+/// The upper left and the lower right corner of the box around a quad.
+fn bounds(corners: [[f64; 2]; 4]) -> [[f64; 2]; 2] {
+    corners
+        .into_iter()
+        .fold([[f64::MAX; 2], [f64::MIN; 2]], |[low, high], corner| {
+            [
+                [0, 1].map(|axis| low[axis].min(corner[axis])),
+                [0, 1].map(|axis| high[axis].max(corner[axis])),
+            ]
+        })
+}
+
+/// The corners of each shape that a quad is cut in: all of it if it is one flat
+/// picture, or its two triangles.
+fn halves(quad: &Quad, corners: [[f64; 2]; 4]) -> &'static [&'static [usize]] {
+    if flat(quad, corners) {
+        &[&[0, 1, 2, 3]]
+    } else {
+        &[&[0, 1, 2], &[0, 2, 3]]
+    }
+}
+
+fn shape(corners: [[f64; 2]; 4], of: &[usize]) -> Vec<Point> {
+    let points = of.iter().map(|corner| Point::corner(corners, *corner));
+    points.collect()
+}
+
 /// The quads a cut shape takes: one for two triangles.
 fn pieces(shape: &[Point]) -> usize {
     if shape.len() < 3 {
@@ -781,23 +1073,23 @@ fn is_rectangle(shape: &[Point]) -> bool {
 }
 
 /// Cuts an object's quads in one draw.
-pub(crate) struct Cutter {
+pub(crate) struct Cutter<'a> {
     /// The front corner of the object's footprint, in tiles.
     front: [i64; 2],
     /// Per side and tile, the floor that cuts there and the heights of the ends
     /// of its edge.
-    ends: [Vec<Option<Edge>>; 2],
+    ends: Sides<'a>,
     /// See [`Projector::last_pixel`].
     last: f64,
     strips: Option<Strips>,
     /// See [`Projector::ground_before`].
     ground: [Vec<[f64; 2]>; 2],
     shown: Part,
-    /// Whether to charge what lies out of view too.
-    check: bool,
+    /// Whether to work out what the pieces count and not the pieces.
+    charges: bool,
     /// How many quads this draw takes at most, wherever the object lies. Known
-    /// only with `check`.
-    pub pieces: usize,
+    /// only if it charges.
+    pieces: usize,
     /// The part each quad belongs to, if the object draws in strips. All of
     /// them are worked out at once.
     pub parts: Vec<Part>,
@@ -805,13 +1097,7 @@ pub(crate) struct Cutter {
     next: u16,
 }
 
-impl Cutter {
-    /// Starts over, for another frame of the same object.
-    pub fn restart(&mut self) {
-        self.next = 0;
-        self.pieces = 0;
-    }
-
+impl Cutter<'_> {
     fn next(&mut self) -> Result<u16, Error> {
         let (first, maximum) = if matches!(self.shown, Part::LastPixels(..)) {
             (LAST_PIXELS, MAXIMUM_PIECES[1])
@@ -902,6 +1188,23 @@ impl Strip {
             clip(&mut lower, |at| under(at) - CUT_TIE_OFFSET_PX);
         }
         [above, shape, band, lower]
+    }
+
+    /// Whether the floor's edge, this much lower, lies below `top` anywhere.
+    fn reaches(&self, by: f64, top: f64) -> bool {
+        let line = self.line.iter().flatten();
+        line.into_iter().any(|[_, y]| *y + by > top)
+    }
+
+    /// Whether a draw shows the shape at `index` of [`Self::shapes`].
+    fn shows(&self, shown: Part, index: usize) -> bool {
+        let Part::LastPixels(side, slot, floor) = shown else {
+            return true;
+        };
+        index == 1
+            && self.floor == Some(floor)
+            && self.slot == usize::from(slot)
+            && (slot == 0 || self.side == side)
     }
 
     /// Keeps the part of a shape in this strip.
