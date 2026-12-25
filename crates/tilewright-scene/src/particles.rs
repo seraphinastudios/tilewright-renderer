@@ -78,12 +78,40 @@ impl Particle {
         [x, y].map(|axis| (axis / length * f64::from(PARTICLE_TURN_ONE)).round() as i16)
     }
 
+    /// The particle as renderers draw it. A shape is looked at in the middle
+    /// of each pixel only, so a very small one that moves would blink as it
+    /// passes between them. One below the least size for its shape is drawn
+    /// at that size instead, and as much fainter as it is larger, so it adds
+    /// as much in all. Art stays as it is.
+    #[must_use]
+    pub fn drawn(&self) -> Self {
+        // Halves at which it adds much the same wherever it lies.
+        let least = match self.shape {
+            ParticleShape::Spot => [8, 8],
+            ParticleShape::Ring => [16, 16],
+            ParticleShape::Streak => [10, 8],
+            ParticleShape::Flake => [24, 24],
+            ParticleShape::Art(_) => return *self,
+        };
+        let half = [0, 1].map(|axis| self.half[axis].max(least[axis]));
+        let area = |[long, wide]: [u16; 2]| u64::from(long) * u64::from(wide);
+        let (own, drawn) = (area(self.half), area(half).max(1));
+        let [red, green, blue, opacity] = self.color;
+        let opacity = (u64::from(opacity) * own + drawn / 2) / drawn;
+        Self {
+            half,
+            // Never more than it was.
+            color: [red, green, blue, u8::try_from(opacity).unwrap_or(u8::MAX)],
+            ..*self
+        }
+    }
+
     /// The first pixel on each axis, and the first past the last, that it may
     /// draw in a view of this size.
     #[must_use]
     pub fn pixel_bounds(&self, width: u32, height: u32) -> [[u32; 2]; 2] {
         let [across, down] = self.turn.map(|axis| i64::from(axis).abs());
-        let [long, wide] = self.half.map(i64::from);
+        let [long, wide] = self.drawn().half.map(i64::from);
         let one = i64::from(PARTICLE_TURN_ONE);
         let steps = i64::from(PARTICLE_STEPS);
         let span = |center: i32, reach: i64, size: u32| {
@@ -440,6 +468,33 @@ mod tests {
                 .with_particles(vec![away], vec![run(0, 1)], limits(300))
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn small_shapes_are_drawn_larger_and_fainter() {
+        let drawn = |shape, half, opacity| {
+            let small = Particle {
+                half,
+                color: [1, 2, 3, opacity],
+                shape,
+                ..SPOT
+            };
+            let drawn = small.drawn();
+            assert_eq!(drawn.drawn(), drawn);
+            assert_eq!(drawn.pixel_bounds(64, 32), small.pixel_bounds(64, 32));
+            (drawn.half, drawn.color[3])
+        };
+        use ParticleShape::{Art, Flake, Ring, Spot, Streak};
+        assert_eq!(drawn(Spot, [4, 4], 200), ([8, 8], 50));
+        assert_eq!(drawn(Spot, [1, 80], 200), ([8, 80], 25));
+        assert_eq!(drawn(Ring, [8, 16], 255), ([16, 16], 128));
+        assert_eq!(drawn(Streak, [5, 4], 200), ([10, 8], 50));
+        assert_eq!(drawn(Flake, [12, 12], 200), ([24, 24], 50));
+        assert_eq!(drawn(Flake, [24, 25], 200), ([24, 25], 200));
+        let all = [MAXIMUM_PARTICLE_HALF; 2];
+        assert_eq!(drawn(Spot, all, 255), (all, 255));
+        let art = Art(TextureRect::whole(1, 1));
+        assert_eq!(drawn(art, [1, 4], 200), ([1, 4], 200));
     }
 
     #[test]

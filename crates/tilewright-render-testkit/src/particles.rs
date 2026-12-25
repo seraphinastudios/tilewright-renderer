@@ -11,8 +11,8 @@ use std::{iter::Peekable, slice::Iter, sync::Arc};
 use tilewright_render_api::{Error as RenderError, FrameOutput};
 use tilewright_render_resources::{Rgba8Image, check_particle_frames, draw_particle_rgba8};
 use tilewright_scene::{
-    Digest256, Error, Layer, Particle, ParticleRun, ParticleShape, ParticleTexture, Quad,
-    ResourceId, SceneBundle, SceneLimits, Viewport,
+    Digest256, Error, Layer, PARTICLE_STEPS, Particle, ParticleRun, ParticleShape, ParticleTexture,
+    Quad, ResourceId, SceneBundle, SceneLimits, TextureRect, Viewport,
 };
 
 type Key = (ResourceId, u64, Digest256);
@@ -84,6 +84,14 @@ pub(crate) fn draw_before(
                 run.image.as_deref(),
             );
         }
+    }
+}
+
+fn atlas_texture() -> ParticleTexture {
+    ParticleTexture {
+        resource_id: ATLAS_ID,
+        resource_revision: 1,
+        resource_digest: atlas_digest(),
     }
 }
 
@@ -215,14 +223,9 @@ pub fn particles_scene(width: u32, height: u32) -> Result<SceneBundle, Error> {
                 .collect(),
         );
     }
-    let atlas = ParticleTexture {
-        resource_id: ATLAS_ID,
-        resource_revision: 1,
-        resource_digest: atlas_digest(),
-    };
     run(
         world,
-        Some(atlas),
+        Some(atlas_texture()),
         (0..24)
             .map(|index| match index % 3 {
                 0 => any(shapes[2], 90),
@@ -245,4 +248,89 @@ pub fn particles_scene(width: u32, height: u32) -> Result<SceneBundle, Error> {
             .collect(),
     );
     scene.with_particles(particles, runs, limits)
+}
+
+/// One scene with a piece of art as a particle and one with it as a quad of
+/// the same size in the same place, its middle `middle` steps from a corner
+/// of a pixel.
+///
+/// # Errors
+/// Returns [`Error::InvalidValue`] for art that is not inside the atlas.
+#[allow(clippy::cast_precision_loss)]
+pub fn art_and_quad_scenes([wide, high]: [u16; 2], middle: i32) -> Result<[SceneBundle; 2], Error> {
+    let limits = SceneLimits::default();
+    let viewport = Viewport {
+        width: 32,
+        height: 32,
+        scale_milli: 1_000,
+    };
+    let art = TextureRect {
+        width: u32::from(wide),
+        height: u32::from(high),
+        ..frame(1, 3)
+    };
+    let center = 16 * PARTICLE_STEPS + middle;
+    let edges = |size: u16| {
+        let at = center as f32 / PARTICLE_STEPS as f32;
+        [at - f32::from(size) / 2.0, at + f32::from(size) / 2.0]
+    };
+    let ([left, right], [top, bottom]) = (edges(wide), edges(high));
+    let scene = |quads: Vec<Quad>| {
+        SceneBundle::from_quads(1, 0, viewport, [0.0, 0.0, 0.0, 1.0], quads, limits)
+    };
+    let particle = Particle {
+        center: [center; 2],
+        half: [wide * 4, high * 4],
+        turn: Particle::UPRIGHT,
+        color: [255; 4],
+        shine: 0,
+        shape: ParticleShape::Art(art),
+    };
+    let run = ParticleRun {
+        quads: 0,
+        count: 1,
+        texture: Some(atlas_texture()),
+    };
+    Ok([
+        scene(Vec::new())?.with_particles(vec![particle], vec![run], limits)?,
+        scene(vec![atlas_quad(1, 0, art, [left, top, right, bottom])])?,
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::art_and_quad_scenes;
+    use crate::{ReferenceRenderer, atlas_provider, offscreen_target};
+    use tilewright_render_api::{RenderRequest, Renderer};
+
+    /// Art shows the texels that a quad of the same size shows, wherever its
+    /// edges are.
+    #[test]
+    fn art_lies_like_a_quad() {
+        let mut renderer = ReferenceRenderer::new(offscreen_target(32, 32)).unwrap();
+        let resources = atlas_provider().unwrap();
+        for wide in 1..=16 {
+            for high in [1, 2, 3, 8, 15, 16] {
+                for middle in 0..8 {
+                    let pictures =
+                        art_and_quad_scenes([wide, high], middle)
+                            .unwrap()
+                            .map(|scene| {
+                                let request = RenderRequest {
+                                    scene: &scene,
+                                    resources: resources.clone(),
+                                };
+                                renderer.render(request).unwrap().rgba8
+                            });
+                    assert!(
+                        pictures[0] == pictures[1],
+                        "{wide} by {high}, {middle} steps from a corner"
+                    );
+                    let black = |pixel: &&[u8]| pixel[..3] != [0; 3];
+                    let shown = pictures[0].chunks_exact(4).filter(black).count();
+                    assert_eq!(shown, usize::from(wide) * usize::from(high));
+                }
+            }
+        }
+    }
 }

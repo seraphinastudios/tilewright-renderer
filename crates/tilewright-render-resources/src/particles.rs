@@ -24,16 +24,27 @@ pub fn particle_rgba8<T: Texels>(
     [x, y]: [u32; 2],
     texels: Option<&T>,
 ) -> [u8; 4] {
+    let particle = particle.drawn();
     let way = |pixel: u32, center: i32| {
         i64::from(pixel) * i64::from(PARTICLE_STEPS) + i64::from(PARTICLE_STEPS / 2)
             - i64::from(center)
     };
     let [dx, dy] = [way(x, particle.center[0]), way(y, particle.center[1])];
     let [cos, sin] = particle.turn.map(i64::from);
+    let [across, down] = [dx * cos + dy * sin, dy * cos - dx * sin];
+    if let ParticleShape::Art(frame) = particle.shape {
+        let texel = texels.and_then(|texels| art(texels, frame, [across, down], particle.half));
+        let texel = texel.unwrap_or([0; 4]).map(i32::from);
+        let color = particle.color.map(i32::from);
+        return covering(
+            std::array::from_fn(|channel| part(color[channel], texel[channel])),
+            particle.shine,
+        );
+    }
     // Along each axis in parts of the edge. 16 is the turn's length over it.
     let along = |way: i64, half: u16| (way / (16 * i64::from(half))).clamp(-2_048, 2_048);
-    let u = along(dx * cos + dy * sin, particle.half[0]);
-    let v = along(dy * cos - dx * sin, particle.half[1]);
+    let u = along(across, particle.half[0]);
+    let v = along(down, particle.half[1]);
     let (Ok(u), Ok(v)) = (i32::try_from(u), i32::try_from(v)) else {
         return [0; 4];
     };
@@ -41,18 +52,18 @@ pub fn particle_rgba8<T: Texels>(
         return [0; 4];
     }
     let mut color = particle.color.map(i32::from);
-    if let ParticleShape::Art(frame) = particle.shape {
-        let texel = texels.map_or([0; 4], |texels| art(texels, frame, [u, v]));
-        color = std::array::from_fn(|channel| part(color[channel], i32::from(texel[channel])));
-    } else {
-        color[3] = part(strength(particle.shape, u, v), color[3]);
-    }
-    let [red, green, blue, alpha] = color;
+    color[3] = part(strength(particle.shape, u, v), color[3]);
+    covering(color, particle.shine)
+}
+
+/// A colour multiplied with its opacity, and how much of what is behind it
+/// goes.
+fn covering([red, green, blue, alpha]: [i32; 4], shine: u8) -> [u8; 4] {
     [
         part(red, alpha),
         part(green, alpha),
         part(blue, alpha),
-        part(alpha, 255 - i32::from(particle.shine)),
+        part(alpha, 255 - i32::from(shine)),
     ]
     .map(|value| u8::try_from(value).unwrap_or(u8::MAX))
 }
@@ -88,18 +99,26 @@ const fn strength(shape: ParticleShape, u: i32, v: i32) -> i32 {
     }
 }
 
-fn art(texels: &impl Texels, frame: TextureRect, at: [i32; 2]) -> [u8; 4] {
-    let [x, y] = at.map(|at| u64::from((at + EDGE).unsigned_abs()));
-    let column = u64::from(frame.x) + x * u64::from(frame.width) / 2_048;
-    let row = u64::from(frame.y) + y * u64::from(frame.height) / 2_048;
+/// The texel of a frame at a way from the middle, in steps times the length of
+/// a turn. As for a quad, the first edge on each axis belongs to it and the
+/// last does not.
+fn art(texels: &impl Texels, frame: TextureRect, way: [i64; 2], half: [u16; 2]) -> Option<[u8; 4]> {
+    // In eighths of a step from the first edge, rounded down: exact when it is
+    // not turned, and small enough for 32 bits in the shader.
+    let texel = |way: i64, half: u16, texels: u32| {
+        let half = i64::from(half);
+        let from = (way >> 11) + 8 * half;
+        (0..16 * half)
+            .contains(&from)
+            .then(|| u64::try_from(from * i64::from(texels) / (16 * half)).ok())?
+    };
+    let column = u64::from(frame.x) + texel(way[0], half[0], frame.width)?;
+    let row = u64::from(frame.y) + texel(way[1], half[1], frame.height)?;
     if column >= u64::from(texels.width()) || row >= u64::from(texels.height()) {
-        return [0; 4];
+        return None;
     }
-    usize::try_from((row * u64::from(texels.width()) + column) * 4)
-        .ok()
-        .and_then(|start| texels.pixels().get(start..start + 4))
-        .and_then(|texel| texel.try_into().ok())
-        .unwrap_or([0; 4])
+    let start = usize::try_from((row * u64::from(texels.width()) + column) * 4).ok()?;
+    texels.pixels().get(start..start + 4)?.try_into().ok()
 }
 
 /// Draws a particle over row-major RGBA8 pixels `width` across.
@@ -286,6 +305,56 @@ mod tests {
         };
         assert_eq!(at(&second, 12, 16), [0, 50, 0, 128]);
         assert_eq!(particle_rgba8(&whole, [20, 20], NONE), [0; 4]);
+    }
+
+    /// A small shape adds much the same wherever in a pixel it lies, so it
+    /// does not blink as it moves, and as much as its size says.
+    #[test]
+    fn small_shapes_do_not_blink() {
+        use ParticleShape::{Flake, Ring, Spot, Streak};
+        // The least and the most of its mean, and its share of its area.
+        for (shape, least, most, share) in [
+            (Spot, 0.85, 1.15, 0.26),
+            (Ring, 0.8, 1.3, 0.31),
+            (Streak, 0.8, 1.25, 0.43),
+            (Flake, 0.5, 2.0, 0.10),
+        ] {
+            let (mut low, mut high, mut off) = (1.0_f64, 1.0_f64, 0.0_f64);
+            for half in [[2, 2], [4, 4], [3, 9], [40, 2], [9, 9], [24, 24]] {
+                for turn in 0..8 {
+                    let angle = f64::from(turn) * 0.196;
+                    let adds: Vec<f64> = (0..64)
+                        .map(|place| {
+                            let particle = Particle {
+                                center: [80 + place % 8, 80 + place / 8],
+                                half,
+                                turn: Particle::turn_toward([angle.cos(), angle.sin()]),
+                                color: [255; 4],
+                                shape,
+                                ..SPOT
+                            };
+                            let [from, to] = particle.pixel_bounds(24, 24);
+                            (from[1]..to[1])
+                                .flat_map(|y| (from[0]..to[0]).map(move |x| (x, y)))
+                                .map(|(x, y)| f64::from(alpha(&particle, x, y)))
+                                .sum()
+                        })
+                        .collect();
+                    let mean = adds.iter().sum::<f64>() / 64.0;
+                    for sum in adds {
+                        low = low.min(sum / mean);
+                        high = high.max(sum / mean);
+                    }
+                    // Below that, whole numbers are too coarse to tell.
+                    if half[0] * half[1] > 15 {
+                        let area = f64::from(half[0]) * f64::from(half[1]) / 16.0;
+                        off = off.max((mean / 255.0 / area / share - 1.0).abs());
+                    }
+                }
+            }
+            let found = format!("{shape:?}: {low} to {high}, {off} off its share");
+            assert!(low > least && high < most && off < 0.2, "{found}");
+        }
     }
 
     /// The bounds hold every pixel that shows, for any turn and size.

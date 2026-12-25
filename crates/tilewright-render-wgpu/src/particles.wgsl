@@ -83,26 +83,43 @@ fn strength(shape: u32, u: i32, v: i32) -> i32 {
     return near * near / 257;
 }
 
+// A colour multiplied with its opacity, and how much of what is behind it goes.
+fn covering(color: vec4<i32>, shine: u32) -> vec4<f32> {
+    let drawn = vec4<i32>(part(color.r, color.a), part(color.g, color.a),
+                          part(color.b, color.a), part(color.a, 255 - i32(shine)));
+    return vec4<f32>(drawn) / 255.0;
+}
+
+// The colour of art at a way from the middle. The first edge on each axis
+// belongs to it, and the last does not.
+fn art_color(way: vec2<i32>, input: VertexOutput) -> vec4<i32> {
+    // In eighths of a step from the first edge.
+    let size = input.half_size * 16;
+    let at = (way >> vec2<u32>(11u)) + size / 2;
+    if (at.x < 0 || at.y < 0 || at.x >= size.x || at.y >= size.y) {
+        return vec4<i32>(0);
+    }
+    let frame = vec4<i32>(input.frame);
+    let texel = textureLoad(art, frame.xy + at * frame.zw / size, 0);
+    let bytes = vec4<i32>(floor(texel * 255.0 + 0.5));
+    let color = vec4<i32>(input.color);
+    return vec4<i32>(part(color.r, bytes.r), part(color.g, bytes.g),
+                     part(color.b, bytes.b), part(color.a, bytes.a));
+}
+
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     let way = vec2<i32>(floor(input.position.xy)) * STEPS + vec2<i32>(STEPS / 2) - input.center;
     let turned = vec2<i32>(way.x * input.turn.x + way.y * input.turn.y,
                            way.y * input.turn.x - way.x * input.turn.y);
+    if (input.look.y == ART) {
+        return covering(art_color(turned, input), input.look.x);
+    }
     let at = turned / (input.half_size * 16);
     if (abs(at.x) >= EDGE || abs(at.y) >= EDGE) {
         return vec4<f32>(0.0);
     }
     var color = vec4<i32>(input.color);
-    if (input.look.y == ART) {
-        let frame = vec4<i32>(input.frame);
-        let texel = textureLoad(art, frame.xy + (at + vec2<i32>(EDGE)) * frame.zw / 2048, 0);
-        let bytes = vec4<i32>(floor(texel * 255.0 + 0.5));
-        color = vec4<i32>(part(color.r, bytes.r), part(color.g, bytes.g),
-                          part(color.b, bytes.b), part(color.a, bytes.a));
-    } else {
-        color.a = part(strength(input.look.y, at.x, at.y), color.a);
-    }
-    let drawn = vec4<i32>(part(color.r, color.a), part(color.g, color.a),
-                          part(color.b, color.a), part(color.a, 255 - i32(input.look.x)));
-    return vec4<f32>(drawn) / 255.0;
+    color.a = part(strength(input.look.y, at.x, at.y), color.a);
+    return covering(color, input.look.x);
 }

@@ -6,9 +6,9 @@ use std::sync::Arc;
 use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
 use tilewright_render_resources::ResourceProvider;
 use tilewright_render_testkit::{
-    ATLAS_ID, FakeResourceProvider, PARTICLE_BYTES, ReferenceRenderer, atlas_digest,
-    atlas_provider, offscreen_target, particles_scene, synthetic_digest, synthetic_provider,
-    synthetic_scene,
+    ATLAS_ID, FakeResourceProvider, PARTICLE_BYTES, ReferenceRenderer, art_and_quad_scenes,
+    atlas_digest, atlas_provider, offscreen_target, particles_scene, synthetic_digest,
+    synthetic_provider, synthetic_scene,
 };
 use tilewright_scene::{
     Bloom, Particle, ParticleRun, ParticleShape, ParticleTexture, ResourceId, SceneBundle,
@@ -90,6 +90,24 @@ fn particles_match_the_reference() {
         let without = assert_same(&mut renderer, &plain, &resources);
         assert_ne!(frame.rgba8, without.rgba8);
         assert_eq!(frame.semantic_ids, without.semantic_ids);
+    }
+}
+
+/// Its texels are found in whole numbers, so also those on an edge are the same.
+#[test]
+fn art_matches_wherever_its_edges_are() {
+    let resources = atlas_provider().unwrap();
+    let first = art_and_quad_scenes([1, 1], 0).unwrap();
+    let Some(mut renderer) = renderer(&first[0]) else {
+        return;
+    };
+    for wide in [1, 2, 3, 7, 16] {
+        for high in [1, 2, 15] {
+            for middle in 0..8 {
+                let [art, _] = art_and_quad_scenes([wide, high], middle).unwrap();
+                assert_same(&mut renderer, &art, &resources);
+            }
+        }
     }
 }
 
