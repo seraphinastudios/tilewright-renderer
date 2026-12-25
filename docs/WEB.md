@@ -555,7 +555,12 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   `wallTop` on the top of a wall, so that walls of its own level shade it from the
   sky the less the higher it lies in its storey, and at the storey's top not at
   all; `shapes` do so themselves. It has no effect with more than 42 levels under
-  `facing`. The object is hidden while its own front tile is unseen, so mark a
+  `facing`. A face that is rough, stands back from its tile's edge or sticks out
+  past it takes the light a flat one there would once `side` says whether it
+  belongs to the `south` or the `east` side; a level one with a `side`, for ground
+  that shows below a wall that stands back, takes that of the ground in front.
+  `tint` multiplies its art, up to 2 a channel, and `limit` is the brightest that
+  `shade` and the slope light make it before that. The object is hidden while its own front tile is unseen, so mark a
   wall's tile as seen when either side of it is. Faces do not block light
   (`setWalls` does), and textures do not repeat inside one. `pick` finds
   the object wherever one of its faces shows.
@@ -591,6 +596,31 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   first, and `rise` how many art pixels up a wall. Each repeat an object shows
   costs a face more, so art that covers several tiles is cheaper than small art,
   and looks less regular. A `mound`'s art lies flat on the screen instead, so that it never stretches.
+  One picture can serve all sides and many buildings: `dye` multiplies it by a
+  colour, `brightness` makes up for how differently `slopeLight` shades the south
+  side, the east side and the top, both up to 2, and `limit` keeps pale art from
+  turning white where the slope light is weaker. `turn` lays it the other way, so
+  that boards that lie can also stand:
+
+  ```ts
+  const pale = { texture: coping, tiles: [4, 4], rise: 96 };
+  const wall = { ...stone, dye: [1, 0.86, 0.7], brightness: [1.2, 1.55, 1], limit: 1 };
+  const fort = {
+    kind: 'block',
+    heights: [48, 48, 48, 48],
+    material: wall,
+    soften: 0.2,
+    cap: { material: pale, height: 5, over: 0.08, ends: [true, false] },
+  };
+  ```
+
+  A `cap` on a wall or a level block is its uppermost stones. They are part of
+  its height, may stick out where it ends and shade what is right under them. A
+  block sticks out in front where the height given for its neighbour is lower,
+  a wall over both its sides and past an `open` end; whether they also do at the
+  far ends is for `ends` to say. A cap costs a face for its top and one for each
+  edge that shows, its shade one more for each side, and what sticks out past a
+  repeat of its art more again.
   An opening belongs to one tile: at the tile's edge the wall still shows its
   thickness, so openings of two tiles do not join into one. One submit builds at
   most 1,048,576 faces from shapes (`limit-exceeded`). `setProjection` with other
@@ -604,7 +634,7 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 
 `change` on the binding takes the changed objects as little-endian records,
 each a 168-byte head followed by 68 bytes per animation frame, 8 bytes per
-animation frame if any has a pivot, 220 bytes per face and the object's shapes. Rust code can
+animation frame if any has a pivot, 236 bytes per face and the object's shapes. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
@@ -658,20 +688,25 @@ is not drawn; `World` gives it the art of the first shape or face.
 | 20–31 | corner normals (`f32`, four x/y/up triples) |
 | 32–35 | corner shades (`f32`) |
 | 36 | alpha (`f32`) |
-| 37 | tile whose light it shows, x and y (`i8` each, bytes 0 and 1); byte 2: 1 for the top of a wall, otherwise 0; byte 3: 0 |
-| 38–54 | its art, as a frame record with no duration |
+| 37 | tile whose light it shows, x and y (`i8` each, bytes 0 and 1); byte 2: 1 for the top of a wall, otherwise 0; byte 3: its side (0 told from the geometry, 1 east, 2 south) |
+| 38–40 | tint (`f32` RGB) |
+| 41 | limit (`f32`) |
+| 42–58 | its art, as a frame record with no duration |
 
 With shapes, one word follows with the tile width (low half) and height (high
 half; 0 for top-down tiles) they are built for, and then the shapes, one after
 the other. Values are `f32` unless a list says otherwise; flags are 0 or 1.
 *Art* is a frame record with no duration. A *material* is its tiles along and
-down, its rise, and its art for south, east and top.
+down, its rise, its dye (red, green, blue), its brightness south, east and on
+top, its limit, a flag for turn, and its art for south, east and top. A *cap* is
+its height, over, shade and reach, two flags for its ends (north, west), and its
+material.
 
 | Shape | Words in order |
 | --- | --- |
-| wall | 1; height, base, thickness, soften; flag for coping; south and east (0 open, 1 joined, 2 solid, 3 opening); material; coping, if any; the openings |
+| wall | 1; height, base, thickness, soften; flag for coping; flag for a cap, and the cap, if any; south and east (0 open, 1 joined, 2 solid, 3 opening); material; coping, if any; the openings |
 | opening | span, heights, arch, depth; number of panes; flag for a frame; each pane's alpha, shade, flag for inside light and material; the frame's width, flag for bars and material |
-| block | 2; 4 heights; 2 south, 2 east; base; 4 shades; flag for sides; material; sides, if any |
+| block | 2; 4 heights; 2 south, 2 east; base; 4 shades; soften; flag for a top lit as a wall's; flag for sides; flag for a cap, and the cap, if any; material; sides, if any |
 | eave | 3; side (0 north, 1 east, 2 south, 3 west); height, over, fall, 2 ends, shade, trim height; flag for trim; material; trim, if any |
 | mound | 4; steps (`u32`); relief; 2 repeats; flag for shades; art; `(steps + 3)²` heights; `(steps + 1)²` shades, if any |
 

@@ -646,6 +646,28 @@
       }
     },
     {
+      "name": "world-materials",
+      "width": 256,
+      "height": 192,
+      "clock_millis": 700,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 180,
+        "resource_requests": 5,
+        "uploaded_bytes": 13440,
+        "vertex_count": 1080,
+        "vertex_allocation_bytes": 146880,
+        "target_allocation_bytes": 540672
+      },
+      "digests": {
+        "rgba8": "beeb7cff882f8e0d1a7162efd3cee6f4e9bcb10d2c3fa1a0625d3119b6226259",
+        "semantic_u32le": "3fad927426dae7c8d6c61b8a6a49864d68ba942bb03a726b0f0c2a9f38b74143",
+        "depth_i16le": "0f7dba0fc5b9353b571b35a65706f50ea8d2f3bfb4a288487af0c80cb6fab37c",
+        "coverage_u8": "d1e9b883674709f48e299355e2fb8180343a0145980ef73f251c01b884adf8d7"
+      }
+    },
+    {
       "name": "atlas-layered-characters",
       "width": 112,
       "height": 64,

@@ -4,7 +4,7 @@
 #![allow(clippy::float_cmp)]
 
 use super::{
-    Anchor, BlockShape, Camera, EaveShape, Error, Frame, MAXIMUM_OBJECT_FACES, Material,
+    Anchor, BlockShape, Camera, Cap, EaveShape, Error, Frame, MAXIMUM_OBJECT_FACES, Material,
     MoundShape, ObjectFace, Opening, Pane, Projection, RetainedWorld, Shape, ShapeArt, ShapePlace,
     Side, TextureRef, WallShape, WallSide, WorldObject, WorldView, compile, shape_faces,
 };
@@ -42,6 +42,7 @@ fn stone() -> Material {
         top: art(TOP),
         tiles: [4.0, 2.0],
         rise: 64.0,
+        ..Material::new(art(SOUTH), 1.0)
     }
 }
 
@@ -52,6 +53,7 @@ fn plain(id: u64) -> Material {
         top: art(id),
         tiles: [1.0, 1.0],
         rise: 64.0,
+        ..Material::new(art(id), 1.0)
     }
 }
 
@@ -64,6 +66,7 @@ fn wall(south: WallSide, east: WallSide) -> WallShape {
         thickness: 0.25,
         material: stone(),
         coping: None,
+        cap: None,
         soften: 0.25,
     }
 }
@@ -88,6 +91,9 @@ fn block(heights: [f32; 4]) -> BlockShape {
         material: stone(),
         sides: None,
         shades: [1.0; 4],
+        soften: 0.0,
+        wall_top: false,
+        cap: None,
     }
 }
 
@@ -489,6 +495,420 @@ fn panes_and_frames_lie_inside_the_hole_behind_the_wall() {
     );
 }
 
+/// Dye, brightness and limit go to all faces of a material, each side its own.
+#[test]
+fn one_picture_serves_all_sides() {
+    let material = Material {
+        dye: [0.5, 0.75, 1.75],
+        brightness: [1.25, 1.75, 0.5],
+        limit: 1.5,
+        ..stone()
+    };
+    let shape = WallShape {
+        material,
+        soften: 0.0,
+        ..wall(
+            WallSide::Opening(Box::new(Opening {
+                arch: 10.0,
+                ..opening()
+            })),
+            WallSide::Solid,
+        )
+    };
+    let dyed = |heights| BlockShape {
+        material,
+        ..block(heights)
+    };
+    let eave = EaveShape {
+        side: Side::East,
+        height: 9.0,
+        over: 0.25,
+        fall: 8.0,
+        ends: [0.0; 2],
+        material,
+        trim: Some((material, 3.0)),
+        shade: 0.5,
+    };
+    for (shape, plain) in [
+        (
+            Shape::Wall(shape.clone()),
+            Shape::Wall(WallShape {
+                material: stone(),
+                ..shape
+            }),
+        ),
+        (
+            Shape::Block(dyed([24.0, 8.0, 0.0, 8.0])),
+            Shape::Block(block([24.0, 8.0, 0.0, 8.0])),
+        ),
+        (
+            Shape::Block(dyed([24.0; 4])),
+            Shape::Block(block([24.0; 4])),
+        ),
+        (
+            Shape::Eave(eave),
+            Shape::Eave(EaveShape {
+                material: stone(),
+                trim: Some((stone(), 3.0)),
+                ..eave
+            }),
+        ),
+    ] {
+        let (faces, plain) = (build([5, 3], shape), build([5, 3], plain));
+        assert_eq!(faces.len(), plain.len());
+        for (face, plain) in faces.iter().zip(plain) {
+            let side = usize::try_from(face.texture.id.0 - SOUTH).unwrap();
+            let lit = plain.shade.map(|own| own * material.brightness[side]);
+            assert!(face.shade.iter().zip(lit).all(|(a, b)| close(*a, b)));
+            let expected = ObjectFace {
+                shade: face.shade,
+                tint: material.dye,
+                limit: material.limit,
+                ..plain
+            };
+            assert_eq!(*face, expected);
+        }
+    }
+}
+
+/// Turned, art takes what ran along a surface down it, and still runs on from
+/// tile to tile.
+#[test]
+fn turned_art_lies_the_other_way() {
+    let turned = Material {
+        turn: true,
+        ..stone()
+    };
+    for tile in [[0, 0], [5, 3], [-3, 6_i16]] {
+        let [x, y] = tile.map(f32::from);
+        let shape = WallShape {
+            material: turned,
+            base: 7.0,
+            ..wall(WallSide::Solid, WallSide::Solid)
+        };
+        let faces = build(tile.map(i64::from), Shape::Wall(shape));
+        pattern(&with(&faces, SOUTH), |[a, _, up]| {
+            [-(up + 7.0) / 64.0, (x + a) / 4.0]
+        });
+        pattern(&with(&faces, EAST), |[_, b, up]| {
+            [-(up + 7.0) / 64.0, -(y + b) / 4.0]
+        });
+        pattern(&with(&faces, TOP), |[a, b, _]| {
+            [f32::midpoint(y, b), (x + a) / 4.0]
+        });
+        let shape = BlockShape {
+            material: turned,
+            ..block([20.0, 20.0, 8.0, 8.0])
+        };
+        // It falls towards the south.
+        let faces = build(tile.map(i64::from), Shape::Block(shape));
+        let slope: Vec<_> = faces
+            .into_iter()
+            .filter(|face| face.light_tile == [0, 0])
+            .collect();
+        assert!(!slope.is_empty());
+        pattern(&slope, |[a, b, _]| [f32::midpoint(y, b), (x + a) / 4.0]);
+    }
+}
+
+#[test]
+fn a_block_is_darker_at_its_foot_if_asked_to() {
+    let shape = BlockShape {
+        soften: 0.25,
+        south: [0.0, 24.0],
+        ..block([48.0; 4])
+    };
+    let faces = build([5, 3], Shape::Block(shape));
+    let side = with(&faces, SOUTH)[0];
+    assert_eq!(side.shade, [1.0, 1.0, 0.75, 0.75]);
+    assert_eq!(side.corners[2], [1.0, 1.0, 24.0]);
+    assert_eq!(with(&faces, TOP)[0].shade, [1.0; 4]);
+    // Where a side runs out, its end is the foot.
+    let shape = BlockShape {
+        south: [0.0, 60.0],
+        ..shape
+    };
+    let side = with(&build([5, 3], Shape::Block(shape)), SOUTH)[0];
+    for (corner, shade) in side.corners.iter().zip(side.shade) {
+        let foot = corner[0] > 0.0 || corner[2] == 0.0;
+        assert_eq!(shade, if foot { 0.75 } else { 1.0 }, "{corner:?}");
+    }
+    // Cut where the pattern repeats, it is as dark at each height as whole.
+    let shape = BlockShape {
+        soften: 0.25,
+        base: 40.0,
+        ..block([48.0; 4])
+    };
+    let cut = with(&build([5, 3], Shape::Block(shape)), SOUTH);
+    assert_eq!(cut.len(), 2);
+    for (corner, shade) in cut
+        .iter()
+        .flat_map(|face| face.corners.iter().zip(face.shade))
+    {
+        assert!(close(shade, 0.75 + corner[2] / 192.0));
+    }
+}
+
+#[test]
+fn a_block_marks_its_level_top_as_a_wall_does_if_asked_to() {
+    let marks = |heights, wall_top| {
+        let shape = BlockShape {
+            wall_top,
+            ..block(heights)
+        };
+        build([5, 3], Shape::Block(shape))
+            .iter()
+            .map(|face| face.wall_top)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marks([48.0; 4], true), [false, false, true]);
+    assert_eq!(marks([48.0; 4], false), [false; 3]);
+    // A roof is no wall's top.
+    assert_eq!(marks([48.0, 48.0, 30.0, 30.0], true), [false; 3]);
+}
+
+fn cap(ends: [bool; 2]) -> Cap {
+    Cap {
+        material: plain(WOOD),
+        height: 5.0,
+        over: 0.125,
+        ends,
+        shade: 0.25,
+        reach: 8.0,
+    }
+}
+
+/// How many of these faces cover each middle of a grid of points 1/16 apart,
+/// from tile −1 to 4, seen from right above.
+fn covered(faces: &[ObjectFace]) -> Vec<([f32; 2], usize)> {
+    let grid = (0..80_u8).map(|step| f32::from(step).mul_add(0.0625, 0.031_25 - 1.0));
+    grid.clone()
+        .flat_map(|y| grid.clone().map(move |x| [x, y]))
+        .map(|[x, y]| {
+            let over = |face: &&ObjectFace| {
+                let [low, high] = [f32::min, f32::max].map(|pick| {
+                    [0, 1].map(|axis| {
+                        let along = face.corners.map(|corner| corner[axis]);
+                        along.into_iter().reduce(pick).unwrap()
+                    })
+                });
+                low[0] < x && x < high[0] && low[1] < y && y < high[1]
+            };
+            ([x, y], faces.iter().filter(over).count())
+        })
+        .collect()
+}
+
+/// The level faces of shapes on several tiles, from the first one's corner.
+fn tops(shapes: Vec<([i16; 2], Shape)>) -> Vec<ObjectFace> {
+    let mut all = Vec::new();
+    for (tile, shape) in shapes {
+        for mut face in build(tile.map(i64::from), shape) {
+            if face.normals[0] == [0.0, 0.0, 1.0] {
+                for corner in &mut face.corners {
+                    for axis in [0, 1] {
+                        corner[axis] += f32::from(tile[axis]);
+                    }
+                }
+                all.push(face);
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn caps_of_neighbouring_blocks_make_one_top() {
+    // Three tiles around a corner, on different art tiles.
+    let fort = [[1, 1], [2, 1], [1, 2]];
+    let solid = |tile: [i16; 2]| fort.contains(&tile);
+    let shapes = fort
+        .map(|[x, y]| {
+            let height = |tile| [if solid(tile) { 48.0 } else { 0.0 }; 2];
+            let shape = BlockShape {
+                south: height([x, y + 1]),
+                east: height([x + 1, y]),
+                cap: Some(cap([!solid([x, y - 1]), !solid([x - 1, y])])),
+                ..block([48.0; 4])
+            };
+            ([x, y], Shape::Block(shape))
+        })
+        .to_vec();
+    let faces = tops(shapes);
+    for ([x, y], count) in covered(&faces) {
+        // A tile's own square, grown where nothing is beside it.
+        let on = fort.iter().any(|[column, row]| {
+            let away = [x - f32::from(*column) - 0.5, y - f32::from(*row) - 0.5];
+            away.iter().all(|away| away.abs() < 0.625)
+        });
+        assert_eq!(count > 0, on, "{x} {y}");
+        // Only in the inner corner two lie on each other.
+        let inner = x > 2.0 && y > 2.0;
+        assert!(count <= 1 || inner, "{x} {y}: {count}");
+    }
+    for face in &faces {
+        assert!(face.wall_top && face.side.is_none() && face.light_tile == [0, 0]);
+        assert_eq!(face.shade, [1.12; 4]);
+    }
+}
+
+#[test]
+fn caps_of_a_room_make_one_ring() {
+    use WallSide::{Joined, Open, Solid};
+    // A room of 2 by 2 tiles from tile 1 on: its far walls stand on the tiles
+    // behind it, and a post closes the corner between them.
+    let mut shapes = Vec::new();
+    for (tile, south, east) in [
+        ([0, 0], Joined, Joined),
+        ([1, 0], Solid, Joined),
+        ([2, 0], Solid, Open),
+        ([0, 1], Joined, Solid),
+        ([0, 2], Open, Solid),
+        ([2, 1], Joined, Solid),
+        ([1, 2], Solid, Joined),
+        ([2, 2], Solid, Solid),
+    ] {
+        let shape = WallShape {
+            cap: Some(cap([false; 2])),
+            ..wall(south, east)
+        };
+        shapes.push((tile, Shape::Wall(shape)));
+    }
+    for ([x, y], count) in covered(&tops(shapes)) {
+        let [across, down] = [x, y].map(|at| at - 0.625);
+        let far = |low: f32, high: f32| across > low && across < high && down > low && down < high;
+        // 0.25 thick and 0.125 more on both sides, all around, inside the
+        // tiles' own lines at 1 and 3.
+        let ring = far(0.0, 2.5) && !far(0.5, 2.0);
+        assert_eq!(count > 0, ring, "{x} {y}: {count}");
+    }
+    // One wall on its own sticks out all around, where asked to.
+    for (ends, joined, wanted) in [
+        ([false, true], false, [-0.125, 1.125]),
+        ([false, false], false, [0.0, 1.125]),
+        ([true, true], true, [-0.125, 1.0]),
+    ] {
+        for south in [true, false] {
+            let other = if joined { Joined } else { Open };
+            let ends = if south { ends } else { [ends[1], ends[0]] };
+            let shape = WallShape {
+                cap: Some(cap(ends)),
+                ..if south {
+                    wall(Solid, other)
+                } else {
+                    wall(other, Solid)
+                }
+            };
+            let faces = build([5, 3], Shape::Wall(shape));
+            let reach = |axis: usize| {
+                let along = faces.iter().filter(|face| face.wall_top);
+                let along = along
+                    .flat_map(|face| face.corners)
+                    .map(|corner| corner[axis]);
+                [
+                    along.clone().fold(f32::MAX, f32::min),
+                    along.fold(f32::MIN, f32::max),
+                ]
+            };
+            assert_eq!(reach(usize::from(!south)), wanted);
+            assert_eq!(reach(usize::from(south)), [0.625, 1.125]);
+        }
+    }
+}
+
+#[test]
+fn a_cap_shows_its_edge_in_front_and_shades_what_is_under_it() {
+    let shape = WallShape {
+        soften: 0.5,
+        cap: Some(cap([false, true])),
+        ..wall(WallSide::Solid, WallSide::Open)
+    };
+    let faces = build([5, 3], Shape::Wall(shape));
+    let wood = with(&faces, WOOD);
+    let edges: Vec<_> = wood.iter().filter(|face| !face.wall_top).collect();
+    for (side, normal, tile) in [
+        (Side::South, [0.0, 1.0, 0.0], [0, 1]),
+        (Side::East, [1.0, 0.0, 0.0], [1, 0]),
+    ] {
+        let axis = usize::from(side == Side::South);
+        let own: Vec<_> = edges
+            .iter()
+            .filter(|face| face.side == Some(side))
+            .collect();
+        let mut long = [f32::MAX, f32::MIN];
+        for face in own {
+            assert_eq!((face.normals, face.light_tile), ([normal; 4], tile));
+            for corner in face.corners {
+                assert_eq!(corner[axis], 1.125);
+                assert!(corner[2] == 48.0 || corner[2] == 43.0);
+                let along = corner[1 - axis];
+                long = [long[0].min(along), long[1].max(along)];
+            }
+            // Its art hangs from its upper edge.
+            let top = face
+                .corners
+                .iter()
+                .zip(face.uvs)
+                .all(|(corner, uv)| close(uv[1], (48.0 - corner[2]) / 64.0));
+            assert!(top);
+        }
+        let start = if side == Side::South { -0.125 } else { 0.625 };
+        assert_eq!(long, [start, 1.125]);
+    }
+    // Below its shade nothing changes; right under it the wall has 3/4.
+    for side in [SOUTH, EAST] {
+        let own = with(&faces, side);
+        let light = |up: f32| 0.5 + up / 96.0;
+        assert_eq!(own.len(), 2);
+        let start = if side == SOUTH { 5.0 } else { -3.0 };
+        pattern(&own, |[x, y, up]| {
+            let along = if side == SOUTH { x } else { -y };
+            [(start + along) / 4.0, -up / 64.0]
+        });
+        for (own, heights) in own.iter().zip([[0.0, 35.0], [35.0, 44.0]]) {
+            for (corner, shade) in own.corners.iter().zip(own.shade) {
+                let up = corner[2].max(0.0);
+                assert!(heights.contains(&up));
+                let under = 1.0 - 0.25 * ((up - 35.0) / 8.0).max(0.0);
+                assert!((shade - light(up) * under).abs() < 0.02, "{up} {shade}");
+            }
+        }
+    }
+    // It hides no more than it has to: sills, and a door through the whole wall.
+    let door = WallSide::Opening(Box::new(Opening {
+        heights: [16.0, 48.0],
+        ..opening()
+    }));
+    let shape = WallShape {
+        cap: Some(cap([false; 2])),
+        ..wall(door, WallSide::Joined)
+    };
+    let faces = build([5, 3], Shape::Wall(shape));
+    assert_eq!(with(&faces, TOP).len(), 1);
+    assert!(with(&faces, TOP).iter().all(|face| !face.wall_top));
+    let edge: Vec<_> = with(&faces, WOOD);
+    assert!(close(area(&edge, [0, 2]), 5.0));
+    // Nor does it shine through where blocks in front are as high.
+    for (south, east, sides) in [(48.0, 48.0, 0), (45.0, 48.0, 1), (0.0, 0.0, 2)] {
+        let shape = BlockShape {
+            south: [south; 2],
+            east: [east; 2],
+            cap: Some(Cap {
+                over: 0.0,
+                ..cap([false; 2])
+            }),
+            ..block([48.0; 4])
+        };
+        let faces = build([5, 3], Shape::Block(shape));
+        let edges = with(&faces, WOOD);
+        let edges: Vec<_> = edges.iter().filter(|face| !face.wall_top).collect();
+        assert_eq!(edges.len(), sides);
+        for corner in edges.iter().flat_map(|face| face.corners) {
+            assert!(corner[2] >= south.max(43.0));
+        }
+    }
+}
+
 #[test]
 fn a_block_folds_as_roofs_do_and_shows_only_what_stands_out() {
     let top = |heights: [f32; 4]| {
@@ -704,6 +1124,10 @@ fn shapes_compile_in_every_projection() {
                 WallSide::Opening(Box::new(hole)),
             )),
             Shape::Block(block([24.0, 0.0, 0.0, 0.0])),
+            Shape::Block(BlockShape {
+                cap: Some(cap([true; 2])),
+                ..block([24.0; 4])
+            }),
             Shape::Mound(mound([2, 2], 4)),
         ];
         let faces = shape_faces(&place, &shapes).unwrap();
@@ -744,6 +1168,14 @@ fn values_out_of_range_are_refused() {
         change(&mut wall);
         Shape::Wall(wall)
     };
+    let capped = |change: fn(&mut Cap)| {
+        let mut cap = cap([true; 2]);
+        change(&mut cap);
+        Shape::Wall(WallShape {
+            cap: Some(cap),
+            ..wall(WallSide::Solid, WallSide::Open)
+        })
+    };
     let blocked = |change: fn(&mut BlockShape)| {
         let mut block = block([8.0; 4]);
         change(&mut block);
@@ -772,6 +1204,7 @@ fn values_out_of_range_are_refused() {
         hole(|_| ()),
         walled(|_| ()),
         blocked(|_| ()),
+        capped(|_| ()),
         eaved(|_| ()),
         heaped(|_| ()),
     ];
@@ -826,6 +1259,20 @@ fn values_out_of_range_are_refused() {
         blocked(|block| block.heights[0] = f32::NAN),
         blocked(|block| block.south[0] = 9_000.0),
         blocked(|block| block.shades[3] = 2.5),
+        blocked(|block| block.soften = -0.5),
+        blocked(|block| (block.cap, block.heights[2]) = (Some(cap([false; 2])), 9.0)),
+        walled(|wall| wall.material.dye[0] = 2.5),
+        walled(|wall| wall.material.dye[2] = f32::NAN),
+        walled(|wall| wall.material.brightness[1] = -1.0),
+        walled(|wall| wall.material.limit = 2.5),
+        capped(|cap| cap.height = 0.0),
+        capped(|cap| cap.height = 49.0),
+        capped(|cap| cap.over = 1.5),
+        capped(|cap| cap.over = -0.5),
+        capped(|cap| cap.shade = f32::NAN),
+        capped(|cap| cap.reach = -1.0),
+        capped(|cap| cap.reach = f32::INFINITY),
+        capped(|cap| cap.material.rise = 0.0),
         eaved(|eave| eave.over = 0.0),
         eaved(|eave| eave.fall = -1.0),
         eaved(|eave| eave.ends = [0.5, 0.0]),

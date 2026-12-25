@@ -67,6 +67,7 @@ export {
 } from './world.js';
 export type {
   BlockShapeInput,
+  CapInput,
   EaveShapeInput,
   MaterialInput,
   MoundShapeInput,

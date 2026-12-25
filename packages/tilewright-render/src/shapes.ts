@@ -18,6 +18,10 @@ const SHAPE_SIDES = { north: 0, east: 1, south: 2, west: 3 } as const;
 const WALL_SIDES = { open: 0, joined: 1, solid: 2 } as const;
 const OPENING_SIDE = 3;
 const NOTHING: Point = [0, 0];
+const PLAIN: Triple = [1, 1, 1];
+const BRIGHTEST = 2;
+
+type Triple = readonly [number, number, number];
 
 /** A texture, or the part of one that `frame` names. */
 export interface ShapeArtInput {
@@ -41,6 +45,48 @@ export interface MaterialInput extends ShapeArtInput {
   readonly tiles?: Point;
   /** Art pixels it covers up a wall before it repeats. */
   readonly rise: number;
+  /**
+   * Red, green and blue, 0 to 2, that multiply the art as it is stored; white,
+   * `[1, 1, 1]`, by default.
+   */
+  readonly dye?: Triple;
+  /**
+   * Brightness, 0 to 2, of what shows its south, east and top art, so that one
+   * picture serves all sides however `slopeLight` shades them; 1 by default.
+   */
+  readonly brightness?: Triple;
+  /**
+   * The brightest that shapes, `brightness` and `slopeLight` together make it,
+   * before `dye` counts, 0 to 2; 2 by default. It keeps pale art from turning
+   * white where the slope light changes.
+   */
+  readonly limit?: number;
+  /**
+   * Lays the art mirrored along its diagonal: what ran along runs down, or up a
+   * wall. `tiles` and `rise` still say how much of the surface it covers.
+   */
+  readonly turn?: boolean;
+}
+
+/**
+ * The uppermost stones of a wall or of a level block, which may stick out past it
+ * on the sides where it ends. They are part of its height.
+ */
+export interface CapInput {
+  readonly material: MaterialInput;
+  /** Art pixels its edge is high. */
+  readonly height: number;
+  /** Tiles it sticks out, up to 1; 0 by default. */
+  readonly over?: number;
+  /**
+   * Whether it also does past the far ends, towards tile y − 1 and towards tile
+   * x − 1, which only the page knows; `[false, false]` by default.
+   */
+  readonly ends?: readonly [boolean, boolean];
+  /** How much darker the wall is right under it, 0 to 1; 0.2 by default. */
+  readonly shade?: number;
+  /** Art pixels below it where that has faded to nothing; 7 by default. */
+  readonly reach?: number;
 }
 
 /**
@@ -59,6 +105,8 @@ export interface WallShapeInput {
   readonly material: MaterialInput;
   /** Material of the top and of sills; the wall's own by default. */
   readonly coping?: MaterialInput;
+  /** Replaces the wall's plain top. */
+  readonly cap?: CapInput;
   /** Tiles from the tile's edge inwards, up to 1; 0.25 by default. */
   readonly thickness?: number;
   /** How much darker it is at its foot than at its top, 0 to 1; 0.24 by default. */
@@ -137,6 +185,12 @@ export interface BlockShapeInput {
   readonly shades?: Corners<number>;
   /** As for a wall, for the upright sides. */
   readonly base?: number;
+  /** As for a wall, for the upright sides; 0 by default. */
+  readonly soften?: number;
+  /** Lights its level top as `FaceInput.wallTop` does; `false` by default. */
+  readonly wallTop?: boolean;
+  /** Replaces its top, which must be level, and is lit so too. */
+  readonly cap?: CapInput;
 }
 
 /**
@@ -256,8 +310,23 @@ class Words {
   material(material: MaterialInput): void {
     this.numbers('tiles', material.tiles ?? [1, 1], 2);
     this.numbers('rise', [material.rise]);
+    this.numbers('dye', material.dye ?? PLAIN, 3);
+    this.numbers('brightness', material.brightness ?? PLAIN, 3);
+    this.numbers('limit', [material.limit ?? BRIGHTEST]);
+    this.word(material.turn ? 1 : 0);
     for (const art of [material, material.east ?? material, material.top ?? material]) {
       this.art(art);
+    }
+  }
+
+  cap(cap: CapInput | undefined): void {
+    this.word(cap ? 1 : 0);
+    if (cap) {
+      const { height, over = 0, shade = 0.2, reach = 7, ends = [false, false] } = cap;
+      this.numbers('cap height, over, shade and reach', [height, over, shade, reach]);
+      this.word(ends[0] ? 1 : 0);
+      this.word(ends[1] ? 1 : 0);
+      this.material(cap.material);
     }
   }
 
@@ -301,6 +370,7 @@ function packWall(words: Words, wall: WallShapeInput): void {
   words.word(1);
   words.numbers('wall height, base, thickness and soften', [height, base, thickness, soften]);
   words.word(coping ? 1 : 0);
+  words.cap(wall.cap);
   for (const what of sides) {
     words.word(typeof what === 'object' ? OPENING_SIDE : side(WALL_SIDES, what));
   }
@@ -322,7 +392,10 @@ function packBlock(words: Words, block: BlockShapeInput): void {
   words.numbers('east', block.east ?? NOTHING, 2);
   words.numbers('base', [block.base ?? 0]);
   words.numbers('shades', block.shades ?? [1, 1, 1, 1], 4);
+  words.numbers('soften', [block.soften ?? 0]);
+  words.word(block.wallTop ? 1 : 0);
   words.word(block.sides ? 1 : 0);
+  words.cap(block.cap);
   words.material(block.material);
   if (block.sides) {
     words.material(block.sides);

@@ -282,6 +282,20 @@ export interface FaceInput {
    * all. `false` by default; shapes mark the tops of their walls.
    */
   readonly wallTop?: boolean;
+  /** Red, green and blue, 0 to 2, that multiply its art; white by default. */
+  readonly tint?: Point3;
+  /**
+   * The brightest that `shade` and the slope light together make it, before
+   * `tint` counts, 0 to 2; 2 by default.
+   */
+  readonly limit?: number;
+  /**
+   * The side of its object it belongs to, whatever its normals and wherever it
+   * lies: rough, set back or sticking out. It then shows the light at the near
+   * edge of its `lightTile`, with `facing` only that in front of that side,
+   * unless its normals point straight up. By default its geometry tells it.
+   */
+  readonly side?: 'south' | 'east';
 }
 
 /**
@@ -453,7 +467,8 @@ export interface WorldOptions {
 
 const HEAD_WORDS = 42;
 const FRAME_WORDS = 17;
-const FACE_WORDS = 38 + FRAME_WORDS;
+const FACE_WORDS = 42 + FRAME_WORDS;
+const FACE_SIDES = { east: 1, south: 2 } as const;
 const MAXIMUM_FACES = 1_024;
 const MAXIMUM_LIGHT_TILE = 8;
 const NO_GROUND = -0x8000_0000;
@@ -704,7 +719,10 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     view.setInt8((base + 37) * 4, integer(east, 'lightTile x', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
     view.setInt8((base + 37) * 4 + 1, integer(south, 'lightTile y', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
     view.setInt8((base + 37) * 4 + 2, face.wallTop ? 1 : 0);
-    writeFrame(words, base + 38, { texture: face.texture, ...(face.frame && { frame: face.frame }) });
+    view.setInt8((base + 37) * 4 + 3, face.side ? choice(FACE_SIDES, face.side, 'side') : 0);
+    writeNumbers(floats, base + 38, face.tint ?? NO_TINT, 3, 'face tint');
+    floats[base + 41] = finite(face.limit ?? 2, 'limit');
+    writeFrame(words, base + 42, { texture: face.texture, ...(face.frame && { frame: face.frame }) });
   });
   return new Uint8Array(words.buffer);
 }

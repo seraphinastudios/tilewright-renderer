@@ -5,12 +5,14 @@
 //! instead of one upright picture.
 
 use crate::{
-    Anchor, AnimationFrame, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX, Sight,
-    SlopeLight, TextureRef, WorldObject, WorldView, finite,
+    Anchor, AnimationFrame, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX, Side,
+    Sight, SlopeLight, TextureRef, WorldObject, WorldView, finite,
     light::{Part, TILE_OFFSET},
     span_of,
 };
-use tilewright_scene::{MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, SceneLimits, TextureRect};
+use tilewright_scene::{
+    MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, QuadLight, SceneLimits, TextureRect,
+};
 
 /// Most faces one object may have.
 pub const MAXIMUM_OBJECT_FACES: usize = 1_024;
@@ -71,6 +73,20 @@ pub struct ObjectFace {
     /// walls of its own level shade it from the sky: at the storey's top, not at
     /// all. Shapes mark the tops of their walls.
     pub wall_top: bool,
+    /// Colour that multiplies the art as it is stored, each channel from 0 to
+    /// [`MAXIMUM_SHADE`], on top of the object's own. White leaves it alone.
+    pub tint: [f32; 3],
+    /// The brightest that `shade` and the slope light together make a corner,
+    /// up to [`MAXIMUM_SHADE`], before `tint` counts.
+    pub limit: f32,
+    /// The side of its object the face belongs to, [`Side::South`] or
+    /// [`Side::East`], whatever its normals and wherever it lies: rough, set
+    /// back or sticking out. It shows the light at the near edge of its
+    /// `light_tile`, and under [`crate::Lighting::facing`] only that in front of
+    /// that side, unless it is level: ground that shows below a wall that stands
+    /// back is lit as that in front of it. `None` tells it from the geometry, as
+    /// there.
+    pub side: Option<Side>,
 }
 
 impl ObjectFace {
@@ -101,6 +117,46 @@ impl ObjectFace {
         })
     }
 
+    /// Says which of its tile's light it shows, and where along an edge if it
+    /// is on a side.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::float_cmp
+    )]
+    fn show(&self, light: &mut QuadLight, facing: bool) {
+        if self.wall_top {
+            light.level += Part::Tops as u16;
+            return;
+        }
+        let level = self
+            .normals
+            .iter()
+            .all(|[x, y, up]| *up > 0.0 && *x == 0.0 && *y == 0.0);
+        let facing = facing && !level;
+        let axis = match self.side {
+            None if facing => self.outward(),
+            side => side.map(|side| usize::from(side == Side::South)),
+        };
+        let Some(axis) = axis else {
+            return;
+        };
+        if facing {
+            light.level += Part::Faced as u16;
+        }
+        let first = [0, 1].map(|axis| f32::from(light.tiles[axis]) - TILE_OFFSET as f32);
+        for at in &mut light.at {
+            *at = match (facing, axis) {
+                // Off the edge that `edge_samples` keeps this light at.
+                (true, 1) => [at[0], first[1] - 0.5, at[2]],
+                (true, _) => [first[0] + at[1] - first[1], first[1] + 1.5, at[2]],
+                // On the edge, however far the face is from it.
+                (false, 1) => [at[0], first[1], at[2]],
+                (false, _) => [first[0], at[1], at[2]],
+            };
+        }
+    }
+
     fn valid(&self, limits: SceneLimits) -> bool {
         self.texture.valid(limits)
             && self.frame().rect_fits()
@@ -120,6 +176,16 @@ impl ObjectFace {
                 .iter()
                 .all(|shade| (0.0..=MAXIMUM_SHADE).contains(shade))
             && (0.0..=1.0).contains(&self.alpha)
+            && self
+                .tint
+                .iter()
+                .chain([&self.limit])
+                .all(|value| (0.0..=MAXIMUM_SHADE).contains(value))
+            // Those of the other sides are not seen, and a top is on no side.
+            && match self.side {
+                None => true,
+                Some(side) => matches!(side, Side::South | Side::East) && !self.wall_top,
+            }
             && self
                 .light_tile
                 .iter()
@@ -231,38 +297,25 @@ impl Projector {
                     ]
                 }),
             );
-            if face.wall_top {
-                if let Some(light) = &mut light {
-                    light.level += Part::Tops as u16;
-                }
-            } else if let Some(light) = &mut light
-                && self.lighting.is_some_and(|lighting| lighting.facing)
-                && let Some(axis) = face.outward()
-            {
-                light.level += Part::Faced as u16;
-                let first = [0, 1].map(|axis| f32::from(light.tiles[axis]) - TILE_OFFSET as f32);
-                for at in &mut light.at {
-                    // Off the edge that `edge_samples` keeps this light at.
-                    *at = if axis == 1 {
-                        [at[0], first[1] - 0.5, at[2]]
-                    } else {
-                        [first[0] + at[1] - first[1], first[1] + 1.5, at[2]]
-                    };
-                }
+            if let Some(light) = &mut light {
+                face.show(light, self.lighting.is_some_and(|lighting| lighting.facing));
             }
+            // A quad's colour only darkens, so its shade takes what brightens.
+            let brightest = face.tint.into_iter().fold(1.0, f32::max);
             let quad = Quad {
                 part: base.part + part,
                 uvs: face.uvs.map(|uv| uv.map(inside)),
                 color: [
-                    base.color[0],
-                    base.color[1],
-                    base.color[2],
+                    base.color[0] * (face.tint[0] / brightest),
+                    base.color[1] * (face.tint[1] / brightest),
+                    base.color[2] * (face.tint[2] / brightest),
                     base.color[3] * face.alpha,
                 ],
                 shade: std::array::from_fn(|corner| {
-                    (f64::from(face.shade[corner]) * shades[corner])
+                    let shade = (f64::from(face.shade[corner]) * shades[corner])
                         .max(0.0)
-                        .min(f64::from(MAXIMUM_SHADE)) as f32
+                        .min(f64::from(face.limit));
+                    (shade * f64::from(brightest)).min(f64::from(MAXIMUM_SHADE)) as f32
                 }),
                 light,
                 ..base

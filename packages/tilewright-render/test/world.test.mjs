@@ -10,7 +10,7 @@ import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
 
 const HEAD = 42 * 4;
 const FRAME = 17 * 4;
-const FACE = 38 * 4 + FRAME;
+const FACE = 42 * 4 + FRAME;
 const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
 const tree = (id, more = {}) => ({ id, tile: [1, 2], anchor: 'standing', texture, ...more });
 
@@ -261,24 +261,28 @@ test('faces are packed after the art, with what they leave out filled in', () =>
     wall(1, [
       { ...face, normal: [0, 1, 0] },
       { ...face, frame, normals, shade: [0, 0.5, 1, 2], alpha: 0.5, lightTile: [-1, 8], wallTop: true },
+      { ...face, tint: [0.5, 1, 1.75], limit: 1.25, side: 'south' },
     ]),
   );
   const records = submit(0).find(([name]) => name === 'change')[1].slice();
   const [floats, words] = [new Float32Array(records.buffer), new Uint32Array(records.buffer)];
-  assert.equal(records.length, HEAD + FRAME + 2 * FACE);
-  assert.equal(words[40], 2);
+  assert.equal(records.length, HEAD + FRAME + 3 * FACE);
+  assert.equal(words[40], 3);
   // The object's own art, which is not drawn, is that of its first face.
   assert.deepEqual([...words.slice(HEAD / 4, HEAD / 4 + 3)], [8, 0, 2]);
-  const [first, second] = [0, 1].map((index) => (HEAD + FRAME + index * FACE) / 4);
+  const [first, second, third] = [0, 1, 2].map((index) => (HEAD + FRAME + index * FACE) / 4);
   const numbers = (from, count) => [...floats.slice(from, from + count)];
   assert.deepEqual(numbers(first, 20), [...corners.flat(), ...uvs.flat()]);
   assert.deepEqual(numbers(first + 20, 12), [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]);
   assert.deepEqual(numbers(first + 32, 5), [1, 1, 1, 1, 1]);
   assert.equal(words[first + 37], 0);
+  assert.deepEqual(numbers(first + 38, 4), [1, 1, 1, 2]);
+  assert.equal(words[third + 37], 0x02000000);
+  assert.deepEqual(numbers(third + 38, 4), [0.5, 1, 1.75, 1.25]);
   assert.deepEqual(numbers(second + 20, 12), normals.flat());
   assert.deepEqual(numbers(second + 32, 5), [0, 0.5, 1, 2, 0.5]);
   assert.equal(words[second + 37], 0x0108ff);
-  assert.deepEqual([...words.slice(second + 38, second + 47)], [8, 0, 2, 0, 1, 2, 3, 4, 0]);
+  assert.deepEqual([...words.slice(second + 42, second + 51)], [8, 0, 2, 0, 1, 2, 3, 4, 0]);
   assert.equal(records.at(-1), 0xcd);
 
   for (const faces of [
@@ -289,6 +293,9 @@ test('faces are packed after the art, with what they leave out filled in', () =>
     [{ ...face, shade: [1] }],
     [{ ...face, alpha: Number.NaN }],
     [{ ...face, lightTile: [9, 0] }],
+    [{ ...face, tint: [1, 1] }],
+    [{ ...face, limit: Number.NaN }],
+    [{ ...face, side: 'north' }],
     [],
   ]) {
     refused(() => world.put(wall(2, faces)));
@@ -311,22 +318,23 @@ test('shapes are packed last, with what they leave out filled in', () => {
   };
   const start = (HEAD + FRAME) / 4;
   const wall = { kind: 'wall', south: 'solid', height: 48, material };
-  const MATERIAL = 3 + (3 * FRAME) / 4;
+  const MATERIAL = 11 + (3 * FRAME) / 4;
   let { floats, words } = records(() => world.put(thing(1, [wall])));
-  assert.equal(words.length, start + 1 + 8 + MATERIAL);
+  assert.equal(words.length, start + 1 + 9 + MATERIAL);
   assert.deepEqual([words[40], words[41]], [0, 1]);
   assert.deepEqual([words[HEAD / 4], words[start]], [7, 48 | (24 << 16)]);
   assert.equal(words[start + 1], 1);
   assert.deepEqual([...floats.slice(start + 2, start + 6)], [48, 0, 0.25, Math.fround(0.24)]);
-  assert.deepEqual([...words.slice(start + 6, start + 9)], [0, 2, 0]);
-  assert.deepEqual([...floats.slice(start + 9, start + 12)], [1, 1, 32]);
-  assert.deepEqual([0, 1, 2].map((art) => words[start + 12 + (art * FRAME) / 4]), [7, 7, 7]);
+  assert.deepEqual([...words.slice(start + 6, start + 10)], [0, 0, 2, 0]);
+  assert.deepEqual([...floats.slice(start + 10, start + 20)], [1, 1, 32, 1, 1, 1, 1, 1, 1, 2]);
+  assert.equal(words[start + 20], 0);
+  assert.deepEqual([0, 1, 2].map((art) => words[start + 21 + (art * FRAME) / 4]), [7, 7, 7]);
 
   // Another projection builds them anew, and leaves other objects alone.
   world.put(tree(2));
   submit(0);
   ({ words } = records(() => world.setProjection({ kind: 'top-down', tileSize: 32 })));
-  assert.deepEqual([words.length, words[0], words[start]], [start + 1 + 8 + MATERIAL, 1, 32]);
+  assert.deepEqual([words.length, words[0], words[start]], [start + 1 + 9 + MATERIAL, 1, 32]);
   assert.equal(world.size, 2);
   // The same one again sends nothing.
   world.setProjection({ kind: 'top-down', tileSize: 32 });
@@ -339,6 +347,13 @@ test('shapes are packed last, with what they leave out filled in', () => {
   const opening = { span: [0, 1], heights: [0, 9] };
   const block = { kind: 'block', heights: [1, 1, 1, 1], material };
   const eave = { kind: 'eave', side: 'south', over: 0.25, material };
+  const cap = { height: 5, ends: [false, true], material };
+  // A cap's numbers, its two ends and its material follow the block's flags.
+  ({ floats, words } = records(() => world.put(thing(5, [{ ...block, wallTop: true, soften: 0.5, cap }]))));
+  assert.deepEqual([floats[start + 15], ...words.slice(start + 16, start + 19)], [0.5, 1, 0, 1]);
+  assert.deepEqual([...floats.slice(start + 19, start + 23)], [5, 0, Math.fround(0.2), 7]);
+  assert.deepEqual([...words.slice(start + 23, start + 25)], [0, 1]);
+  assert.equal(words.length, start + 25 + 2 * MATERIAL);
   const mound = { kind: 'mound', steps: 1, heights: new Array(16).fill(1), texture, repeat: [9, 9] };
   records(() => world.put(thing(3, [{ ...wall, east: opening }, block, eave, mound])));
   for (const shape of [
@@ -348,7 +363,13 @@ test('shapes are packed last, with what they leave out filled in', () => {
     { ...wall, material: { ...material, tiles: [1] } },
     { ...wall, east: { ...opening, span: [0] } },
     { ...wall, east: { ...opening, frame: { material, width: Number.NaN } } },
+    { ...wall, material: { ...material, dye: [1, 1] } },
+    { ...wall, material: { ...material, brightness: 1 } },
+    { ...wall, material: { ...material, limit: Number.NaN } },
+    { ...wall, cap: { material } },
     { ...block, heights: [1, 1, 1] },
+    { ...block, soften: Number.NaN },
+    { ...block, cap: { ...cap, over: Number.NaN } },
     { ...eave, side: 'up' },
     { ...eave, over: undefined },
     { ...mound, steps: 9 },

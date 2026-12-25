@@ -9,9 +9,11 @@
 )]
 
 use super::{
-    AmbientField, Anchor, Camera, Error, Flicker, FogField, HeightField, Level, Light, Lighting,
-    MAXIMUM_LEVELS, MAXIMUM_LIGHTS, ObjectFace, Projection, RetainedWorld, Shadow, Sky, SkyLight,
-    Stretch, TextureRef, Visibility, Wall, WallField, WorldObject, WorldUpdate, WorldView, compile,
+    AmbientField, Anchor, Camera, Cap, Error, Flicker, FogField, HeightField, Level, Light,
+    Lighting, MAXIMUM_LEVELS, MAXIMUM_LIGHTS, Material, ObjectFace, Projection, RetainedWorld,
+    Shadow, Shape, ShapeArt, ShapePlace, Side, Sky, SkyLight, Stretch, TextureRef, Visibility,
+    Wall, WallField, WallShape, WallSide, WorldObject, WorldUpdate, WorldView, compile,
+    shape_faces,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{
@@ -1155,6 +1157,9 @@ fn side(axis: usize) -> ObjectFace {
         alpha: 1.0,
         light_tile: if axis == 1 { [0, 1] } else { [1, 0] },
         wall_top: false,
+        tint: [1.0; 3],
+        limit: 2.0,
+        side: None,
     }
 }
 
@@ -1386,6 +1391,251 @@ fn faces_take_the_light_along_their_own_edge() {
     }
     let corners = |part: u16| on_face(&after, part, 0);
     assert_ne!(corners(0), corners(1));
+}
+
+/// `south` and `east` sides that are rough, stand back from their tile's edge
+/// or stick out past it, and say which side they are.
+fn rough(axis: usize, out: f32) -> ObjectFace {
+    let mut face = side(axis);
+    for (corner, normal) in face.normals.iter_mut().enumerate() {
+        normal[1 - axis] = [2.0, -2.0, 0.5, -0.5][corner];
+        normal[2] = 1.5;
+    }
+    for corner in &mut face.corners {
+        corner[axis] += out;
+    }
+    face.side = Some(if axis == SOUTH {
+        Side::South
+    } else {
+        Side::East
+    });
+    face
+}
+
+/// The light on object 5,000's face, and between its planes, as on a flat side
+/// of the tile: whatever it looks like and however far from the edge it lies.
+#[test]
+fn a_face_that_says_its_side_is_lit_as_the_side_is() {
+    let mut view = with_light(Light::new([7.5, 7.0], 5.0, [1.0, 0.5, 0.25]));
+    view.lights
+        .insert(2, Light::new([4.5, 3.5], 5.0, [0.0, 1.0, 1.0]));
+    // Walls with windows, for the light behind them.
+    let sides = [0, 128, 128, 0];
+    view.walls = walls(&[(
+        [5, 5],
+        Wall {
+            sides,
+            ..Wall::default()
+        },
+    )]);
+    for axis in [SOUTH, EAST] {
+        let shown = |face: ObjectFace, facing: bool| {
+            let mut view = view.clone();
+            view.lighting.as_mut().unwrap().facing = facing;
+            stand(&mut view, [5, 5], vec![face]);
+            let scene = scene(&view);
+            let up = scene
+                .quads()
+                .iter()
+                .find(|quad| quad.semantic_id.0 == 5_000);
+            let up = up.unwrap().light.unwrap().at.map(|at| at[2]);
+            (on_face(&scene, 0, 0), on_face(&scene, 0, 1), up)
+        };
+        for facing in [false, true] {
+            let flat = shown(side(axis), facing);
+            assert!(flat.0.iter().all(|light| light[0] > 0.0));
+            for out in [-0.4, -0.2, 0.0, 0.1, 0.45] {
+                assert_eq!(
+                    shown(rough(axis, out), facing),
+                    flat,
+                    "{axis} {out} {facing}"
+                );
+            }
+        }
+        // Without it, such a face loses what `facing` keeps off the others.
+        let lost = ObjectFace {
+            side: None,
+            ..rough(axis, 0.0)
+        };
+        assert_ne!(shown(lost, true), shown(side(axis), true));
+        assert_eq!(shown(lost, true), shown(lost, false));
+    }
+}
+
+/// A lamp in a room behind rock, with a door beside the rock, does not light the
+/// rock's outside; one in front does.
+#[test]
+fn a_lamp_behind_rough_rock_does_not_light_its_outside() {
+    for axis in [SOUTH, EAST] {
+        let lamp = |ahead: f64| {
+            let mut at = [7.5, 7.5];
+            at[axis] = 6.0 + ahead;
+            let mut view = with_light(Light::new(at, 5.0, [1.0; 3]));
+            // The door is right beside it, two tiles wide.
+            let row = (2..=9).filter(|along| ![6, 7].contains(along));
+            let row: Vec<_> = row
+                .map(|along| {
+                    (
+                        if axis == SOUTH {
+                            [along, 5]
+                        } else {
+                            [5, along]
+                        },
+                        solid(),
+                    )
+                })
+                .collect();
+            view.walls = walls(&row);
+            stand(&mut view, [5, 5], vec![rough(axis, -0.3), rough(axis, 0.1)]);
+            view
+        };
+        let (behind, ahead) = (lamp(-0.3), lamp(1.5));
+        for part in 0..2 {
+            let before = on_face(&scene(&behind), part, 0);
+            assert!(before.iter().any(|light| light[0] > 0.1), "{before:?}");
+            assert_eq!(on_face(&faced(&behind), part, 0), [[0.0; 4]; 4]);
+            let before = on_face(&scene(&ahead), part, 0);
+            assert!(before.iter().all(|light| light[0] > 0.2), "{before:?}");
+            assert_eq!(on_face(&faced(&ahead), part, 0), before);
+        }
+    }
+}
+
+/// Two rocks in one line, one further back, look the same where they meet.
+#[test]
+fn neighbours_that_stand_back_differently_are_lit_alike_where_they_meet() {
+    for axis in [SOUTH, EAST] {
+        for facing in [false, true] {
+            let other = if axis == SOUTH { [6, 5] } else { [5, 6] };
+            let ends = [[5, 5], other].map(|tile| {
+                let mut view = with_light(Light::new([7.25, 7.75], 5.0, [1.0; 3]));
+                view.lighting.as_mut().unwrap().facing = facing;
+                view.walls = walls(&[([5, 5], solid()), (other, solid())]);
+                let out = if tile == [5, 5] { -0.02 } else { -0.33 };
+                stand(&mut view, tile, vec![rough(axis, out)]);
+                on_face(&scene(&view), 0, 0)
+            });
+            // `side` runs along x, and against y.
+            let [own, next] = if axis == SOUTH { [1, 0] } else { [0, 1] };
+            assert!(ends[0][own][0] > 0.2);
+            near(ends[0][own][0], ends[1][next][0]);
+        }
+    }
+}
+
+/// Ground that shows under a foot that stands back is lit as the ground in
+/// front of it, also from behind through a door, and not as the tile's own,
+/// which shows the brighter of its two sides.
+#[test]
+fn level_faces_that_say_their_side_take_the_light_of_the_ground_in_front() {
+    let mut view = with_light(Light::new([8.0, 5.5], 4.0, [1.0; 3]));
+    view.lights
+        .insert(2, Light::new([4.0, 4.5], 4.0, [0.0, 0.5, 1.0]));
+    view.walls = walls(&[
+        ([5, 5], solid()),
+        (
+            [5, 6],
+            Wall {
+                sides: [0, OPAQUE, 0, 0],
+                ..Wall::default()
+            },
+        ),
+    ]);
+    let strip = |axis: usize| ObjectFace {
+        corners: [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 1.0]].map(|[x, y]| {
+            if axis == SOUTH {
+                [x, y, 0.0]
+            } else {
+                [y, x, 0.0]
+            }
+        }),
+        normals: [[0.0, 0.0, 1.0]; 4],
+        ..rough(axis, 0.0)
+    };
+    let own = flat(0.0, false);
+    stand(&mut view, [5, 5], vec![strip(SOUTH), strip(EAST), own]);
+    for scene in [scene(&view), faced(&view)] {
+        let steps = scene.light().unwrap().steps();
+        let shown = |part| on_face(&scene, part, 0);
+        let [south, east, own] = [0, 1, 2].map(shown);
+        // The corner in the middle and the ones along the edge.
+        for (corner, along) in [(1, steps - 1), (2, 0)] {
+            assert_eq!(south[corner], sample(&scene, [5, 6], [along, 0], 0));
+            assert_eq!(east[corner], sample(&scene, [6, 5], [0, along], 0));
+        }
+        assert!(east[1][0] > south[1][0] + 0.1);
+        assert_eq!(own[2][0], east[1][0]);
+    }
+}
+
+/// What sticks out of a wall is lit as the wall is.
+#[test]
+fn a_cap_is_lit_as_the_wall_under_it() {
+    let art = ShapeArt {
+        texture: texture(16, 16),
+        rect: None,
+    };
+    let material = Material::new(art, 16.0);
+    let wall = |south, east| WallShape {
+        south,
+        east,
+        height: 40.0,
+        base: 0.0,
+        thickness: 0.25,
+        material,
+        coping: None,
+        cap: Some(Cap {
+            material: Material {
+                tiles: [8.0, 8.0],
+                ..material
+            },
+            height: 8.0,
+            over: 0.1,
+            ends: [false; 2],
+            shade: 0.0,
+            reach: 0.0,
+        }),
+        soften: 0.0,
+    };
+    let place = ShapePlace {
+        tile: [5, 5],
+        projection: Projection::Isometric {
+            tile_width: 16,
+            tile_height: 8,
+        },
+    };
+    // A window in both walls, and a lamp behind them.
+    let mut thin = Wall::default();
+    (thin.sides[1], thin.sides[2]) = (128, 128);
+    let mut view = with_light(Light::new([4.5, 4.75], 5.0, [1.0; 3]));
+    view.lights
+        .insert(2, Light::new([7.5, 7.0], 4.0, [0.0, 1.0, 0.5]));
+    view.walls = walls(&[([5, 5], thin)]);
+    for (shape, axis) in [
+        (wall(WallSide::Solid, WallSide::Joined), SOUTH),
+        (wall(WallSide::Joined, WallSide::Solid), EAST),
+    ] {
+        let faces = shape_faces(&place, &[Shape::Wall(shape)]).unwrap();
+        let [edge] = faces
+            .iter()
+            .filter(|face| face.side.is_some())
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("{faces:?}")
+        };
+        assert!(edge.corners.iter().all(|corner| corner[axis] == 1.1));
+        let mut view = view.clone();
+        stand(&mut view, [5, 5], vec![side(axis), *edge]);
+        let (before, after) = (scene(&view), faced(&view));
+        for scene in [&before, &after] {
+            let [wall, edge] = [0, 1].map(|part| on_face(scene, part, 0));
+            // Its corners go round from the top, those of `side` from the foot.
+            assert_eq!(edge, [wall[3], wall[2], wall[1], wall[0]]);
+        }
+        assert!(on_face(&before, 1, 0)[0][0] > 0.2);
+        assert_eq!(on_face(&after, 1, 0)[0][0], 0.0);
+        assert!(on_face(&after, 1, 0)[0][1] > 0.1);
+    }
 }
 
 /// Only faces right behind the tile they show the light of have a side that

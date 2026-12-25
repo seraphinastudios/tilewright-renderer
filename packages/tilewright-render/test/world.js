@@ -23,6 +23,7 @@ import {
   addShowThrough,
   addContacts,
   addFaces,
+  addMaterials,
   addShapes,
   addLevels,
   addPivots,
@@ -363,6 +364,10 @@ async function run() {
   built.setLighting({ ambient: [0.3, 0.32, 0.45], facing: true });
   renderer.submitWorld(built, { clockMillis: 700 });
   const facing = await comparison(renderer);
+  const dyed = litWorld(renderer, textures);
+  addMaterials(dyed, textures);
+  renderer.submitWorld(dyed, { clockMillis: 700 });
+  const materials = await comparison(renderer);
   const wide = { kind: 'eave', side: 'south', over: 2, material: { texture: textures.get(106), rise: 1 } };
   built.update(201, { shapes: [wide] });
   const badShape = await codeOf(() => renderer.submitWorld(built));
@@ -458,6 +463,7 @@ async function run() {
     groundFaces,
     shaped,
     facing,
+    materials,
     badShape,
     terrain,
     joined,

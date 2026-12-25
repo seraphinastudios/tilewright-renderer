@@ -147,7 +147,9 @@ never depends on the order of earlier updates.
   of a tile it names, at most 8 tiles away, so the two sides of a wall can differ.
   That light carries the tile's fog, which fades at its edges as on the ground;
   the object as a whole is hidden while its own front tile is unseen. Faces
-  block no light themselves. What sprites have and faces do not (scale,
+  block no light themselves. A face's `tint` multiplies its art and its `limit`
+  bounds what `shade` and the slope light make of it. A quad's colour only
+  darkens, so a tint above 1 goes to the quad's shade. What sprites have and faces do not (scale,
   rotation, glow, contact shadow, showing through, double draw and animation)
   is rejected, not ignored.
 - **Shapes.** `shape_faces` turns walls, blocks, eaves and mounds into such
@@ -160,6 +162,14 @@ never depends on the order of earlier updates.
   belongs to the tile behind. The foot of walls and blocks reaches
   `SEAM_BLEED_PX` below height 0, because ground art reaches that far past its
   tile; for the order of ground and objects it still stands at 0.
+  A material's `dye`, `brightness` for each side and `limit` become the tint,
+  shade and limit of its faces; `turn` swaps the two texture coordinates, so
+  whatever derives directions from them sees the art as it lies. Art that a page
+  mirrors itself instead needs the red of a relief map inverted too. A `Cap` is the
+  top part of a wall or level block, not on top of it, so heights and storeys
+  stay as they are. Its edges name their `side` and its top is a wall top, so
+  what sticks out past its tile keeps the light of the wall below. What a
+  cap covers is cut where its shade ends.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least
@@ -300,9 +310,15 @@ never depends on the order of earlier updates.
     front row. Turned art on a larger footprint only roughly follows those
     sides, and where the two quads meet a texel can fall the other way. Up the
     art, lights fade to the chosen share at the chosen height. Emissive art and glows take none, so they stay bright.
+  - *Sides.* `ObjectFace::side` says which side of its object a face belongs to.
+    Its light is then looked up at the near edge of the tile it takes light from,
+    however far from there it lies and wherever its normals point, so rough
+    rock, a foot that stands back and a cap that sticks out show what a flat side
+    would, and neighbours agree where they meet. A level face with a side shows
+    all the light there, also that from behind, as the ground beside it does.
   - *Light in front.* The light of the ground before a wall includes what comes
     from behind the wall, through its windows. With `Lighting::facing`, upright
-    faces right behind the tile they take light from show only the lights in
+    faces right behind the tile they take light from, and all upright ones with a `side`, show only the lights in
     front of that line; one whose soft source crosses it counts in part, unless
     a wall there holds the source to one side as it does for shadows, and
     the sun or moon by the way it stands. Such faces need the light along two

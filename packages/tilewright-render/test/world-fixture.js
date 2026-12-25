@@ -266,6 +266,72 @@ export function addShapes(world, textures) {
   }
 }
 
+/** Turns `litWorld` into testkit's `materials_world_scene`. */
+export function addMaterials(world, textures) {
+  world.setSlopeLight({ strength: 0.75 });
+  world.setLighting({ ambient: [0.3, 0.32, 0.45], facing: true });
+  const frame = { x: 0, y: 0, width: 15, height: 16 };
+  const art = (id) => ({ texture: textures.get(id), frame });
+  const stone = {
+    ...{ ...art(STONE), tiles: [1.5, 0.75], rise: 21, dye: [1, 0.875, 0.625] },
+    ...{ brightness: [1.25, 1.75, 1], limit: 1.125 },
+  };
+  const boards = { ...art(MEADOW), tiles: [2, 1.25], rise: 9, dye: [1.75, 0.75, 0.5], turn: true };
+  const slab = { ...art(STONE), tiles: [2, 2], rise: 11, brightness: [1.5, 2, 1.25] };
+  const cap = (ends) => ({
+    ...{ material: slab, height: 5, over: 0.0625, shade: 0.375 },
+    ...(ends && { ends }),
+  });
+  const wall = (south, east, ends) => ({
+    ...{ kind: 'wall', south, east, height: 37, base: 5, material: stone },
+    ...{ coping: boards, cap: cap(ends), soften: 0.25 },
+  });
+  const hole = (low, arch) => ({ span: [0.1875, 0.8125], heights: [low, 31], arch, depth: 0.25 });
+  const block = (height, south, east, cap) => ({
+    ...{ kind: 'block', heights: new Array(4).fill(height), south: [south, south], east: [east, east] },
+    ...{ base: 3, material: boards, sides: stone, soften: 0.25, wallTop: true },
+    ...(cap && { cap }),
+  });
+  for (const [id, tile, shape] of [
+    [200, [2, 4], wall(hole(11, 0), 'joined', [false, true])],
+    [201, [3, 4], wall('solid', 'joined')],
+    [202, [4, 4], wall('solid', 'solid')],
+    [203, [4, 2], wall('open', 'solid', [true, false])],
+    [204, [4, 3], wall('joined', hole(0, 9))],
+    [205, [5, 1], block(34, 34, 20, cap([true, false]))],
+    [206, [6, 1], block(20, 0, 0)],
+    [207, [5, 2], block(34, 0, 0, cap([false, true]))],
+  ]) {
+    world.put({ id, tile, rank: 4, anchor: 'standing', shapes: [shape] });
+  }
+  const face = (side, corners, normals) => ({
+    ...{ ...art(STONE), corners, normals, shade: [1, 1, 0.75, 0.75] },
+    // prettier-ignore
+    uvs: [[0, 0], [1, 0], [1, 1], [0, 1]],
+    ...{ lightTile: side === 'south' ? [0, 1] : [1, 0], tint: [1.25, 1, 0.75], limit: 1, side },
+  });
+  const ground = (side, corner) => {
+    const { frame: _, normals: __, ...rest } = face(side, [[0, 0, 0], corner, [1, 1, 0], [1, 1, 0]]);
+    return { ...rest, texture: textures.get(SAND), normal: [0, 0, 1], shade: new Array(4).fill(0.75) };
+  };
+  // prettier-ignore
+  const faces = [
+    ground('south', [0, 1, 0]),
+    ground('east', [1, 0, 0]),
+    face(
+      'south',
+      [[0.125, 0.625, 26], [0.75, 0.75, 22], [0.875, 0.875, 0], [0, 0.75, 0]],
+      [[-1, 1, 1], [1, 1, 1], [1, 1, 0], [-1, 1, 0]],
+    ),
+    face(
+      'east',
+      [[0.75, 0.75, 22], [0.625, 0.125, 26], [0.75, 0, 0], [0.875, 0.875, 0]],
+      [[1, 1, 1], [1, -1, 1], [1, -1, 0], [1, 1, 0]],
+    ),
+  ];
+  world.put({ id: 208, tile: [5, 5], rank: 4, anchor: 'standing', faces });
+}
+
 /** Turns `litWorld` into testkit's `fog_world_scene`. */
 export function addRoundFog(world) {
   world.setRoundFog({ center: [4.75, 4], clear: 1, reach: 3.5, tint: [0.35, 0.35, 0.38], grayscale: 0.7 });
