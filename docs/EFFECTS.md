@@ -127,6 +127,8 @@ Things to know when making effects:
 - Colours add up to 255 at most, so many bright particles with `shine` 1 in one
   spot burn out to flat white. Fewer and fainter ones, drawn after the smoke,
   keep their colour.
+- A `flake` under about 6 pixels on the screen is drawn faint. Use `spot` for
+  small snow.
 - Particles do not notice walls.
 - The moments of landing and of rest after a bounce are found to within a
   hundredth of a millisecond.
