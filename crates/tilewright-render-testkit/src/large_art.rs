@@ -279,8 +279,10 @@ mod tests {
             tile_height: 36.0,
             ..Lighting::default()
         });
-        let mut sky = Sky::default();
-        sky.wall_height = 48.0;
+        let mut sky = Sky {
+            wall_height: 48.0,
+            ..Sky::default()
+        };
         sky.lights[0] = Some(SkyLight::new([1.0, 0.5, 0.3], [1.0; 3]));
         view.sky = Some(sky);
         let wall = Wall {
