@@ -680,7 +680,11 @@ impl Rock {
     /// Whether its own ground may show in front of a side, and goes on there no
     /// higher.
     fn shows_ground(&self, side: Side) -> bool {
-        let beside = if side == Side::South { 7 } else { 5 };
+        let beside = match side {
+            Side::East => 5,
+            Side::West => 3,
+            _ => 7,
+        };
         !self.kinds[4].below
             && !matches!(self.kinds[beside].kind, RockKind::Rock | RockKind::Block)
             && self.floors[beside] <= self.floors[4]
@@ -820,8 +824,9 @@ impl Builder {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
         let base = f64::from(shape.base);
-        for side in [Side::South, Side::East] {
-            if rock.shows_ground(side) {
+        // Seen from above, nothing hides the ground to the west.
+        for side in [Side::West, Side::South, Side::East] {
+            if rock.shows_ground(side) && (side != Side::West || down == 0.0) {
                 for art in &shape.ground {
                     self.ground(*art, side, f64::from(shape.around[4].floor))?;
                 }
@@ -833,6 +838,11 @@ impl Builder {
         let far = |patch: &Patch| matches!(patch.side, Some(Side::North | Side::West));
         patches.retain(|patch| !far(patch) || self.faces_viewer(patch));
         patches.sort_by_key(|patch| !far(patch));
+        // A corner cut to a slanting wall is lit in front of that, at the corner it
+        // lost: a lamp's light gets there from all places in front of the wall and
+        // from no other. Its own south and east sides may lie behind the lamp.
+        let slant = rock.cut.filter(|cut| cut.strength == CUT);
+        let slant = slant.map(|cut| cut.way.map(|way| way as i8));
         for patch in patches {
             let own = look(&patch.corners, rock.tall as f64);
             let points = patch.corners.map(|corner| {
@@ -858,12 +868,14 @@ impl Builder {
                 Side::West if rock.surface(7).is_some() => Side::South,
                 side => side,
             });
+            let light = side.map_or([0, 0], |side| slant.unwrap_or(side.next()));
             let look = Look {
                 dye: shape.dye,
                 limit: shape.limit,
-                side: side.filter(|side| matches!(side, Side::South | Side::East)),
+                side: side
+                    .filter(|side| slant.is_none() && matches!(side, Side::South | Side::East)),
                 wall_top: side.is_none(),
-                ..Look::new(shape.art, side.map_or([0, 0], Side::next))
+                ..Look::new(shape.art, light)
             };
             self.lay_seen(look, &points, shape.repeat, shape.margin)?;
         }
@@ -878,12 +890,14 @@ impl Builder {
                 [rect.width, rect.height]
             });
         let [width, tall] = pixels.map(f64::from);
-        let beside = if side == Side::South {
-            [0.0, 1.0]
+        // Art of an isometric tile reaches a pixel past its back edges.
+        let back = -1.0 / 24.0;
+        let beside = if side == Side::East {
+            [1.0, back]
         } else {
-            [1.0, 0.0]
+            [back, 1.0]
         };
-        let points = [[0.0, 0.0], beside, [1.0, 1.0]].map(|[x, y]| {
+        let points = [[back, back], beside, [1.0, 1.0]].map(|[x, y]| {
             let [across, down] = [0, 1].map(|axis| x * self.step[0][axis] + y * self.step[1][axis]);
             let uv = if self.step[0][1] == 0.0 {
                 [x, y]
@@ -902,7 +916,7 @@ impl Builder {
             }
         });
         let look = Look {
-            side: Some(side),
+            side: Some(side).filter(|side| *side != Side::West),
             ..Look::new(art, side.next())
         };
         self.push(look, &points, [0.0; 2])?;

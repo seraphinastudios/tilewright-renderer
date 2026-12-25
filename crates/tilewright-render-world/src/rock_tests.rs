@@ -631,6 +631,15 @@ fn rock_brings_the_ground_below_its_sides() {
                 assert_eq!((face.tint, face.limit), ([1.0; 3], 2.0));
                 assert_eq!(face.normals, [[0.0, 0.0, 1.0]; 4]);
                 assert!(face.corners.iter().all(|corner| corner[2] == 0.0));
+                // Past the back edges, as art does, but not past the front ones.
+                let [low, high] = [f32::min, f32::max].map(|pick| {
+                    let sides = face
+                        .corners
+                        .iter()
+                        .flat_map(|corner| [corner[0], corner[1]]);
+                    sides.reduce(pick).unwrap()
+                });
+                assert!((-0.05..-0.03).contains(&low) && high == 1.0);
             } else {
                 assert_eq!((face.tint, face.limit), ([2.0, 1.0, 0.5], 1.5));
                 assert_eq!(face.side.is_none(), face.wall_top);
@@ -646,6 +655,36 @@ fn rock_brings_the_ground_below_its_sides() {
         storey.around[4].below = true;
         assert!(build(at, &storey).unwrap()[0].normals != [[0.0, 0.0, 1.0]; 4]);
     }
+}
+
+/// Seen from above, nothing hides the ground beside the west side.
+#[test]
+fn rock_seen_from_above_brings_the_ground_to_the_west_too() {
+    let map = Map::drawn(&[".#.", ".#.", ".#."]);
+    let shape = RockShape {
+        ground: vec![art()],
+        ..map.shape([1, 1], 0.0)
+    };
+    let grounds = |projection| {
+        let place = ShapePlace {
+            tile: [1, 1],
+            projection,
+        };
+        let faces = shape_faces(&place, &[Shape::Rock(Box::new(shape.clone()))]).unwrap();
+        let level = faces.into_iter().filter(|face| !face.wall_top);
+        level
+            .filter(|face| face.normals == [[0.0, 0.0, 1.0]; 4])
+            .map(|face| (face.side, face.light_tile))
+            .collect::<Vec<_>>()
+    };
+    let east = (Some(Side::East), [1, 0]);
+    let above = Projection::TopDown { tile_size: 48 };
+    assert_eq!(grounds(above), [(None, [-1, 0]), east]);
+    let isometric = Projection::Isometric {
+        tile_width: 96,
+        tile_height: 48,
+    };
+    assert_eq!(grounds(isometric), [east]);
 }
 
 /// Every machine must build the same bytes.

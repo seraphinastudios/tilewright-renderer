@@ -190,10 +190,13 @@ never depends on the order of earlier updates.
   ground's pictures itself, as two level triangles that name the side they lie
   at and so take the light in front. Level faces with a side move onto the
   pixel grid as the ground art of their tile does, so they cover it texel for
-  texel. All faces of its sides name their side, and its top is a wall top, so
-  light does not depend on bumps; see *Rough tops* below. Of a far side, which shows only in a cut
-  corner, the light is that of the side beside it. Light, sight and picking keep
-  to tiles.
+  texel. Faces of its sides name their side, and its top is a wall top, so
+  light does not depend on bumps; see *Rough tops* below. A tile whose corner is
+  cut all the way shows on all its sides the light at the corner it lost, on the
+  open tile there: that sees what is in front of the slanting wall and nothing
+  behind it, while the planes of the tile's own sides would split the wall into
+  stripes. At a corner cut half way, a far side takes the light of the side
+  beside it. Light, sight and picking keep to tiles.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least

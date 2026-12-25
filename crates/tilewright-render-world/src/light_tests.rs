@@ -2942,6 +2942,10 @@ fn a_blocked_tile_is_lit_the_same_without_those_ahead_in_view() {
 /// The faces of natural rock on one of these tiles, `ISOMETRIC`, with a picture
 /// of the ground.
 fn craggy(tiles: &[[i64; 2]], tile: [i64; 2]) -> Vec<ObjectFace> {
+    crag(tiles, tile, 20.0, 1.0)
+}
+
+fn crag(tiles: &[[i64; 2]], tile: [i64; 2], top: f32, roughness: f32) -> Vec<ObjectFace> {
     let art = ShapeArt {
         texture: texture(16, 8),
         rect: None,
@@ -2957,12 +2961,12 @@ fn craggy(tiles: &[[i64; 2]], tile: [i64; 2]) -> Vec<ObjectFace> {
                 } else {
                     RockKind::Open
                 },
-                top: 20.0,
+                top,
                 ..RockTile::default()
             }
         }),
         grain: 2,
-        roughness: 1.0,
+        roughness,
         base: 0.0,
         soften: 0.0,
         top_shade: 1.0,
@@ -3038,40 +3042,74 @@ fn a_lamp_behind_natural_rock_with_a_door_beside_it_does_not_light_its_outside()
     }
 }
 
-/// Rocks in one line stand back by different amounts, and those of a staircase
-/// far more. Where two meet, both show the same light.
+/// Rocks in one line stand back by different amounts. Where two meet, both show
+/// the same light.
 #[test]
 fn rocks_that_stand_back_differently_are_lit_alike_where_they_meet() {
     let line: Vec<_> = (3..=8).map(|x| [x, 5]).collect();
+    let view = rocks(ISOMETRIC, &line, [7.25, 7.5], 5.0);
+    for facing in [false, true] {
+        let mut meet = BTreeMap::<[u32; 3], [f32; 4]>::new();
+        let (mut shared, mut bright) = (0, 0.0_f32);
+        for tile in &line {
+            let south = |face: &ObjectFace| upright(face, Side::South);
+            let mut own = on_rock(&view, &line, *tile, facing, south);
+            own.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            own.dedup();
+            for (at, light) in own {
+                bright = bright.max(light[0]);
+                let key = at.map(f32::to_bits);
+                if let Some(other) = meet.insert(key, light) {
+                    assert_eq!(other, light, "{at:?}");
+                    shared += 1;
+                }
+            }
+        }
+        assert!(shared >= 15, "{shared}");
+        assert!(bright > 0.2);
+    }
+}
+
+/// A staircase of rock looks like one slanting wall, so a lamp in front of that
+/// lights all of it, also where it is behind the planes of the tiles' own sides,
+/// and one behind it lights none.
+#[test]
+fn a_slanting_wall_is_lit_as_one() {
     let stairs: Vec<_> = (2..=8)
         .flat_map(|y| (2..=10 - y).map(move |x| [x, y]))
         .collect();
-    for (tiles, side) in [
-        (&line, Side::South),
-        (&stairs, Side::South),
-        (&stairs, Side::East),
-    ] {
-        let view = rocks(ISOMETRIC, tiles, [7.25, 7.5], 5.0);
-        for facing in [false, true] {
-            let mut meet = BTreeMap::<[u32; 3], [f32; 4]>::new();
-            let (mut shared, mut bright) = (0, 0.0_f32);
-            for tile in tiles {
-                let mut own = on_rock(&view, tiles, *tile, facing, |face| upright(face, side));
-                own.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-                own.dedup();
-                for (at, light) in own {
-                    bright = bright.max(light[0]);
-                    let key = at.map(f32::to_bits);
-                    if let Some(other) = meet.insert(key, light) {
-                        assert_eq!(other, light, "{at:?}");
-                        shared += 1;
-                    }
-                }
-            }
-            // The sides of a staircase end where the next tile's other side starts.
-            assert!(shared >= if tiles.len() == 6 { 15 } else { 0 }, "{shared}");
-            assert!(bright > 0.2);
+    let cut = [[3, 7], [4, 6], [5, 5], [6, 4], [7, 3]];
+    let lit = |lamp, tiles: &[[i64; 2]]| {
+        let view = rocks(ISOMETRIC, tiles, lamp, 9.0);
+        let side = |face: &ObjectFace| !face.wall_top && !strip(face);
+        [false, true].map(|facing| {
+            cut.map(|tile| {
+                let lights = on_rock(&view, tiles, tile, facing, side);
+                assert!(lights.len() > 8);
+                let light = lights[0].1[0];
+                assert!(lights.iter().all(|(_, own)| own[0] == light), "{tile:?}");
+                light
+            })
+        })
+    };
+    // Right in front of the wall, and further off: every tile has a side whose
+    // plane one of these is behind.
+    for lamp in [[5.75, 6.25], [6.5, 6.5], [4.5, 8.5], [8.5, 8.5]] {
+        for lights in lit(lamp, &stairs) {
+            assert!(
+                lights.iter().all(|light| *light > 0.2),
+                "{lamp:?} {lights:?}"
+            );
         }
+    }
+    // In a room behind it.
+    let shell: Vec<_> = stairs
+        .iter()
+        .copied()
+        .filter(|[x, y]| x + y >= 9 || *x == 2 || *y == 2)
+        .collect();
+    for lights in lit([4.0, 4.0], &shell) {
+        assert_eq!(lights, [0.0; 5]);
     }
 }
 
@@ -3158,14 +3196,14 @@ fn rock_tops(view: &WorldView) -> Tops {
             middle.floor() as u16
         });
         let tile = <[u16; 2]>::try_from(own.collect::<Vec<_>>()).unwrap();
-        let plane = (usize::from(light.level) * 2 + 1) * height;
-        let sample = |tile: [u16; 2], x: usize, y: usize| {
+        let sample = |raised: usize, tile: [u16; 2], x: usize, y: usize| {
+            let plane = (usize::from(light.level) * 2 + raised) * height;
             let [column, row] = tile.map(|side| usize::from(side) * steps);
             field.samples()[(plane + row + y) * width + column + x]
         };
         let (samples, points) = tops.entry(tile).or_default();
         *samples = (0..steps * steps)
-            .map(|at| sample(tile, at % steps, at / steps))
+            .map(|at| sample(1, tile, at % steps, at / steps))
             .collect();
         for at in light.at {
             let tile = [0, 1].map(|axis| {
@@ -3177,13 +3215,19 @@ fn rock_tops(view: &WorldView) -> Tops {
             });
             let low = within.map(|at| (at as usize).min(steps - 2));
             let part = [0, 1].map(|axis| within[axis] - low[axis] as f32);
-            let red = |x, y| f32::from(sample(tile, low[0] + x, low[1] + y)[0]) / LIGHT_STEPS;
             let mix = |a: f32, b: f32, at: f32| a + (b - a) * at;
-            let shown = mix(
-                mix(red(0, 0), red(1, 0), part[0]),
-                mix(red(0, 1), red(1, 1), part[0]),
-                part[1],
-            );
+            let [ground, raised] = [0, 1].map(|raised| {
+                let red = |x, y| {
+                    let sample = sample(raised, tile, low[0] + x, low[1] + y);
+                    f32::from(sample[0]) / LIGHT_STEPS
+                };
+                mix(
+                    mix(red(0, 0), red(1, 0), part[0]),
+                    mix(red(0, 1), red(1, 1), part[0]),
+                    part[1],
+                )
+            });
+            let shown = mix(ground, raised, at[2].clamp(0.0, 1.0));
             let point = [0, 1].map(|axis| (at[axis] * 4_096.0).round() as i64);
             points.insert(point, shown);
         }
@@ -3355,6 +3399,49 @@ fn kept_light_on_rock_is_that_of_a_fresh_view() {
 
 /// Without a sky, only tiles with rough tops are worked out for the light on tops.
 /// Under one that gives no light, all are.
+/// Rock as high as its storey does not stand in its own shade, though its lumps
+/// rise above that, and though its points are rounded, here up.
+#[test]
+fn the_sky_lights_all_of_the_tops_of_rock_as_high_as_its_storey() {
+    let home: Vec<_> = (3..=8).flat_map(|y| (3..=8).map(move |x| [x, y])).collect();
+    for sun in SUNS {
+        for top in [72.0, 72.7, 100.0] {
+            for roughness in [0.0, 1.0, 2.0] {
+                let mut view = rocks(ISOMETRIC, &home, [0.5, 0.5], 1.0);
+                view.lights.clear();
+                let lighting = view.lighting.as_mut().unwrap();
+                (lighting.tile_height, lighting.fade_height) = (36.0, 96.0);
+                view.sky = Some(Sky {
+                    open: [0.3; 3],
+                    lights: std::array::from_fn(|index| {
+                        (index == 0).then(|| SkyLight::new(sun, [0.6; 3]))
+                    }),
+                    wall_height: top,
+                });
+                for (id, tile) in (5_000..).zip(&home) {
+                    stand(&mut view, *tile, crag(&home, *tile, top, roughness));
+                    view.objects.last_mut().unwrap().semantic_id = SemanticId(id);
+                }
+                let mut highest = 0.0_f32;
+                for face in view.objects.iter().flat_map(|object| object.faces.iter()) {
+                    highest = face.corners.iter().fold(highest, |up, at| up.max(at[2]));
+                }
+                assert!(roughness < 2.0 || highest > top + 0.5, "{highest}");
+                let tops = rock_tops(&view);
+                assert_eq!(tops.len(), home.len());
+                let lights = tops.values().flat_map(|(_, points)| points.values());
+                let (least, most) = lights.fold((9.0_f32, 0.0_f32), |(least, most), light| {
+                    (least.min(*light), most.max(*light))
+                });
+                assert!(
+                    least > 0.96 * most && most > 0.6,
+                    "{sun:?} {top} {roughness} {least} {most}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn light_on_tops_is_the_same_whether_copied_or_worked_out() {
     let home = diagonals();

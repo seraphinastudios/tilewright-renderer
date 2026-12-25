@@ -1877,7 +1877,8 @@ pub(crate) const fn level_name(index: usize) -> u16 {
 /// high its storeys are. A top of a wall above that of its storey is as any face.
 fn level_of(light: &QuadLight, storeys: &[(i16, f64)], tall: &[f32]) -> (i16, Part) {
     let index = usize::from(light.level / 4);
-    let within = |at: &[f32; 3]| at[2] <= tall[index] * (1.0 + 1.0e-5);
+    // Rock is rounded to 1/64 of an art pixel, and its flat tops may round up.
+    let within = |at: &[f32; 3]| at[2] <= tall[index] * (1.0 + 5.0e-4);
     let part = match light.level % 4 {
         1 => Part::Faced,
         2 if tall[index] > 0.0 && light.at.iter().all(within) => Part::Tops,

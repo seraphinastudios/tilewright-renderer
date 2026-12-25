@@ -620,9 +620,10 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   over several tiles runs on. Where two kinds of ground meet, that is the kind
   of the rock's tile, and with a second ground object on it, such as an edge,
   both, the lower one first. Leave it out where that ground slopes, moves as
-  water, or has a pivot or a tint. `pick` then finds the rock on the strip as
-  `object`, and still the tile as `ground`. A rock takes a material's `dye` and
-  `limit` too.
+  water, or has a pivot or a tint, and where the art of the ground in front
+  reaches over the tile behind it, such as tufts of grass, which it would cover.
+  `pick` then finds the rock on the strip as `object`, and still the tile as
+  `ground`. A rock takes a material's `dye` and `limit` too.
 
   Give rocks on raised ground or in a higher storey the height of their object
   as `base`. A rock's bumps and cuts are only drawn: give its tile a full body
