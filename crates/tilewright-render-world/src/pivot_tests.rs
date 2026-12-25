@@ -207,7 +207,9 @@ fn texels(quad: &Quad, axis: usize, cut: u32) -> Vec<(u32, u32)> {
 
 /// Frames that show parts of one picture and name one point of it put every
 /// texel on the same pixels, also where a texel is not a whole number of
-/// pixels wide.
+/// pixels wide. This reads the compiled places, before renderers round each
+/// edge to 1/256 px. That can still move a row or column at zooms with many
+/// decimals, such as 1.3797.
 #[test]
 fn trimmed_frames_hold_still_at_every_size() {
     for (zoom, scale) in [

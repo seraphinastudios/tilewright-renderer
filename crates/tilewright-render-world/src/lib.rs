@@ -151,7 +151,14 @@ pub struct AnimationFrame {
     ///
     /// Where an art pixel covers a whole number of screen pixels, the art's
     /// edges lie on whole pixels as without a pivot. At other scales and zooms
-    /// the pivot does, so that frames still hold still.
+    /// the pivot does, so that frames still hold still. Renderers round each
+    /// edge to 1/256 px, so at a zoom with many decimals, as in a pinch, frames
+    /// of other sizes may still differ in one row or column of pixels.
+    ///
+    /// So a pivot in the middle of the bottom edge is not quite the same as
+    /// `None`: at those scales and zooms the two shift against each other by a
+    /// pixel as the camera moves. Pictures that must stay together, such as the
+    /// layers of a figure or its animations, all name a pivot or none.
     ///
     /// Standing art and isometric ground take one. [`compile`] rejects it on
     /// top-down ground, which is stretched over its footprint, and on an

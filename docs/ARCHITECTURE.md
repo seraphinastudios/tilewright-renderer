@@ -458,7 +458,10 @@ never depends on the order of earlier updates.
   each frame. Where a texel is not a whole number of pixels wide, snapping each
   frame's corner would shift frames of other sizes against each other by a
   pixel, so art with pivots snaps the point its pivots name instead, less the
-  same 1/128 px as ground. Bent ground keeps its unsnapped mesh and overlap. Quads entirely outside the viewport are culled.
+  same 1/128 px as ground. Their edges are still rounded to 1/256 px one by one,
+  so at a zoom with many decimals frames of other sizes may differ in one row or
+  column. Bent ground keeps its unsnapped mesh and overlap. Quads entirely
+  outside the viewport are culled.
 - **What content provides.** Geometry closes every seam between flat ground
   quads and keeps texels consistent between tiles, but whether art covers the
   boundary between its own texels and a neighbour's is the art's job. Flat

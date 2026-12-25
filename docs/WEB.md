@@ -303,6 +303,14 @@ renderer.render();
   the light where it then lies, as with `offset`. A pivot scales with the
   object, and `rotation` turns the placed picture about its own centre, not about
   the pivot. `update(id, { pivot: undefined })` takes it away.
+
+  Pictures that must stay together, such as the layers of a figure or its
+  standing and walking animations, should all name a pivot or none. Where a texel
+  is not a whole number of pixels wide, one with a pivot and one without shift
+  against each other by a pixel as the camera moves, even if the pivot is the
+  middle of the bottom edge. At a zoom with many decimals, as in a pinch, frames
+  of other sizes may also differ in one row or column of pixels, since each edge
+  is rounded to 1/256 px.
 - A pivot also places ground art that is narrower than its tile, in an
   isometric world, flat or bent. Without one, such art lies in the middle.
   Ground seen from above is stretched over its footprint, so a pivot there is

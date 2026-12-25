@@ -148,6 +148,14 @@ centre. In isometric views it also places ground art that is narrower than its
 tile, with the pivot on the tile's front corner. Top-down ground is stretched over
 its footprint and takes none.
 
+Pictures that must stay together, such as the layers of a figure or its standing
+and walking animations, should all name a pivot or none. Where a texel is not a
+whole number of pixels wide, one with a pivot and one without shift against each
+other by a pixel as the camera moves, even if the pivot is the middle of the
+bottom edge. At a zoom with many decimals, such as 1.3797, frames of other sizes
+may also differ in one row or column of pixels, since each edge is rounded to
+1/256 px.
+
 ## Animation
 
 An object's `animation` lists its frames in order. Each frame is either a

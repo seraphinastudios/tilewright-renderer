@@ -103,6 +103,11 @@ export interface WorldObjectInput {
    * The picture takes the light where it then lies, as with `offset`.
    * `rotation` still turns the placed picture about its centre.
    *
+   * Pictures that must stay together, such as the layers of a figure or its
+   * standing and walking animations, all name a pivot or none: where a texel is
+   * not a whole number of pixels wide, one with a pivot and one without shift
+   * against each other by a pixel as the camera moves.
+   *
    * Goes with `texture`; the frames of an `animation` have their own. Ground
    * takes one in an isometric world only, and `shapes` and `faces` take none.
    */
