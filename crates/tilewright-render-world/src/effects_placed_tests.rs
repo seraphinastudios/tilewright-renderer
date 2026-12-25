@@ -277,6 +277,165 @@ fn a_deck_covers_what_burns_under_it_and_carries_what_burns_on_it() {
     assert!(over(&with(&view, [at(0.0, 1)]), deck_id([4, 4])));
 }
 
+/// The sizes of all particles, in the order they draw.
+fn sizes(view: &WorldView) -> Vec<u16> {
+    let scene = scene(view);
+    scene
+        .particles()
+        .iter()
+        .map(|one| one.half[0] / 4)
+        .collect()
+}
+
+#[test]
+fn effects_on_one_tile_keep_their_order_whoever_stands_there() {
+    for (projection, people) in [
+        (ISOMETRIC, false),
+        (ISOMETRIC, true),
+        (TOP_DOWN, false),
+        (TOP_DOWN, true),
+    ] {
+        let mut view = field(projection);
+        if people {
+            view.objects.push(person(900, [4, 4]));
+        }
+        // What lies on the ground is under what stands, before or behind it.
+        for y in [4.4, 4.6] {
+            let pool = EmitterSpec {
+                flat: true,
+                ..spot(40.0)
+            };
+            let flame = placed(spot(10.0), [4.5, 4.5], 6.0);
+            let both = with(&view, [flame, placed(pool, [4.5, y], 0.0)]);
+            assert_eq!(sizes(&both), [40, 10], "{projection:?} {people} {y}");
+        }
+        let rank = |layer_rank, y, size| PlacedEffect {
+            layer_rank,
+            ..placed(spot(size), [4.5, y], 6.0)
+        };
+        let both = with(&view, [rank(5, 4.7, 5.0), rank(2, 4.75, 2.0)]);
+        assert_eq!(sizes(&both), [2, 5], "{projection:?} {people}");
+        // But one a tile behind is behind.
+        let both = with(&view, [rank(2, 4.7, 2.0), rank(5, 3.7, 5.0)]);
+        assert_eq!(sizes(&both), [5, 2], "{projection:?} {people}");
+    }
+}
+
+#[test]
+fn a_wide_particle_is_behind_all_who_stand_in_front() {
+    for off in [[2, -1], [-1, 2], [3, 0], [0, 3], [3, -1], [-1, 3]] {
+        let mut view = field(ISOMETRIC);
+        view.objects.push(person(900, off.map(|by| 4 + by)));
+        for (flat, height) in [(true, 0.0), (false, 10.0)] {
+            let wide = EmitterSpec {
+                flat,
+                ..spot(200.0)
+            };
+            let view = with(&view, [placed(wide, [4.5, 4.5], height)]);
+            assert!(!over(&view, 900), "{off:?} {flat}");
+            // It lies on the ground there all the same.
+            assert!(over(&view, ground_id([5, 5])), "{off:?} {flat}");
+        }
+    }
+}
+
+#[test]
+fn what_falls_lands_on_a_deck_or_a_floor() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        // The height is in the emitter or in the effect's place.
+        let count = |view: &WorldView, place: f64, height: u32| {
+            let flake = EmitterSpec {
+                height: 300.0 - place,
+                rise: [-100.0; 2],
+                ..spot(4.0)
+            };
+            let flake = PlacedEffect {
+                start_millis: 10_000 - u64::from(300 - height) * 10,
+                ..placed(flake, [4.5, 4.5], place)
+            };
+            let mut view = with(view, [flake]);
+            view.clock_millis = 10_000;
+            scene(&view).particles().len()
+        };
+        for place in [0.0, 300.0] {
+            for (view, shown) in [
+                (field(projection), [1, 1, 1, 1, 1]),
+                (bridge(projection), [1, 1, 1, 0, 0]),
+                (house(projection), [1, 1, 0, 0, 0]),
+            ] {
+                let seen = [200, 110, 60, 40, 20].map(|height| count(&view, place, height));
+                assert_eq!(seen, shown, "{projection:?} from {place}");
+            }
+        }
+
+        // A tall flame under a deck does not come out above it.
+        let births = Births::Burst {
+            count: 100,
+            after: 0,
+        };
+        let tall = EmitterSpec {
+            from: EffectSource::Line([0.0, 0.0, 100.0]),
+            ..EmitterSpec::new(births, [5_000, 5_000], 4.0)
+        };
+        let tall = placed(tall, [4.5, 4.5], 0.0);
+        let open = scene(&with(&field(projection), [tall.clone()]));
+        let under = scene(&with(&bridge(projection), [tall]));
+        assert_eq!(open.particles().len(), 100);
+        assert!((30..60).contains(&under.particles().len()));
+        let lowest = open.particles().iter().map(|one| one.center[1]).max();
+        let highest = under.particles().iter().map(|one| one.center[1]).min();
+        assert!(highest.unwrap() >= lowest.unwrap() - 48 * 8 - 8);
+    }
+}
+
+#[test]
+fn smoke_ends_at_the_floor_of_the_next_level() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let view = house(projection);
+        let count = |x, height: u64| {
+            let smoke = EmitterSpec {
+                rise: [100.0; 2],
+                ..spot(8.0)
+            };
+            let smoke = PlacedEffect {
+                start_millis: 10_000 - height * 10,
+                ..placed(smoke, [x, 3.5], 0.0)
+            };
+            let mut view = with(&view, [smoke]);
+            view.clock_millis = 10_000;
+            scene(&view).particles().len()
+        };
+        let inside = [50, 100, 150].map(|height| count(4.5, height));
+        let beside = [50, 100, 150].map(|height| count(6.5, height));
+        assert_eq!((inside, beside), ([1, 0, 0], [1, 1, 1]), "{projection:?}");
+    }
+}
+
+#[test]
+fn from_above_only_the_surface_over_a_particle_covers_it() {
+    let mut view = field(TOP_DOWN);
+    // A low platform, and a high bridge a row in front of it.
+    for (surface, y, height) in [(1, 3, 16), (2, 4, 64)] {
+        let strip = HeightField {
+            origin: [0, y],
+            width: 9,
+            height: 1,
+            heights: vec![Some(height); 9],
+        };
+        view.surfaces.insert((0, surface), Arc::new(strip));
+        let id = 500 + 10 * u32::from(surface);
+        view.objects
+            .extend((id..).zip(0..9).map(|(id, x)| WorldObject {
+                surface,
+                ..ground(id, [x, y])
+            }));
+    }
+    let under = with(&view, [placed(spot(4.0), [4.5, 4.2], 30.0)]);
+    assert!(over(&under, 514) && !over(&under, 524));
+    let above = with(&view, [placed(spot(4.0), [4.5, 4.2], 70.0)]);
+    assert!(over(&above, 514) && over(&above, 524));
+}
+
 /// The field with a floor 96 above it on 3 × 3 tiles in the middle.
 fn house(projection: Projection) -> WorldView {
     let mut view = field(projection);
@@ -495,6 +654,54 @@ fn still_effects_show_one_moment_and_fade() {
 }
 
 #[test]
+fn an_effect_that_ends_before_its_first_birth_never_shows() {
+    let shown = |start, end, after, still| {
+        let births = Births::Burst { count: 5, after };
+        let effect = PlacedEffect {
+            start_millis: start,
+            end_millis: Some(end),
+            ..placed(
+                EmitterSpec::new(births, [5_000, 5_000], 4.0),
+                [4.5, 4.5],
+                0.0,
+            )
+        };
+        let mut view = with(&field(ISOMETRIC), [effect]);
+        view.effect_style.still = still;
+        scene(&view).particles().len()
+    };
+    for still in [false, true] {
+        assert_eq!(shown(900, 800, 0, still), 0);
+        assert_eq!(shown(900, 900, 0, still), 0);
+        assert_eq!(shown(500, 600, 300, still), 0);
+        assert_eq!(shown(500, 800, 300, still), 0);
+        assert_eq!(shown(500, 801, 300, still), 5);
+    }
+}
+
+#[test]
+fn less_keeps_the_first_of_every_burst() {
+    let mut view = field(ISOMETRIC);
+    let all = |view: &WorldView, seed| {
+        let effect = PlacedEffect {
+            seed,
+            ..placed(fountain(3), [4.5, 4.5], 0.0)
+        };
+        scene(&with(view, [effect])).particles().to_vec()
+    };
+    for seed in 0..40 {
+        view.effect_style.amount = 1.0;
+        let most = all(&view, seed);
+        view.effect_style.amount = 0.05;
+        let few = all(&view, seed);
+        assert!(!few.is_empty(), "{seed}");
+        assert!(few.iter().all(|one| most.contains(one)));
+        view.effect_style.amount = 0.0;
+        assert!(all(&view, seed).is_empty());
+    }
+}
+
+#[test]
 fn lit_particles_take_the_light_of_their_tile() {
     let mut view = field(ISOMETRIC);
     view.lighting = Some(Lighting {
@@ -530,6 +737,23 @@ fn lit_particles_take_the_light_of_their_tile() {
     assert_eq!(color(&view, true), [0, 0, 0, 255]);
     view.lighting = None;
     assert_eq!(color(&view, true), [200, 200, 100, 255]);
+}
+
+#[test]
+fn lit_particles_need_no_object_to_be_dark() {
+    let mut view = field(ISOMETRIC);
+    view.objects.clear();
+    view.lighting = Some(Lighting {
+        ambient: [0.1; 3],
+        ..Lighting::default()
+    });
+    let smoke = EmitterSpec {
+        lit: true,
+        ..spot(8.0)
+    };
+    let scene = scene(&with(&view, [placed(smoke, [4.5, 4.5], 0.0)]));
+    assert_eq!(scene.particles()[0].color, [26, 26, 26, 255]);
+    assert!(scene.quads().is_empty());
 }
 
 #[test]
@@ -668,7 +892,7 @@ impl Random {
             },
             height: self.part() * 60.0,
             out: [least, least + self.part() * 4.0],
-            rise: [-20.0, self.part() * 90.0],
+            rise: [-self.part() * 250.0, self.part() * 90.0],
             pull: self.part() * 100.0,
             drag: self.part() * 3.0,
             sway: Sway {
@@ -676,7 +900,7 @@ impl Random {
                 per_second: self.part() * 2.0,
             },
             spin: [-self.part(), self.part()],
-            ground: [Landing::End, Landing::Stay, Landing::Bounce(0.5)][self.roll(3) as usize],
+            ground: [Landing::End, Landing::Stay, Landing::Bounce(0.9)][self.roll(3) as usize],
             shape: match self.roll(4) {
                 0 => EmitterShape::Spot,
                 1 => EmitterShape::Ring,
@@ -751,6 +975,21 @@ fn every_particle_is_within_the_reach_it_is_left_out_by() {
         // The wide view may itself leave out what the near one shows.
         assert!(near.particles().len() >= expected.count());
     }
+}
+
+#[test]
+fn what_is_thrown_down_may_bounce_into_the_view() {
+    // Its place is 60 below the lower edge.
+    let ball = EmitterSpec {
+        height: 10.0,
+        rise: [-250.0; 2],
+        pull: 120.0,
+        ground: Landing::Bounce(0.9),
+        ..spot(4.0)
+    };
+    let mut view = with(&field(ISOMETRIC), [placed(ball, [17.0, 17.0], 0.0)]);
+    view.clock_millis = 1_700;
+    assert_eq!(scene(&view).particles().len(), 1);
 }
 
 /// Every kind of view the order knows, with random effects.
