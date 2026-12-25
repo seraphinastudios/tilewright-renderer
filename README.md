@@ -98,7 +98,7 @@ tools/validate-web.sh
 
 Scenes are lists of textured quads; a quad can draw one frame of an atlas or
 sprite sheet, so layered character sheets share one texture. See the
-[scene contract](docs/SCENE.md), [architecture and limits](docs/ARCHITECTURE.md), [GPU lifecycle](docs/GPU-LIFECYCLE.md),
+[scene contract](docs/SCENE.md), [particle effects](docs/EFFECTS.md), [architecture and limits](docs/ARCHITECTURE.md), [GPU lifecycle](docs/GPU-LIFECYCLE.md),
 [corpus policy](corpus/README.md), and [provenance](PROVENANCE.md).
 
 The eight renderer libraries publish to crates.io from verified source-release

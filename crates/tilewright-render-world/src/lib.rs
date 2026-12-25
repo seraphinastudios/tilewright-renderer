@@ -9,6 +9,7 @@
 //! top-down), terrain stretching, draw order, animation frame selection and
 //! object effects, and produces textured quads for any renderer backend.
 
+mod effects;
 mod faces;
 mod levels;
 mod light;
@@ -18,6 +19,14 @@ mod shapes;
 mod sky;
 mod terrain;
 
+pub use effects::{
+    Aim, Births, EFFECT_LIFE_MILLIS, Effect, EffectError, EffectMoment, EffectParticle,
+    EffectPlace, EffectPoint, EffectProblem, EffectSource, EffectSpec, EmitterShape, EmitterSpec,
+    Landing, MAXIMUM_EFFECT_EMITTERS, MAXIMUM_EFFECT_POINTS, MAXIMUM_EFFECT_RADIUS,
+    MAXIMUM_EMITTER_PARTICLES, MAXIMUM_PARTICLE_CLIMB, MAXIMUM_PARTICLE_DRAG,
+    MAXIMUM_PARTICLE_FRAMES, MAXIMUM_PARTICLE_SIZE, MAXIMUM_PARTICLE_SPEED, MAXIMUM_PARTICLE_TURNS,
+    ParticleLook, Sway,
+};
 pub use faces::{MAXIMUM_LIGHT_TILE_DISTANCE, MAXIMUM_OBJECT_FACES, ObjectFace};
 use faces::{faces_ok, faces_reach};
 pub use levels::{
@@ -3080,6 +3089,8 @@ fn collapsed(quad: &Quad) -> bool {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod effects_tests;
 #[cfg(test)]
 mod face_tests;
 #[cfg(test)]
