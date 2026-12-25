@@ -117,7 +117,7 @@ mod tests {
         tests::{assert_matches_reference, assert_matches_reference_with_allowance},
     };
     use std::sync::Arc;
-    use tilewright_render_api::{Error, RenderRequest, Renderer};
+    use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
         FakeResourceProvider, LEVEL_MAP_ID, RELIEF_ART_ID, RELIEF_MAP_ID, ReferenceRenderer,
         digest_of, level_map, leveled, lit_show_through_world_scene, offscreen_target, relief_art,
@@ -125,11 +125,19 @@ mod tests {
         world_provider,
     };
     use tilewright_scene::{
-        Bloom, Layer, LightField, Quad, QuadLight, QuadRelief, ResourceId, Reveal, Sampling,
-        SceneBundle, SceneLimits, SceneTables, SemanticId, Viewport,
+        Bloom, Layer, LightField, Particle, ParticleRun, ParticleShape, ParticleTexture, Quad,
+        QuadLight, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits, SceneTables,
+        SemanticId, TextureRect, Viewport,
     };
 
     fn reference_error(scene: &SceneBundle, resources: &Arc<FakeResourceProvider>) -> Error {
+        reference_frame(scene, resources).unwrap_err()
+    }
+
+    fn reference_frame(
+        scene: &SceneBundle,
+        resources: &Arc<FakeResourceProvider>,
+    ) -> Result<FrameOutput, Error> {
         let viewport = scene.viewport();
         ReferenceRenderer::new(offscreen_target(viewport.width, viewport.height))
             .unwrap()
@@ -137,7 +145,6 @@ mod tests {
                 scene,
                 resources: resources.clone(),
             })
-            .unwrap_err()
     }
 
     fn scene() -> SceneBundle {
@@ -446,6 +453,58 @@ mod tests {
 
     /// Texels that lean further than 1, steep points at a share of 2, lights
     /// nearer than any that counts, and the clocked colours of effects.
+    /// Particles change what a pass has bound, and split the batches.
+    #[test]
+    fn particles_between_quads_with_relief_match_the_reference() {
+        let resources = relief_provider().unwrap();
+        let first = scene().reliefs()[0].texture();
+        for lit in [true, false] {
+            let scene = with_quads(&scene(), |quad| Quad {
+                light: quad.light.filter(|_| lit),
+                ..quad
+            });
+            let scene = scene.unwrap();
+            let world = scene.world_quads();
+            // One behind every quad and one before all, in turn a spot and
+            // a piece of the first map.
+            let runs = (0..=world).map(|quads| ParticleRun {
+                quads,
+                count: 1,
+                texture: (quads % 2 == 1).then_some(ParticleTexture {
+                    resource_id: first.0,
+                    resource_revision: first.1,
+                    resource_digest: first.2,
+                }),
+            });
+            let particles = (0_i32..).zip(0..=world).map(|(index, quads)| Particle {
+                center: [index * 150 + 60, index * 90 + 60],
+                half: [160, 120],
+                turn: Particle::turn_toward([3.0, 1.0]),
+                color: [250, 180, 90, 200],
+                shine: 100,
+                shape: if quads % 2 == 1 {
+                    ParticleShape::Art(TextureRect {
+                        x: 1,
+                        y: 2,
+                        width: 5,
+                        height: 4,
+                    })
+                } else {
+                    ParticleShape::Spot
+                },
+            });
+            let plain = scene.clone();
+            let limits = SceneLimits::default();
+            let scene = scene.with_particles(particles.collect(), runs.collect(), limits);
+            let scene = scene.unwrap();
+            assert_matches_reference(&scene, &resources);
+            assert_ne!(
+                reference_frame(&scene, &resources).unwrap().rgba8,
+                reference_frame(&plain, &resources).unwrap().rgba8
+            );
+        }
+    }
+
     #[test]
     fn limits_match_the_reference() {
         let (resources, map) = with_map(blocks([[255, 255], [1, 1], [255, 128], [60, 200]]));

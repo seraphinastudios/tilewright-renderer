@@ -25,6 +25,7 @@ import {
   addFaces,
   addShapes,
   addLevels,
+  addPivots,
   addWater,
   changeIsoWorld,
   isoWorld,
@@ -32,6 +33,7 @@ import {
   lightFromSky,
   lightStoreys,
   litWorld,
+  surfacesWorld,
   terrainWorld,
   topDownWorld,
   worldTextures,
@@ -48,6 +50,20 @@ async function comparison(renderer) {
     coverageEqual: equal(frame.coverage, reference.coverage),
     digests: await planeDigests(reference),
   };
+}
+
+/** Ground all over the view that falls 6 a tile along both axes, without cliff art. */
+function hillside(renderer, texture) {
+  const [side, first] = [24, -12];
+  const tiles = Array.from({ length: side * side }, (_, at) => [first + (at % side), first + Math.floor(at / side)]);
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [0, 0] },
+    groundRanks: 1,
+  });
+  world.setHeights({ origin: [first, first], width: side, height: side, values: tiles.map(([x, y]) => -6 * (x + y)) });
+  tiles.forEach((tile, at) => world.put({ id: at + 1, tile, anchor: 'ground', texture }));
+  return world;
 }
 
 /** Points where `pick` and the semantic plane disagree, and ground found. */
@@ -200,8 +216,37 @@ async function run() {
   stacked.setLevel(1, null);
   const orphaned = await codeOf(() => renderer.submitWorld(stacked));
 
-  // Light, then without its lights, then none.
+  // Pictures placed by pivots, then with one of them taken away again.
   renderer.resize(256, 192);
+  const placed = isoWorld(renderer, textures);
+  addPivots(placed, textures);
+  renderer.submitWorld(placed, { clockMillis: 250 });
+  const pivots = await comparison(renderer);
+  pivots.picks = picks(renderer);
+  // Without bent ground, every pixel matches.
+  placed.setStretch({ enabled: false });
+  renderer.submitWorld(placed, { clockMillis: 250 });
+  const flatPivots = await comparison(renderer);
+  renderer.render();
+  flatPivots.presentedDifference = colourDifference(
+    canvasPixels(canvas),
+    renderer.renderReference().rgba,
+  );
+  placed.setStretch({});
+  placed.update(37, { pivot: undefined });
+  renderer.submitWorld(placed, { clockMillis: 250 });
+  pivots.takenAway = await planeDigests(renderer.renderReference());
+  const anew = isoWorld(renderer, textures);
+  addPivots(anew, textures);
+  const { pivot: _, ...unplaced } = anew.get(37);
+  anew.put(unplaced);
+  renderer.submitWorld(anew, { clockMillis: 250 });
+  pivots.anew = await planeDigests(renderer.renderReference());
+  // Ground that had one does not take it into a world seen from above.
+  placed.setProjection({ kind: 'top-down', tileSize: 24 });
+  const stretchedPivot = await codeOf(() => renderer.submitWorld(placed));
+
+  // Light, then without its lights, then none.
   const garden = litWorld(renderer, textures);
   renderer.submitWorld(garden, { clockMillis: 700 });
   const lit = await comparison(renderer);
@@ -344,11 +389,28 @@ async function run() {
   );
   const mood = [...(await renderer.readFrame()).rgba.subarray(0, 4)];
 
+  renderer.resize(288, 224);
+  renderer.submitWorld(surfacesWorld(renderer, textures));
+  const surfaces = await comparison(renderer);
+  const picking = { surfaces: picks(renderer) };
+  // Beside the pillar on the road's top at (2, 4), and tile (5, 7) beside it.
+  picking.road = renderer.pick(132, 112 - 48);
+  picking.below = renderer.pick(144 - 12, 112 + 66);
+
   renderer.resize(224, 192);
+  const joined = [];
+  const slopes = hillside(renderer, textures.get(101));
+  for (const linkedCorners of [false, true]) {
+    slopes.setStretch({ rule: 'max', cliffThreshold: 8, linkedCorners });
+    renderer.submitWorld(slopes);
+    const { semanticIds } = renderer.renderReference();
+    const cracks = semanticIds.filter((id) => id === 0).length;
+    joined.push({ ...(await comparison(renderer)), cracks });
+  }
   renderer.submitWorld(terrainWorld(renderer, textures));
   const terrain = await comparison(renderer);
 
-  const picking = { terrain: picks(renderer) };
+  picking.terrain = picks(renderer);
   // Tile (3, 3) is 54 high, 6 px behind the view's centre at (112, 96).
   picking.hill = renderer.pick(112, 96 - 54);
   picking.outside = [renderer.pick(-1, 5), renderer.pick(5, 192), renderer.pick(0, 0)];
@@ -398,11 +460,16 @@ async function run() {
     facing,
     badShape,
     terrain,
+    joined,
+    surfaces,
     lit,
     storeys,
     sky,
     skyless,
     contact,
+    pivots,
+    flatPivots,
+    stretchedPivot,
     water,
     lake,
     bloom,

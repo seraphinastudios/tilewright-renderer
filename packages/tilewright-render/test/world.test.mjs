@@ -27,6 +27,7 @@ function subject(options = {}, bundle = 'world') {
       'change',
       'clear',
       'discard',
+      'removeSurface',
       'setAmbient',
       'setCamera',
       'setClearColor',
@@ -35,6 +36,7 @@ function subject(options = {}, bundle = 'world') {
       'setHeights',
       'setLighting',
       'setStretch',
+      'setSurface',
       'setWalls',
     ].map((name) => [name, log(name)]),
   );
@@ -95,6 +97,52 @@ test('a submit sends each changed object once, then nothing but the camera', () 
   );
 });
 
+test('corners are linked only when asked to', () => {
+  const { world, submit } = subject();
+  const sent = () => submit(0).find(([name]) => name === 'setStretch');
+  world.setStretch({ rule: 'max', cliffThreshold: 8, linkedCorners: true });
+  assert.deepEqual(sent(), ['setStretch', true, 1, 8, true, 1]);
+  world.setStretch({ cliffThreshold: 8 });
+  assert.deepEqual(sent(), ['setStretch', true, 0, 8, false, 1]);
+});
+
+test('surfaces reach the bindings, and objects name theirs', () => {
+  const { world, submit } = subject();
+  const road = { origin: [1, -2], width: 2, height: 1, values: [8, null] };
+  world.setSurface(0, 1, road).setSurface(-2, 65_535, road).setSurface(-2, 7, null);
+  world.put(tree(1)).put(tree(2, { surface: 1 })).put(tree(3, { level: -2, surface: 65_535 }));
+  const calls = submit(0);
+  const values = Int32Array.of(8, -(2 ** 31));
+  assert.deepEqual(
+    calls.filter(([name]) => name.endsWith('Surface')),
+    [
+      ['setSurface', 0, 1, 1, -2, 2, 1, values],
+      ['setSurface', -2, 65_535, 1, -2, 2, 1, values],
+      ['removeSurface', -2, 7],
+    ],
+  );
+  const records = calls.find(([name]) => name === 'change')[1].slice();
+  const view = new DataView(records.buffer);
+  const place = (index) => {
+    const at = index * (HEAD + FRAME) + 27 * 4;
+    return [view.getInt16(at, true), view.getUint16(at + 2, true)];
+  };
+  assert.deepEqual([0, 1, 2].map(place), [[0, 0], [0, 1], [-2, 65_535]]);
+
+  // One number on two levels is two surfaces.
+  world.setSurface(0, 1, road).setSurface(-2, 1, road).put(tree(4, { level: -2, surface: 1 }));
+  const later = submit(0);
+  assert.deepEqual(
+    later.filter(([name]) => name.endsWith('Surface')),
+    [
+      ['setSurface', 0, 1, 1, -2, 2, 1, values],
+      ['setSurface', -2, 1, 1, -2, 2, 1, values],
+    ],
+  );
+  const record = later.find(([name]) => name === 'change')[1].slice();
+  assert.equal(new DataView(record.buffer).getUint32(27 * 4, true), 0x0001_fffe);
+});
+
 test('a contact shadow has a default size and strength', () => {
   const { world, submit } = subject();
   world.put(tree(1, { contact: {} })).put(tree(2)).put(tree(3, { contact: { radius: 0.2, strength: 1 } }));
@@ -105,6 +153,76 @@ test('a contact shadow has a default size and strength', () => {
   assert.deepEqual(contact(0), [Math.fround(0.35), 0.5]);
   assert.deepEqual(contact(1), [0, 0]);
   assert.deepEqual(contact(2), [Math.fround(0.2), 1]);
+});
+
+test('a field updated to undefined goes back to its default', () => {
+  const { world, submit } = subject();
+  const sent = () => submit(0).find(([name]) => name === 'change')[1].slice();
+  world.put(tree(1));
+  const plain = sent();
+  const more = {
+    frame: { x: 0, y: 0, width: 4, height: 4 },
+    pivot: [1, 2],
+    rank: 3,
+    subLayer: -1,
+    footprint: [2, 1],
+    offset: [1, 2],
+    z: 4,
+    scale: [2, 2],
+    rotation: 5,
+    alpha: 0.5,
+    tint: [1, 0.5, 1],
+    grayscale: 0.5,
+    glow: { color: [1, 1, 1, 1], radius: 2 },
+    doubleDraw: true,
+    pickable: false,
+    level: 1,
+    overhead: true,
+    emissive: true,
+    shadow: { height: 20 },
+    contact: {},
+    showThrough: 0.5,
+  };
+  world.update(1, more);
+  assert.notDeepEqual(sent(), plain);
+  world.update(1, Object.fromEntries(Object.keys(more).map((name) => [name, undefined])));
+  assert.deepEqual(sent(), plain);
+});
+
+test('pivots follow the frames, and only where one is set', () => {
+  const { world, submit } = subject();
+  const sent = () => submit(0).find(([name]) => name === 'change')[1].slice();
+  const flags = (record) => new DataView(record.buffer).getUint32(4, true);
+  world.put(tree(1, { pivot: [2.5, -3] }));
+  const still = sent();
+  assert.equal(still.length, HEAD + FRAME + 8);
+  assert.equal(flags(still) & (1 << 12), 1 << 12);
+  assert.deepEqual([...new Float32Array(still.buffer).slice(-2)], [2.5, -3]);
+  world.update(1, { tile: [5, 5] });
+  assert.equal(sent().length, HEAD + FRAME + 8);
+  // Taken away, the record is that of an object that never had one.
+  world.update(1, { tile: [1, 2], pivot: undefined });
+  const without = sent();
+  assert.deepEqual(without, (world.put(tree(1)), sent()));
+  assert.equal(flags(without) & (1 << 12), 0);
+
+  const corners = [[0, 1, 0], [1, 1, 0], [1, 1, 8], [0, 1, 8]];
+  const face = { texture, corners, uvs: [[0, 1], [1, 1], [1, 0], [0, 0]] };
+  const walking = { frames: [{ texture, millis: 5 }, { texture, millis: 5, pivot: [0, 0] }] };
+  world.put({ id: 2, tile: [1, 2], anchor: 'standing', animation: walking });
+  const animated = sent();
+  assert.equal(animated.length, HEAD + 2 * FRAME + 16);
+  assert.deepEqual([...new Float32Array(animated.buffer).slice(-4)], [Number.NaN, Number.NaN, 0, 0]);
+
+  refused(() => world.put({ id: 3, tile: [1, 2], anchor: 'standing', animation: walking, pivot: [1, 1] }));
+  refused(() => world.put({ id: 3, tile: [1, 2], anchor: 'standing', faces: [face], pivot: [1, 1] }));
+  for (const pivot of [[1], [1, Number.NaN], [16_385, 0], [0, '1'], null]) {
+    refused(() => world.put(tree(3, { pivot })));
+  }
+  refused(() => world.put(tree(3, { anchor: 'ground', pivot: [1, 1] })));
+  const iso = subject({ projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 } });
+  iso.world.put(tree(3, { anchor: 'ground', pivot: [1, 1] }));
+  assert.equal(world.size, 2);
 });
 
 test('water has defaults and takes a flow', () => {
@@ -287,7 +405,7 @@ test('a world keeps the settings it was made with until a submit sends them', ()
   state.fail = undefined;
   assert.deepEqual(submit(0), [
     ['setClearColor', 1, 0, 0, 1],
-    ['setStretch', false, 0, -1, 1],
+    ['setStretch', false, 0, -1, false, 1],
     ['setGroundRanks', 3],
     ['setCamera', 16, 0, 0, 0, 1, false],
     ['submit', 0],
@@ -380,6 +498,11 @@ test('arguments are checked before they are staged', () => {
   refused(() => world.setHeights({ origin: [0, 0], width: 2, height: 2, values: [0, 0, 0] }));
   refused(() => world.setHeights({ origin: [0, 0], width: 1, height: 1, values: [0.5] }));
   refused(() => world.put(tree(1, { level: 32_768 })));
+  refused(() => world.put(tree(1, { surface: -1 })));
+  refused(() => world.put(tree(1, { surface: 65_536 })));
+  refused(() => world.setSurface(0, 0, null));
+  refused(() => world.setSurface(0.5, 1, null));
+  refused(() => world.setSurface(0, 1, { origin: [0, 0], width: 2, height: 1, values: [0] }));
   refused(() => world.setSlopeLight({ strength: Number.NaN }));
   refused(() => world.put(tree(1, { cliff: { texture: { id: 0 } } })));
   refused(() => world.setLevel(0, { elevation: 0 }));
@@ -389,6 +512,7 @@ test('arguments are checked before they are staged', () => {
   refused(() => world.setRoundFog({ center: [0, 0], clear: 1 }));
   refused(() => world.setRoundFog({ center: [0, 0], clear: 1, reach: 2, tint: [1, 1] }));
   refused(() => world.setStretch({ rule: 'median' }));
+  refused(() => world.setStretch({ linkedCorners: 1 }));
   refused(() => renderer.submitWorld(world, { clockMillis: -1 }));
   refused(() => renderer.submitWorld(subject().world));
 });

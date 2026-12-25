@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! The packed object records a page sends to change its tile world: one
-//! fixed-size head per object, then one record per animation frame, all
-//! little-endian. The TypeScript `World` writes them; `docs/WEB.md`
+//! fixed-size head per object, then one record per animation frame, then the
+//! frames' pivots if any has one, all little-endian. The TypeScript `World` writes them; `docs/WEB.md`
 //! documents the layout.
 
 use crate::{errors::CodedError, shapes::decode_shapes, textures::WebTextures};
@@ -21,6 +21,8 @@ pub const OBJECT_HEAD_BYTES: usize = 168;
 pub const OBJECT_FACE_BYTES: usize = 152 + OBJECT_FRAME_BYTES;
 /// Bytes of one animation frame: 9 words and the texture's digest.
 pub const OBJECT_FRAME_BYTES: usize = 68;
+/// Bytes of one animation frame's pivot: 2 numbers.
+pub const OBJECT_PIVOT_BYTES: usize = 8;
 const FRAME_DIGEST_OFFSET: usize = 36;
 
 /// The object is reported by picking.
@@ -46,6 +48,9 @@ pub const FLAG_SHADOW: u32 = 1 << 9;
 pub const FLAG_CONTACT: u32 = 1 << 10;
 /// The object has the water of words 33–38.
 pub const FLAG_WATER: u32 = 1 << 11;
+/// Two numbers for each animation frame follow the frame records: its pivot,
+/// or twice NaN for a frame without one.
+pub const FLAG_PIVOTS: u32 = 1 << 12;
 const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_DOUBLE_DRAW
     | FLAG_GLOW
@@ -56,7 +61,8 @@ const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_EMISSIVE
     | FLAG_SHADOW
     | FLAG_CONTACT
-    | FLAG_WATER;
+    | FLAG_WATER
+    | FLAG_PIVOTS;
 
 pub(crate) fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
@@ -146,6 +152,14 @@ pub fn decode_objects(
         let (frames, rest) = rest
             .split_at_checked((count + usize::from(cliff)) * OBJECT_FRAME_BYTES)
             .ok_or_else(|| malformed("buffer ends inside an animation"))?;
+        let pivots = if head.word(1) & FLAG_PIVOTS == 0 {
+            0
+        } else {
+            count * OBJECT_PIVOT_BYTES
+        };
+        let (pivots, rest) = rest
+            .split_at_checked(pivots)
+            .ok_or_else(|| malformed("buffer ends inside the pivots"))?;
         let count = head.word(40) as usize;
         if count > MAXIMUM_OBJECT_FACES {
             return Err(too_many("an object lists too many faces"));
@@ -164,6 +178,13 @@ pub fn decode_objects(
         let cliff = cliff.then(|| frames.pop()).flatten();
         if cliff.is_some_and(|art| art.millis != 0) {
             return Err(malformed("cliff art has no duration"));
+        }
+        for (frame, pivot) in frames
+            .iter_mut()
+            .zip(pivots.chunks_exact(OBJECT_PIVOT_BYTES))
+        {
+            let pivot = Words(pivot).floats::<2>(0);
+            frame.pivot = (!pivot.iter().all(|value| value.is_nan())).then_some(pivot);
         }
         let object = decode_object(&head, frames)?;
         let (mut faces, rest) = decode_shapes(rest, head.word(41) as usize, object.tile, textures)?;
@@ -253,8 +274,7 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         tile_coordinate(f64::from_bits(head.long(index)))
             .ok_or_else(|| malformed("tile coordinates must be whole and in range"))
     };
-    let level =
-        i16::try_from(head.word(27).cast_signed()).map_err(|_| malformed("level out of range"))?;
+    let [level, surface] = head.halves(27);
     let [rank, sub_layer] = head.halves(2);
     Ok(WorldObject {
         semantic_id: SemanticId(head.word(0)),
@@ -282,7 +302,8 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         glow,
         double_draw: flags & FLAG_DOUBLE_DRAW != 0,
         pickable: flags & FLAG_PICKABLE != 0,
-        level,
+        level: level.cast_signed(),
+        surface,
         overhead: flags & FLAG_OVERHEAD != 0,
         cliff: None,
         emissive: flags & FLAG_EMISSIVE != 0,
@@ -351,6 +372,7 @@ pub(crate) fn decode_frame(
             height: frame_height,
         }),
         millis: frame.word(8),
+        pivot: None,
     })
 }
 
@@ -558,14 +580,16 @@ pub fn decode_cutaway(tile: [f64; 2], level: i16, opacity: f32) -> Result<Cutawa
 }
 
 /// Packs one object. The TypeScript `World` writes the same bytes; Rust
-/// callers and tests use this to build buffers.
+/// callers and tests use this to build buffers. A pivot of twice NaN, which
+/// `compile` refuses, is how the record says that a frame has none, so it is
+/// packed as no pivot.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)] // A list of fields.
 pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     let frames = &object.animation.frames;
     let mut bytes = Vec::with_capacity(
         OBJECT_HEAD_BYTES
-            + (frames.len() + 1) * OBJECT_FRAME_BYTES
+            + (frames.len() + 1) * (OBJECT_FRAME_BYTES + OBJECT_PIVOT_BYTES)
             + object.faces.len() * OBJECT_FACE_BYTES,
     );
     let mode = match object.animation.mode {
@@ -573,6 +597,7 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
         AnimationMode::PingPong => 1,
         AnimationMode::Once => 2,
     };
+    let pivots = frames.iter().any(|frame| frame.pivot.is_some());
     let flag = |set: bool, flag: u32| if set { flag } else { 0 };
     let mut word = |value: u32| bytes.extend_from_slice(&value.to_le_bytes());
     let halves = |low: u16, high: u16| u32::from(low) | (u32::from(high) << 16);
@@ -588,7 +613,8 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
             | flag(object.emissive, FLAG_EMISSIVE)
             | flag(object.shadow.is_some(), FLAG_SHADOW)
             | flag(object.contact.is_some(), FLAG_CONTACT)
-            | flag(object.water.is_some(), FLAG_WATER),
+            | flag(object.water.is_some(), FLAG_WATER)
+            | flag(pivots, FLAG_PIVOTS),
     );
     word(halves(object.layer_rank, object.sub_layer.cast_unsigned()));
     word(halves(object.footprint[0], object.footprint[1]));
@@ -622,7 +648,7 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     });
     glow.into_iter().for_each(&mut word);
     word(u32::try_from(frames.len()).unwrap_or(u32::MAX));
-    word(i32::from(object.level).cast_unsigned());
+    word(u32::from(object.level.cast_unsigned()) | u32::from(object.surface) << 16);
     let shadow = object.shadow.map_or([0; 3], |shadow| {
         [shadow.height, shadow.radius, shadow.strength].map(f32::to_bits)
     });
@@ -652,9 +678,15 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
         texture: art.texture,
         rect: art.rect,
         millis: 0,
+        pivot: None,
     });
     for frame in frames.iter().chain(&cliff) {
         encode_frame(&mut bytes, *frame);
+    }
+    for frame in frames.iter().filter(|_| pivots) {
+        for value in frame.pivot.unwrap_or([f32::NAN; 2]) {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
     }
     for face in &object.faces {
         encode_face(&mut bytes, face);
@@ -680,6 +712,7 @@ fn encode_face(bytes: &mut Vec<u8>, face: &ObjectFace) {
         texture: face.texture,
         rect: face.rect,
         millis: 0,
+        pivot: None,
     };
     encode_frame(bytes, art);
 }
@@ -699,8 +732,9 @@ fn encode_frame(bytes: &mut Vec<u8>, frame: AnimationFrame) {
 #[cfg(test)]
 mod tests {
     use super::{
-        OBJECT_FACE_BYTES, OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, SKY_LIGHT_NUMBERS,
-        decode_cutaway, decode_fog, decode_heights, decode_objects, decode_sky, encode_object,
+        OBJECT_FACE_BYTES, OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, OBJECT_PIVOT_BYTES,
+        SKY_LIGHT_NUMBERS, decode_cutaway, decode_fog, decode_heights, decode_objects, decode_sky,
+        encode_object,
     };
     use crate::textures::WebTextures;
     use tilewright_render_world::{
@@ -741,7 +775,14 @@ mod tests {
             sub_layer: -4,
             anchor: Anchor::Standing,
             animation: Animation {
-                frames: vec![part(0, 120), part(2, 80), AnimationFrame::whole(texture, 7)],
+                frames: vec![
+                    part(0, 120),
+                    AnimationFrame {
+                        pivot: Some([-1.5, 40.25]),
+                        ..part(2, 80)
+                    },
+                    AnimationFrame::whole(texture, 7),
+                ],
                 mode: AnimationMode::PingPong,
                 phase_millis: 33,
             },
@@ -760,6 +801,7 @@ mod tests {
             double_draw: false,
             pickable: false,
             level: -3,
+            surface: 0xfffe,
             overhead: true,
             emissive: true,
             shadow: Some(Shadow {
@@ -840,7 +882,10 @@ mod tests {
         let bytes: Vec<u8> = objects.iter().flat_map(encode_object).collect();
         assert_eq!(
             bytes.len(),
-            3 * OBJECT_HEAD_BYTES + 6 * OBJECT_FRAME_BYTES + 2 * OBJECT_FACE_BYTES
+            3 * OBJECT_HEAD_BYTES
+                + 6 * OBJECT_FRAME_BYTES
+                + 3 * OBJECT_PIVOT_BYTES
+                + 2 * OBJECT_FACE_BYTES
         );
         assert_eq!(decode(&bytes, &textures), Ok(objects));
         assert_eq!(decode(&[], &textures), Ok(vec![]));
@@ -912,15 +957,20 @@ mod tests {
         assert!(
             decode(&record[..record.len() - 1], &textures)
                 .unwrap_err()
+                .contains("ends inside the pivots")
+        );
+        let pivots = 3 * OBJECT_PIVOT_BYTES;
+        assert!(
+            decode(&record[..record.len() - pivots - 1], &textures)
+                .unwrap_err()
                 .contains("ends inside an animation")
         );
-        assert!(with_word(1, 1 << 12).contains("unknown object flag"));
+        assert!(with_word(1, 1 << 13).contains("unknown object flag"));
         assert!(with_word(1, 3 << 4).contains("unknown animation mode"));
         assert!(with_word(1, 8).contains("glow values without"));
         assert!(with_word(1, 4).contains("shadow values without"));
         assert!(with_word(1, 4 | 1 << 9).contains("contact values without"));
         assert!(with_word(1, 4 | 1 << 9 | 1 << 10).contains("water values without"));
-        assert!(with_word(27, 1 << 15).contains("level out of range"));
         // The count is checked before frames are read or allocated.
         assert!(with_word(26, u32::MAX).starts_with("limit-exceeded"));
         let tile = |value: f64| {
@@ -934,7 +984,7 @@ mod tests {
         assert_eq!(tile(-0.0).unwrap()[0].tile[0], 0);
         // A stale digest under a stored identity is refused.
         let mut stale = record.clone();
-        *stale.last_mut().unwrap() ^= 1;
+        stale[record.len() - pivots - 1] ^= 1;
         assert!(
             decode(&stale, &textures)
                 .unwrap_err()

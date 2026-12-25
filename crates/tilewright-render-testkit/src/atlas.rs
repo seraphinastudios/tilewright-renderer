@@ -125,7 +125,7 @@ pub fn atlas_provider() -> Result<Arc<FakeResourceProvider>, ResourceError> {
     Ok(provider)
 }
 
-fn frame(column: u32, row: u32) -> TextureRect {
+pub(crate) fn frame(column: u32, row: u32) -> TextureRect {
     ATLAS_SHEET
         .frame_at(column, row)
         .unwrap_or(TextureRect::whole(1, 1))
@@ -133,7 +133,7 @@ fn frame(column: u32, row: u32) -> TextureRect {
 
 /// An atlas quad covering `[left, top, right, bottom]` with full-frame
 /// texture coordinates.
-fn atlas_quad(semantic: u32, part: u16, frame: TextureRect, bounds: [f32; 4]) -> Quad {
+pub(crate) fn atlas_quad(semantic: u32, part: u16, frame: TextureRect, bounds: [f32; 4]) -> Quad {
     let [left, top, right, bottom] = bounds;
     Quad {
         semantic_id: SemanticId(semantic),

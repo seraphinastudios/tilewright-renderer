@@ -110,6 +110,30 @@ export function addContacts(world) {
   });
 }
 
+/** Turns `isoWorld` into testkit's `pivot_world_scene`. */
+export function addPivots(world, textures) {
+  const contact = { radius: 0.3, strength: 0.75 };
+  const part = (texture, [x, y, width, height], pivot) => ({
+    texture: textures.get(texture),
+    frame: { x, y, width, height },
+    pivot,
+  });
+  world.update(37, { ...part(PILLAR, [0, 0, 16, 40], [4, 38]), contact });
+  world.update(38, { ...part(ORB, [0, 0, 10, 10], [5, 14.5]), contact });
+  const frames = [
+    part(PILLAR, [0, 0, 16, 40], [8, 40]),
+    part(PILLAR, [3, 2, 10, 38], [5, 38]),
+    part(PILLAR, [3, 10, 7, 30], [5, 30]),
+  ].map((frame) => ({ ...frame, millis: 100 }));
+  world.update(39, { texture: undefined, animation: { frames }, contact });
+  world.update(40, { ...part(ORB, [0, 0, 10, 10], [1, 10]), contact });
+  const ground = (id, tile, rank, art) => world.put({ id, tile, rank, anchor: 'ground', ...art });
+  ground(41, [6, 6], 1, part(GRASS, [0, 0, 48, 23], [24, 23]));
+  ground(42, [6, 6], 2, part(SAND, [0, 0, 14, 23], [24, 23]));
+  ground(43, [1, 1], 2, part(SAND, [0, 0, 20, 23], [24, 23]));
+  ground(44, [3, 4], 2, part(GRASS, [30, 0, 18, 23], [-6, 23]));
+}
+
 /** Floods the ground, which has the first IDs; `isoWorld` becomes testkit's `water_world_scene`. */
 export function addWater(world, tiles = 36) {
   for (let id = 1; id <= tiles; id += 1) {
@@ -387,6 +411,38 @@ export function terrainWorld(renderer, textures) {
   });
   world.put(standing(100, [3, 3], textures.get(PILLAR)));
   world.put(standing(101, [4, 4], textures.get(PILLAR)));
+  return world;
+}
+
+/** Testkit's `surfaces_world_scene`: a road that bends over the ground below it. */
+export function surfacesWorld(renderer, textures) {
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [3, 4.5] },
+    clearColor: [0.05, 0.05, 0.08, 1],
+    groundRanks: 2,
+    stretch: { rule: 'max', cliffThreshold: 12, linkedCorners: true },
+    slopeLight: { strength: 0.75 },
+  });
+  const rises = [0, 12, 24, 36, 48, 36, 24, 12, 0];
+  const values = rises.flatMap((height) => [height, height]);
+  world.setSurface(0, 1, { origin: [2, 0], width: 2, height: 9, values });
+  for (let index = 0; index < 54; index += 1) {
+    const tile = [index % 6, Math.floor(index / 6)];
+    world.put({ id: index + 1, tile, rank: 1, anchor: 'ground', texture: textures.get(GRASS) });
+  }
+  for (let index = 0; index < 18; index += 1) {
+    const tile = [2 + (index % 2), Math.floor(index / 2)];
+    const texture = textures.get(SAND);
+    world.put({ id: 101 + index, tile, surface: 1, rank: 1, anchor: 'ground', texture });
+  }
+  const contact = { radius: 0.4, strength: 0.75 };
+  const pillar = textures.get(PILLAR);
+  world.put(standing(200, [2, 4], pillar, { surface: 1, contact }));
+  world.put(standing(201, [3, 6], pillar, { surface: 1, contact }));
+  world.put(standing(202, [2, 4], pillar, { contact }));
+  world.put(standing(203, [4, 5], pillar, { contact }));
+  world.put(standing(204, [1, 6], textures.get(ORB), { contact }));
   return world;
 }
 
