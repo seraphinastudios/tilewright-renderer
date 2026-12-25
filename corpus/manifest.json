@@ -640,7 +640,7 @@
       },
       "digests": {
         "rgba8": "e27cf362f385a8472df09d49478d971dd0ff546eafd41bb505d4cac5e2ba10db",
-        "semantic_u32le": "045936f3e80d6be299c2866ab81f4cb6476e9f610e1f13f0436e0bf256382953",
+        "semantic_u32le": "8263a3a12a36eea16a0f689032ad00f2ac63e87ed2cc9cdc62cfe5a82c37af62",
         "depth_i16le": "61f6db86087fe54075e50988e450f0a7289a41a830b348e8da0e6688a58488e5",
         "coverage_u8": "2631e15a8bd84545cfc6b8796d03b8b115883be962a78fff46a55dc61c829905"
       }

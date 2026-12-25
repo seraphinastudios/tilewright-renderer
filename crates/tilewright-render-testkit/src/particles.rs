@@ -3,7 +3,10 @@
 
 //! Particles in the reference renderer, and the corpus scene that has them.
 
-use crate::atlas::{ATLAS_FRAME_SIZE, ATLAS_ID, atlas_digest, atlas_quad, frame};
+use crate::{
+    Images,
+    atlas::{ATLAS_FRAME_SIZE, ATLAS_ID, atlas_digest, atlas_quad, frame},
+};
 use std::{iter::Peekable, slice::Iter, sync::Arc};
 use tilewright_render_api::{Error as RenderError, FrameOutput};
 use tilewright_render_resources::{Rgba8Image, check_particle_frames, draw_particle_rgba8};
@@ -40,7 +43,7 @@ pub(crate) fn run_textures(scene: &SceneBundle) -> impl Iterator<Item = Key> {
 /// Loads the runs' textures and checks their art, run after run.
 pub(crate) fn prepare<'a>(
     scene: &'a SceneBundle,
-    image_of: &mut impl FnMut(Key) -> Result<Arc<Rgba8Image>, RenderError>,
+    images: &mut Images<'_>,
 ) -> Result<Vec<Run<'a>>, RenderError> {
     let mut left = scene.particles();
     let mut runs = Vec::with_capacity(scene.particle_runs().len());
@@ -50,7 +53,7 @@ pub(crate) fn prepare<'a>(
         let image = run
             .texture
             .as_ref()
-            .map(|texture| image_of(key(texture)))
+            .map(|texture| images.get(key(texture)))
             .transpose()?;
         if let Some(image) = &image {
             check_particle_frames(particles, image.width(), image.height())
@@ -111,19 +114,9 @@ impl Dice {
     }
 }
 
-/// Particles of every shape between a floor, two posts and a panel on top:
-/// turned, off the edges, over each other, and one stack of smoke 85 deep.
-///
-/// The art is opaque and unscaled in colour, so that every renderer agrees on
-/// it exactly and any difference is the particles'.
-///
-/// # Errors
-/// Returns [`Error::InvalidValue`] for a view smaller than 160 × 96.
+/// A floor, two posts, and a panel of the interface.
 #[allow(clippy::cast_precision_loss)]
-pub fn particles_scene(width: u32, height: u32) -> Result<SceneBundle, Error> {
-    if width < 160 || height < 96 {
-        return Err(Error::InvalidValue);
-    }
+fn backdrop(width: u32, height: u32) -> Vec<Quad> {
     let side = ATLAS_FRAME_SIZE * 2;
     let square = |id: u32, art, [x, y]: [u32; 2], [wide, high]: [u32; 2]| {
         let [left, top] = [x as f32, y as f32];
@@ -145,18 +138,36 @@ pub fn particles_scene(width: u32, height: u32) -> Result<SceneBundle, Error> {
             });
         }
     }
-    let floor = quads.len();
-    for (id, x) in [(1_001, 48), (1_002, 104)] {
+    let first = u32::try_from(quads.len()).unwrap_or(0) + 1;
+    for (id, x) in [(first, 48), (first + 1, 104)] {
         quads.push(Quad {
             painter_order: id,
             ..square(id, frame(2, 3), [x, 24], [16, 64])
         });
     }
-    let world = quads.len();
     quads.push(Quad {
         layer: Layer::Interface,
-        ..square(1_003, frame(0, 3), [0, height - 16], [80, 16])
+        ..square(first + 2, frame(0, 3), [0, height - 16], [80, 16])
     });
+    quads
+}
+
+/// Particles of every shape between a floor, two posts and a panel on top:
+/// turned, off the edges, over each other, and one stack of smoke 85 deep.
+///
+/// The art is opaque and unscaled in colour, so that every renderer agrees on
+/// it exactly and any difference is the particles'.
+///
+/// # Errors
+/// Returns [`Error::InvalidValue`] for a view smaller than 160 × 96.
+pub fn particles_scene(width: u32, height: u32) -> Result<SceneBundle, Error> {
+    if width < 160 || height < 96 {
+        return Err(Error::InvalidValue);
+    }
+    let quads = backdrop(width, height);
+    // The posts and the panel come last.
+    let world = quads.len() - 1;
+    let floor = world - 2;
     let viewport = Viewport {
         width,
         height,
