@@ -308,7 +308,7 @@ impl Space {
     }
 
     /// The heights at which light on a floor is looked up: on its ground, high
-    /// above it, and on top of rock.
+    /// above it, and on top of rock and walls.
     fn heights(&self, floor: usize) -> [f32; 3] {
         let Floor { top, planes, .. } = self.floors[floor];
         [planes[0], planes[1], top]
@@ -602,13 +602,25 @@ impl<'a> Walls<'a> {
         around
     }
 
+    /// The share of light that a floor right over the top of a storey stops,
+    /// whichever level it belongs to. More than one may begin at that height.
+    fn covered(&self, floor: usize, tile: [i64; 2]) -> f32 {
+        let top = self.space.floors[floor].top;
+        let opacity = (floor + 1..self.fields.len())
+            .take_while(|above| self.space.floors[*above].bottom <= top)
+            .map(|above| self.get(above, tile).floor)
+            .max();
+        f32::from(opacity.unwrap_or(0)) / f32::from(u8::MAX)
+    }
+
     /// Whether any walls are near enough to a chunk to matter to these ways.
     fn walled(&self, floor: usize, around: Area, first: [i64; 2]) -> bool {
         (floor..self.used).any(|above| self.any(above, false, moved(around, first)))
     }
 
     /// Works out the light on the tiles of a chunk that are stale: on its
-    /// ground and then high above it, row by row, `points` a tile each way.
+    /// ground, high above it and, if asked for, on top of its walls, row by row,
+    /// `points` a tile each way.
     #[allow(clippy::cast_sign_loss)]
     fn trace(
         &self,
@@ -622,7 +634,7 @@ impl<'a> Walls<'a> {
         let heights = self.space.heights(floor);
         let side = CHUNK_SIDE * points;
         if let [all] = kept.values[..] {
-            kept.values = vec![all; 2 * side * side];
+            kept.values = vec![all; kept.planes * side * side];
         }
         let step = |index: usize| index as f32 / (points - 1) as f32;
         let mut changed = false;
@@ -634,6 +646,11 @@ impl<'a> Walls<'a> {
             TRACED.set(TRACED.get() + 1);
             let [column, row] = [index % CHUNK_SIDE, index / CHUNK_SIDE];
             let tile = [first[0] + column as i64, first[1] + row as i64];
+            let covered = if kept.planes > 2 {
+                self.covered(floor, tile)
+            } else {
+                0.0
+            };
             // A solid tile looks at those beside it and at its own top.
             let mut known: Vec<([i64; 2], usize, Needs)> = Vec::new();
             let mut seen = |tile: [i64; 2], at: [f32; 2], height: usize| {
@@ -648,17 +665,25 @@ impl<'a> Walls<'a> {
                 let at = at.map(|value| value.clamp(NUDGE, 1.0 - NUDGE));
                 light(&|way| self.passes(floor, tile, at, heights[height], ways[way], needs[way]))
             };
-            for (plane, y, x) in (0..2).flat_map(|plane| {
+            for (plane, y, x) in (0..kept.planes).flat_map(|plane| {
                 (0..points).flat_map(move |y| (0..points).map(move |x| (plane, y, x)))
             }) {
                 let at = [step(x), step(y)];
                 let wall = |tile| self.get(floor, tile);
                 let brightest = lookups(wall, self.space.front, tile, at)
+                    .filter(|_| plane < 2)
                     .map(|(tile, at)| seen(tile, at, plane))
                     .reduce(f32::max);
-                // Rock with rock all around it shows its top.
-                let value = brightest.unwrap_or_else(|| seen(tile, at, 2));
+                // Walls and rock with rock all around it show their top.
+                let mut value = brightest.unwrap_or_else(|| seen(tile, at, 2));
                 let place = (plane * side + row * points + y) * side + column * points + x;
+                // Right below a floor it is dark, however much light comes in from
+                // the side. A top there gets the light on the ground, or as much
+                // of the way to it as the floor stops.
+                if plane == 2 && covered > 0.0 {
+                    let ground = kept.values[place - 2 * side * side];
+                    value += (ground - value).max(0.0) * covered;
+                }
                 let before = std::mem::replace(&mut kept.values[place], value);
                 changed |= before.to_bits() != value.to_bits();
             }
@@ -693,6 +718,9 @@ type Needs = [Need; MOST_WAYS];
 #[derive(Clone, Debug)]
 struct Kept {
     values: Vec<f32>,
+    /// How many of [`Space::heights`] they are for: the last only once the top
+    /// of a wall showed there.
+    planes: usize,
     /// Whether any walls are around it; without them it is not worked out.
     walled: bool,
     /// Its tiles whose light has to be worked out, row by row.
@@ -705,9 +733,20 @@ impl Kept {
     fn new(walled: bool) -> Self {
         Self {
             values: vec![1.0],
+            planes: 2,
             walled,
             stale: [walled; CHUNK_SIDE * CHUNK_SIDE],
             changed: true,
+        }
+    }
+
+    /// Has it hold the light on top of walls too.
+    fn top(&mut self) {
+        if self.planes < 3 {
+            *self = Self {
+                planes: 3,
+                ..Self::new(self.walled)
+            };
         }
     }
 
@@ -835,6 +874,10 @@ impl TileLight<'_> {
         let side = CHUNK as usize * points;
         let [column, row] = self.place;
         let start = (plane * side + row * points) * side + column * points;
+        if start >= values.len() {
+            // Nobody asked for it.
+            return [0.0; MOST_SAMPLES];
+        }
         let value = |x: usize, y: usize| values[start + y * side + x];
         let last = points - 1;
         let corners = [
@@ -927,7 +970,10 @@ impl Chunks {
             };
             let walled = tracing.walled(*key);
             if walled != kept.walled {
-                *kept = Kept::new(walled);
+                *kept = Kept {
+                    planes: kept.planes,
+                    ..Kept::new(walled)
+                };
             }
             if !walled {
                 return true;
@@ -1075,6 +1121,8 @@ pub(crate) struct SkyInputs {
     pub shown: Arc<Shown>,
     /// Those of them that need [`SkyLevel::edges`].
     pub faced: Vec<i16>,
+    /// The tiles that show the light on top of walls, on the levels that do.
+    pub tops: Arc<Shown>,
     /// Every level, with its elevation in art pixels.
     pub storeys: Vec<(i16, f64)>,
     pub walls: BTreeMap<i16, Arc<WallField>>,
@@ -1083,8 +1131,9 @@ pub(crate) struct SkyInputs {
 /// The sky's light on one level, summed as light adds up.
 #[derive(Clone, Debug)]
 pub(crate) struct SkyLevel {
-    /// On the ground and high above it, sample by sample.
-    pub planes: [Vec<[f32; 3]>; 2],
+    /// On the ground, high above it and, where they show, on the tops of
+    /// walls, sample by sample.
+    pub planes: Vec<Vec<[f32; 3]>>,
     /// The same in front of faces along the edges of each tile, kept as
     /// [`edge_samples`] says; empty if none stand there.
     pub edges: [Vec<[f32; 3]>; 2],
@@ -1281,12 +1330,15 @@ impl SkyCache {
                 && last.faced == inputs.faced
         });
         let (shown, mut kept) = match old {
-            Some((last, levels)) => (Some(last.shown), levels.into_iter().map(Some).collect()),
+            Some((last, levels)) => (
+                Some([last.shown, last.tops]),
+                levels.into_iter().map(Some).collect(),
+            ),
             None => (None, vec![None; inputs.levels.len()]),
         };
         let levels = inputs.levels.iter().zip(&mut kept);
         let levels = levels.map(|(level, kept)| {
-            let kept = shown.as_deref().zip(kept.take());
+            let kept = shown.as_ref().zip(kept.take());
             self.level(inputs, &walls, *level, kept, &mut found.squares)
         });
         let levels = levels.collect();
@@ -1314,18 +1366,22 @@ impl SkyCache {
         // How much of a light gets past the objects, sample by sample.
         let mut keep = vec![1.0_f32; count];
         let mut under = Under::default();
+        let walls = Walls::new(space, &inputs.walls, passed(inputs));
         for (level, number) in shaded.levels.iter_mut().zip(&inputs.levels) {
             let floor = space
                 .floors
                 .binary_search_by_key(number, |floor| floor.level);
-            let Ok(floor) = floor.map(|floor| space.floors[floor]) else {
+            let Ok(at) = floor else {
                 continue;
             };
+            let floor = space.floors[at];
+            let mut tops = BTreeSet::new();
             for (way, color) in inputs.sky.shares() {
                 let Some(chunks) = self.chunks.iter().find(|chunks| chunks.way == Some(way)) else {
                     continue;
                 };
-                for (plane, height) in floor.planes.into_iter().enumerate() {
+                let heights = [floor.planes[0], floor.planes[1], floor.top];
+                for (plane, height) in heights.into_iter().enumerate().take(level.planes.len()) {
                     for caster in &shaded.casters {
                         shade(
                             inputs,
@@ -1338,6 +1394,9 @@ impl SkyCache {
                     }
                     for tile in under.take() {
                         level.even[tile] = false;
+                        if plane == 2 {
+                            tops.insert(tile);
+                        }
                         let (row, column) = (tile / across, tile % across);
                         let place = [(0, column), (1, row)]
                             .map(|(axis, at): (usize, usize)| inputs.origin[axis] + at as i64);
@@ -1356,7 +1415,7 @@ impl SkyCache {
                             }
                             lost_here[y * steps + x] = lost;
                         }
-                        if level.edges[plane].is_empty() {
+                        if level.edges.get(plane).is_none_or(Vec::is_empty) {
                             continue;
                         }
                         for (axis, from, into) in edge_samples(steps) {
@@ -1367,6 +1426,21 @@ impl SkyCache {
                                 *sum = (*sum - lost * color).max(0.0);
                             }
                         }
+                    }
+                }
+            }
+            // What stands on a floor right over a top takes none of the light
+            // that the top has from the ground.
+            for tile in tops {
+                let (row, column) = (tile / across, tile % across);
+                let place = [(0, column), (1, row)]
+                    .map(|(axis, at): (usize, usize)| inputs.origin[axis] + at as i64);
+                let covered = walls.covered(at, place);
+                for (y, x) in (0..steps).flat_map(|y| (0..steps).map(move |x| (y, x))) {
+                    let index = (row * steps + y) * across * steps + column * steps + x;
+                    let ground = level.planes[0][index];
+                    for (top, ground) in level.planes[2][index].iter_mut().zip(ground) {
+                        *top = top.max(ground * covered);
                     }
                 }
             }
@@ -1402,12 +1476,15 @@ impl SkyCache {
                     continue;
                 };
                 let shown = inputs.shown.level(*level).unwrap_or_default();
+                let tops = inputs.tops.level(*level);
                 for (y, x) in
                     (first[1]..=last[1]).flat_map(|y| (first[0]..=last[0]).map(move |x| (y, x)))
                 {
                     let key = (*level, x, y);
+                    let topped = tops.is_some_and(|tops| inputs.tops.square(tops, [x, y]));
+                    let done = |kept: &Kept| kept.done() && (!topped || kept.planes == 3);
                     if !inputs.shown.square(shown, [x, y])
-                        || chunks.kept.get(&key).is_some_and(Kept::done)
+                        || chunks.kept.get(&key).is_some_and(done)
                     {
                         continue;
                     }
@@ -1415,7 +1492,11 @@ impl SkyCache {
                         return;
                     }
                     let new = || Kept::new(tracing.walled(key));
-                    tracing.trace(key, chunks.kept.entry(key).or_insert_with(new));
+                    let kept = chunks.kept.entry(key).or_insert_with(new);
+                    if topped {
+                        kept.top();
+                    }
+                    tracing.trace(key, kept);
                     left -= 1;
                 }
             }
@@ -1423,20 +1504,22 @@ impl SkyCache {
     }
 
     /// The sky's light on a level, given what it was in a field of the same
-    /// tiles and which of them it showed, if it is still made of the same
-    /// lights. Adds the squares where any of those changed.
+    /// tiles and which of them it showed, also on top of walls, if it is still
+    /// made of the same lights. Adds the squares where any of those changed.
     fn level(
         &mut self,
         inputs: &SkyInputs,
         walls: &Walls<'_>,
         level: i16,
-        kept: Option<(&Shown, SkyLevel)>,
+        kept: Option<(&[Arc<Shown>; 2], SkyLevel)>,
         changed: &mut BTreeSet<ChunkKey>,
     ) -> SkyLevel {
         let steps = inputs.steps;
         let [across, down] = inputs.size.map(|side| side as usize);
         let count = across * down * steps * steps;
         let shown = inputs.shown.level(level).unwrap_or_default();
+        let tops = inputs.tops.level(level);
+        let topped = |square| tops.is_some_and(|tops| inputs.tops.square(tops, square));
         let (first, last) = chunk_span(inputs);
         let squares: Vec<[i64; 2]> = (first[1]..=last[1])
             .flat_map(|y| (first[0]..=last[0]).map(move |x| [x, y]))
@@ -1457,8 +1540,10 @@ impl SkyCache {
         let mut stale: Vec<bool> = squares
             .iter()
             .map(|square| {
-                kept.as_ref().is_none_or(|(before, _)| {
-                    !before.square(before.level(level).unwrap_or_default(), *square)
+                let within =
+                    |shown: &Shown| shown.square(shown.level(level).unwrap_or_default(), *square);
+                kept.as_ref().is_none_or(|([shown, tops], _)| {
+                    !within(shown) || topped(*square) && !within(tops)
                 })
             })
             .collect();
@@ -1475,6 +1560,9 @@ impl SkyCache {
                 let key = (level, *x, *y);
                 let new = || Kept::new(tracing.walled(key));
                 let kept = chunks.kept.entry(key).or_insert_with(new);
+                if topped([*x, *y]) {
+                    kept.top();
+                }
                 tracing.trace(key, kept);
                 if std::mem::take(&mut kept.changed) {
                     *stale = true;
@@ -1484,14 +1572,14 @@ impl SkyCache {
         }
         let mut sums = kept.map_or_else(
             || {
-                let planes = [vec![[0.0_f32; 3]; count], vec![[0.0_f32; 3]; count]];
+                let plane = vec![[0.0_f32; 3]; count];
                 SkyLevel {
                     edges: if inputs.faced.binary_search(&level).is_ok() {
-                        planes.clone()
+                        [plane.clone(), plane.clone()]
                     } else {
                         [Vec::new(), Vec::new()]
                     },
-                    planes,
+                    planes: vec![plane; 2],
                     even: vec![true; across * down],
                 }
             },
@@ -1502,6 +1590,9 @@ impl SkyCache {
                 kept
             },
         );
+        if tops.is_some() {
+            sums.planes.resize_with(3, || vec![[0.0; 3]; count]);
+        }
         for (place, color) in lights {
             let chunks = &self.chunks[place];
             for (square, _) in squares.iter().zip(&stale).filter(|(_, stale)| **stale) {
@@ -1577,7 +1668,8 @@ impl SkyLevel {
             };
             let place =
                 |[x, y]: [usize; 2]| (row * steps + y) * across * steps + column * steps + x;
-            for plane in 0..2 {
+            // Only the tops that show are there.
+            for plane in 0..self.planes.len().min(kept.planes) {
                 let samples = light.samples(points, steps, plane);
                 let samples = &samples[..steps * steps];
                 if samples
@@ -1595,10 +1687,9 @@ impl SkyLevel {
                         }
                     }
                 }
-                let sums = &mut self.edges[plane];
-                if sums.is_empty() {
+                let Some(sums) = self.edges.get_mut(plane).filter(|sums| !sums.is_empty()) else {
                     continue;
-                }
+                };
                 for (axis, [x, y], into) in edge_samples(steps) {
                     for (sum, color) in sums[place(into)].iter_mut().zip(color) {
                         *sum += samples[y * steps + x] * color * part[axis];

@@ -451,6 +451,7 @@ struct Look {
     alpha: f32,
     /// It stands on the ground where its floor is at height 0.
     standing: bool,
+    wall_top: bool,
 }
 
 impl Look {
@@ -460,6 +461,7 @@ impl Look {
             light,
             alpha: 1.0,
             standing: false,
+            wall_top: false,
         }
     }
 
@@ -639,6 +641,7 @@ impl Builder {
                     .map(|corner| corner.shade.clamp(0.0, f64::from(MAXIMUM_SHADE)) as f32),
                 alpha: look.alpha,
                 light_tile: look.light,
+                wall_top: look.wall_top,
             });
         }
         Ok(())
@@ -739,7 +742,10 @@ impl Builder {
         ];
         let coping = wall.coping.unwrap_or(wall.material);
         for area in areas.into_iter().flatten() {
-            let look = Look::new(coping.top, [0, 0]);
+            let look = Look {
+                wall_top: true,
+                ..Look::new(coping.top, [0, 0])
+            };
             self.level(look, coping.tiles, area, height, CAP_SHADE)?;
         }
         Ok(())
