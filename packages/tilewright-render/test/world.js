@@ -17,6 +17,7 @@ import {
   shiftedPixels,
 } from './compare.js';
 import {
+  FIRE,
   addBloom,
   addGrade,
   addRoundFog,
