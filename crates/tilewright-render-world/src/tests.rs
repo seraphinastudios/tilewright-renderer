@@ -608,7 +608,7 @@ fn ground_rejects_effects_it_cannot_apply() {
                 pulse_millis: 0,
             });
         },
-        |object| object.footprint = [257, 1],
+        |object| object.footprint = [2, 1],
         |object| object.underfoot = true,
     ];
     for edit in edits {

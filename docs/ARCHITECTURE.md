@@ -140,8 +140,9 @@ never depends on the order of earlier updates.
   share a corner share its point on screen, unless their bases differ. All faces
   move a small part of a pixel left and up, which keeps pixel centres off
   their edges and texel boundaries. The
-  object's faces draw in the order listed, at the object's one place in the painter
-  order; there is no depth buffer. The slope light shades a face by its normal at
+  object's faces draw in the order listed, at the object's place in the painter
+  order, or strip by strip if it covers several tiles (Large art); there is no
+  depth buffer. The slope light shades a face by its normal at
   each corner, falling evenly to nothing right opposite the light, so upright
   faces keep their texture where terrain would turn black. In a lit view a face shows the light
   of a tile it names, at most 8 tiles away, so the two sides of a wall can differ.
@@ -372,8 +373,11 @@ never depends on the order of earlier updates.
   than its footprint sorts with the outermost tile. What lies lower than all
   ground that draws before a strip, such as the feet of art that does not follow
   the edge of its footprint, draws with the front one instead, so no ground in
-  front cuts it. Halo, contact shadow, light and copies that show through are cut
-  in the same way and look like one; every strip has the object's identity.
+  front cuts it. With linked corners that line follows the drawn ground where it
+  runs on from the strip's own tile, so a house stays whole on an even slope,
+  while a tile raised behind a cliff covers it. Halo, contact shadow, light and
+  copies that show through are cut in the same way and look like one; every strip
+  has the object's identity.
   Strips meet on whole pixels. Art no wider than its front tile stays whole, and
   so does art that would fall into too many pieces.
 
@@ -381,7 +385,7 @@ never depends on the order of earlier updates.
   a strip is cut along. The last art pixel of each strip above the ground in
   front of it therefore draws right after that ground, before whoever stands
   there. At a front corner of a tile, that ground may still cover up to two art
-  pixels of the lowest row of a wide foot, and a little more on slopes.
+  pixels of the lowest row of a wide foot.
 
   A footprint of several tiles is for things that fill those tiles from the
   ground up, such as a wall or a table. What stands on one spot and only
@@ -393,12 +397,18 @@ never depends on the order of earlier updates.
   Art that is `underfoot`, such as a bed, sorts one diagonal further back
   wherever there is a tile of its footprint behind, so whoever stands on its
   rear tile covers it. This fits things two tiles long or wide on level ground.
-  Larger floors are ground: isometric ground may cover up to 256 tiles. Each
-  draws the part of the picture over it at its own place and height, and those at
-  the rim what reaches beyond. Tiles share their edges, and no part of the
-  picture draws twice. A narrow band along the two front sides of each tile draws
-  with the next tile there, as other ground between them in the order would cover
-  it.
+  Larger floors are ground, one tile each: cut a picture over several tiles into
+  one-tile pictures.
+
+  Strips cost more of the scene's budgets than one picture does, wherever they
+  lie. The upper part of each strip is an upright rectangle and is charged once;
+  the part that follows the ground in front, and all of turned art and of art
+  close to a floor that cuts it, is charged a box for each triangle. A house of 5 × 4
+  tiles with a picture of 220 × 260 pixels is charged 1.6 to 1.8 times the
+  samples of the uncut picture, art of 2 × 2 tiles 1.9 to 2.3 times, turned art up
+  to 7 times. That house counts as 50 quads and the other as 18, so with the
+  default limits a world of 100 × 100 tiles holds some 2,400 such houses at zoom 1
+  and 570 at zoom 2.
 
   Flat ground therefore no longer cuts standing art where its foot meets the
   next diagonal, and the art draws once, so translucent and glowing tall art
@@ -627,7 +637,8 @@ never depends on the order of earlier updates.
 - **Validation.** Every quad the objects and their double-draw repeats will
   emit (16 for a bent or unevenly shaded isometric tile, 2 for a glowing
   object, 1 more for a contact shadow, up to 65 for a cliff face, 1 for each of an
-  object's faces, at most 1,024, and all of an
+  object's faces, at most 1,024, the most pieces that the strips of large art and
+  cuts under floors may take, and all of an
   object's once more if it shows through) is counted
   against the scene's quad budget before anything is ordered or culled,
   animations list at most 1,024 frames each and twice that budget together,

@@ -367,16 +367,16 @@
       "maximum_rgba_channel_difference": 1,
       "performance": {
         "maximum_cpu_micros": 500000,
-        "quad_count": 105,
-        "resource_requests": 4,
-        "uploaded_bytes": 12416,
-        "vertex_count": 630,
-        "vertex_allocation_bytes": 70560,
+        "quad_count": 102,
+        "resource_requests": 3,
+        "uploaded_bytes": 8000,
+        "vertex_count": 612,
+        "vertex_allocation_bytes": 68544,
         "target_allocation_bytes": 788480
       },
       "digests": {
-        "rgba8": "13e4fdf501f49c61680d786235361b3968c9258786670d25a43d1e7b4ea73c50",
-        "semantic_u32le": "ea830286d4c52652e4e51bc36e4860b9c95aba79cf479630ed0b5dda6f8a671c",
+        "rgba8": "6c70a29b9f348432d492d99b6b323d0ccbd6fb10ab79997ad71eadcc2470d14a",
+        "semantic_u32le": "6fbce3ad5969be39f813f3fd37f6d86bebc0f7075d6669414a863eb186fd857a",
         "depth_i16le": "88d94c791d61e1c072baa2d3466fe76bc0b561439b056e31780a1e1e9b150d8c",
         "coverage_u8": "bacfff097342bcc2450cbdbbe499947096283de592c945c366443da7f3e0f38a"
       }
@@ -389,11 +389,11 @@
       "maximum_rgba_channel_difference": 1,
       "performance": {
         "maximum_cpu_micros": 500000,
-        "quad_count": 100,
+        "quad_count": 101,
         "resource_requests": 4,
         "uploaded_bytes": 12416,
-        "vertex_count": 600,
-        "vertex_allocation_bytes": 67200,
+        "vertex_count": 606,
+        "vertex_allocation_bytes": 67872,
         "target_allocation_bytes": 540672
       },
       "digests": {

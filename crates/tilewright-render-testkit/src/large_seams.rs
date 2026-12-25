@@ -8,8 +8,7 @@ use crate::{FakeResourceProvider, texture_envelope};
 use std::sync::Arc;
 use tilewright_render_api::FrameOutput;
 use tilewright_render_world::{
-    Anchor, Camera, CornerRule, HeightField, Projection, RetainedWorld, TextureRef, WorldObject,
-    WorldView, compile,
+    Anchor, Camera, Projection, RetainedWorld, TextureRef, WorldObject, WorldView, compile,
 };
 use tilewright_scene::{ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId};
 
@@ -58,7 +57,7 @@ impl SeamCase {
     }
 }
 
-/// Large ground, level and on a slope, and large standing art, at many zooms
+/// Large standing art at many zooms
 /// and at places half a pixel apart.
 ///
 /// # Panics
@@ -81,29 +80,20 @@ pub fn seam_cases() -> (Arc<FakeResourceProvider>, Vec<SeamCase>) {
             height,
         }
     };
-    // The outline of so many tiles, in steps two pixels wide, as pixel art has.
-    let tiles = |id, [across, down]: [u32; 2], colour| {
-        picture(id, [24 * (across + down), 12 * (across + down)], &|x, y| {
-            let [x, y] = [f64::from(x / 2) + 0.5, f64::from(y) + 0.5];
-            let [left, right] = [f64::from(12 * down), f64::from(12 * across)];
-            let inside = (x - left).abs() <= y && y <= left + right - (x - right).abs();
-            if inside { colour } else { [0; 4] }
-        })
-    };
-    let grass = tiles(1, [1, 1], [220, 30, 200, 255]);
+    // The outline of a tile, in steps two pixels wide, as pixel art has.
+    let grass = picture(1, [48, 24], &|x, y| {
+        let [x, y] = [f64::from(x / 2) + 0.5, f64::from(y) + 0.5];
+        let side = (x - 12.0).abs();
+        if side <= y && y <= 24.0 - side {
+            [220, 30, 200, 255]
+        } else {
+            [0; 4]
+        }
+    });
     let clear = [40, 160, 90, 128];
     let solid = [40, 160, 90, 255];
-    let floors = [tiles(2, [4, 3], clear), tiles(3, [4, 3], solid)];
     let walls = [clear, solid]
         .map(|colour| picture(4 + u32::from(colour[3] / 255), [150, 110], &|_, _| colour));
-    let ground = |texture| {
-        let mut floor = WorldObject {
-            footprint: [4, 3],
-            ..WorldObject::new(ART, [0, 0], 1, Anchor::Ground, texture)
-        };
-        floor.animation.frames[0].pivot = Some([96.0, 84.0]);
-        floor
-    };
     let standing = |texture, footprint: [u16; 2]| WorldObject {
         footprint,
         underfoot: footprint == [2, 2],
@@ -121,15 +111,14 @@ pub fn seam_cases() -> (Arc<FakeResourceProvider>, Vec<SeamCase>) {
             .into_iter()
             .enumerate()
         {
-            for (kind, name) in ["level", "slope", "3 x 1", "1 x 3", "2 x 2", "turned"]
+            for (kind, name) in ["3 x 1", "1 x 3", "2 x 2", "turned"]
                 .into_iter()
                 .enumerate()
             {
                 let art = |half: usize| match kind {
-                    0 | 1 => ground(floors[half]),
-                    2 => standing(walls[half], [3, 1]),
-                    3 => standing(walls[half], [1, 3]),
-                    4 => standing(walls[half], [2, 2]),
+                    0 => standing(walls[half], [3, 1]),
+                    1 => standing(walls[half], [1, 3]),
+                    2 => standing(walls[half], [2, 2]),
                     _ => WorldObject {
                         rotation_degrees: 25.0,
                         // Nothing below the foot, where ground in front covers art.
@@ -156,23 +145,9 @@ pub fn seam_cases() -> (Arc<FakeResourceProvider>, Vec<SeamCase>) {
                     ground_layer_ranks: 2,
                     ..RetainedWorld::new(camera, SceneLimits::default()).view()
                 };
-                if kind == 1 {
-                    view.stretch.linked_corners = true;
-                    view.stretch.rule = CornerRule::Max;
-                    view.stretch.cliff_threshold = Some(12);
-                    view.heights = HeightField {
-                        origin: [0, 0],
-                        width: 4,
-                        height: 3,
-                        heights: (0..12).map(|at| Some(at % 4 * 6 + at / 4 * 3)).collect(),
-                    };
-                }
                 view.objects = vec![art(1)];
                 let outline = compile(&view, SceneLimits::default()).unwrap();
-                // In front of a slope it would rise over the rim.
-                let around = if kind == 1 { 0 } else { 6 };
-                let lawn =
-                    (-around..3 + around).flat_map(|y| (-around..4 + around).map(move |x| [x, y]));
+                let lawn = (-6..9).flat_map(|y| (-6..10).map(move |x| [x, y]));
                 view.objects = (1..)
                     .zip(lawn)
                     .map(|(id, tile)| {

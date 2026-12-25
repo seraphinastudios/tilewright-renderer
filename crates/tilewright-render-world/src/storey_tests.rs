@@ -315,44 +315,6 @@ fn last_pixels_follow_each_other_as_the_parts_of_large_art_do() {
 }
 
 #[test]
-fn a_large_floor_cuts_as_one_of_single_tiles() {
-    let tiles = [[1, 2], [2, 2]];
-    let person = WorldObject {
-        z: 10,
-        ..art(48, 120)
-    };
-    let behind = WorldObject {
-        semantic_id: SemanticId(5),
-        tile: [2, 1],
-        ..art(48, 40)
-    };
-    let mut large = deck(1, tiles[0]);
-    large.footprint = [2, 1];
-    // Level, rising, and with only the art's own tile above its foot.
-    for heights in [[30, 30], [30, 42], [5, 30]] {
-        let heights = heights.map(Some);
-        let of = |floors: Vec<WorldObject>| {
-            let mut view = view(vec![person.clone(), behind.clone()]);
-            view.objects.extend(floors);
-            let field = field([1, 2], 2, 1, &heights);
-            view.surfaces = [((0, 1), Arc::new(field))].into();
-            let quads = quads(&view);
-            let last = last_pixels(&quads, ART);
-            let rear = quads.iter().rposition(|quad| quad.semantic_id.0 == 5);
-            let over = last.iter().all(|at| Some(*at) > rear);
-            let floor = quads.iter().rposition(|quad| quad.semantic_id.0 < 5);
-            let under = last.iter().all(|at| Some(*at) < floor);
-            let own = quads.iter().filter(|quad| quad.semantic_id.0 == ART);
-            assert!(!last.is_empty(), "{heights:?}");
-            (own.copied().collect::<Vec<_>>(), over, under)
-        };
-        let single = of(vec![deck(1, tiles[0]), deck(2, tiles[1])]);
-        assert_eq!(of(vec![large.clone()]), single, "{heights:?}");
-        assert!(single.1 && single.2, "{heights:?}");
-    }
-}
-
-#[test]
 fn only_the_part_under_a_floor_is_cut() {
     let mut tree = art(96, 160);
     tree.tile = [1, 1];

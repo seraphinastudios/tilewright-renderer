@@ -171,26 +171,15 @@ impl Projector {
     /// with the same neighbours at a corner find the same slope there, so
     /// shading runs on from one to the next; across a cliff each side keeps
     /// its own.
-    #[cfg(test)]
-    pub(crate) fn corner_shades(&self, view: &WorldView, object: &WorldObject) -> Option<[f32; 4]> {
-        self.corner_shades_at(view, object, object.tile, object.footprint)
-    }
-
-    /// The same for part of its footprint.
     #[allow(clippy::float_cmp)]
-    pub(crate) fn corner_shades_at(
-        &self,
-        view: &WorldView,
-        object: &WorldObject,
-        [x, y]: [i64; 2],
-        footprint: [u16; 2],
-    ) -> Option<[f32; 4]> {
+    pub(crate) fn corner_shades(&self, view: &WorldView, object: &WorldObject) -> Option<[f32; 4]> {
         if view.slope_light.strength <= 0.0 || !self.stretch.enabled {
             return None;
         }
         let terrain = Terrain::of(view, object);
+        let [x, y] = object.tile;
         let own = terrain.heights.get(x, y).unwrap_or(0);
-        let [across, down] = footprint.map(i64::from);
+        let [across, down] = object.footprint.map(i64::from);
         // The length of a tile's side on the ground, in world pixels.
         let side = match self.projection {
             Projection::Isometric { tile_width, .. } => {
@@ -200,7 +189,7 @@ impl Projector {
         };
         let steepness = f64::from(self.stretch.pixels_per_unit) / side;
         // Most ground is level.
-        if footprint == [1, 1] && terrain.heights.level_around([x, y], own) {
+        if object.footprint == [1, 1] && terrain.heights.level_around(object.tile, own) {
             let shade = view.slope_light.shade([-0.0, -0.0, 1.0]);
             return (shade != 1.0).then_some([shade; 4]);
         }

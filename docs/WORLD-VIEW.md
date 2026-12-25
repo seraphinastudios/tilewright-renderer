@@ -32,7 +32,8 @@ The output path must not exist; the write is atomic and never overwrites.
   parsed, and lists at most 4,096 textures, 131,072 objects, 1,024 frames per
   animation and 262,144 animation frames in total, 4,194,304 height-field
   cells, and 131,072 quads: every quad the objects and their double-drawn
-  repeats emit (16 for a bent isometric tile, 2 for a glowing object),
+  repeats emit (16 for a bent isometric tile, 2 for a glowing object, and all pieces of
+  standing art over several tiles: about 18 for 2 × 2 tiles),
   counted before off-screen objects are culled. Counts are checked before
   their entries are read. Each image is at most 8,192 px per side and decodes
   to at most 16 MiB; all textures together decode to at most 256 MiB. Sizes
@@ -51,7 +52,7 @@ The output path must not exist; the write is atomic and never overwrites.
   A `pivot` goes with `texture`, or with a frame of an `animation`, and both its
   numbers are from -16,384 to 16,384.
   Ground objects take no `offset`, `z`, `scale`, `rotation` or `glow`,
-  top-down ground takes no `pivot`, isometric ground covers at most 256 tiles, only standing objects take `underfoot`, and no ground footprint covers
+  top-down ground takes no `pivot`, isometric ground keeps the 1 × 1 footprint (cut a picture over several tiles into one-tile pictures), only standing objects take `underfoot`, and no ground footprint covers
   a tile whose height is `null`. A glow radius is at most the width and height
   of every frame of its object. A frame `rect` is nonempty and lies inside its
   texture, an animation's frame durations sum to at most 4,294,967,295 ms, and

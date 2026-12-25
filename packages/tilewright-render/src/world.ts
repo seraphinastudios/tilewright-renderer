@@ -127,7 +127,8 @@ export interface WorldObjectInput {
   readonly subLayer?: number;
   /**
    * Tiles covered along x and y; one by default. Of standing art, those it
-   * fills from the ground up: a tree covers the tile of its trunk.
+   * fills from the ground up: a tree covers the tile of its trunk. Isometric
+   * ground covers one tile: cut a picture over several into one-tile pictures.
    */
   readonly footprint?: Point;
   /** Extra screen offset in art pixels. */
@@ -232,8 +233,8 @@ export interface WorldObjectInput {
    * Draws these flat faces, in this order, for things with a shape such as
    * walls and roofs; at most 1,024. Only for `standing` objects, and without
    * `pivot`, `scale`, `rotation`, `glow`, `contact`, `showThrough` or
-   * `doubleDraw`. The object draws at one place in the order, so a long wall is
-   * best one object a tile.
+   * `doubleDraw`. An object of several tiles draws strip by strip, as
+   * pictures do, so a long wall is best one object a tile.
    */
   readonly faces?: readonly FaceInput[];
   /**

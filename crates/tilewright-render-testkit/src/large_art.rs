@@ -3,7 +3,7 @@
 
 //! The corpus world with art over several tiles.
 
-use crate::world::{GRASS, PILLAR, SAND, STONE, compiled};
+use crate::world::{GRASS, PILLAR, STONE, compiled};
 use crate::world_texture;
 use tilewright_render_world::{
     Anchor, Camera, ContactShadow, GlowEffect, Projection, RetainedWorld, WorldObject, WorldView,
@@ -11,8 +11,7 @@ use tilewright_render_world::{
 use tilewright_scene::{Sampling, SceneBundle, SceneLimits, SemanticId};
 
 /// Blocks three tiles long and a glowing one of 2 × 2, with pillars before,
-/// behind and beside their rear tiles, a low one with pillars on it, and a
-/// picture of 3 × 2 tiles as ground on a slope.
+/// behind and beside their rear tiles, and a low one with pillars on it.
 ///
 /// # Errors
 /// Returns a scene validation error for dimensions outside scene bounds.
@@ -39,10 +38,6 @@ pub(crate) fn large_art_world_view(width: u32, height: u32) -> WorldView {
         .map(|(id, tile)| object(id, tile, 0, Anchor::Ground, GRASS))
         .collect();
     objects.extend([
-        WorldObject {
-            footprint: [3, 2],
-            ..object(100, [4, 4], 1, Anchor::Ground, SAND)
-        },
         WorldObject {
             offset_px: [-24.0, 0.0],
             ..block(101, [1, 1], [3, 1], [2.0, 1.5])
@@ -301,26 +296,30 @@ mod tests {
         }
     }
 
+    /// The outline of a box 30 high over a footprint.
+    fn block(resources: &Arc<FakeResourceProvider>, footprint: [u16; 2]) -> TextureRef {
+        let [a, b] = footprint.map(u32::from);
+        let size = [24 * (a + b), 12 * (a + b) + 30];
+        picture(resources, ART, size, |x, y| {
+            let across = f64::from(x) + 0.5 - f64::from(24 * b);
+            let down = f64::from(y) + 0.5;
+            let back = across.abs() / 2.0;
+            let front = f64::from(12 * (a + b))
+                - ((across - f64::from(24 * a) + f64::from(24 * b)).abs()) / 2.0
+                + 30.0;
+            if down >= back && down <= front {
+                [90, 90, 200, 255]
+            } else {
+                [0; 4]
+            }
+        })
+    }
+
     #[test]
     fn who_is_in_front_shows() {
         let resources = world_provider().unwrap();
         for (footprint, aside) in [([3, 1], -24.0), ([1, 3], 24.0), ([2, 2], 0.0)] {
-            let [a, b] = footprint.map(u32::from);
-            let size = [24 * (a + b), 12 * (a + b) + 30];
-            let block = picture(&resources, ART, size, |x, y| {
-                // The outline of a box 30 high over the footprint.
-                let across = f64::from(x) + 0.5 - f64::from(24 * b);
-                let down = f64::from(y) + 0.5;
-                let back = across.abs() / 2.0;
-                let front = f64::from(12 * (a + b))
-                    - ((across - f64::from(24 * a) + f64::from(24 * b)).abs()) / 2.0
-                    + 30.0;
-                if down >= back && down <= front {
-                    [90, 90, 200, 255]
-                } else {
-                    [0; 4]
-                }
-            });
+            let block = block(&resources, footprint);
             let body = picture(&resources, BODY, [16, 40], |_, _| [200, 60, 40, 255]);
             for zoom in [1.0, 2.0, 1.5] {
                 for x in -1..=3 {
@@ -364,119 +363,58 @@ mod tests {
     }
 
     #[test]
-    fn large_ground_shows_all_its_art_under_everybody() {
+    fn a_house_on_a_slope_ends_in_an_even_line() {
         let resources = world_provider().unwrap();
-        // The outline of 4 × 3 tiles in steps of two pixels, as pixel art has.
-        let floor = picture(&resources, ART, [168, 84], |x, y| {
-            let (x, y) = (f64::from(x / 2) + 0.5, f64::from(y) + 0.5);
-            let inside = (x - 36.0).abs() <= y && y <= 84.0 - (x - 48.0).abs();
-            if inside {
-                [(x as u8) * 2, y as u8 * 3, 60, 255]
-            } else {
-                [0; 4]
-            }
-        });
-        let body = picture(&resources, BODY, [16, 40], |_, _| [200, 60, 40, 255]);
-        let ground = WorldObject {
-            footprint: [4, 3],
-            ..WorldObject::new(SemanticId(ART), [0, 0], 0, Anchor::Ground, floor)
-        };
-        for zoom in ZOOMS {
-            for center in [[2.0, 1.5], [2.21, 1.37]] {
-                let mut view = empty(zoom, center);
-                // On the front corner of the outline, not under its middle.
-                let mut ground = ground.clone();
-                ground.animation.frames[0].pivot = Some([96.0, 84.0]);
-                view.objects = vec![ground.clone()];
-                let flat = render(&view, &resources);
-                // The same picture, standing on the front tile.
-                let mut upright = ground.clone();
-                (upright.anchor, upright.footprint, upright.tile) =
-                    (Anchor::Standing, [1, 1], [3, 2]);
-                view.objects = vec![upright];
-                let whole = render(&view, &resources);
-                let count = |frame: &FrameOutput| {
-                    frame.semantic_ids.iter().filter(|id| **id == ART).count()
-                };
-                assert!(count(&flat).abs_diff(count(&whole)) * 50 < count(&whole));
-                // No hole within: each row and column runs on.
-                holes(&flat, &format!("{zoom} {center:?}"));
-                for tile in [[0, 0], [2, 1], [3, 2], [0, 2], [3, 0]] {
-                    let person =
-                        WorldObject::new(SemanticId(BODY), tile, 3, Anchor::Standing, body);
-                    // Lawn covers what floor does: at some zooms the last pixels
-                    // of the feet.
-                    let lawn = (-1..5).flat_map(|y| (-1..6).map(move |x| [x, y]));
-                    let lawn = (1..).zip(lawn).map(|(id, tile)| {
-                        let grass = world_texture(GRASS);
-                        WorldObject::new(SemanticId(id), tile, 0, Anchor::Ground, grass)
-                    });
-                    view.objects = lawn.chain([person]).collect();
-                    let alone = render(&view, &resources);
-                    let mut floor = ground.clone();
-                    floor.layer_rank = 1;
-                    view.objects.push(floor);
-                    let both = render(&view, &resources);
-                    let bodies = |frame: &FrameOutput| {
-                        frame
-                            .semantic_ids
-                            .iter()
-                            .map(|id| *id == BODY)
-                            .collect::<Vec<_>>()
-                    };
-                    // At some zooms, the floor in front takes the lowest row of
-                    // art pixels up to two of them from the front corner.
-                    let (alone, both) = (bodies(&alone), bodies(&both));
-                    let lost: Vec<_> = (0..alone.len())
-                        .filter(|at| alone[*at] != both[*at])
-                        .collect();
-                    let pixel = zoom.max(1.0).ceil() as usize;
-                    if let (Some(first), Some(last)) = (lost.first(), lost.last()) {
-                        let body = |row: usize| alone[row * 420..][..420].contains(&true);
-                        assert!(!body(last / 420 + pixel), "{zoom} {tile:?}");
-                        assert!(last / 420 - first / 420 < pixel, "{zoom} {tile:?}");
-                        assert!(
-                            lost.len() <= 4 * pixel * pixel,
-                            "{zoom} {tile:?}: {}",
-                            lost.len()
-                        );
-                    }
-                }
-                // On slopes too.
-                view.objects = vec![ground];
+        for (footprint, aside) in [([3_u16, 1_u16], -24.0), ([2, 2], 0.0), ([3, 2], -12.0)] {
+            let house = block(&resources, footprint);
+            for fall in [[6, 0], [3, 4], [2, 0], [0, 6]] {
+                let mut view = empty(2.0, [5.0, 4.0]);
                 view.stretch.linked_corners = true;
                 view.stretch.rule = CornerRule::Max;
                 view.stretch.cliff_threshold = Some(12);
-                view.heights = HeightField {
-                    origin: [0, 0],
-                    width: 4,
-                    height: 3,
-                    heights: (0..12).map(|at| Some(at % 4 * 6 + at / 4 * 3)).collect(),
-                };
-                holes(
-                    &render(&view, &resources),
-                    &format!("bent {zoom} {center:?}"),
-                );
-            }
-        }
-    }
-
-    /// No crack or hole: a pixel without art with art close to all sides.
-    fn holes(frame: &FrameOutput, case: &str) {
-        let art = |x: usize, y: usize| frame.semantic_ids[y * 420 + x] == ART;
-        for y in 2..358 {
-            for x in 2..418 {
-                let beside = |[a, b]: [i64; 2]| {
-                    (1..=2).any(|far| {
-                        let at = |from: usize, way: i64| {
-                            usize::try_from(i64::try_from(from).unwrap() + way * far).unwrap()
-                        };
-                        art(at(x, a), at(y, b))
+                let lawn = (0..12).flat_map(|y| (0..12).map(move |x| [x, y]));
+                view.objects = (1..)
+                    .zip(lawn)
+                    .map(|(id, tile)| {
+                        let grass = world_texture(GRASS);
+                        WorldObject::new(SemanticId(id), tile, 0, Anchor::Ground, grass)
                     })
+                    .collect();
+                view.objects.push(WorldObject {
+                    footprint,
+                    offset_px: [aside, 0.0],
+                    ..WorldObject::new(SemanticId(ART), [4, 4], 3, Anchor::Standing, house)
+                });
+                let mut heights: Vec<_> = (0..144)
+                    .map(|at| Some((4 - at % 12) * fall[0] + (4 - at / 12) * fall[1]))
+                    .collect();
+                let all = {
+                    let mut view = view.clone();
+                    view.objects.drain(..144);
+                    render(&view, &resources).semantic_ids
                 };
-                let around = [[-1, 0], [1, 0], [0, -1], [0, 1]];
-                let hole = !art(x, y) && around.into_iter().all(beside);
-                assert!(!hole, "{case}: {x} {y}");
+                let mut shown = |heights: &[Option<i32>]| {
+                    view.heights = HeightField {
+                        origin: [0, 0],
+                        width: 12,
+                        height: 12,
+                        heights: heights.to_vec(),
+                    };
+                    render(&view, &resources).semantic_ids
+                };
+                let ids = shown(&heights);
+                let lowest = |x: usize| (0..360).rev().find(|y| ids[y * 420 + x] == ART);
+                let ends: Vec<_> = (0..420).filter_map(lowest).collect();
+                let step = ends.windows(2).map(|pair| pair[0].abs_diff(pair[1])).max();
+                assert!(ends.len() > 180, "{footprint:?} {fall:?}");
+                assert!(step <= Some(2), "{footprint:?} {fall:?}: {step:?}");
+                let count = |ids: &[u32]| ids.iter().filter(|id| **id == ART).count();
+                assert_eq!(count(&ids), count(&all), "{footprint:?} {fall:?}");
+                // A cliff in front of its rear still hides what it covers.
+                let at = usize::from(4 + footprint[1]) * 12 + 4;
+                heights[at] = heights[at].map(|height| height + 20);
+                let hidden = count(&ids) - count(&shown(&heights));
+                assert!(hidden > 900, "{footprint:?} {fall:?}: {hidden}");
             }
         }
     }

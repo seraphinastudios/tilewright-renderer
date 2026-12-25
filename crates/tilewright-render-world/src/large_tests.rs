@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    Anchor, Camera, Error, Projection, RetainedWorld, WorldObject, WorldUpdate, WorldView, compile,
+    Anchor, AnimationFrame, Camera, Error, Projection, RetainedWorld, WorldObject, WorldUpdate,
+    WorldView, compile,
     tests::{field, texture},
 };
 use tilewright_scene::{Quad, Sampling, SceneLimits, SemanticId};
@@ -192,36 +193,16 @@ fn who_stands_on_a_bed_covers_it() {
 }
 
 #[test]
-fn everybody_on_large_ground_covers_it() {
-    let mut floor = thing(1, [0, 0], [4, 3], [168, 84]);
-    (floor.anchor, floor.layer_rank) = (Anchor::Ground, 0);
-    for x in 0..4 {
-        for y in 0..3 {
-            let person = thing(2, [x, y], [1, 1], [20, 40]);
-            let mut view = view(vec![floor.clone(), person]);
-            assert_eq!(covers(&quads(&view), 2, 1), [true, true], "{x} {y}");
-            let heights = (0..12).map(|at| Some(at % 4 * 5)).collect::<Vec<_>>();
-            view.heights = field([0, 0], 4, 3, &heights);
-            view.stretch.linked_corners = true;
-            assert!(quads(&view).len() > 100);
-        }
-    }
-    floor.footprint = [16, 17];
-    assert_eq!(
-        compile(&view(vec![floor]), SceneLimits::default()),
-        Err(Error::InvalidValue)
-    );
-}
-
-#[test]
 fn a_kept_world_draws_the_strips_of_a_fresh_one() {
-    let mut floor = thing(3, [0, 0], [4, 4], [192, 95]);
-    (floor.anchor, floor.layer_rank) = (Anchor::Ground, 0);
     let bed = WorldObject {
         underfoot: true,
         ..thing(2, [2, 3], [1, 2], [60, 40])
     };
-    let start = view(vec![thing(1, [0, 0], [3, 2], [130, 110]), bed, floor]);
+    let twice = WorldObject {
+        double_draw: true,
+        ..thing(3, [4, 0], [3, 2], [130, 110])
+    };
+    let start = view(vec![thing(1, [0, 0], [3, 2], [130, 110]), bed, twice]);
     let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
     let mut update = WorldUpdate {
         ground_layer_ranks: Some(2),
@@ -247,18 +228,39 @@ fn a_kept_world_draws_the_strips_of_a_fresh_one() {
         let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
         assert_eq!(scene, fresh, "{center:?}");
     }
-    // The tile under a pixel is the one drawn there.
-    world
-        .frame(WorldUpdate::default(), start.camera, 0)
-        .unwrap();
-    for (tile, pixel) in [
-        ([0, 0], [320, 204]),
-        ([3, 0], [392, 240]),
-        ([0, 3], [248, 240]),
-        ([3, 3], [320, 276]),
-    ] {
-        assert_eq!(world.ground_tile(SemanticId(3), pixel).unwrap().tile, tile);
+}
+
+/// The fewest quads that a view compiles with.
+fn least_quads(view: &WorldView) -> usize {
+    let fits = |most: &usize| {
+        let limits = SceneLimits {
+            maximum_quads: *most,
+            ..SceneLimits::default()
+        };
+        compile(view, limits).is_ok()
+    };
+    (1..2_000).find(fits).unwrap()
+}
+
+/// The fewest raster samples that a view compiles with.
+fn charge(view: &WorldView) -> u64 {
+    let fits = |most| {
+        let limits = SceneLimits {
+            maximum_raster_samples: most,
+            ..SceneLimits::default()
+        };
+        compile(view, limits).is_ok()
+    };
+    let (mut low, mut high) = (0, 1 << 24);
+    while low < high {
+        let middle = u64::midpoint(low, high);
+        if fits(middle) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
     }
+    low
 }
 
 #[test]
@@ -267,30 +269,7 @@ fn strips_are_charged_alike_wherever_they_lie_and_not_much_more() {
         rotation_degrees: 20.0,
         ..thing(1, [1, 1], [2, 3], [130, 100])
     };
-    let floor = WorldObject {
-        anchor: Anchor::Ground,
-        ..thing(1, [1, 1], [2, 3], [120, 60])
-    };
-    let charge = |view: &WorldView| {
-        let fits = |most| {
-            let limits = SceneLimits {
-                maximum_raster_samples: most,
-                ..SceneLimits::default()
-            };
-            compile(view, limits).is_ok()
-        };
-        let (mut low, mut high) = (0, 1 << 24);
-        while low < high {
-            let middle = u64::midpoint(low, high);
-            if fits(middle) {
-                high = middle;
-            } else {
-                low = middle + 1;
-            }
-        }
-        low
-    };
-    for (index, art) in [thing(1, [1, 1], [3, 2], [130, 100]), turned, floor]
+    for (index, art) in [thing(1, [1, 1], [3, 2], [130, 100]), turned]
         .into_iter()
         .enumerate()
     {
@@ -301,8 +280,8 @@ fn strips_are_charged_alike_wherever_they_lie_and_not_much_more() {
             let mut plain = view.clone();
             plain.objects[0].footprint = [1, 1];
             let whole = charge(&plain);
-            // A floor is charged a box for every tile.
-            let times = if index == 2 { 11 } else { 7 };
+            // Turned art has no rectangles.
+            let times = [3, 7][index];
             assert!(
                 cost <= times * whole,
                 "{index} at {zoom}: {cost} for {whole}"
@@ -332,46 +311,6 @@ fn strips_are_charged_alike_wherever_they_lie_and_not_much_more() {
 }
 
 #[test]
-fn every_piece_of_large_ground_has_its_own_number() {
-    let mut most = [0; 2];
-    for footprint in [[1, 2], [2, 1], [2, 2], [3, 3], [1, 7]] {
-        for slope in [0, 1, 5] {
-            for size in [[72, 36], [144, 72], [250, 170]] {
-                let mut view = view(vec![WorldObject {
-                    anchor: Anchor::Ground,
-                    ..thing(1, [1, 1], footprint, size)
-                }]);
-                view.camera.width = 4_000;
-                view.camera.height = 4_000;
-                view.stretch.linked_corners = true;
-                view.slope_light.strength = 1.0;
-                let heights = (0..100).map(|at| Some((at % 10 * 3 + at / 10 % 3 * 2) * slope));
-                view.heights = field([0, 0], 10, 10, &heights.collect::<Vec<_>>());
-                let scene = compile(&view, SceneLimits::default()).unwrap();
-                let mut parts: Vec<_> = scene.quads().iter().map(|quad| quad.part).collect();
-                parts.sort_unstable();
-                parts.dedup();
-                assert_eq!(
-                    parts.len(),
-                    scene.quads().len(),
-                    "{footprint:?} {slope} {size:?}"
-                );
-                let mut tiles = std::collections::BTreeMap::new();
-                for quad in scene.quads() {
-                    *tiles.entry(quad.part / 127).or_insert(0) += 1;
-                }
-                let most = &mut most[usize::from(slope > 0)];
-                *most = tiles.into_values().fold(*most, usize::max);
-            }
-        }
-    }
-    assert!(
-        most[0] <= super::TILE_QUADS[0] && most[1] <= super::TILE_QUADS[1],
-        "{most:?}"
-    );
-}
-
-#[test]
 fn double_drawn_large_art_draws_all_of_it_again() {
     let mut view = view(vec![thing(1, [1, 1], [2, 2], [96, 90])]);
     let once = quads(&view);
@@ -386,23 +325,66 @@ fn double_drawn_large_art_draws_all_of_it_again() {
 }
 
 #[test]
-fn bent_large_ground_stays_within_its_picture() {
-    let ground = WorldObject {
-        anchor: Anchor::Ground,
-        layer_rank: 1,
-        ..thing(1, [1, 1], [2, 2], [96, 48])
+fn large_art_is_charged_its_largest_frame_and_what_shows_through() {
+    let sizes = [[130, 110], [60, 40], [200, 160]];
+    let mut art = thing(1, [1, 1], [3, 2], sizes[2]);
+    let alone = charge(&view(vec![art.clone()]));
+    let most = least_quads(&view(vec![art.clone()]));
+    let frame = art.animation.frames[0];
+    art.animation.frames = (10..)
+        .zip(sizes)
+        .map(|(id, [width, height])| AnimationFrame {
+            texture: texture(id, width, height),
+            millis: 100,
+            ..frame
+        })
+        .collect();
+    assert_eq!(charge(&view(vec![art.clone()])), alone);
+    assert_eq!(least_quads(&view(vec![art.clone()])), most);
+    art.show_through = 0.5;
+    assert_eq!(least_quads(&view(vec![art.clone()])), 2 * most);
+}
+
+#[test]
+fn the_ground_before_flat_art_may_start_anywhere() {
+    // A few pixels high and over 30 strips wide: a move of part of a pixel
+    // brings another piece out in every one of them.
+    let art = WorldObject {
+        offset_px: [19.0, 13.0],
+        scale: [1.97, 0.35],
+        show_through: 0.5,
+        ..thing(1, [1, 1], [1, 2], [144, 35])
     };
-    let mut view = view(vec![ground]);
-    let heights: Vec<_> = (0..16).map(|index| Some(index % 3 * 4)).collect();
-    view.heights = field([0, 0], 4, 4, &heights);
-    let all = quads(&view);
-    assert!(all.len() > 16, "{}", all.len());
-    for quad in all {
-        let inside = |uv: f32| (-0.000_1..=1.000_1).contains(&uv);
-        assert!(
-            quad.uvs.iter().flatten().all(|uv| inside(*uv)),
-            "{:?}",
-            quad.uvs
-        );
+    let mut view = view(vec![art.clone()]);
+    view.camera.projection = Projection::Isometric {
+        tile_width: 16,
+        tile_height: 8,
+    };
+    view.camera.zoom = 0.5;
+    let place = |step: u32| {
+        let step = f64::from(step);
+        [step * 0.373 % 6.0, step * 0.219 % 6.0]
+    };
+    for start in 0..8 {
+        view.camera.center = place(start);
+        let limits = SceneLimits {
+            maximum_quads: least_quads(&view),
+            maximum_raster_samples: charge(&view),
+            ..SceneLimits::default()
+        };
+        let mut world = RetainedWorld::new(view.camera, limits);
+        let update = WorldUpdate {
+            objects: [(art.semantic_id, Some(art.clone()))].into(),
+            ..WorldUpdate::default()
+        };
+        world.frame(update, view.camera, 0).unwrap();
+        for step in 0..60 {
+            let camera = Camera {
+                center: place(step),
+                ..view.camera
+            };
+            let frame = world.frame(WorldUpdate::default(), camera, 0);
+            assert!(frame.is_ok(), "{start} {step}");
+        }
     }
 }

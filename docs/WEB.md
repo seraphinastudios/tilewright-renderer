@@ -324,11 +324,15 @@ renderer.render();
   Ground seen from above is stretched over its footprint, so a pivot there is
   refused, as is one on an object with `shapes` or `faces`.
 - Ground art covers its tile, so a ground object with an `offset`, `z`,
-  `scale`, `rotation` or `glow` is refused. In an isometric world it may cover
-  up to 256 tiles.
+  `scale`, `rotation` or `glow` is refused, and so is one of several tiles in
+  an isometric world: cut its picture into one-tile pictures.
 - `underfoot` marks standing art that others stand on, such as a bed: whoever
   stands on its rear tile covers it. It fits art two tiles long on level ground;
   make larger floors ground.
+- In an isometric world, standing art over several tiles counts for more against
+  the limits than one on a single tile: usually 1.3 to 2.3 times the raster samples,
+  up to 7 times if turned, and about 18 quads for 2 × 2 tiles or 50 for a house of
+  5 × 4.
 - `submitWorld` applies the changes together, draws at the drawing buffer's
   size and makes the result the current scene, as `submit` does. If the
   renderer refuses a change (`invalid-world`, `unknown-texture`,
@@ -568,8 +572,9 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 
   A corner is x and y in tiles from the first corner of the object's tile, and
   art pixels above its base. Faces draw in the order given, back ones first;
-  the world has no depth buffer. The object as a whole draws where a sprite on
-  its tile would, so make a long wall one object a tile. `slopeLight` shades a
+  the world has no depth buffer. The object draws where a sprite on
+  its tiles would, strip by strip if there are several, so make a long wall one
+  object a tile. `slopeLight` shades a
   face by its `normal`, or by `normals`, one a corner, to look round. In a lit
   world it shows the light of its `lightTile`, at most 8 tiles away. The object
   is hidden while its own front tile is unseen, so mark a wall's tile as seen
