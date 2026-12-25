@@ -329,8 +329,41 @@ fn the_outline_surrounds_the_figure_within_its_frame() {
         .concat()
     );
     assert_eq!(figure.pixels()[8..12], [1, 2, 3, 200]);
-    assert_eq!(figure.pixels()[..4], [0; 4]);
+    // Every clear pixel of those two touches a line, and takes its colour.
+    for (index, winner) in figure.winners().iter().enumerate() {
+        if *winner == clear {
+            let empty = (3..6).contains(&(index % 9));
+            let expected = if empty { [0; 4] } else { [1, 2, 3, 0] };
+            assert_eq!(figure.pixels()[index * 4..][..4], expected, "{index}");
+        }
+    }
     assert_eq!([figure.width(), figure.height()], [9, 3]);
+}
+
+#[test]
+fn a_light_outline_has_no_dark_rim() {
+    // A white dot with dark clear texels around it.
+    let mut texels = [[9, 9, 9, 0]; 49];
+    texels[24] = [255; 4];
+    let dot = sheet(7, &texels);
+    let parts = [part([0, 0], [7, 7], [0, 0])];
+    let figure = compose_figure(&Figure {
+        frame: [7, 7],
+        frames: 1,
+        layers: &[plain(&dot, &parts)],
+        outline: Some([255; 4]),
+    })
+    .unwrap();
+    for (index, pixel) in figure.pixels().chunks_exact(4).enumerate() {
+        let [x, y] = [index % 7, index / 7].map(|side| side.abs_diff(3));
+        // The line is a cross, and what touches it lies within two pixels.
+        let expected = match (x + y, x.max(y)) {
+            (0 | 1, _) => [255; 4],
+            (2 | 3, 1 | 2) => [255, 255, 255, 0],
+            _ => [9, 9, 9, 0],
+        };
+        assert_eq!(pixel, expected, "{index}");
+    }
 }
 
 #[test]
@@ -441,9 +474,9 @@ fn every_machine_makes_the_same_bytes() {
     assert_eq!(
         digest[..],
         [
-            0x03, 0xbb, 0x6c, 0x8b, 0x41, 0xc2, 0x68, 0x79, 0x45, 0x6a, 0x38, 0x0e, 0x7c, 0xfc,
-            0x6e, 0xef, 0x94, 0xb1, 0xdc, 0x10, 0x34, 0x16, 0x5e, 0x16, 0x2c, 0x1c, 0xbf, 0xae,
-            0x66, 0xbc, 0xb9, 0x07
+            0x53, 0xe3, 0x6d, 0xc0, 0x77, 0x40, 0xa2, 0xca, 0xf7, 0x29, 0x7a, 0xba, 0x78, 0x16,
+            0xbf, 0xdc, 0x53, 0x2a, 0xfc, 0x90, 0xe5, 0x6c, 0x0c, 0x22, 0x41, 0xc9, 0x8d, 0x42,
+            0x1a, 0xd2, 0xa1, 0xb9
         ]
     );
 }

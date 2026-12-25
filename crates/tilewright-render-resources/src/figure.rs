@@ -368,6 +368,30 @@ impl Canvas {
                 pixel.copy_from_slice(&over([pixel[0], pixel[1], pixel[2], pixel[3]], color));
             }
         }
+        self.surround_outline(color);
+    }
+
+    /// Gives every clear pixel that touches the line, also at a corner, the
+    /// line's colour, because smooth sampling mixes it into the line.
+    fn surround_outline(&mut self, color: [u8; 4]) {
+        for index in 0..self.winners.len() {
+            if self.winners[index] != NO_LAYER {
+                continue;
+            }
+            let column = index % self.frame_width;
+            let first = index - column.min(1);
+            let last = index + usize::from(column + 1 < self.frame_width);
+            let touches = |from: usize, to: usize| {
+                let row = self.winners.get(from..=to);
+                row.is_some_and(|row| row.contains(&OUTLINE_LAYER))
+            };
+            if touches(first, last)
+                || touches(first + self.width, last + self.width)
+                || (index >= self.width && touches(first - self.width, last - self.width))
+            {
+                self.pixels[index * 4..index * 4 + 3].copy_from_slice(&color[..3]);
+            }
+        }
     }
 }
 

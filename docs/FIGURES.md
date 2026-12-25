@@ -65,8 +65,9 @@ edge, so art should carry its colours a little past the edge.
 
 `outline` draws one line, a pixel wide, around the part of the whole figure that
 is at least half solid. A soft edge lies over the line, not between it and the
-figure. What is fainter than half gets no line. The line stays inside the frame,
-so leave a clear pixel at the edges.
+figure. What is fainter than half gets no line. Clear pixels that touch the line
+take its colour, so a light line gets no dark rim. The line stays inside the
+frame, so leave a clear pixel at the edges.
 `ComposedFigure::winners` tells which layer shows at each pixel.
 
 ## Dyes
