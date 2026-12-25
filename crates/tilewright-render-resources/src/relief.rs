@@ -98,10 +98,15 @@ pub struct NormalRelief {
 /// the top left. In red, green and blue, a byte of 0 is -1 and 255 is 1. The
 /// map needs all three. Each normal is brought to a length of 1.
 ///
-/// Clear pixels become level: what they hold is not meant to be seen, but
-/// blends into their neighbours. So do normals that face away from the viewer,
-/// such as a black background, and those without a direction, where red, green
-/// and blue are each 127 or 128, such as a grey one.
+/// What clear pixels hold is not meant to be seen, but blends into their
+/// neighbours when art is drawn larger. So a clear pixel that touches others,
+/// at a side or a corner, gets the mean of what those have, and one that
+/// touches none is level. A pixel that is only partly covered counts as any
+/// other: its normal must be that of what covers it.
+///
+/// Normals that face away from the viewer become level, such as a black
+/// background, and so do those without a direction, where red, green and blue
+/// are each 127 or 128, such as a grey one.
 ///
 /// # Errors
 /// Returns [`Error::InvalidFormat`] for an empty side or bytes that are not
@@ -128,7 +133,9 @@ pub fn relief_from_normals(
             .all(|byte| matches!(byte, 127 | 128));
         let [right, up, out] =
             [red, green, blue].map(|byte| (f64::from(byte) * 2.0 - 255.0) / 255.0);
-        let [right, up, shine] = if alpha == 0 || (!options.shine && (gray || out < 0.0)) {
+        // A blue of 127 points sideways, as 128 does: outlines have both.
+        let away = blue < 127;
+        let [right, up, shine] = if alpha == 0 || (!options.shine && (gray || away)) {
             [RELIEF_LEVEL, RELIEF_LEVEL, 0]
         } else if options.shine {
             // 0 would lean a little further than 1 to a side.
@@ -142,11 +149,44 @@ pub fn relief_from_normals(
         };
         pixels.extend_from_slice(&[right, up, shine, 255]);
     }
+    pad(&mut pixels, normals, columns);
     Ok(Rgba8Image {
         width,
         height,
         pixels,
     })
+}
+
+/// Gives each pixel of a map that is clear in `normals` the mean of the up to
+/// eight around it that are not.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn pad(pixels: &mut [u8], normals: &[u8], columns: usize) {
+    const LEVEL: [u8; 3] = [RELIEF_LEVEL, RELIEF_LEVEL, 0];
+    let clear = |at: usize| normals[at * 4 + 3] == 0;
+    let rows = normals.len() / 4 / columns;
+    for at in (0..columns * rows).filter(|at| clear(*at)) {
+        let (x, y) = (at % columns, at / columns);
+        let (mut sums, mut count) = ([0_i32; 3], 0_i32);
+        for y in y.saturating_sub(1)..(y + 2).min(rows) {
+            for x in x.saturating_sub(1)..(x + 2).min(columns) {
+                let beside = y * columns + x;
+                if !clear(beside) {
+                    count += 1;
+                    for ((sum, level), byte) in
+                        sums.iter_mut().zip(LEVEL).zip(&pixels[beside * 4..])
+                    {
+                        *sum += i32::from(*byte) - i32::from(level);
+                    }
+                }
+            }
+        }
+        if count > 0 {
+            for ((sum, level), byte) in sums.iter().zip(LEVEL).zip(&mut pixels[at * 4..]) {
+                let mean = (f64::from(*sum) / f64::from(count)).round();
+                *byte = (mean + f64::from(level)) as u8;
+            }
+        }
+    }
 }
 
 /// The sides of a map, if it may be that large.
@@ -304,7 +344,8 @@ mod tests {
             [127, 127, 255, 255],
             [60, 200, 230, 255],
             [0, 0, 128, 255],
-            // A black background, one that faces away, and a clear pixel.
+            // A black background, one that faces away, and a clear pixel
+            // beside it.
             [0, 0, 0, 255],
             [191, 191, 0, 255],
             [3, 4, 250, 0],
@@ -360,6 +401,49 @@ mod tests {
     }
 
     #[test]
+    fn clear_pixels_go_on_as_what_they_touch() {
+        // Four clear columns after one that leans right, up and not at all.
+        let row = |seen: [u8; 4]| [seen, [9, 9, 9, 0], [0; 4], [77, 1, 2, 0]].concat();
+        let normals = [
+            row([191, 128, 191, 255]),
+            row([128, 191, 191, 1]),
+            row([128, 128, 255, 255]),
+        ]
+        .concat();
+        let made = |normals: &[u8], flip| {
+            let options = NormalRelief { flip, shine: false };
+            leans(&relief_from_normals(normals, 4, 3, options).unwrap())
+        };
+        let map = made(&normals, false);
+        assert_eq!([map[0], map[4], map[8]], [[218, 129], [129, 218], [128; 2]]);
+        // The mean of two, three and two, corners included. A pixel that is
+        // hardly there counts in full.
+        assert_eq!(
+            [map[1], map[5], map[9]],
+            [[174, 174], [158, 158], [129, 173]]
+        );
+        // Further away nothing blends with what is seen.
+        for y in 0..3 {
+            assert_eq!([map[y * 4 + 2], map[y * 4 + 3]], [[128; 2]; 2]);
+        }
+        let turned = normals
+            .chunks(4)
+            .flat_map(|p| [p[0], 255 - p[1], p[2], p[3]]);
+        assert_eq!(made(&turned.collect::<Vec<_>>(), true), map);
+    }
+
+    #[test]
+    fn outlines_may_point_sideways() {
+        // Tools write a normal that points right with blue at 127 or 128.
+        for blue in [127, 128] {
+            let map = relief_from_normals(&[255, 128, blue, 255], 1, 1, NormalRelief::default());
+            assert_eq!(leans(&map.unwrap()), [[255, 128]], "{blue}");
+        }
+        let away = relief_from_normals(&[255, 128, 126, 255], 1, 1, NormalRelief::default());
+        assert_eq!(leans(&away.unwrap()), [[128; 2]]);
+    }
+
+    #[test]
     fn relief_maps_are_copied() {
         let made = relief_from_heights(
             &[0.0, 1.0, 0.5, 3.0, 2.0, 0.0],
@@ -375,7 +459,8 @@ mod tests {
         let turned = copy(made.pixels(), true);
         assert_ne!(turned, made);
         assert_eq!(copy(turned.pixels(), true), made);
-        // Shine stays, 0 is held at 1, and clear pixels become level.
+        // Shine stays, and 0 is held at 1. The clear pixel gets the mean of the
+        // five around it.
         let other = [
             [10, 20, 250, 255],
             [0, 0, 9, 9],
@@ -391,7 +476,7 @@ mod tests {
                 [1, 255, 9, 255],
                 [127, 128, 0, 255],
                 [255, 255, 255, 255],
-                [128, 128, 0, 255],
+                [104, 200, 128, 255],
                 [128, 128, 128, 255],
             ]
             .concat()

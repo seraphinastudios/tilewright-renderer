@@ -39,12 +39,25 @@ from its neighbours on both sides.
 
 The same heights give the same bytes on every machine, and so the same digest.
 
+Heights have no alpha, so nothing is filled in around cut-out art. Let its heights
+go on falling for two pixels past the outline, corners included: ground at one
+height is level, and blends into the outline when the art is drawn larger.
+
 `relief_from_normals` takes the RGBA8 pixels of a normal map from another tool.
 It expects one with three channels, as most tools write them: right, up and
 towards the viewer, where a byte of 0 is −1 and 255 is 1. Each normal is brought
-to a length of 1. Clear pixels become level. So do points that face away from the
-viewer, such as a black background, and grey points without a direction, where
-red, green and blue are each 127 or 128.
+to a length of 1. Points that face away from the viewer become level, such as a
+black background, and so do grey points without a direction, where red, green and
+blue are each 127 or 128.
+
+Art drawn larger with linear sampling blends the map across the outline. So a
+clear pixel that touches others, at a side or a corner, gets the mean of what they
+have. Clear pixels further away are level. A pixel that is partly covered, as along
+a soft edge, counts in full as soon as its alpha is above 0. **The tool must write
+the normal of what covers the pixel there, not one mixed with level or with the
+background:** a mixed one draws a light rim on the shadow side. Keep a clear
+pixel between the pictures of a sheet and the edges of their frames, so that none
+takes over the lean of the next.
 
 - `flip` is for maps in which green points down.
 - `shine` is for pictures that are relief maps already, with shine in blue. Their
