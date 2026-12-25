@@ -1366,13 +1366,16 @@ impl SkyCache {
         // How much of a light gets past the objects, sample by sample.
         let mut keep = vec![1.0_f32; count];
         let mut under = Under::default();
+        let walls = Walls::new(space, &inputs.walls, passed(inputs));
         for (level, number) in shaded.levels.iter_mut().zip(&inputs.levels) {
             let floor = space
                 .floors
                 .binary_search_by_key(number, |floor| floor.level);
-            let Ok(floor) = floor.map(|floor| space.floors[floor]) else {
+            let Ok(at) = floor else {
                 continue;
             };
+            let floor = space.floors[at];
+            let mut tops = BTreeSet::new();
             for (way, color) in inputs.sky.shares() {
                 let Some(chunks) = self.chunks.iter().find(|chunks| chunks.way == Some(way)) else {
                     continue;
@@ -1391,6 +1394,9 @@ impl SkyCache {
                     }
                     for tile in under.take() {
                         level.even[tile] = false;
+                        if plane == 2 {
+                            tops.insert(tile);
+                        }
                         let (row, column) = (tile / across, tile % across);
                         let place = [(0, column), (1, row)]
                             .map(|(axis, at): (usize, usize)| inputs.origin[axis] + at as i64);
@@ -1420,6 +1426,21 @@ impl SkyCache {
                                 *sum = (*sum - lost * color).max(0.0);
                             }
                         }
+                    }
+                }
+            }
+            // What stands on a floor right over a top takes none of the light
+            // that the top has from the ground.
+            for tile in tops {
+                let (row, column) = (tile / across, tile % across);
+                let place = [(0, column), (1, row)]
+                    .map(|(axis, at): (usize, usize)| inputs.origin[axis] + at as i64);
+                let covered = walls.covered(at, place);
+                for (y, x) in (0..steps).flat_map(|y| (0..steps).map(move |x| (y, x))) {
+                    let index = (row * steps + y) * across * steps + column * steps + x;
+                    let ground = level.planes[0][index];
+                    for (top, ground) in level.planes[2][index].iter_mut().zip(ground) {
+                        *top = top.max(ground * covered);
                     }
                 }
             }

@@ -1628,21 +1628,46 @@ fn walls_and_floors_above_shade_the_top_of_a_wall() {
     assert_near(shown(&scene(&view), 0), [1.0; 4], "on rock");
 }
 
-/// A covered walk three tiles deep, open to the south.
-#[test]
-fn a_wall_top_under_a_floor_keeps_the_light_on_the_ground() {
-    let floor = Wall {
-        floor: OPAQUE,
-        ..Wall::default()
-    };
+/// Rows of tiles with the same walls.
+fn rows(rows: std::ops::Range<i64>, wall: Wall) -> Arc<WallField> {
+    let tiles = rows.flat_map(|y| (0..SIDE).map(move |x| ([x, y], wall)));
+    walls(&tiles.collect::<Vec<_>>()).remove(&0).unwrap()
+}
+
+/// A walk three tiles deep with a wall behind it and a floor over it, open to the
+/// south, and faces on one of its rows.
+fn covered_walk(row: i64, faces: Vec<ObjectFace>, toward: [f32; 3], floor: u8) -> WorldView {
+    let mut view = slanted([5, row], faces, toward);
     let back = Wall {
         sides: [OPAQUE, 0, 0, 0],
         ..Wall::default()
     };
-    let rows = |rows: std::ops::Range<i64>, wall| {
-        let tiles = rows.flat_map(|y| (0..SIDE).map(move |x| ([x, y], wall)));
-        walls(&tiles.collect::<Vec<_>>()).remove(&0).unwrap()
+    let floor = Wall {
+        floor,
+        ..Wall::default()
     };
+    view.walls.insert(0, rows(4..5, back));
+    view.walls.insert(1, rows(4..7, floor));
+    view
+}
+
+/// Somebody upstairs who casts a shadow, on one tile or in the middle of more.
+fn guest(view: &mut WorldView, tile: [i64; 2], footprint: [u16; 2], strength: f32) {
+    let ground = view.objects[0].animation.frames[0].texture;
+    view.objects.push(WorldObject {
+        level: 1,
+        footprint,
+        shadow: Some(Shadow {
+            height: 40.0,
+            radius: 0.35,
+            strength,
+        }),
+        ..WorldObject::new(SemanticId(6_000), tile, 3, Anchor::Standing, ground)
+    });
+}
+
+#[test]
+fn a_wall_top_under_a_floor_keeps_the_light_on_the_ground() {
     for toward in [
         [0.0, 1.0, 0.3],
         [0.0, 1.0, 1.0],
@@ -1654,10 +1679,8 @@ fn a_wall_top_under_a_floor_keeps_the_light_on_the_ground() {
             .flat_map(|row| [12.0, 24.0, 36.0, 48.0].map(|top| (row, top)))
         {
             let faces = vec![flat(top, true), flat(top, false), flat(0.0, false)];
-            let mut view = slanted([5, row], faces, toward);
+            let mut view = covered_walk(row, faces, toward, OPAQUE);
             view.sky.as_mut().unwrap().open = [0.3; 3];
-            view.walls.insert(0, rows(4..5, back));
-            view.walls.insert(1, rows(4..7, floor));
             let lit = scene(&view);
             let what = format!("{toward:?}, row {row}, {top} high");
             let [marked, plain, ground] = [0, 1, 2].map(|part| shown(&lit, part));
@@ -1734,6 +1757,69 @@ fn a_floor_that_fades_leaves_a_wall_top_step_by_step() {
         assert_near(shown(&lit, 1), [1.0; 4], "ground");
         let share = (f32::from(floor) / 255.0).sqrt();
         assert_near(shown(&lit, 0), [share; 4], &format!("floor {floor}"));
+        // The shadow of somebody on that floor makes it no brighter, and takes
+        // nothing of the light from the ground.
+        for strength in [0.01, 1.0] {
+            let mut view = under(floor);
+            guest(&mut view, [6, 5], [1, 1], strength);
+            let what = format!("floor {floor}, shadow {strength}");
+            assert_near(shown(&scene(&view), 0), [share; 4], &what);
+        }
+    }
+}
+
+/// The light at the storey's top is that on the ground as far as the floor stops
+/// light, or more, and never more than the brighter of the ground's and its own.
+#[test]
+fn somebody_on_the_floor_over_a_wall_top_shades_it_as_the_ground() {
+    let people = [
+        ([4, 6], [2, 2], 0),
+        ([4, 5], [2, 2], 0),
+        ([5, 5], [1, 1], 0),
+        ([5, 6], [1, 1], 0),
+        // A little sunk into the floor.
+        ([5, 6], [1, 1], -2),
+    ];
+    let mut shaded = 0;
+    for floor in [OPAQUE, 90] {
+        let share = f32::from(floor) / 255.0;
+        let own = (1.0 - share).sqrt();
+        for toward in [
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 1.0, 0.3],
+            [0.3, 1.0, 0.6],
+        ] {
+            for (row, (tile, footprint, z)) in [5, 6]
+                .into_iter()
+                .flat_map(|row| people.map(|who| (row, who)))
+            {
+                for strength in [0.5, 1.0] {
+                    let faces = vec![flat(48.0, true), flat(0.0, false)];
+                    let mut view = covered_walk(row, faces, toward, floor);
+                    let alone = shown(&scene(&view), 1);
+                    guest(&mut view, tile, footprint, strength);
+                    view.objects.last_mut().unwrap().z = z;
+                    let lit = scene(&view);
+                    let [top, ground] = [0, 1].map(|part| shown(&lit, part));
+                    let what = format!("{floor} {toward:?} {row} {tile:?} {z}: {top:?} {ground:?}");
+                    for (top, ground) in top.into_iter().zip(ground) {
+                        assert!(top >= ground * share.sqrt() - 2.0e-3, "{what}");
+                        assert!(top <= ground.max(own) + 2.0e-3, "{what}");
+                    }
+                    shaded += u32::from(alone != ground);
+                }
+            }
+        }
+    }
+    assert!(shaded > 10, "{shaded}");
+    // Straight below somebody on a clear floor, it is as dark as the ground.
+    let faces = vec![flat(48.0, true), flat(24.0, true), flat(0.0, false)];
+    let mut view = covered_walk(6, faces, [0.0, 0.0, 1.0], 90);
+    guest(&mut view, [4, 6], [2, 2], 1.0);
+    let lit = scene(&view);
+    for part in 0..3 {
+        assert!(shown(&lit, part)[3] < 2.0e-3, "{part}");
     }
 }
 
