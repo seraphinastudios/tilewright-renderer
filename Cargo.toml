@@ -73,3 +73,7 @@ strip = "debuginfo"
 # for speed halves a world frame's CPU time for 5 KB more gzipped.
 [profile.web.package.tilewright-render-world]
 opt-level = 3
+
+# Putting figures together takes less than half the time this way.
+[profile.web.package.tilewright-render-resources]
+opt-level = 3
