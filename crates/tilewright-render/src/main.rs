@@ -660,6 +660,30 @@ mod tests {
     }
 
     #[test]
+    fn linked_corners_are_off_unless_a_view_asks_for_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = write_view(directory.path(), None);
+        let text = fs::read_to_string(&path).unwrap();
+        let linked = |stretch: &str| {
+            fs::write(&path, text.replace("{\"enabled\": false}", stretch)).unwrap();
+            view_file::load(&path).map(|loaded| loaded.view.stretch.linked_corners)
+        };
+        assert_eq!(linked("{}"), Ok(false));
+        let bare = text.replace("  \"stretch\": {\"enabled\": false},\n", "");
+        assert_ne!(bare, text);
+        fs::write(&path, bare).unwrap();
+        let stretch = view_file::load(&path).unwrap().view.stretch;
+        assert_eq!(stretch, tilewright_render_world::Stretch::default());
+        assert!(!stretch.linked_corners);
+        assert_eq!(linked("{\"linked_corners\": true}"), Ok(true));
+        let error = linked("{\"linked_corners\": 1}").unwrap_err();
+        assert!(
+            error.contains("linked_corners must be a boolean"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn repeated_json_keys_are_rejected() {
         let directory = tempfile::tempdir().unwrap();
         let view = write_view(directory.path(), None);

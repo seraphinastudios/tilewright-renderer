@@ -148,7 +148,10 @@ never depends on the order of earlier updates.
   greyscale. The page decides what is remembered, objects included.
 - **Terrain stretching.** Each tile corner takes the mean, max, or min of the
   surrounding tile heights; neighbours beyond an optional cliff threshold keep
-  a hard edge. A flat tile is one rectangle. A bent isometric tile maps its art
+  a hard edge. With `linked_corners`, tiles that share a side and differ by at
+  most the threshold are linked, and all tiles around a corner that are linked
+  to each other share its height, so linked tiles never tear apart; see
+  [linked corners](WORLD-VIEW.md#linked-corners). A flat tile is one rectangle. A bent isometric tile maps its art
   onto a 4 × 4 bilinear mesh one art pixel larger than the lattice cell, so
   neighbouring meshes overlap instead of leaving hairline seams. Top-down
   ground shifts up by its tile height without bending. Isometric tiles must be

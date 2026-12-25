@@ -862,7 +862,22 @@ pub struct Stretch {
     pub rule: CornerRule,
     /// Neighbours whose height differs from a tile's by more than this do
     /// not blend into its corners, leaving a hard edge.
+    ///
+    /// Each tile compares the others at a corner with itself, so on ground that
+    /// rises along both axes two neighbours can leave out different ones and no
+    /// longer meet; [`Self::linked_corners`] prevents that.
     pub cliff_threshold: Option<i32>,
+    /// Makes tiles that meet at an edge always meet along all of it. At each
+    /// corner, tiles that share a side and differ by at most
+    /// `cliff_threshold` are linked, and all tiles linked to each other, even
+    /// through others, give it one height. Off by default.
+    ///
+    /// A tile marked as having no ground links to nothing. One outside the
+    /// height field links as height 0, but adds no height of its own. Two
+    /// tiles further apart than the threshold still meet at a corner that the
+    /// other tiles around it link them through, so a cliff runs out where a
+    /// slope leads around its end.
+    pub linked_corners: bool,
     /// Screen pixels per height unit at zoom 1.
     pub pixels_per_unit: f32,
 }
@@ -873,6 +888,7 @@ impl Default for Stretch {
             enabled: true,
             rule: CornerRule::Mean,
             cliff_threshold: None,
+            linked_corners: false,
             pixels_per_unit: 1.0,
         }
     }
@@ -1837,7 +1853,7 @@ impl Projector {
             return [f64::from(own) + elevation; 4];
         }
         [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]]
-            .map(|corner| self.corner_height(heights, corner, own) + elevation)
+            .map(|corner| self.corner_height(heights, corner, object.tile, own) + elevation)
     }
 
     /// Quads one draw of an object emits before culling: a bent isometric
@@ -1863,19 +1879,26 @@ impl Projector {
         usize::from(ground) + faces.map(|face| face.pieces().count()).sum::<usize>()
     }
 
-    fn corner_height(&self, heights: &HeightField, corner: [i64; 2], own: i32) -> f64 {
+    /// The height `tile`, which is `own` high, gives a corner of itself.
+    fn corner_height(
+        &self,
+        heights: &HeightField,
+        corner: [i64; 2],
+        tile: [i64; 2],
+        own: i32,
+    ) -> f64 {
         if !self.stretch.enabled {
             return f64::from(own);
         }
         let mut samples = [0_i32; 4];
         let mut count = 0;
-        for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
-            if let Some(height) = heights.get(corner[0] + dx, corner[1] + dy)
-                && self.blends(height, own)
-            {
-                samples[count] = height;
-                count += 1;
-            }
+        for height in self
+            .around(heights, corner, tile, own)
+            .into_iter()
+            .flatten()
+        {
+            samples[count] = height;
+            count += 1;
         }
         if count == 0 {
             return f64::from(own);
@@ -3061,6 +3084,8 @@ mod tests;
 mod face_tests;
 #[cfg(test)]
 mod light_tests;
+#[cfg(test)]
+mod linked_tests;
 #[cfg(test)]
 mod pivot_tests;
 #[cfg(test)]

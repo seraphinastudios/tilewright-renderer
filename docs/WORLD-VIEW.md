@@ -89,6 +89,7 @@ The output path must not exist; the write is atomic and never overwrites.
     "enabled": true,                  // default true
     "rule": "mean",                   // "mean", "max" or "min"
     "cliff_threshold": 24,            // optional
+    "linked_corners": false,          // default false; see "Linked corners"
     "pixels_per_unit": 1.0            // screen pixels per height unit
   },
   "ground_layer_ranks": 3,            // ranks below this are ground layers
@@ -155,6 +156,29 @@ other by a pixel as the camera moves, even if the pivot is the middle of the
 bottom edge. At a zoom with many decimals, such as 1.3797, frames of other sizes
 may also differ in one row or column of pixels, since each edge is rounded to
 1/256 px.
+
+## Linked corners
+
+Without `linked_corners`, each tile leaves out the neighbours at a corner that
+differ from itself by more than `cliff_threshold`. On a hillside that rises
+along both axes, the tile across a corner is twice as far away as the ones
+beside it. With a tight threshold one tile then leaves it out and its
+neighbour does not, and a crack opens between the two.
+
+With `"linked_corners": true`, the tiles around a corner that share a side and
+differ by at most the threshold are linked, and all tiles linked to each other,
+even through others, give the corner one height by the `rule`. Tiles that are
+linked therefore always meet along their whole edge:
+
+- A difference of exactly the threshold links, as it blends without the option.
+- A tile whose height is `null` links to nothing and adds nothing.
+- A tile outside the field links as height 0, so ground there meets the
+  field's, but adds no height of its own: the field's edge does not sag.
+- A step past the threshold stays sharp, except at a corner where the other
+  tiles around it lead from one side to the other in steps within the
+  threshold. There the cliff runs out, and its faces narrow to nothing.
+- The slope light counts slopes between linked neighbours, not the cliffs
+  between tiles that are linked only through others.
 
 ## Animation
 
@@ -273,7 +297,7 @@ Rust API (`tilewright-render-world` 0.10):
   `Quad.frame`.
 - A consumer that builds only `Animation::still`, as the editor's preview
   does with 0.9, needs no change beyond pinning every renderer crate to
-  `=0.27.0`; consumers that only pin the renderer crates, such as the shared
+  `=0.28.0`; consumers that only pin the renderer crates, such as the shared
   UI crates, bump their pins with it. Sheets, per-frame durations and modes are
   then available to it without a further renderer release.
 

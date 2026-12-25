@@ -60,6 +60,13 @@ export interface StretchInput {
   readonly rule?: 'mean' | 'max' | 'min';
   /** Neighbours whose heights differ by more keep a hard edge. */
   readonly cliffThreshold?: number;
+  /**
+   * Whether tiles that differ by at most `cliffThreshold` always meet along
+   * their whole edge, however the ground lies around them; false by default.
+   * Set it with a `cliffThreshold` lower than a slope's fall over two tiles,
+   * where neighbours can otherwise tear apart.
+   */
+  readonly linkedCorners?: boolean;
   /** Screen pixels per height unit at zoom 1; 1 by default. */
   readonly pixelsPerUnit?: number;
 }
@@ -1100,7 +1107,11 @@ export class World {
         : integer(stretch.cliffThreshold, 'cliffThreshold', 0, 0x7fff_ffff);
     const pixels = finite(stretch.pixelsPerUnit ?? 1, 'pixelsPerUnit');
     const enabled = stretch.enabled ?? true;
-    this.#settings.set('stretch', (world) => world.setStretch(enabled, rule, cliff, pixels));
+    const linked = stretch.linkedCorners ?? false;
+    if (typeof linked !== 'boolean') {
+      throw new TilewrightError('invalid-argument', 'linkedCorners must be a boolean');
+    }
+    this.#settings.set('stretch', (world) => world.setStretch(enabled, rule, cliff, linked, pixels));
     return this;
   }
 
