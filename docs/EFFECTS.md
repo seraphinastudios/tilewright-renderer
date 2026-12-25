@@ -194,9 +194,12 @@ Limits to know:
   isometric views a standing particle wider than about one and a half tiles can
   draw over a bank right beside it, and one wider than two over one farther
   aside; `flat` ones do so from about two and a half tiles on.
-- A roof of `overhead` standing art that cuts what is under it draws the last art
-  pixel of that before the fires on the same tile, so a fire behind may show
-  over that one row.
+- What a floor cuts draws its last art pixel right before the floor. A fire
+  behind it that the floor itself does not cover may show over that one row.
+- What large art has below the front edges of its footprint, such as a picture
+  with a level lower edge, draws with its front strip, and so may cover the lower
+  part of a fire beside it or on it. Art that follows those edges has nothing
+  there.
 - A particle is left out only while it is over the deck or the floor it came to.
   One that drifts past the edge shows again beside it.
 

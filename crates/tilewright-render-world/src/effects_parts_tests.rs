@@ -3,6 +3,8 @@
 
 //! Effects among art that draws in parts: large art, and art cut at floors.
 
+#![allow(clippy::cast_precision_loss)]
+
 use super::{
     Anchor, HeightField, Lighting, PlacedEffect, Projector, WorldObject, WorldView, compile,
     draw_order,
@@ -40,6 +42,7 @@ fn among(objects: impl IntoIterator<Item = WorldObject>) -> WorldView {
 
 /// How many quads of an object that the only particle overlaps draw before
 /// it, and how many after it.
+#[allow(clippy::similar_names)]
 fn around(view: &WorldView, id: u32) -> [usize; 2] {
     let scene = scene(view);
     let ([run], [particle]) = (scene.particle_runs(), scene.particles()) else {
@@ -55,7 +58,16 @@ fn around(view: &WorldView, id: u32) -> [usize; 2] {
             at.into_iter().fold(f64::MAX, f64::min) < middle + half
                 && at.into_iter().fold(f64::MIN, f64::max) > middle - half
         });
-        if quad.semantic_id.0 == id && quad.reveal != Reveal::Copy && meets {
+        // What art has below the front edges of its footprint draws with its
+        // front strip. Art that follows them has nothing there.
+        let low = quad.positions.iter().all(|[x, y]| {
+            let edge = 252.0 - (x - 320.0).abs() / 2.0;
+            *y > edge - 1.5
+        });
+        // The one row of last pixels under a floor goes with the floor.
+        let row = view.cut_at_floors && quad.part & 0x8000 != 0;
+        let shown = quad.reveal != Reveal::Copy && meets && !low && !row;
+        if quad.semantic_id.0 == id && shown {
             counts[usize::from(index >= run.quads)] += 1;
         }
     }
@@ -81,6 +93,42 @@ fn a_fire_is_behind_or_before_each_strip_of_a_house() {
             assert!(before > 0 && after == 0, "{tile:?} {size}");
         }
     }
+}
+
+#[test]
+fn a_fire_anywhere_is_on_the_right_side_of_large_art() {
+    let mut random = Random(3);
+    let mut counts = [0; 2];
+    for _ in 0..4_000 {
+        let footprint = [0, 1].map(|_| u16::try_from(1 + random.roll(4)).unwrap());
+        // As wide as its footprint, with its front corner in the middle.
+        let [across, down] = footprint.map(u32::from);
+        let house = art(footprint, [across.max(down) * 48, 140]);
+        let place = [0, 1].map(|_| f64::from(random.roll(90)) / 10.0 + 0.05);
+        let [first, last] = [house.tile, [4, 4]].map(|tile| tile.map(|at| at as f64));
+        // How far it is to the footprint along the way to the viewer.
+        let enters = (0..2).map(|axis| first[axis] - place[axis]);
+        let leaves = (0..2).map(|axis| last[axis] + 1.0 - place[axis]);
+        let (enters, leaves) = (
+            enters.fold(f64::MIN, f64::max),
+            leaves.fold(f64::MAX, f64::min),
+        );
+        if enters >= leaves || (enters < 0.0 && leaves > 0.0) {
+            // Beside it, or on it.
+            continue;
+        }
+        let height = f64::from(random.roll(60));
+        let fire = placed(spot(4.0), place, height);
+        let floors = random.roll(2) == 0;
+        let house = [house];
+        let view = if floors { floored(house) } else { among(house) };
+        let [before, after] = around(&with(&view, [fire]), ART);
+        let shows = [before, after][usize::from(enters >= 0.0)];
+        let wrong = before + after - shows;
+        assert!(wrong == 0, "{footprint:?} {place:?} {height} {floors}");
+        counts[usize::from(enters >= 0.0)] += shows;
+    }
+    assert!(counts.iter().all(|count| *count > 300), "{counts:?}");
 }
 
 #[test]
