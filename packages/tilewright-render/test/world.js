@@ -208,11 +208,16 @@ async function run() {
   renderer.submitWorld(placed, { clockMillis: 250 });
   const pivots = await comparison(renderer);
   pivots.picks = picks(renderer);
+  // Without bent ground, every pixel matches.
+  placed.setStretch({ enabled: false });
+  renderer.submitWorld(placed, { clockMillis: 250 });
+  const flatPivots = await comparison(renderer);
   renderer.render();
-  pivots.presentedDifference = colourDifference(
+  flatPivots.presentedDifference = colourDifference(
     canvasPixels(canvas),
     renderer.renderReference().rgba,
   );
+  placed.setStretch({});
   placed.update(37, { pivot: undefined });
   renderer.submitWorld(placed, { clockMillis: 250 });
   pivots.takenAway = await planeDigests(renderer.renderReference());
@@ -429,6 +434,7 @@ async function run() {
     skyless,
     contact,
     pivots,
+    flatPivots,
     stretchedPivot,
     water,
     lake,

@@ -171,6 +171,38 @@ fn a_pivot_scales_with_the_art_and_moves_its_glow() {
     }
 }
 
+/// Without shadows, a pivot does what an offset does: turned and scaled art
+/// takes its light where it lies, also when all of it lies to one side of the
+/// front corner that light bends at.
+#[test]
+fn a_pivot_moves_the_picture_as_an_offset_does() {
+    for footprint in [[1, 1], [2, 1], [1, 3]] {
+        for degrees in [0.0, 30.0] {
+            for [right, down] in [[0.0, 0.0], [7.0, -4.0], [-60.0, 0.0], [90.0, 25.0]] {
+                let mut object = figure([0, 0], 20, 40);
+                object.footprint = footprint;
+                object.rotation_degrees = degrees;
+                object.scale = [2.0, 0.5];
+                object.show_through = 0.5;
+                let mut moved = object.clone();
+                moved.offset_px = [right * 2.0, down * 0.5];
+                let moved_by_pivot = pivoted(object, Some([10.0 - right, 40.0 - down]));
+                let quads = |object| {
+                    let mut view = iso_view(vec![object], HeightField::empty());
+                    view.camera.zoom = 1.5;
+                    view.camera.width = 640;
+                    view.camera.height = 480;
+                    view.lighting = Some(Lighting::default());
+                    quads_of(&view, FIGURE)
+                };
+                let quads = [quads(moved), quads(moved_by_pivot)];
+                assert!(!quads[0].is_empty());
+                assert_eq!(quads[0], quads[1], "{footprint:?} {degrees} {right} {down}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_placed_picture_turns_around_its_own_centre() {
     let middle = |degrees: f32| {
