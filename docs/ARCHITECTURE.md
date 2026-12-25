@@ -86,9 +86,10 @@ removed by semantic ID, heights, settings) and returns exactly the scene
 `compile` gives for the resulting view. An update applies whole or not at all.
 Draw order is kept while only the camera centre, sampling, clear colour,
 cutaway, fog, light and clock change. What an object cut into pieces counts
-towards the limits is kept until it, the floors that cut it, heights, zoom,
-projection or viewport size change. Objects count as listed in ascending semantic ID, so a scene
-never depends on the order of earlier updates.
+towards the limits is kept until it or the floors that cut it change, or the
+heights, levels, surfaces, stretch, slope light, ground ranks, projection, zoom
+or viewport size, or light begins or ends. Objects count as listed in ascending
+semantic ID, so a scene never depends on the order of earlier updates.
 
 - **Projection.** Isometric tiles step by half the tile size along each axis;
   top-down tiles step by the tile size. Switching projection changes only the
