@@ -54,8 +54,8 @@ const LEAST_PULL: f64 = 1e-9;
 const AHEAD_MILLIS: u32 = 16;
 
 /// Most steps towards the moment at which a particle reaches the ground, and
-/// the length in seconds of a step that is the last. Weak drag needs about
-/// three, the strongest up to 15.
+/// the length in seconds of a step that is the last. Weak drag needs a few, the
+/// strongest about 20.
 const LANDING_STEPS: u32 = 40;
 const LAST_LANDING_STEP: f64 = 1e-7;
 
