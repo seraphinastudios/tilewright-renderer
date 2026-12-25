@@ -50,7 +50,7 @@ fn view(objects: Vec<WorldObject>) -> WorldView {
 }
 
 /// The south side of a tile, this high.
-fn south(height: f32) -> ObjectFace {
+pub(crate) fn south(height: f32) -> ObjectFace {
     ObjectFace {
         texture: texture(2),
         rect: None,

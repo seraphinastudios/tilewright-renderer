@@ -33,6 +33,7 @@ import {
   lightFromSky,
   lightStoreys,
   litWorld,
+  surfacesWorld,
   terrainWorld,
   topDownWorld,
   worldTextures,
@@ -388,6 +389,14 @@ async function run() {
   );
   const mood = [...(await renderer.readFrame()).rgba.subarray(0, 4)];
 
+  renderer.resize(288, 224);
+  renderer.submitWorld(surfacesWorld(renderer, textures));
+  const surfaces = await comparison(renderer);
+  const picking = { surfaces: picks(renderer) };
+  // Beside the pillar on the road's top at (2, 4), and tile (5, 7) beside it.
+  picking.road = renderer.pick(132, 112 - 48);
+  picking.below = renderer.pick(144 - 12, 112 + 66);
+
   renderer.resize(224, 192);
   const joined = [];
   const slopes = hillside(renderer, textures.get(101));
@@ -401,7 +410,7 @@ async function run() {
   renderer.submitWorld(terrainWorld(renderer, textures));
   const terrain = await comparison(renderer);
 
-  const picking = { terrain: picks(renderer) };
+  picking.terrain = picks(renderer);
   // Tile (3, 3) is 54 high, 6 px behind the view's centre at (112, 96).
   picking.hill = renderer.pick(112, 96 - 54);
   picking.outside = [renderer.pick(-1, 5), renderer.pick(5, 192), renderer.pick(0, 0)];
@@ -452,6 +461,7 @@ async function run() {
     badShape,
     terrain,
     joined,
+    surfaces,
     lit,
     storeys,
     sky,

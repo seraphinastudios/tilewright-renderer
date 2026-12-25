@@ -348,14 +348,15 @@ renderer.render();
 canvas.addEventListener('pointermove', (event) => {
   const scale = canvas.width / canvas.clientWidth;
   const { object, ground } = renderer.pick(event.offsetX * scale, event.offsetY * scale);
-  // object: 1001, ground: { object: 1, tile: [0, 0], level: 0 }
+  // object: 1001, ground: { object: 1, tile: [0, 0], level: 0, surface: 0 }
 });
 ```
 
 `object` is the topmost pickable object; transparent texels let what is behind
 them through. `ground` is the topmost ground art under the point, whatever
 stands in front of it, and allows for height, levels and cliff faces, which
-belong to their tile. Ground counts even if it is not `pickable`, but not where
+belong to their tile. Its `surface` tells a [bridge](#bridges-and-other-surfaces)
+from what lies below. Ground counts even if it is not `pickable`, but not where
 the cutaway opened it. Both answer for the last submitted frame, so submit a
 moved camera before picking with it, and submit again after `resize()`.
 
@@ -462,6 +463,42 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   is lighting: `setLighting` can then be refused for lights set before it. With
   `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
   within reach.
+
+### Bridges and other surfaces
+
+```ts
+world.setHeights(heights); // the water and its banks
+world.setSurface(0, 1, { origin: [4, 9], width: 2, height: 5, values: road }); // over it, on level 0
+world.put({ id: 3000, tile: [4, 9], surface: 1, anchor: 'ground', texture: planks });
+world.update(player, { tile: [4, 9], surface: 1 }); // steps onto the bridge
+```
+
+- A surface is more ground on the tiles of a level, with its own heights. It
+  bends, takes slope light and contact shadows and is picked as the level's own
+  ground is, and does not join it. Use a level instead for a storey that a
+  cutaway should open or that has its own fog, light and walls.
+- `surface` in `put` says which one an object is on. Without it, it is on the
+  level's own ground. The page decides when somebody changes from one to the
+  other: do so where both have the same height.
+- A surface lies only where `values` has a number. Ground on its other tiles is
+  refused with `invalid-world`, and so are objects on a surface that is not
+  there. `null` removes a surface.
+- Number surfaces from the lowest up. Whoever is on a lower one goes under a
+  higher one where that lies above them.
+- Light, walls and cast shadows stay the level's: a `shadow` falls on a bridge and
+  again on the water below it. Give people on a bridge only a `contact` shadow.
+- `doubleDraw` does nothing for objects below any higher surface of their level: one
+  bridge turns it off for all of its level's own ground.
+- For a road whose steps all bend, set `cliffThreshold` to its largest step and
+  `linkedCorners`: `world.setStretch({ rule: 'max', cliffThreshold: 8, linkedCorners: true })`.
+  Isometric standing art then stands on the bent ground at the front corner of
+  its tile instead of at the tile's own height. Between two tiles, move `z` by
+  the difference of those corners' heights. A `z` below 0 lowers the picture,
+  but the ground then covers only part of what lies below the foot; to sink
+  somebody evenly, clip the art instead.
+- Bridges want `max`: with `mean` or `min`, a bank within the threshold of the
+  water bends down at the corner beside it, and the deck then covers a little of
+  who stands there.
 
 ### Levels, cutaways and fog
 
@@ -585,13 +622,17 @@ use `tilewright_render_web::world::encode_object`.
 | 16–19 | tint (`f32` RGB), greyscale (`f32`) |
 | 20–25 | glow colour (`f32` RGBA), radius (`f32`), pulse in milliseconds (`u32`); zero without the glow flag |
 | 26 | number of frames (`u32`) |
-| 27 | level (`i32`, within `i16`) |
+| 27 | level (`i16`, low half) and surface (`u16`, high half) |
 | 28–30 | shadow height, radius and strength (`f32`); zero without the shadow flag |
 | 31–32 | contact shadow radius and strength (`f32`); zero without the contact flag |
 | 33–38 | water size, speed, flow x and y, ripple and glint (`f32`); zero without the water flag |
 | 39 | how strongly it shows through what covers it (`f32`) |
 | 40 | number of faces (`u32`) |
 | 41 | number of shapes (`u32`) |
+
+Up to 0.28, word 27 was the level alone, as an `i32`. For level 0 and above such
+a record still reads the same; one below 0 now names surface 65535 and is
+refused, so write the level as an `i16` and the surface as 0.
 
 With bit 7, one more frame record with no duration follows the animation's:
 the cliff art.
