@@ -187,7 +187,7 @@ impl Projector {
         });
         let pieces = SPLIT_PIECES[usize::from(!object.faces.is_empty())];
         let fits = strips <= (MAXIMUM_PIECES[0] / pieces) as f64;
-        (fits && (counts != [1, 1] || object.underfoot)).then(|| Strips {
+        (fits && (counts != [1, 1] || object.underfoot)).then_some(Strips {
             counts,
             footprint: object.footprint,
             underfoot: object.underfoot,

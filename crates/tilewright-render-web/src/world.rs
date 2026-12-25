@@ -971,7 +971,7 @@ mod tests {
                 .unwrap_err()
                 .contains("ends inside an animation")
         );
-        assert!(with_word(1, 1 << 13).contains("unknown object flag"));
+        assert!(with_word(1, 1 << 14).contains("unknown object flag"));
         assert!(with_word(1, 3 << 4).contains("unknown animation mode"));
         assert!(with_word(1, 8).contains("glow values without"));
         assert!(with_word(1, 4).contains("shadow values without"));

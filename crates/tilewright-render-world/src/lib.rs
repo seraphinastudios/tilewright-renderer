@@ -54,7 +54,7 @@ use large::{AllStrips, Part, TILE_QUADS, TilePiece};
 use levels::{cut_away, levels_ok, sight_ok};
 use light::{LightCache, TILE_OFFSET, level_name, light_ok, light_quads};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     fmt,
     sync::Arc,
 };
@@ -1089,6 +1089,25 @@ struct Order {
     strips: AllStrips,
 }
 
+/// Where the places of each object start: one for each tile of ground, one
+/// for anything else.
+fn first_places(objects: &[&WorldObject], projector: &Projector) -> Vec<usize> {
+    objects
+        .iter()
+        .scan(0, |next, object| {
+            let tiles = object.footprint.map(usize::from);
+            let places = if projector.tiled(object) {
+                tiles[0] * tiles[1]
+            } else {
+                1
+            };
+            let first = *next;
+            *next += places;
+            Some(first)
+        })
+        .collect()
+}
+
 /// Validates a view and returns its draws in painter order. They do
 /// not depend on the camera centre, the clock or the viewport.
 ///
@@ -1125,22 +1144,7 @@ fn draw_order(
         .collect();
     check_emission(view, objects, &projector, limits)?;
     let places = projector.ground_after(view, objects, &strips);
-    // Where the places of each object start: one for each tile of ground, one
-    // for anything else.
-    let first_places: Vec<usize> = objects
-        .iter()
-        .scan(0, |next, object| {
-            let tiles = object.footprint.map(usize::from);
-            let places = if projector.tiled(object) {
-                tiles[0] * tiles[1]
-            } else {
-                1
-            };
-            let first = *next;
-            *next += places;
-            Some(first)
-        })
-        .collect();
+    let first_places = first_places(objects, &projector);
     let mut entries: Vec<(OrderKey, Option<OrderKey>, Draw)> = Vec::with_capacity(draws);
     for (index, object) in objects.iter().enumerate() {
         let sequence = u32::try_from(index).map_err(|_| Error::InvalidValue)?;
@@ -1214,6 +1218,9 @@ fn draw_order(
     })
 }
 
+/// The quads of an object in strips, each with the part it belongs to.
+type Pieces = (Vec<Part>, Vec<Quad>);
+
 /// Projects a view's draws into a scene.
 ///
 /// With `check`, every frame of every animation is checked and charged as if
@@ -1252,27 +1259,34 @@ fn emit_scene(
         cuts,
         strips,
     } = order;
-    let mut worked: HashMap<(u32, bool), Vec<(Part, Quad)>> = HashMap::new();
+    // Per object in strips, the quads of all of them and of their repeats.
+    let mut worked: Vec<[Option<Pieces>; 2]> = vec![[None, None]; strips.len()];
     for (order, draw) in draws.iter().enumerate() {
         let object = objects
             .get(draw.object as usize)
             .copied()
             .ok_or(Error::InvalidValue)?;
         let painter_order = u32::try_from(order).map_err(|_| Error::InvalidValue)?;
-        let animation = &object.animation;
-        animation.ends_into(&mut ends);
-        let shown = animation.frames[animation.locate(&ends, view.clock_millis).0];
         let sight = Sight::of(view, object, cut.get(draw.object as usize) == Some(&true));
         let last_pixels = matches!(draw.part, Part::LastPixels(..));
         let found = storeys::find(cuts, draw.object);
-        let strips = large::find(strips, draw.object);
-        let split = strips.is_some() && !last_pixels;
+        let place = strips.binary_search_by_key(&draw.object, |(index, _)| *index);
+        let place = place.ok();
+        let strips = place.map(|place| strips[place].1);
+        let split = place.filter(|_| !last_pixels);
         // Strips of one object are parts of the same quads: its first draw
         // works out all of them.
-        let key = (draw.object, draw.repeat);
+        let repeat = usize::from(draw.repeat);
         let first = quads.len();
-        if !split || !worked.contains_key(&key) {
-            let part = if split { Part::Whole } else { draw.part };
+        if split.is_none_or(|place| worked[place][repeat].is_none()) {
+            let animation = &object.animation;
+            animation.ends_into(&mut ends);
+            let shown = animation.frames[animation.locate(&ends, view.clock_millis).0];
+            let part = if split.is_some() {
+                Part::Whole
+            } else {
+                draw.part
+            };
             let mut cutter = (found.is_some() || strips.is_some())
                 .then(|| projector.cutter(view, objects, cut, object, found, strips, part, check))
                 .flatten();
@@ -1291,7 +1305,11 @@ fn emit_scene(
                 visible.then_some(&mut quads),
             )?;
             let mut made = Vec::new();
-            let target = if split { &mut made } else { &mut quads };
+            let target = if split.is_some() {
+                &mut made
+            } else {
+                &mut quads
+            };
             let mut costliest = projector.emit(
                 view,
                 object,
@@ -1303,9 +1321,9 @@ fn emit_scene(
                 cutter.as_mut(),
                 visible.then_some(target),
             )?;
-            if let Some(cutter) = cutter.as_mut().filter(|_| split) {
+            if let (Some(place), Some(cutter)) = (split, &mut cutter) {
                 let parts = std::mem::take(&mut cutter.parts);
-                worked.insert(key, parts.into_iter().zip(made).collect());
+                worked[place][repeat] = Some((parts, made));
             }
             if check && !draw.repeat {
                 let mut pieces = cutter.as_ref().map_or(0, |cutter| cutter.pieces);
@@ -1347,8 +1365,11 @@ fn emit_scene(
                 }
             }
         }
-        if let Some(made) = worked.get(&key).filter(|_| split) {
-            let own = made.iter().filter(|(part, _)| *part == draw.part);
+        if let Some((parts, made)) = split.and_then(|place| worked[place][repeat].as_ref()) {
+            let own = parts
+                .iter()
+                .zip(made)
+                .filter(|(part, _)| **part == draw.part);
             quads.extend(own.map(|(_, quad)| Quad {
                 painter_order,
                 ..*quad

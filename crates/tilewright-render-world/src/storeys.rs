@@ -531,7 +531,7 @@ impl Projector {
     /// Adds the pieces of a quad with these `corners` that `cutter` leaves of
     /// it, or the whole quad if no floor reaches it. As [`Self::push`]
     /// otherwise.
-    #[allow(clippy::large_types_passed_by_value)]
+    #[allow(clippy::large_types_passed_by_value, clippy::too_many_lines)]
     pub(crate) fn push_cut(
         &self,
         cutter: &mut Cutter,
@@ -627,7 +627,7 @@ impl Projector {
                         }
                         _ => true,
                     };
-                    if wanted {
+                    if wanted && cutter.check {
                         cost = cost.saturating_add(self.piece_cost(shape, quad.glow));
                         cutter.pieces += most_pieces(shape);
                     }
