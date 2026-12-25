@@ -20,7 +20,7 @@ use crate::{
     surfaces::Terrain,
 };
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
     ops::Bound,
@@ -241,29 +241,62 @@ struct Grounded {
     there: bool,
 }
 
-impl Grounded {
-    fn new(view: &WorldView, projector: &Projector, stand: Stand) -> Self {
-        let at = stand.place.at.tile;
-        let tile = at.map(tile_of);
-        let terrain = Terrain::at(view, stand.level, stand.surface);
-        let height = match projector.projection {
-            Projection::Isometric { .. } => {
-                #[allow(clippy::cast_precision_loss)]
-                let inside = [0, 1].map(|axis| at[axis] - tile[axis] as f64);
-                blend(&projector.surface_corners(terrain, tile), inside)
-            }
-            // Seen from above, tiles are level.
-            Projection::TopDown { .. } => {
-                f64::from(terrain.heights.get(tile[0], tile[1]).unwrap_or(0)) + terrain.elevation
-            }
-        };
+/// The ground under effects. Places in a row are mostly on the same tile.
+struct Grounds<'view> {
+    view: &'view WorldView,
+    projector: &'view Projector,
+    last: Option<(TileKey, [f64; 4], bool)>,
+}
+
+impl<'view> Grounds<'view> {
+    fn new(view: &'view WorldView, projector: &'view Projector) -> Self {
         Self {
-            stand,
-            ground: height * f64::from(projector.stretch.pixels_per_unit),
-            there: exists(view, stand.level, stand.surface),
+            view,
+            projector,
+            last: None,
         }
     }
 
+    fn under(&mut self, stand: Stand) -> Grounded {
+        let at = stand.place.at.tile;
+        let key = (stand.level, stand.surface, at.map(tile_of));
+        let (tile, corners, there) = match self.last {
+            Some((last, corners, there)) if last == key => (last.2, corners, there),
+            _ => {
+                let corners = self.corners(key);
+                let there = exists(self.view, stand.level, stand.surface);
+                self.last = Some((key, corners, there));
+                (key.2, corners, there)
+            }
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let height = match self.projector.projection {
+            Projection::Isometric { .. } => {
+                blend(&corners, [0, 1].map(|axis| at[axis] - tile[axis] as f64))
+            }
+            // Seen from above, tiles are level.
+            Projection::TopDown { .. } => corners[0],
+        };
+        Grounded {
+            stand,
+            ground: height * f64::from(self.projector.stretch.pixels_per_unit),
+            there,
+        }
+    }
+
+    fn corners(&self, (level, surface, tile): TileKey) -> [f64; 4] {
+        let terrain = Terrain::at(self.view, level, surface);
+        match self.projector.projection {
+            Projection::Isometric { .. } => self.projector.surface_corners(terrain, tile),
+            Projection::TopDown { .. } => {
+                let height = terrain.heights.get(tile[0], tile[1]).unwrap_or(0);
+                [f64::from(height) + terrain.elevation; 4]
+            }
+        }
+    }
+}
+
+impl Grounded {
     /// The pixel of a point this far above the ground here.
     fn screen(&self, projector: &Projector, [x, y]: [f64; 2], above: f64) -> [f64; 2] {
         let [across, down] = projector.world(x, y, 0.0);
@@ -640,16 +673,17 @@ impl<'view> Active<'view> {
             id,
             moment,
             opacity,
-            now: Grounded::new(view, projector, stand),
+            now: Grounds::new(view, projector).under(stand),
             stays,
             away: x * x + y * y,
         };
-        (opacity > 0.0 && active.near_view(view, projector)).then_some(active)
+        (opacity > 0.0 && active.near_view(&mut Grounds::new(view, projector))).then_some(active)
     }
 
     /// Whether any of its particles could be in view, wherever chance puts
     /// them.
-    fn near_view(&self, view: &WorldView, projector: &Projector) -> bool {
+    fn near_view(&self, grounds: &mut Grounds<'_>) -> bool {
+        let projector = grounds.projector;
         let reach = self.placed.effect.reach();
         // The tallest picture for its width.
         let tall = self
@@ -690,16 +724,7 @@ impl<'view> Active<'view> {
                     .placed
                     .way
                     .stands()
-                    .any(|stand| shows(&Grounded::new(view, projector, *stand))))
-    }
-
-    /// Where it was at a clock.
-    fn at(&self, clock: u64) -> Stand {
-        if self.stays {
-            self.now.stand
-        } else {
-            self.placed.way.at(clock, self.placed.stand())
-        }
+                    .any(|stand| shows(&grounds.under(*stand))))
     }
 
     /// The textures of its emitters' pictures, one for each that has any.
@@ -725,22 +750,31 @@ impl<'view> Active<'view> {
         mut each: impl FnMut(Found),
     ) {
         let placed = self.placed;
-        // Many are born together, or one after another at the same clock.
-        let mut last = (self.moment.clock_millis, self.now);
+        // Asked for each particle, and right after for its ground.
+        let asked = Cell::new((self.moment.clock_millis, self.now.stand));
+        let next = Cell::new(0);
+        let at = |clock| {
+            let (last, stand) = asked.get();
+            if self.stays || clock == last {
+                return stand;
+            }
+            let mut step = next.get();
+            let stand = placed.way.near(&mut step, clock, placed.stand());
+            next.set(step);
+            asked.set((clock, stand));
+            stand
+        };
+        let mut grounds = Grounds::new(view, projector);
         placed.effect.particles(
             &self.moment,
-            |clock| self.at(clock).place,
+            |clock| at(clock).place,
             |one| {
                 // What is carried is where the effect is, all else where it
                 // was born.
                 let its = if self.stays || one.carried {
                     self.now
                 } else {
-                    if last.0 != one.birth_millis {
-                        let stand = self.at(one.birth_millis);
-                        last = (one.birth_millis, Grounded::new(view, projector, stand));
-                    }
-                    last.1
+                    grounds.under(at(one.birth_millis))
                 };
                 if !its.there {
                     return;

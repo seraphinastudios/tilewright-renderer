@@ -412,7 +412,7 @@ fn an_ended_effect_burns_out_and_is_forgotten() {
     assert!(world.view().effects[&1].way.is_empty());
 }
 
-/// An hour of steps, for short and long lives, few and many frames a second,
+/// Minutes of steps, for short and long lives, few and many frames a second,
 /// jumps now and then, always and never.
 #[test]
 fn a_way_stays_short_however_long_it_is() {

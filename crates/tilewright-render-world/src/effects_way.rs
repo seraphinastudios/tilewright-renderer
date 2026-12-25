@@ -71,11 +71,23 @@ impl EffectWay {
 
     /// Where the effect was at a clock, if it is at `now` since its last step.
     pub(crate) fn at(&self, clock: u64, now: Stand) -> Stand {
-        let next = self.steps.partition_point(|step| step.clock <= clock);
-        let Some(after) = self.steps.get(next) else {
+        self.near(&mut self.steps.len(), clock, now)
+    }
+
+    /// The same. `next` is where to start to look for the step after the clock:
+    /// particles are born one after another, so the next one is close.
+    pub(crate) fn near(&self, next: &mut usize, clock: u64, now: Stand) -> Stand {
+        let steps = &self.steps[..];
+        while *next > 0 && steps[*next - 1].clock > clock {
+            *next -= 1;
+        }
+        while steps.get(*next).is_some_and(|step| step.clock <= clock) {
+            *next += 1;
+        }
+        let Some(after) = steps.get(*next) else {
             return now;
         };
-        let Some(before) = next.checked_sub(1).map(|last| self.steps[last]) else {
+        let Some(before) = next.checked_sub(1).map(|last| &steps[last]) else {
             return after.stand;
         };
         if after.jump {
