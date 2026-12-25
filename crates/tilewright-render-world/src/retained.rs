@@ -390,6 +390,9 @@ impl RetainedWorld {
     /// the camera centre, the sampling, the clear colour, the clock, the
     /// cutaway, the fog and the light may differ, but light may not begin or
     /// end.
+    ///
+    /// [`Charges`] follow the same comparison. They need less: the slope light,
+    /// the ground ranks and `cut_at_floors` itself are here only for the order.
     fn keeps_settings(&self, update: &WorldUpdate, camera: Camera) -> bool {
         let last = self.settings.camera;
         update.heights.is_none()
