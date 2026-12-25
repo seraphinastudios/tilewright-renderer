@@ -234,6 +234,7 @@ impl RetainedWorld {
     /// on its own, and [`UpdateError::World`] wherever
     /// [`compile`](crate::compile) refuses the whole view. The world then
     /// stays exactly as it was: the entire update is dropped.
+    #[allow(clippy::too_many_lines)]
     pub fn frame(
         &mut self,
         update: WorldUpdate,
@@ -348,9 +349,10 @@ impl RetainedWorld {
         }
     }
 
-    /// The scene of `view`, with the draw order and the cut objects if they
-    /// were not kept.
-    #[allow(clippy::type_complexity)]
+    /// The scene of `view`, with the cut objects if they were not kept.
+    /// `order` becomes that of the view: kept or repaired if `changed` allows
+    /// it.
+    #[allow(clippy::too_many_arguments)]
     fn compiled(
         &self,
         view: &WorldView,

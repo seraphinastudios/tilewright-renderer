@@ -15,7 +15,10 @@ use super::{
     face_tests::south,
     tests::{field, texture},
 };
-use crate::{repair::REPAIRED, storeys::Charges};
+use crate::{
+    repair::{MOST, REPAIRED},
+    storeys::Charges,
+};
 use std::sync::Arc;
 use tilewright_scene::{Quad, Sampling, SceneLimits, SemanticId};
 
@@ -1868,4 +1871,61 @@ fn steps_are_refused_like_a_new_world() {
         }
     }
     assert!(refused.iter().all(|count| *count > 300), "{refused:?}");
+}
+
+#[test]
+fn only_plain_steps_are_repaired() {
+    let mut numbers = Numbers(31);
+    let start = crowd(&mut numbers, false);
+    let somebody = WorldObject {
+        semantic_id: SemanticId(500),
+        ..art(20, 40)
+    };
+    let step = |change: fn(&mut WorldObject)| {
+        let mut next = somebody.clone();
+        change(&mut next);
+        let mut update = WorldUpdate::default();
+        update.put(next);
+        update
+    };
+    let mut leaves = WorldUpdate::default();
+    leaves.remove(SemanticId(500));
+    let mut comes = step(|_| {});
+    comes.put(WorldObject {
+        semantic_id: SemanticId(501),
+        ..somebody.clone()
+    });
+    let mut many = step(|next| next.tile = [3, 3]);
+    let crowd = (600..600 + MOST as u32).map(|id| WorldObject {
+        semantic_id: SemanticId(id),
+        ..somebody.clone()
+    });
+    crowd.clone().for_each(|object| many.put(object));
+    let raised = WorldUpdate {
+        heights: Some(HeightField::empty()),
+        ..step(|next| next.tile = [3, 3])
+    };
+    let cases = [
+        ("a step", step(|next| next.tile = [3, 3]), true),
+        ("a wider place", step(|next| next.footprint = [2, 1]), false),
+        ("another level", step(|next| next.level = 1), false),
+        ("another surface", step(|next| next.surface = 1), false),
+        ("overhead", step(|next| next.overhead = true), false),
+        ("ground", step(|next| next.anchor = Anchor::Ground), false),
+        ("somebody leaves", leaves, false),
+        ("somebody comes", comes, false),
+        ("too many", many, false),
+        ("other heights", raised, false),
+    ];
+    for (what, update, repaired) in cases {
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        let mut first = all_of(&start);
+        first.put(somebody.clone());
+        crowd.clone().for_each(|object| first.put(object));
+        world.frame(first, start.camera, 0).unwrap();
+        let before = REPAIRED.get();
+        world.frame(update, start.camera, 0).unwrap();
+        assert_eq!(REPAIRED.get() - before, usize::from(repaired), "{what}");
+        world.assert_order(what);
+    }
 }
