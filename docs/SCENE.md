@@ -153,9 +153,10 @@ part of the world, under its bloom, vignette and grade.
 
 Everything about a pixel is worked out in whole numbers, and the colour is
 multiplied with the opacity before it reaches the blending unit. That leaves it a
-single product to round, which is never in doubt. So particles add no difference
-between renderers, however many lie on each other; the corpus case `particles`
-allows none. Sums end at 255: many bright particles in one spot burn out to white.
+single product to round, which no value puts in doubt. Where the unit rounds it to
+the nearest, particles give the same picture as the reference to the last bit,
+however many lie on each other. Mesa's software renderer in version 25.2 rounds 24
+of the 65,536 products the wrong way, by one step. Sums end at 255: many bright particles in one spot burn out to white.
 
 A particle takes no light. Callers multiply light into the colour of smoke or
 snow. Its bounds count towards `maximum_raster_samples`, and the textures of runs

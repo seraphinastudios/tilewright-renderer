@@ -4,15 +4,13 @@
 /// Maximum absolute difference in one RGBA8 channel for a named corpus case.
 ///
 /// Software Vulkan measurements require two steps for these two fixtures;
-/// particles are worked out in whole numbers and must match exactly; every
-/// other case, including unknown names, retains the one-step contract.
+/// every other case, including unknown names, retains the one-step contract.
 /// This allowance never applies to semantic, depth or coverage planes.
 /// See `corpus/README.md` for the measured color contract and provenance.
 #[must_use]
 pub fn corpus_maximum_rgba_channel_difference(name: &str) -> u8 {
     match name {
         "structural-fog-ui" | "shared-ui-dpi-125" => 2,
-        "particles" => 0,
         _ => 1,
     }
 }
@@ -26,7 +24,6 @@ mod tests {
         // An unexpected two-step error must still fail every other fixture,
         // including the same shared UI at 1.5 DPI and misspelled/new cases.
         let difference = 24_u8.abs_diff(22);
-        assert_eq!(corpus_maximum_rgba_channel_difference("particles"), 0);
         for name in [
             "overlap-square",
             "unaligned-wide",

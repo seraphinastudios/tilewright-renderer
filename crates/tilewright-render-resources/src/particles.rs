@@ -16,8 +16,8 @@ const EDGE: i32 = 1_024;
 ///
 /// The colour is already multiplied with the opacity, so a pixel becomes
 /// `added + behind * (255 - covered) / 255`, rounded, and at most 255. That
-/// leaves a blending unit one multiplication, whose rounding is never in
-/// doubt.
+/// leaves a blending unit one multiplication, so one that rounds to the
+/// nearest gives exactly this.
 #[must_use]
 pub fn particle_rgba8<T: Texels>(
     particle: &Particle,

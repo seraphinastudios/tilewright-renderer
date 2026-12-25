@@ -672,7 +672,7 @@
       "width": 200,
       "height": 120,
       "clock_millis": 375,
-      "maximum_rgba_channel_difference": 0,
+      "maximum_rgba_channel_difference": 1,
       "performance": {
         "maximum_cpu_micros": 500000,
         "quad_count": 31,
