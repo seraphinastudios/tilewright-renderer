@@ -213,6 +213,23 @@ never depends on the order of earlier updates.
     shaft when it stands high enough. Where the caller has no upper level to
     draw, a level with floors alone still covers what is below. Rock with rock
     all around it shows its top.
+  - *Tops of walls.* A face marked as the top of a wall (`ObjectFace::wall_top`,
+    which wall shapes set on theirs) is not shaded by walls of its own level. It
+    goes evenly from the light on the ground to the sky's light above the walls
+    by its height in its storey, so a low wall in the shade stays nearly as dark
+    as its front, and one as high as its storey is shaded only by walls of the
+    levels above, by floors farther up or to the side and by taller objects. On
+    a tile with a floor of the next level right over it, a top keeps the light
+    on the ground at every height, or more. A storey reaches up to the
+    next level, or to the sky's `wall_height` on the highest one. Lamps light
+    such a face as they do any, though one lower than its storey is lit as if
+    `fade_height` were at least the storey's height. A marked face above the top
+    of its storey, in a storey of no height or without a sky shows what all other
+    art does. The light on tops is kept beside a level's own, only for levels that
+    show one, and in room of its own, so it never makes other light coarser, and
+    where the camera is does not matter. Only in a view of more than 42 levels
+    with `facing` has a light field too few layers for it. There marked faces show
+    what all other art does.
   - *Object shadows.* An object with a `shadow` stands in the sky's light as an
     upright column, and shades the ground and what stands there, but not
     itself or the ground of its own level that it covers. Shadows fall as if the

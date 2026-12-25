@@ -19,7 +19,8 @@ use std::{
     sync::Arc,
 };
 use tilewright_scene::{
-    LIGHT_STEPS, LightField, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad, QuadLight,
+    LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad,
+    QuadLight,
 };
 
 /// Most lights a view may have.
@@ -40,6 +41,10 @@ pub const MAXIMUM_LIGHT_HEIGHT: f32 = 4_096.0;
 /// lights that move should stay far below it. A view without lighting does no
 /// such work, so there they are not counted.
 pub const MAXIMUM_LIT_SAMPLES: u64 = 1 << 21;
+
+/// Most samples of a field but for the light on tops of walls. That has never
+/// more layers than the rest, so there is always room for it.
+const MAXIMUM_PLAIN_SAMPLES: usize = MAXIMUM_LIGHT_SAMPLES / 2;
 
 /// Lights a view. Without it, art shows as it was drawn.
 ///
@@ -1732,6 +1737,11 @@ struct Inputs {
     /// Those of them with faces that take only the light in front of them,
     /// whose edges the field holds as more levels after all others.
     faced: Vec<i16>,
+    /// Those with tops of walls, whose light comes after that, and how much of
+    /// the lamps' light high up shows at the top of their storey.
+    topped: Vec<(i16, f32)>,
+    /// The tiles whose light those show.
+    tops: Arc<Shown>,
     storeys: Vec<(i16, f64)>,
     lights: BTreeMap<u32, Light>,
     brightness: Vec<f32>,
@@ -1741,6 +1751,16 @@ struct Inputs {
     fog_style: FogStyle,
     /// Which of the sky's lights it has, by [`SkyCache::revision`].
     sky: Option<u64>,
+}
+
+impl Inputs {
+    /// What [`Self::topped`] says of a level.
+    fn share(&self, level: i16) -> Option<f32> {
+        let place = self
+            .topped
+            .binary_search_by_key(&level, |(level, _)| *level);
+        Some(self.topped[place.ok()?].1)
+    }
 }
 
 /// What a world keeps of its light between frames. It only saves work: a
@@ -1762,18 +1782,55 @@ const FIELD_STEP: i64 = CHUNK;
 /// levels as [`level_name`] does.
 pub(crate) const TILE_OFFSET: i64 = 1 << 15;
 
-/// Names the level at an index of a view's, and whether only the light in front
-/// of a face counts.
-#[allow(clippy::cast_possible_truncation)]
-pub(crate) const fn level_name(index: usize, faced: bool) -> u16 {
-    index as u16 * 2 + faced as u16
+/// Which of a level's light a quad shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Part {
+    All,
+    /// Only that in front of a face.
+    Faced,
+    /// That on the tops of walls.
+    Tops,
 }
 
-/// The level that [`level_name`] named, and whether only the light in front of
-/// a face counts.
-fn level_of(light: &QuadLight, storeys: &[(i16, f64)]) -> (i16, bool) {
-    let (number, _) = storeys[usize::from(light.level / 2)];
-    (number, light.level % 2 == 1)
+/// Names the level at an index of a view's; a [`Part`] adds its number.
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) const fn level_name(index: usize) -> u16 {
+    index as u16 * 3
+}
+
+/// The level that [`level_name`] named, and which of its light counts, given how
+/// high its storeys are. A top of a wall above that of its storey is as any face.
+fn level_of(light: &QuadLight, storeys: &[(i16, f64)], tall: &[f32]) -> (i16, Part) {
+    let index = usize::from(light.level / 3);
+    let within = |at: &[f32; 3]| at[2] <= tall[index] * (1.0 + 1.0e-5);
+    let part = match light.level % 3 {
+        1 => Part::Faced,
+        2 if tall[index] > 0.0 && light.at.iter().all(within) => Part::Tops,
+        _ => Part::All,
+    };
+    (storeys[index].0, part)
+}
+
+/// How high the walls of each level reach, in units of the height at which
+/// lights are faded, or 0 if nothing says so. Without a sky it does not matter,
+/// nor with more levels than a field has layers for if all of them showed tops
+/// of walls: what is in view must not decide how those look.
+#[allow(clippy::cast_possible_truncation)]
+fn tall(view: &WorldView, storeys: &[(i16, f64)], fade_height: f32) -> Vec<f32> {
+    let full = f64::from(fade_height).max(1.0);
+    let parts = 2 + usize::from(view.lighting.is_some_and(|lighting| lighting.facing));
+    let room = storeys.len() * parts <= MAXIMUM_LIGHT_LEVELS as usize;
+    let height = |index: usize| {
+        let Some(sky) = view.sky.filter(|_| room) else {
+            return 0.0;
+        };
+        storeys
+            .get(index + 1)
+            .map_or(f64::from(sky.wall_height), |next| next.1 - storeys[index].1)
+    };
+    (0..storeys.len())
+        .map(|index| (height(index) / full) as f32)
+        .collect()
 }
 
 /// The tiles whose light any quad shows, in squares of [`FIELD_STEP`] tiles of
@@ -1878,16 +1935,19 @@ struct Extent {
     levels: Vec<i16>,
     /// Those with faces that take only the light in front of them.
     faced: Vec<i16>,
+    /// Those with tops of walls.
+    topped: Vec<i16>,
     /// Their first tile and the one after their last, from the camera's.
     first: [i64; 2],
     end: [i64; 2],
 }
 
 impl Extent {
-    fn new(quads: &[Quad], storeys: &[(i16, f64)]) -> Self {
+    fn new(quads: &[Quad], storeys: &[(i16, f64)], tall: &[f32]) -> Self {
         let mut extent = Self {
             levels: Vec::new(),
             faced: Vec::new(),
+            topped: Vec::new(),
             first: [i64::MAX; 2],
             end: [i64::MIN; 2],
         };
@@ -1897,10 +1957,12 @@ impl Extent {
             }
         };
         for light in quads.iter().filter_map(|quad| quad.light) {
-            let (number, is_faced) = level_of(&light, storeys);
+            let (number, part) = level_of(&light, storeys, tall);
             add(&mut extent.levels, number);
-            if is_faced {
-                add(&mut extent.faced, number);
+            match part {
+                Part::All => {}
+                Part::Faced => add(&mut extent.faced, number),
+                Part::Tops => add(&mut extent.topped, number),
             }
             for axis in 0..2 {
                 let [start, end] = [axis, axis + 2].map(|at| i64::from(light.tiles[at]));
@@ -1916,7 +1978,8 @@ impl Extent {
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss
+    clippy::cast_precision_loss,
+    clippy::too_many_lines // One step after another.
 )]
 pub(crate) fn light_quads(
     view: &WorldView,
@@ -1933,16 +1996,18 @@ pub(crate) fn light_quads(
         return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
     }
     let storeys = storeys(view);
+    let tall = tall(view, &storeys, lighting.fade_height);
     let Extent {
         levels,
         faced,
+        topped,
         mut first,
         mut end,
-    } = Extent::new(quads, &storeys);
+    } = Extent::new(quads, &storeys, &tall);
     if levels.is_empty() {
         return Ok(None);
     }
-    let budget = MAXIMUM_LIGHT_SAMPLES as i64 / (2 * (levels.len() + faced.len()) as i64);
+    let budget = MAXIMUM_PLAIN_SAMPLES as i64 / (2 * (levels.len() + faced.len()) as i64);
     let mut span = [0; 2];
     for axis in 0..2 {
         // On whole steps of the world, whatever the camera.
@@ -1972,16 +2037,24 @@ pub(crate) fn light_quads(
     }
     let size = span.map(|side| side as u32);
     let mut shown = Shown::new(first, size, &levels);
+    let mut tops = Shown::new(first, size, &topped);
     for quad in &mut *quads {
         let Some(light) = &mut quad.light else {
             continue;
         };
-        let (number, is_faced) = level_of(light, &storeys);
+        let (number, part) = level_of(light, &storeys, &tall);
         let place = |levels: &[i16]| levels.binary_search(&number).unwrap_or(0);
-        light.level = if is_faced {
-            levels.len() + place(&faced)
-        } else {
-            place(&levels)
+        if part == Part::Tops {
+            // From the ground's light to that above the walls, evenly.
+            let tall = tall[usize::from(light.level / 3)];
+            for at in &mut light.at {
+                at[2] = (at[2] / tall).clamp(-65_536.0, 1.0);
+            }
+        }
+        light.level = match part {
+            Part::Faced => levels.len() + place(&faced),
+            Part::Tops => levels.len() + faced.len() + place(&topped),
+            Part::All => place(&levels),
         } as u16;
         for axis in 0..2 {
             let shift = camera_tile[axis] - first[axis];
@@ -1992,15 +2065,22 @@ pub(crate) fn light_quads(
             light.tiles[axis + 2] =
                 place(light.tiles[axis + 2]).clamp(start + 1, span[axis]) as u16;
             // Points off the edge of a faced tile say which edge they are on.
-            let shift = shift + i64::from(is_faced) * (start - first_tile);
+            let shift = shift + i64::from(part == Part::Faced) * (start - first_tile);
             for at in &mut light.at {
                 at[axis] = (f64::from(at[axis]) + shift as f64).clamp(-65_536.0, 65_536.0) as f32;
             }
         }
         let corner = |from| [0, 1].map(|axis| first[axis] + i64::from(light.tiles[from + axis]));
         shown.add(place(&levels), corner(0), corner(2));
+        if part == Part::Tops {
+            tops.add(place(&topped), corner(0), corner(2));
+        }
     }
     let front = front(view.camera.projection);
+    let share = |level: i16| {
+        let place = storeys.binary_search_by_key(&level, |(level, _)| *level);
+        (level, place.map_or(0.0, |place| tall[place].min(1.0)))
+    };
     let inputs = Inputs {
         lighting,
         front,
@@ -2009,6 +2089,8 @@ pub(crate) fn light_quads(
         levels,
         shown: Arc::new(shown),
         faced,
+        topped: topped.into_iter().map(share).collect(),
+        tops: Arc::new(tops),
         storeys,
         lights: view.lights.clone(),
         brightness: flicker(view),
@@ -2087,6 +2169,7 @@ fn sky(
         levels: inputs.levels.clone(),
         shown: Arc::clone(&inputs.shown),
         faced: inputs.faced.clone(),
+        tops: Arc::clone(&inputs.tops),
         storeys: inputs.storeys.clone(),
         walls: view.walls.clone(),
     };
@@ -2107,8 +2190,8 @@ fn view_tiles(camera: &Camera) -> usize {
             width * height / (f64::from(tile_size) * f64::from(tile_size))
         }
     };
-    // No view has more tiles than light has samples.
-    tiles.min(f64::from(MAXIMUM_LIGHT_SAMPLES as u32)) as usize
+    // No view has more tiles than its light has samples.
+    tiles.min(f64::from(MAXIMUM_PLAIN_SAMPLES as u32)) as usize
 }
 
 #[cfg(test)]
@@ -2155,13 +2238,25 @@ impl Changes {
             let Some((last, before)) = before else {
                 return squares.clone();
             };
-            if Arc::ptr_eq(&last.shown, &inputs.shown) {
+            let tops = inputs.tops.level(*level).unwrap_or_default();
+            // The lamps and the sky note a storey's new height as well. This does
+            // not count on it.
+            let tops_before = last
+                .tops
+                .level(*level)
+                .filter(|_| last.share(*level) == inputs.share(*level))
+                .unwrap_or_default();
+            if Arc::ptr_eq(&last.shown, &inputs.shown) && tops == tops_before {
                 return vec![false; squares.len()];
             }
             let places = (0..squares.len()).map(|place| shown.square_at(place));
             places
                 .zip(squares)
-                .map(|(square, shows)| *shows && !last.shown.square(before, square))
+                .map(|(square, shows)| {
+                    *shows && !last.shown.square(before, square)
+                        || inputs.tops.square(tops, square)
+                            && !last.tops.square(tops_before, square)
+                })
                 .collect()
         });
         Self {
@@ -2281,7 +2376,7 @@ fn field(
     }
     refresh(inputs, earlier, masks, &mut changes);
     let steps = inputs.lighting.steps;
-    let count = inputs.levels.len() + inputs.faced.len();
+    let count = inputs.levels.len() + inputs.faced.len() + inputs.topped.len();
     let layers = Layers {
         across: inputs.size[0] as usize * steps as usize,
         down: inputs.size[1] as usize * steps as usize,
@@ -2291,6 +2386,8 @@ fn field(
     let mut sums = Sums::new(steps as usize);
     for (index, level) in inputs.levels.iter().enumerate() {
         let faces = inputs.faced.binary_search(level).ok();
+        let place = |(level, _): &(i16, f32)| *level;
+        let tops = inputs.topped.binary_search_by_key(level, place).ok();
         let squares = &changes.squares[index];
         if !squares.contains(&true) {
             continue;
@@ -2299,7 +2396,15 @@ fn field(
         let light = Plane::new(inputs, *level, sky, masks);
         for place in (0..squares.len()).filter(|place| squares[*place]) {
             let square = changes.shown.square_at(place);
-            light.write(square, &mut sums, layers.of(&mut samples, index));
+            light.sum(square, &mut sums);
+            light.write(square, None, &sums, layers.of(&mut samples, index));
+            if let Some(tops) = tops
+                && inputs.tops.levels[tops].1[place]
+            {
+                let layer = inputs.levels.len() + inputs.faced.len() + tops;
+                let share = Some(inputs.topped[tops].1);
+                light.write(square, share, &sums, layers.of(&mut samples, layer));
+            }
             if let Some(faces) = faces {
                 let layer = inputs.levels.len() + faces;
                 light.write_edges(square, &mut sums, layers.of(&mut samples, layer));
@@ -2410,7 +2515,7 @@ fn refresh(
 }
 
 /// How a field lists its samples: per level two planes, and then as many for
-/// those with faces.
+/// those with faces and for those with tops of walls.
 struct Layers {
     /// Samples along each side.
     across: usize,
@@ -2435,7 +2540,8 @@ impl Layers {
         last: Option<&(Inputs, Arc<LightField>)>,
         changes: &Changes,
     ) -> Vec<[u16; 4]> {
-        let count = 2 * self.across * self.down * (self.levels + inputs.faced.len());
+        let count =
+            2 * self.across * self.down * (self.levels + inputs.faced.len() + inputs.topped.len());
         let none = changes
             .squares
             .iter()
@@ -2450,14 +2556,11 @@ impl Layers {
             down: last.size[1] as usize * steps,
             levels: last.levels.len(),
         };
-        // Whether a square of a level is as it was.
-        let keeps = |index: usize, place: usize| {
-            changes.shown.levels[index].1[place] && !changes.squares[index][place]
-        };
         let alike = last.origin == inputs.origin
             && last.size == inputs.size
             && last.levels == inputs.levels
-            && last.faced == inputs.faced;
+            && last.faced == inputs.faced
+            && last.topped == inputs.topped;
         let mut samples = if alike {
             field.samples().to_vec()
         } else {
@@ -2467,41 +2570,50 @@ impl Layers {
             let Ok(before) = last.levels.binary_search(level) else {
                 continue;
             };
-            let mut layers = vec![(before, index)];
+            // What two fields show of each layer.
+            let shown = [&last.shown, &inputs.shown];
+            let mut layers = vec![(before, index, shown)];
             if let [Ok(before), Ok(now)] =
                 [last, inputs].map(|inputs| inputs.faced.binary_search(level))
             {
-                layers.push((from.levels + before, self.levels + now));
+                layers.push((from.levels + before, self.levels + now, shown));
             }
-            let shown_before = last.shown.level(*level).unwrap_or_default();
-            for place in 0..changes.squares[index].len() {
-                let square = changes.shown.square_at(place);
-                let keep = keeps(index, place);
-                // What stays is there, and what changes is written over.
-                if alike
-                    && (keep
-                        || changes.shown.levels[index].1[place]
-                        || !last.shown.square(shown_before, square))
-                    || !alike && !keep
-                {
-                    continue;
-                }
-                let start = |origin: [i64; 2]| {
-                    [0, 1].map(|axis| (square[axis] * FIELD_STEP - origin[axis]) as usize * steps)
-                };
-                let into = start(inputs.origin);
-                let side = SIDE * steps;
-                for (before, now) in &layers {
+            if let [Ok(before), Ok(now)] = [last, inputs].map(|inputs| {
+                let place = inputs
+                    .topped
+                    .binary_search_by_key(level, |(level, _)| *level);
+                place.map(|place| inputs.levels.len() + inputs.faced.len() + place)
+            }) {
+                layers.push((before, now, [&last.tops, &inputs.tops]));
+            }
+            for (before, now, [shown_before, shown]) in layers {
+                let squares = shown.level(*level).unwrap_or_default();
+                let squares_before = shown_before.level(*level).unwrap_or_default();
+                for (place, shows) in squares.iter().enumerate() {
+                    let square = shown.square_at(place);
+                    let keep = *shows && !changes.squares[index][place];
+                    // What stays is there, and what changes is written over.
+                    if alike && (*shows || !shown_before.square(squares_before, square))
+                        || !alike && !keep
+                    {
+                        continue;
+                    }
+                    let start = |origin: [i64; 2]| {
+                        [0, 1]
+                            .map(|axis| (square[axis] * FIELD_STEP - origin[axis]) as usize * steps)
+                    };
+                    let into = start(inputs.origin);
+                    let side = SIDE * steps;
                     for row in 0..2 * side {
                         // The rows on the ground and then those high above it.
                         let (plane, row) = (row / side, row % side);
                         let first = |layers: &Self, layer: usize, [x, y]: [usize; 2]| {
                             ((2 * layer + plane) * layers.down + y + row) * layers.across + x
                         };
-                        let to = first(self, *now, into);
+                        let to = first(self, now, into);
                         let to = &mut samples[to..to + side];
                         if keep {
-                            let at = first(&from, *before, start(last.origin));
+                            let at = first(&from, before, start(last.origin));
                             to.copy_from_slice(&field.samples()[at..at + side]);
                         } else {
                             to.fill([0; 4]);
@@ -2622,18 +2734,10 @@ impl<'a> Plane<'a> {
         })
     }
 
-    /// Writes the ground plane and then the raised one on a square.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )]
-    fn write(&self, square: [i64; 2], sums: &mut Sums, samples: &mut [[u16; 4]]) {
+    /// Sums the lamps that reach a square.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn sum(&self, square: [i64; 2], sums: &mut Sums) {
         let steps = self.inputs.lighting.steps as usize;
-        let [across, down] = self.inputs.size.map(|side| side as usize);
-        let width = across * steps;
-        let plane = width * down * steps;
-        let deep = self.inputs.lighting.tile_height > 0.0;
         let span = self.span(square);
         let from = span[0];
         // Samples along a square, and tiles.
@@ -2668,6 +2772,28 @@ impl<'a> Plane<'a> {
                 }
             }
         }
+    }
+
+    /// Writes the ground plane and then the raised one on a square, with what
+    /// [`Self::sum`] gave for it. Given a
+    /// share, writes the light at the top of the walls instead of the raised
+    /// one: the sky's there, and that share of what lamps give high up.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    fn write(&self, square: [i64; 2], tops: Option<f32>, sums: &Sums, samples: &mut [[u16; 4]]) {
+        let steps = self.inputs.lighting.steps as usize;
+        let [across, down] = self.inputs.size.map(|side| side as usize);
+        let width = across * steps;
+        let plane = width * down * steps;
+        let deep = self.inputs.lighting.tile_height > 0.0;
+        let from_sky = [0, if tops.is_some() { 2 } else { 1 }];
+        let span = self.span(square);
+        let from = span[0];
+        // Samples along a square, and tiles.
+        let (side, tiles) = (SIDE * steps, SIDE);
         let ambient = self.inputs.lighting.ambient;
         let open = self.encode(ambient.map(|value| value * value), Seen::CLEAR);
         let keep = 1.0 - self.inputs.lighting.fade;
@@ -2681,8 +2807,8 @@ impl<'a> Plane<'a> {
             let (row, column) = (row as usize, column as usize);
             let shares = self.shares(tile);
             let sight = self.sight(tile);
-            let plain =
-                !sums.touched[within[1] * tiles + within[0]] && shares.is_none() && sight.is_none();
+            let lamps = sums.touched[within[1] * tiles + within[0]];
+            let plain = !lamps && shares.is_none() && sight.is_none();
             // A tile with the same light all over is worked out once.
             let even = match self.sky {
                 _ if !plain => None,
@@ -2690,7 +2816,7 @@ impl<'a> Plane<'a> {
                 Some(sky) if !sky.even[row * across + column] => None,
                 Some(sky) => {
                     let index = row * steps * width + column * steps;
-                    Some([0, 1].map(|plane| {
+                    Some(from_sky.map(|plane| {
                         let sky = sky.planes[plane][index];
                         let light = std::array::from_fn(|channel| {
                             ambient[channel] * ambient[channel] + sky[channel]
@@ -2713,14 +2839,27 @@ impl<'a> Plane<'a> {
                 let local = sums.planes[0][own];
                 let raised = if deep { sums.planes[1][own] } else { local };
                 let light = |local: [f32; 3], keep: f32, plane: usize| {
-                    let sky = self.sky.map_or([0.0; 3], |sky| sky.planes[plane][index]);
+                    let sky = self
+                        .sky
+                        .map_or([0.0; 3], |sky| sky.planes[from_sky[plane]][index]);
                     std::array::from_fn(|channel| {
                         let ambient = ambient[channel] * share[channel];
                         ambient * ambient + sky[channel] + local[channel] * keep
                     })
                 };
                 samples[index] = self.encode(light(local, 1.0, 0), seen);
-                samples[plane + index] = self.encode(light(raised, keep, 1), seen);
+                let high = self.encode(light(raised, keep, 1), seen);
+                samples[plane + index] = match tops {
+                    Some(share) if share < 1.0 && lamps => {
+                        // What a quad shows that far between the two.
+                        let low = self.encode(light(local, 1.0, 1), seen);
+                        std::array::from_fn(|channel| {
+                            let [low, high] = [low, high].map(|light| f32::from(light[channel]));
+                            (low + (high - low) * share).round() as u16
+                        })
+                    }
+                    _ => high,
+                };
             }
         }
     }

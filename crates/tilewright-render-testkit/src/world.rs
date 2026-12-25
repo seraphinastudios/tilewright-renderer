@@ -905,6 +905,7 @@ pub fn faces_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewri
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: [0, 0],
+        wall_top: false,
     };
     let south = ObjectFace {
         light_tile: [0, 1],
@@ -1742,6 +1743,7 @@ mod tests {
                     shade: [1.0; 4],
                     alpha: 1.0,
                     light_tile: [0, 0],
+                    wall_top: false,
                 }],
                 ..WorldObject::new(SemanticId(1), [3, 3], 3, Anchor::Standing, half_art)
             }];

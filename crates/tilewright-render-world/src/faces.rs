@@ -6,7 +6,9 @@
 
 use crate::{
     Anchor, AnimationFrame, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX, Sight,
-    SlopeLight, TextureRef, WorldObject, WorldView, finite, light::TILE_OFFSET, span_of,
+    SlopeLight, TextureRef, WorldObject, WorldView, finite,
+    light::{Part, TILE_OFFSET},
+    span_of,
 };
 use tilewright_scene::{MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, SceneLimits, TextureRect};
 
@@ -65,6 +67,10 @@ pub struct ObjectFace {
     /// tiles less known, as it does on the ground there. The object as a whole
     /// is still hidden while its own front tile is unseen.
     pub light_tile: [i8; 2],
+    /// It is the top of a wall. The higher it lies in its storey, the less the
+    /// walls of its own level shade it from the sky: at the storey's top, not at
+    /// all. Shapes mark the tops of their walls.
+    pub wall_top: bool,
 }
 
 impl ObjectFace {
@@ -225,11 +231,15 @@ impl Projector {
                     ]
                 }),
             );
-            if let Some(light) = &mut light
+            if face.wall_top {
+                if let Some(light) = &mut light {
+                    light.level += Part::Tops as u16;
+                }
+            } else if let Some(light) = &mut light
                 && self.lighting.is_some_and(|lighting| lighting.facing)
                 && let Some(axis) = face.outward()
             {
-                light.level |= 1;
+                light.level += Part::Faced as u16;
                 let first = [0, 1].map(|axis| f32::from(light.tiles[axis]) - TILE_OFFSET as f32);
                 for at in &mut light.at {
                     // Off the edge that `edge_samples` keeps this light at.

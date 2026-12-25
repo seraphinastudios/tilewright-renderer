@@ -221,7 +221,7 @@ test('faces are packed after the art, with what they leave out filled in', () =>
   world.put(
     wall(1, [
       { ...face, normal: [0, 1, 0] },
-      { ...face, frame, normals, shade: [0, 0.5, 1, 2], alpha: 0.5, lightTile: [-1, 8] },
+      { ...face, frame, normals, shade: [0, 0.5, 1, 2], alpha: 0.5, lightTile: [-1, 8], wallTop: true },
     ]),
   );
   const records = submit(0).find(([name]) => name === 'change')[1].slice();
@@ -238,7 +238,7 @@ test('faces are packed after the art, with what they leave out filled in', () =>
   assert.equal(words[first + 37], 0);
   assert.deepEqual(numbers(second + 20, 12), normals.flat());
   assert.deepEqual(numbers(second + 32, 5), [0, 0.5, 1, 2, 0.5]);
-  assert.equal(words[second + 37], 0x08ff);
+  assert.equal(words[second + 37], 0x0108ff);
   assert.deepEqual([...words.slice(second + 38, second + 47)], [8, 0, 2, 0, 1, 2, 3, 4, 0]);
   assert.equal(records.at(-1), 0xcd);
 

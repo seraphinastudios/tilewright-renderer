@@ -15,7 +15,7 @@ pub const LIGHT_STEPS: f32 = 32_767.0;
 pub const MAXIMUM_LIGHT_SIDE: u32 = 2_048;
 
 /// Most samples a light field may hold.
-pub const MAXIMUM_LIGHT_SAMPLES: usize = 1 << 21;
+pub const MAXIMUM_LIGHT_SAMPLES: usize = 1 << 22;
 
 /// Most levels a light field may have.
 pub const MAXIMUM_LIGHT_LEVELS: u32 = 128;

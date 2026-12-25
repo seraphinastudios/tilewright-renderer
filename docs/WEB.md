@@ -514,9 +514,12 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   the world has no depth buffer. The object as a whole draws where a sprite on
   its tile would, so make a long wall one object a tile. `slopeLight` shades a
   face by its `normal`, or by `normals`, one a corner, to look round. In a lit
-  world it shows the light of its `lightTile`, at most 8 tiles away. The object
-  is hidden while its own front tile is unseen, so mark a wall's tile as seen
-  when either side of it is. Faces do not block light
+  world it shows the light of its `lightTile`, at most 8 tiles away. Set
+  `wallTop` on the top of a wall, so that walls of its own level shade it from the
+  sky the less the higher it lies in its storey, and at the storey's top not at
+  all; `shapes` do so themselves. It has no effect with more than 42 levels under
+  `facing`. The object is hidden while its own front tile is unseen, so mark a
+  wall's tile as seen when either side of it is. Faces do not block light
   (`setWalls` does), and textures do not repeat inside one. `pick` finds
   the object wherever one of its faces shows.
 - `shapes` on a standing object describes walls, roofs and rock by what stands
@@ -614,7 +617,7 @@ is not drawn; `World` gives it the art of the first shape or face.
 | 20–31 | corner normals (`f32`, four x/y/up triples) |
 | 32–35 | corner shades (`f32`) |
 | 36 | alpha (`f32`) |
-| 37 | tile whose light it shows, x and y (`i8` each, low half; the rest zero) |
+| 37 | tile whose light it shows, x and y (`i8` each, bytes 0 and 1); byte 2: 1 for the top of a wall, otherwise 0; byte 3: 0 |
 | 38–54 | its art, as a frame record with no duration |
 
 With shapes, one word follows with the tile width (low half) and height (high

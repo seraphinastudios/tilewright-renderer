@@ -65,6 +65,7 @@ fn south(height: f32) -> ObjectFace {
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: [0, 0],
+        wall_top: false,
     }
 }
 

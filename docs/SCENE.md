@@ -79,8 +79,8 @@ of the light's greyscale and the quad's. Coverage and picking do not change.
 Glow quads take no light. Validation rejects a light without a field, one
 outside it and one on a glow quad.
 
-A field holds at most 2,097,152 samples and 2,048 along a side, so it fits a
-WebGL2 texture. Its samples are whole numbers and both renderers blend them
+A field holds at most 4,194,304 samples, 32 MiB, and 2,048 along a side, so it
+fits a WebGL2 texture. Its samples are whole numbers and both renderers blend them
 with the same arithmetic, so no backend's texture filtering is involved.
 
 ## Water
