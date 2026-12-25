@@ -3136,26 +3136,9 @@ mod tests {
         assert_eq!(decode_admission(BYTES - 8, 4, 0, 16), Admission::Exceeds);
     }
 
-    #[test]
-    fn scenes_reuse_and_evict_cached_textures_by_working_set() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(16, 16)) else {
-            eprintln!("skipping GPU cache test: no supported adapter");
-            return;
-        };
-        let scene = synthetic_scene(16, 16).unwrap();
-        let render = |renderer: &mut WgpuRenderer| {
-            renderer
-                .render(RenderRequest {
-                    scene: &scene,
-                    resources: synthetic_provider().unwrap(),
-                })
-                .unwrap()
-                .metrics
-        };
-        assert_eq!(render(&mut renderer).resource_requests, 1);
-        assert_eq!(render(&mut renderer).resource_requests, 0);
-        // A full cache of unused textures is evicted, but the scene's own
-        // texture stays cached and is not requested again.
+    /// Adds as many textures as the cache may hold, which no scene uses, so
+    /// the next frame evicts. There must be one to copy.
+    pub(crate) fn fill_texture_cache(renderer: &mut WgpuRenderer) {
         let unused = renderer.textures.values().next().map(|entry| {
             (
                 entry.image.clone(),
@@ -3178,6 +3161,29 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn scenes_reuse_and_evict_cached_textures_by_working_set() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(16, 16)) else {
+            eprintln!("skipping GPU cache test: no supported adapter");
+            return;
+        };
+        let scene = synthetic_scene(16, 16).unwrap();
+        let render = |renderer: &mut WgpuRenderer| {
+            renderer
+                .render(RenderRequest {
+                    scene: &scene,
+                    resources: synthetic_provider().unwrap(),
+                })
+                .unwrap()
+                .metrics
+        };
+        assert_eq!(render(&mut renderer).resource_requests, 1);
+        assert_eq!(render(&mut renderer).resource_requests, 0);
+        // A full cache of unused textures is evicted, but the scene's own
+        // texture stays cached and is not requested again.
+        fill_texture_cache(&mut renderer);
         assert_eq!(render(&mut renderer).resource_requests, 0);
         assert!(renderer.textures.len() <= super::MAXIMUM_CACHED_TEXTURES);
     }
