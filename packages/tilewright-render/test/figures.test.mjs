@@ -242,18 +242,20 @@ test('a sheet needs nothing but its pixels, and those whole', async () => {
 });
 
 test('a sheet that holds more than it says is given up early', async (context) => {
-  const given = [];
+  const [given, taken] = [[], []];
+  const counting = (counts) =>
+    new TransformStream({
+      transform(piece, controller) {
+        counts.push(piece.length);
+        controller.enqueue(piece);
+      },
+    });
   const Whole = globalThis.DecompressionStream;
   globalThis.DecompressionStream = class {
     constructor(format) {
-      const count = new TransformStream({
-        transform(piece, controller) {
-          given.push(piece.length);
-          controller.enqueue(piece);
-        },
-      });
+      const count = counting(given);
       this.writable = count.writable;
-      this.readable = count.readable.pipeThrough(new Whole(format));
+      this.readable = count.readable.pipeThrough(new Whole(format)).pipeThrough(counting(taken));
     }
   };
   context.after(() => {
@@ -263,8 +265,9 @@ test('a sheet that holds more than it says is given up early', async (context) =
   const png = pngOf({ width: 16, height: 16, type: 6, data: [], stream });
   await assert.rejects(decodeSheet(png), { code: 'invalid-figure', message: /more than its pixels/ });
   assert.ok(Math.max(...given) <= 4_096, `${Math.max(...given)} bytes at a time`);
-  const all = given.reduce((sum, length) => sum + length, 0);
-  assert.ok(all < stream.length / 2, `${all} of ${stream.length} bytes`);
+  // How much of the file is read ahead differs, but little of it comes out.
+  const all = taken.reduce((sum, length) => sum + length, 0);
+  assert.ok(all < 1_000_000, `${all} bytes came out`);
 });
 
 for (const backend of ['webgl2', 'webgpu']) {

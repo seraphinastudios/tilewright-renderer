@@ -20,12 +20,12 @@ use tilewright_scene::{
     TextureRect,
 };
 
-const GRASS: u64 = 101;
-const SAND: u64 = 102;
+pub(crate) const GRASS: u64 = 101;
+pub(crate) const SAND: u64 = 102;
 pub(crate) const PILLAR: u64 = 103;
-const ORB: u64 = 104;
-const MEADOW: u64 = 105;
-const STONE: u64 = 106;
+pub(crate) const ORB: u64 = 104;
+pub(crate) const MEADOW: u64 = 105;
+pub(crate) const STONE: u64 = 106;
 const GROUND_GRID: u64 = 201;
 
 fn atx1(width: u32, height: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
@@ -145,7 +145,7 @@ pub fn world_provider() -> Result<Arc<FakeResourceProvider>, ResourceError> {
     Ok(provider)
 }
 
-fn compiled(view: &WorldView) -> Result<SceneBundle, tilewright_scene::Error> {
+pub(crate) fn compiled(view: &WorldView) -> Result<SceneBundle, tilewright_scene::Error> {
     compile(view, SceneLimits::default()).map_err(|error| match error {
         tilewright_render_world::Error::Scene(error) => error,
         tilewright_render_world::Error::InvalidValue => tilewright_scene::Error::InvalidValue,
@@ -373,6 +373,7 @@ pub(crate) fn iso_world_view(width: u32, height: u32) -> WorldView {
         stretch: Stretch::default(),
         ground_layer_ranks: 3,
         levels: BTreeMap::new(),
+        surfaces: BTreeMap::new(),
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
@@ -459,6 +460,7 @@ pub fn top_down_world_scene(
         },
         ground_layer_ranks: 3,
         levels: BTreeMap::new(),
+        surfaces: BTreeMap::new(),
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
@@ -596,6 +598,7 @@ pub(crate) fn levels_world_view(width: u32, height: u32) -> WorldView {
         heights: HeightField::empty(),
         stretch: Stretch::default(),
         ground_layer_ranks: 2,
+        surfaces: BTreeMap::new(),
         levels: BTreeMap::from([(
             1,
             Arc::new(Level {
@@ -703,6 +706,7 @@ pub fn terrain_world_scene(
         },
         ground_layer_ranks: 2,
         levels: BTreeMap::new(),
+        surfaces: BTreeMap::new(),
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: FogStyle::default(),
@@ -1312,6 +1316,7 @@ pub(crate) fn lit_world_view(width: u32, height: u32) -> WorldView {
         heights: HeightField::empty(),
         stretch: Stretch::default(),
         ground_layer_ranks: 2,
+        surfaces: BTreeMap::new(),
         levels: BTreeMap::from([(
             1,
             Arc::new(Level {
@@ -1542,6 +1547,7 @@ pub fn ground_grid_view(
         stretch: Stretch::default(),
         ground_layer_ranks: 1,
         levels: BTreeMap::new(),
+        surfaces: BTreeMap::new(),
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
