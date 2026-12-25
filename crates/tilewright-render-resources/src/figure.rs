@@ -26,6 +26,9 @@ pub const OUTLINE_LAYER: u8 = 254;
 const OPAQUE: i32 = 1 << 20;
 /// How many layers may be equally near: [`MAXIMUM_FIGURE_LAYERS`].
 const NEARNESS_STEP: i32 = 32;
+/// Widest picture, all frames together: more than devices accept, and little
+/// enough that the texels of one row need little memory.
+const MAXIMUM_WIDTH: u32 = 32_768;
 /// The whole of a pixel, which layers share by weight.
 const WHOLE: u32 = 1 << 16;
 /// Dyes are kept between these, so that black still has shadows to show and
@@ -165,7 +168,8 @@ pub struct ComposedFigure {
 
 impl ComposedFigure {
     /// The index of the layer that gives most to each pixel, [`OUTLINE_LAYER`]
-    /// or [`NO_LAYER`].
+    /// where the line gives more than all layers together, or [`NO_LAYER`] where
+    /// nothing shows.
     #[must_use]
     pub fn winners(&self) -> &[u8] {
         &self.winners
@@ -193,7 +197,7 @@ pub enum FigureError {
     Empty,
     /// More than [`MAXIMUM_FIGURE_LAYERS`] layers.
     TooManyLayers,
-    /// The picture would not fit one resource.
+    /// The picture would not fit one resource, or is wider than 32,768 pixels.
     TooLarge,
     /// An [`Outline::Shade`] of 0.
     InvalidShade,
@@ -247,6 +251,7 @@ pub fn compose_figure(figure: &Figure<'_>) -> Result<ComposedFigure, FigureError
     }
     let width = frame_width
         .checked_mul(figure.frames)
+        .filter(|width| *width <= MAXIMUM_WIDTH)
         .ok_or(FigureError::TooLarge)?;
     // The ATX1 envelope of a texture adds 12 bytes.
     let count = usize::try_from(u64::from(width) * u64::from(height))
@@ -493,7 +498,8 @@ impl Canvas {
             // In 255ths of a 255th.
             let line = (solid - own) * u32::from(strength);
             let both = own * 255 + line;
-            if line == 0 {
+            // Too faint to show at all.
+            if both < 128 {
                 continue;
             }
             if line > own * 255 {

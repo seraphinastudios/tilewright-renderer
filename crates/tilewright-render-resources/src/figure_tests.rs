@@ -473,6 +473,27 @@ fn the_outline_lies_under_a_soft_edge_and_is_as_soft() {
 }
 
 #[test]
+fn a_line_too_faint_to_show_is_no_line() {
+    let texel = [255, 255, 255, 3];
+    let art = sheet(5, &[[0; 4], texel, [0; 4], [0; 4], [0; 4]]);
+    let parts = [part([0, 0], [5, 1], [0, 0])];
+    let figure = compose_figure(&Figure {
+        frame: [5, 1],
+        frames: 1,
+        layers: &[plain(&art, &parts)],
+        outline: Some(Outline::Color([90, 60, 30, 40])),
+    })
+    .unwrap();
+    let beside = [255, 255, 255, 0];
+    assert_eq!(
+        figure.pixels(),
+        [beside, texel, beside, [0; 4], [0; 4]].concat()
+    );
+    let none = NO_LAYER;
+    assert_eq!(figure.winners(), [none, 0, none, none, none]);
+}
+
+#[test]
 fn what_is_evenly_faint_gets_no_line_inside() {
     let faint = [200, 100, 0, 100];
     let art = sheet(3, &[faint; 9]);
@@ -640,6 +661,8 @@ fn invalid_figures_are_refused() {
     assert_eq!(row(&[layer], 0), Err(FigureError::Empty));
     assert_eq!(row(&[layer; 33], 2), Err(FigureError::TooManyLayers));
     assert_eq!(row(&[layer], u32::MAX), Err(FigureError::TooLarge));
+    assert!(row(&[layer], 32_768).is_ok());
+    assert_eq!(row(&[layer], 32_769), Err(FigureError::TooLarge));
     let refused = Err(FigureError::InvalidLayer(1));
     // Wider than the frame.
     assert_eq!(row(&[plain(&color, &[None]), layer], 1), refused);

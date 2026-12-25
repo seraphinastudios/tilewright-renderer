@@ -125,7 +125,8 @@ evenly clear, such as a veil, there is none. The line is one of two:
 
 The line stays inside the frame. Leave a clear pixel at the edges of a frame for
 smooth sampling, and one more for a line.
-`ComposedFigure::winners` tells which layer gives most to each pixel.
+`ComposedFigure::winners` tells which layer gives most to each pixel, or that the
+line gives more than all layers together.
 
 ## Dyes
 
@@ -157,4 +158,5 @@ lose their shadows or lights.
 ## Limits
 
 A figure has at most 32 layers with 4 dye areas each, and the picture must fit
-one 16 MiB resource. The device may allow less: see its largest texture side.
+one 16 MiB resource and be at most 32,768 pixels wide, all frames together. The
+device may allow less: see its largest texture side.
