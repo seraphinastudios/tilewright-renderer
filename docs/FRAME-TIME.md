@@ -167,7 +167,10 @@ would take 729 KiB. Making one took 1.0 ms with the outline and 0.8 ms without
 Measured on 2026-12-25 with WebGL2 in headless Chrome 159 on the RTX 3090,
 while the host ran other builds (load average 20 to 27 on 28 threads). The times
 vary with that load: other runs that night gave 0.8 to 1.3 ms a picture, and a
-crowd of 500 looks showed after 285 to 481 frames at 2 ms.
+crowd of 500 looks showed after 285 to 481 frames at 2 ms. With the same browser
+and GPU on a quiet host (load average 3 to 5), 500 people in 500 looks all showed
+after 263 to 276 frames at 2 ms, 149 to 159 at 3 ms and 107 to 111 at 4 ms, in
+five runs each.
 
 | People | Looks | Limit | Memory for pictures | `work` p50 | p95 | p99 | max | Frames over the limit | Everybody shown | At the end |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

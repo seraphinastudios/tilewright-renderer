@@ -310,9 +310,10 @@ rim pixel, too, and take both from one thing that covers part of that pixel,
 never as a mean. Where the alpha is 0 they mean nothing. A sheet of half-size art
 is made the same way from the fine art, not by shrinking a finished guide.
 
-**Relief.** A `relief` sheet has the size of its `color` sheet and is loaded and
-checked with it, but nothing is drawn with it yet. A page fetches it all the
-same, so leave it out until it is used.
+**Relief.** A `relief` sheet is a [relief map](MATERIALS.md) saved as PNG. It has
+the size of its `color` sheet and is loaded with it. Only its size is checked, and
+nothing is drawn with it yet. A page fetches it all the same, so leave it out until
+it is used.
 
 **Facings** are numbered 1 to 8 clockwise on screen: 1 is up and to the right,
 2 right, 4 towards the viewer, 6 left and 8 away.
