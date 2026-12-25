@@ -105,8 +105,11 @@ never depends on the order of earlier updates.
   - A surface lies only where it has a height. Ground on its other tiles is
     refused, inside the field or out, and its edge has no side faces. Art may
     stand there, at height 0.
-  - Within a slot or row, surfaces draw by number (below), so a higher number
-    should lie higher. Nothing checks that.
+  - Where two surfaces tie in the order (below) the higher number draws later,
+    so it should lie higher. Nothing checks that.
+  - Light stays the level's, and so do cast shadows: a `shadow` falls on every
+    surface it reaches, on a deck and again on the water below. Give art on a
+    deck a contact shadow only.
   - At most 256 surfaces, whose tiles count towards the height fields' limit
     of 2²⁰ together with the levels'.
 - **Cutaways.** Objects on higher levels, and `overhead` objects on the same
@@ -382,15 +385,27 @@ never depends on the order of earlier updates.
   if the view has any level above its own, even an empty one, since the repeat
   would cover that level's floors.
 
-  The surfaces of a level follow the same rule within its part of the slot or
-  row: each draws its three parts, lowest number first. A deck therefore covers
-  whoever stands under it, and nobody on it is cut by the deck in front of
-  their feet. As with storeys, the part of somebody's art that is taller than
-  the gap to the deck right above them shows over it; and ground of a lower
-  surface that rises above a deck on its own diagonal does not hide who is on
-  the deck. Seen from above, the ground of further surfaces draws row by row
-  with what stands there instead of before everything on the level.
-  Double-drawn isometric art draws once under a higher surface of its level.
+  The surfaces of a level share its part of the slot. What stands there draws
+  surface by surface, and ground of any surface goes first unless it rises above
+  the base of somebody it can reach, as within one surface; it then draws right
+  after the art of the highest surface it does so for. A deck therefore covers
+  whoever stands under it, but nobody on a bank as high as its start, and a hill
+  that rises in front of a deck covers who is on it. As with storeys, the part
+  of somebody's art that is taller than the gap to the deck right above them
+  shows over it. Double-drawn isometric art draws once if a higher surface of
+  its level lies anywhere.
+
+  With `linked_corners`, isometric standing art without faces stands on the
+  drawn ground at the front corner of its footprint, not at its tile's own
+  height, so its feet neither sink into a slope nor hang over it. Ground then
+  counts as rising above it by the corner nearest to its feet instead of by its
+  highest. The next tile of a slope is floor, which never cuts who stands
+  before it, and the next tile past a cliff's edge still hides their feet. A
+  `z` below 0 lowers the picture but not that comparison.
+
+  Seen from above, the ground of a surface draws whole, then what stands on it
+  under a higher surface, then the next surface; everything else on the level
+  follows row by row. Ground there never covers anybody on it.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches

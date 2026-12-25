@@ -5,7 +5,7 @@
 
 use crate::{HeightField, Projector, WorldObject, WorldView};
 use std::{
-    ops::Bound::{self, Excluded, Unbounded},
+    ops::Bound::{self, Excluded, Included, Unbounded},
     sync::Arc,
 };
 
@@ -67,6 +67,31 @@ pub(crate) fn fields(view: &WorldView) -> impl Iterator<Item = (SurfaceKey, &Hei
                 .into_iter()
                 .chain(further.map(|(key, heights)| (*key, &**heights)))
         })
+}
+
+/// The further surfaces that lie anywhere, in ascending order.
+pub(crate) fn laid(view: &WorldView) -> Vec<SurfaceKey> {
+    let laid = view.surfaces.iter();
+    laid.filter(|(_, heights)| heights.heights.iter().any(Option::is_some))
+        .map(|(key, _)| *key)
+        .collect()
+}
+
+/// Whether a higher surface of its level lies over an object's front tile.
+pub(crate) fn covered(view: &WorldView, object: &WorldObject) -> bool {
+    let from = (object.level, object.surface);
+    let above = (Excluded(from), Included((object.level, u16::MAX)));
+    let mut above = view.surfaces.range(above).peekable();
+    if above.peek().is_none() {
+        return false;
+    }
+    let [x, y] = [0, 1].map(|axis| object.tile[axis] + i64::from(object.footprint[axis]) - 1);
+    let terrain = Terrain::of(view, object);
+    let own = i64::from(terrain.heights.get(x, y).unwrap_or(0)) + i64::from(object.z);
+    above.any(|(_, heights)| {
+        let height = heights.get(x, y);
+        height.is_some_and(|height| i64::from(height) > own)
+    })
 }
 
 impl Projector {

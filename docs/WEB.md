@@ -483,10 +483,17 @@ world.update(player, { tile: [4, 9], surface: 1 }); // steps onto the bridge
 - A surface lies only where `values` has a number. Ground on its other tiles is
   refused with `invalid-world`, and so are objects on a surface that is not
   there. `null` removes a surface.
-- Higher numbers draw later, so number surfaces from the lowest up. Whoever is
-  on a lower one goes under a higher one.
+- Number surfaces from the lowest up. Whoever is on a lower one goes under a
+  higher one where that lies above them.
+- Light, walls and cast shadows stay the level's: a `shadow` falls on a bridge and
+  again on the water below it. Give people on a bridge only a `contact` shadow.
+- `doubleDraw` does nothing for objects below any higher surface of their level: one
+  bridge turns it off for all of its level's own ground.
 - For a road whose steps all bend, set `cliffThreshold` to its largest step and
   `linkedCorners`: `world.setStretch({ rule: 'max', cliffThreshold: 8, linkedCorners: true })`.
+  Isometric standing art then stands on the bent ground at the front corner of
+  its tile instead of at the tile's own height. Between two tiles, move `z` by
+  the difference of those corners' heights.
 
 ### Levels, cutaways and fog
 

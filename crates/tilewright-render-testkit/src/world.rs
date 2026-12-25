@@ -24,7 +24,7 @@ pub(crate) const GRASS: u64 = 101;
 pub(crate) const SAND: u64 = 102;
 pub(crate) const PILLAR: u64 = 103;
 pub(crate) const ORB: u64 = 104;
-const MEADOW: u64 = 105;
+pub(crate) const MEADOW: u64 = 105;
 pub(crate) const STONE: u64 = 106;
 const GROUND_GRID: u64 = 201;
 

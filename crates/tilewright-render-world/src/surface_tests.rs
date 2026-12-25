@@ -293,19 +293,68 @@ fn somebody_on_a_deck_has_their_shadow_there() {
 }
 
 #[test]
-fn from_above_a_deck_covers_who_is_under_it_row_by_row() {
+fn ground_hides_only_who_stands_lower() {
+    let mut view = bridge(highest());
+    // On the water right behind the road, which begins at the same height; on
+    // the road's first tile; and beside its middle, where it is 48 up.
+    view.objects.push(ground(3_000, [2, -1], 0));
+    view.objects.push(person(2_000, [2, -1], 0));
+    view.objects.push(person(2_001, [2, 0], 1));
+    view.objects.push(person(2_002, [0, 8], 0));
+    let first = [road_id([2, 0]), road_id([2, 1]), road_id([1, 8])];
+    let ids = [2_000, 2_001, 2_002, first[0], first[1], first[2]];
+    let order = order(&view, &ids);
+    let place = |id| order.iter().position(|other| *other == id).unwrap();
+    assert!(place(first[0]) < place(2_000));
+    assert!(place(first[1]) < place(2_001));
+    assert!(place(2_002) < place(first[2]));
+
+    // A bank of the lower surface that rises in front of the road hides who is
+    // on it, and nobody else's floor changes.
+    let hill = |x: i64, y: i64| Some(if x == 5 && y == 8 { 90 } else { 0 });
+    view.heights = HeightField {
+        origin: [0, 0],
+        width: 6,
+        height: 18,
+        heights: (0..18)
+            .flat_map(|y| (0..6).map(move |x| hill(x, y)))
+            .collect(),
+    };
+    view.objects.push(person(2_003, [4, 8], 1));
+    view.objects.push(person(2_004, [4, 8], 0));
+    let (hill, floor) = (water_id([5, 8]), road_id([4, 9]));
+    // It hides them both, so it comes after the higher one.
+    assert_eq!(
+        self::order(&view, &[2_003, hill, floor]),
+        [floor, 2_003, hill]
+    );
+    assert_eq!(
+        self::order(&view, &[2_004, 2_003, hill]),
+        [2_004, 2_003, hill]
+    );
+}
+
+#[test]
+fn from_above_a_deck_covers_who_is_under_it_and_nobody_else() {
     let mut view = bridge(mean());
     view.camera.projection = TOP_DOWN;
     view.objects.push(person(2_000, [2, 8], 1));
     view.objects.push(person(2_001, [2, 8], 0));
-    view.objects.push(person(2_002, [2, 9], 0));
-    let deck = [road_id([2, 8]), road_id([2, 9])];
-    let water = water_id([2, 17]);
-    let ids = [2_000, 2_001, 2_002, deck[0], deck[1], water];
-    assert_eq!(
-        order(&view, &ids),
-        [water, 2_001, deck[0], 2_000, 2_002, deck[1]]
-    );
+    view.objects.push(person(2_002, [2, 0], 0));
+    view.objects.push(person(2_003, [5, 9], 0));
+    let (deck, water) = (road_id([2, 9]), water_id([2, 17]));
+    let ids = [2_000, 2_001, 2_002, 2_003, deck, water];
+    // The road's first tile is as high as the water, and covers nobody.
+    let expected = [water, 2_001, deck, 2_002, 2_000, 2_003];
+    assert_eq!(order(&view, &ids), expected);
+    // One large piece covers as single tiles do.
+    view.objects
+        .retain(|object| object.surface == 0 || object.anchor == Anchor::Standing);
+    view.objects.push(WorldObject {
+        footprint: [4, 18],
+        ..ground(deck, [1, 0], 1)
+    });
+    assert_eq!(order(&view, &ids), expected);
 }
 
 #[test]
@@ -329,8 +378,18 @@ fn art_repeats_only_with_no_surface_above_it() {
         quads.iter().filter(|quad| quad.semantic_id.0 == id).count()
     };
     assert_eq!((count(&view, 1), count(&view, 2)), (1, 2));
-    // Another level's surface is no cover.
+    // One that lies nowhere, or on another level, is no cover.
     let road = view.surfaces.remove(&(0, 1)).unwrap();
+    view.surfaces.insert((0, 1), Arc::new(HeightField::empty()));
+    let nowhere = HeightField {
+        origin: [0, 0],
+        width: 2,
+        height: 1,
+        heights: vec![None; 2],
+    };
+    view.surfaces.insert((0, 2), Arc::new(nowhere));
+    assert_eq!(count(&view, 1), 2);
+    view.surfaces.clear();
     view.surfaces.insert((-1, 1), road);
     view.objects.pop();
     assert_eq!(count(&view, 1), 2);
