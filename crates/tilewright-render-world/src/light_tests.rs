@@ -1638,7 +1638,8 @@ fn rows(rows: std::ops::Range<i64>, wall: Wall) -> Arc<WallField> {
 /// A walk three tiles deep with a wall behind it and a floor over it, open to the
 /// south, and faces on one of its rows.
 fn covered_walk(row: i64, faces: Vec<ObjectFace>, toward: [f32; 3], floor: u8) -> WorldView {
-    let mut view = slanted([5, row], faces, toward);
+    // Off the diagonal, so that x and y cannot be mixed up.
+    let mut view = slanted([9, row], faces, toward);
     let back = Wall {
         sides: [OPAQUE, 0, 0, 0],
         ..Wall::default()
@@ -1774,12 +1775,12 @@ fn a_floor_that_fades_leaves_a_wall_top_step_by_step() {
 #[test]
 fn somebody_on_the_floor_over_a_wall_top_shades_it_as_the_ground() {
     let people = [
-        ([4, 6], [2, 2], 0),
-        ([4, 5], [2, 2], 0),
-        ([5, 5], [1, 1], 0),
-        ([5, 6], [1, 1], 0),
+        ([8, 6], [2, 2], 0),
+        ([8, 5], [2, 2], 0),
+        ([9, 5], [1, 1], 0),
+        ([9, 6], [1, 1], 0),
         // A little sunk into the floor.
-        ([5, 6], [1, 1], -2),
+        ([9, 6], [1, 1], -2),
     ];
     let mut shaded = 0;
     for floor in [OPAQUE, 90] {
@@ -1817,7 +1818,7 @@ fn somebody_on_the_floor_over_a_wall_top_shades_it_as_the_ground() {
     // Straight below somebody on a clear floor, it is as dark as the ground.
     let faces = vec![flat(48.0, true), flat(24.0, true), flat(0.0, false)];
     let mut view = covered_walk(6, faces, [0.0, 0.0, 1.0], 90);
-    guest(&mut view, [4, 6], [2, 2], 1.0);
+    guest(&mut view, [8, 6], [2, 2], 1.0);
     let lit = scene(&view);
     for part in 0..3 {
         assert!(shown(&lit, part)[3] < 2.0e-3, "{part}");
