@@ -446,6 +446,66 @@ export function surfacesWorld(renderer, textures) {
   return world;
 }
 
+/** Testkit's fire, as an effect file: flames, the smoke over them, and embers. */
+export const FIRE = {
+  format: 'tilewright.effect/1',
+  name: 'fire',
+  still: 400,
+  emitters: [
+    {
+      name: 'flames',
+      births: { per_second: 60 },
+      life: [500, 900],
+      from: { disc: 0.18 },
+      rise: [30, 52],
+      sway: { tiles: 0.06, per_second: 1.7 },
+      size: [[0, 7], [0.3, 11], [1, 2]],
+      shine: [[0, 1], [1, 0.8]],
+      color: [[0, '#ffd26e00'], [0.1, '#ffbe50b3'], [0.5, '#ff60188c'], [1, '#78140800']],
+    },
+    {
+      name: 'smoke',
+      births: { per_second: 8 },
+      life: [1200, 2000],
+      from: { disc: 0.12 },
+      height: 22,
+      rise: [22, 34],
+      sway: { tiles: 0.15, per_second: 0.5 },
+      lit: true,
+      size: [[0, 8], [1, 22]],
+      color: [[0, '#5a504c00'], [0.3, '#504c4a38'], [1, '#3c3c3e00']],
+    },
+    {
+      name: 'embers',
+      births: { per_second: 7 },
+      life: [500, 1100],
+      from: { disc: 0.15 },
+      rise: [45, 85],
+      out: [0.05, 0.25],
+      sway: { tiles: 0.1, per_second: 1.3 },
+      size: [[0, 2.5], [1, 1]],
+      shine: [[0, 1]],
+      color: [[0, '#ffe696ff'], [1, '#ff5a1400']],
+    },
+  ],
+};
+
+/** Testkit's `effects_world_scene`, at clock 5,000: fires around that road. */
+export function effectsWorld(renderer, textures) {
+  const world = surfacesWorld(renderer, textures);
+  const effect = renderer.effect(FIRE);
+  [
+    [[3.5, 2.7], 1],
+    [[2.7, 5.5], 0],
+    [[5.3, 6.6], 0],
+    [[1.3, 6.3], 0],
+    [[4.8, 5.8], 0],
+  ].forEach(([position, surface], index) => {
+    world.setEffect(index + 1, { effect, position, surface, rank: 3 });
+  });
+  return world;
+}
+
 /** Testkit's `lit_world_scene`: a garden at night around a lit room. */
 export function litWorld(renderer, textures) {
   const world = renderer.world({

@@ -464,6 +464,63 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
   within reach.
 
+### Particle effects
+
+Fire, sparks, smoke and the like come from effect files.
+[EFFECTS.md](EFFECTS.md) describes the file and how effects lie in a world; no
+page code moves a particle.
+
+```ts
+const fire = renderer.effect(await (await fetch('fire.json')).json());
+world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3 });
+
+// One that ends by itself starts now, and is taken away once it is over.
+world.setEffect(2, { effect: blast, position: [8.2, 3.1], startMillis: clock });
+if (clock >= started + blast.lengthMillis) world.setEffect(2, null);
+
+// One that goes on is told to end, and burns out within its longest life.
+world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3, endMillis: clock });
+```
+
+- `renderer.effect(file, art)` checks a file and makes an `Effect` for any
+  number of places in this renderer's worlds. A file that breaks a rule is
+  refused with `invalid-argument` and the field: `emitters[1].life: the least is
+  more than the most`. So is one with a field that is not known. `art` has
+  the picture for each name in the file's `art` shapes: `{ leaf: { texture,
+  frames } }`. The texture must be uploaded before, and stay as for objects.
+- `setEffect(id, …)` puts an effect at a place, replaces it, or takes it away at
+  once with `null`. IDs are the page's own and have nothing to do with those of
+  objects. `clear` keeps effects. `clockMillis` of each submit moves them, so
+  nothing has to be sent while they burn.
+- An effect that moves, such as a flying spark, is set again with each new
+  `position`. The renderer keeps no way it came along: all of its particles move
+  with it. For a blade, set `position` and `to` to its two ends, and let the
+  file's emitters start `"between"`.
+- `rank` and `subLayer` settle its order on its own tile, as for objects. The
+  `rank` of a person puts it on both sides of them.
+- `seed` is the `id` when left out, so two fires with different IDs burn
+  differently.
+- Its `level`, and its `surface` if above 0, must exist when the changes are
+  submitted, or the submit is refused.
+- An effect's own light is not in the file yet: put a `setLight` beside it.
+
+`setEffectStyle` holds for all effects of a world, for a page's settings:
+
+```ts
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const style = () => world.setEffectStyle({ amount: 1, still: calm.matches });
+calm.addEventListener('change', style);
+style();
+```
+
+- `amount`, from 0 to 1, shows a part of the particles. Those that stay keep
+  their places, so a page can lower it at any time when frames take too long.
+- `still` shows each effect without motion, and is not set by itself: follow what
+  the system asks for, as above. Effects that end by themselves fade instead.
+  Flashes and weather are better left out then, by the page.
+
+`npm run bench:effects` measures what fires all over the view cost.
+
 ### Bridges and other surfaces
 
 ```ts

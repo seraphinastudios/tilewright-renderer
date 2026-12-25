@@ -2904,11 +2904,12 @@ mod tests {
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
-        fog_world_scene, grade_world_scene, graded_bloom_world_scene, iso_world_scene,
-        levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
-        offscreen_target, pivot_world_scene, show_through_world_scene, sky_world_scene,
-        storeys_world_scene, surfaces_world_scene, synthetic_provider, synthetic_scene,
-        terrain_world_scene, top_down_world_scene, water_world_scene, world_provider,
+        effects_world_scene, fog_world_scene, grade_world_scene, graded_bloom_world_scene,
+        iso_world_scene, levels_world_scene, lit_show_through_world_scene, lit_water_world_scene,
+        lit_world_scene, offscreen_target, pivot_world_scene, show_through_world_scene,
+        sky_world_scene, storeys_world_scene, surfaces_world_scene, synthetic_provider,
+        synthetic_scene, terrain_world_scene, top_down_world_scene, water_world_scene,
+        world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -3905,6 +3906,7 @@ mod tests {
             levels_world_scene(224, 160).unwrap(),
             terrain_world_scene(224, 192).unwrap(),
             surfaces_world_scene(288, 224).unwrap(),
+            effects_world_scene(288, 224).unwrap(),
             lit_world_scene(256, 192).unwrap(),
             storeys_world_scene(256, 192).unwrap(),
             sky_world_scene(256, 192).unwrap(),

@@ -111,12 +111,12 @@ fn decode_emitter(numbers: &mut Numbers<'_>, name: &str) -> Result<EmitterSpec, 
     };
     let life = [numbers.whole()?, numbers.whole()?];
     let kind = numbers.whole()?;
-    let line @ [radius, ..] = numbers.next::<3>()?;
+    let stretch @ [radius, ..] = numbers.next::<3>()?;
     let from = match kind {
         0 => EffectSource::Point,
         1 => EffectSource::Disc(radius),
         2 => EffectSource::Ring(radius),
-        3 => EffectSource::Line(line),
+        3 => EffectSource::Line(stretch),
         4 => EffectSource::Between,
         _ => return Err(malformed("unknown source of particles")),
     };
@@ -363,7 +363,7 @@ mod tests {
         };
         let error = refused(5, 10.0);
         assert_eq!(error.code, "invalid-argument");
-        assert!(error.message.starts_with("emitters[0].life: "));
+        assert!(error.detail.starts_with("emitters[0].life: "));
         for (at, value) in [(1, 2.0), (3, 0.5), (3, f64::NAN), (7, 5.0), (31, 8.0)] {
             assert_eq!(refused(at, value).code, "invalid-world", "{at}");
         }
@@ -373,7 +373,7 @@ mod tests {
     fn art_is_named_and_whole() {
         let textures = WebTextures::default();
         let digest = textures
-            .insert(ResourceId(7), 1, 8, 4, vec![9; 8 * 4 * 4])
+            .insert(ResourceId(7), 1, 8, 4, &[9; 8 * 4 * 4])
             .unwrap();
         let frame = |id: u8, rect: [u8; 4]| {
             let mut frame = [0_u8; OBJECT_FRAME_BYTES];

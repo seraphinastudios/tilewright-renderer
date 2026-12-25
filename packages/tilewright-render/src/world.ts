@@ -7,6 +7,7 @@
  * stretches terrain and orders everything. See `docs/WEB.md`.
  */
 
+import { type EffectStyleInput, type PlacedEffectInput, placeEffect, styleEffects } from './effects.js';
 import { TilewrightError } from './errors.js';
 import {
   type BloomInput,
@@ -443,6 +444,7 @@ export interface WorldOptions {
   readonly grade?: GradeInput;
   /** Ranks below this draw before every other object in top-down views. */
   readonly groundRanks?: number;
+  readonly effectStyle?: EffectStyleInput;
 }
 
 const HEAD_WORDS = 42;
@@ -766,6 +768,9 @@ export class World {
     if (options.groundRanks !== undefined) {
       this.setGroundRanks(options.groundRanks);
     }
+    if (options.effectStyle !== undefined) {
+      this.setEffectStyle(options.effectStyle);
+    }
     this.#initial = new Map(this.#settings);
   }
 
@@ -1077,6 +1082,24 @@ export class World {
     this.#settings.set(`light ${id}`, (world) =>
       world.setLight(id, x, y, level, height, radius, ...color, softness, depth, millis),
     );
+    return this;
+  }
+
+  /**
+   * Adds or replaces the particle effect with an ID of its own choosing, or
+   * removes it at once with `null`. A moving effect is set again in each new
+   * place; `endMillis` ends one softly.
+   */
+  setEffect(id: number, effect: PlacedEffectInput | null): this {
+    integer(id, 'effect id', 0, U32_MAX);
+    const send = effect === null ? (world: WebWorld) => world.removeEffect(id) : placeEffect(id, effect);
+    this.#settings.set(`effect ${id}`, send);
+    return this;
+  }
+
+  /** Sets how much of every effect shows, and whether effects move. */
+  setEffectStyle(style: EffectStyleInput): this {
+    this.#settings.set('effectStyle', styleEffects(style));
     return this;
   }
 

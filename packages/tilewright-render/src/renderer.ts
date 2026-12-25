@@ -4,6 +4,7 @@
 /** The renderer that draws into a canvas: its creation, textures, frames and picking. */
 
 import { type BindingsModule, type Bundle, loadBindings, webgpuAdapterAvailable } from './bindings.js';
+import { type Effect, type EffectArtInput, type EffectInput, createEffect } from './effects.js';
 import { TilewrightError } from './errors.js';
 import { checkTextureSize } from './limits.js';
 import {
@@ -560,6 +561,15 @@ export class TilewrightRenderer {
       this.#call((inner) => inner.createWorld()),
     );
     return world;
+  }
+
+  /**
+   * A particle effect from its file, for `World.setEffect`. `art` has the
+   * picture for each name the file uses, already uploaded. One that breaks a
+   * rule is refused with `invalid-argument`, the emitter and the field.
+   */
+  effect(input: EffectInput, art: Readonly<Record<string, EffectArtInput>> = {}): Effect {
+    return this.#call((inner) => createEffect(inner, input, art));
   }
 
   /**

@@ -7,8 +7,8 @@ renderer has no list of effects and names none; consumers bring their own.
 `tilewright-render-world` holds the data (`EffectSpec`), checks it
 (`Effect::new`), works out the particles of any moment (`Effect::particles`)
 and shows [effects in a world](#in-a-world). It reads no files: a consumer
-fills `EffectSpec`. The file format below is what the readers to come accept,
-and its rules are the ones `Effect::new` enforces.
+fills `EffectSpec`. The [browser package](WEB.md#particle-effects) reads the
+file format below, whose rules are the ones `Effect::new` enforces.
 
 ## Nothing is remembered
 
