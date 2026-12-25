@@ -90,9 +90,10 @@ change, and each keeps its footprint, level and surface, as people who walk do,
 the kept order is repaired: their draws, and those of ground beside their old
 and new places, are taken out and put in anew (`repair.rs`). Any other change
 works the whole order out again. What an object cut into pieces counts
-towards the limits is kept until it, the floors that cut it, heights, zoom,
-projection or viewport size change. Objects count as listed in ascending semantic ID, so a scene
-never depends on the order of earlier updates.
+towards the limits is kept until it or the floors that cut it change, or the
+heights, levels, surfaces, stretch, slope light, ground ranks, projection, zoom
+or viewport size, or light begins or ends. Objects count as listed in ascending
+semantic ID, so a scene never depends on the order of earlier updates.
 
 - **Projection.** Isometric tiles step by half the tile size along each axis;
   top-down tiles step by the tile size. Switching projection changes only the
@@ -530,11 +531,11 @@ never depends on the order of earlier updates.
   some to spare: a wall picture under a floor draws about 6 and counts 13. The
   spare ones are there so that moving the camera alone does not make a world that
   was accepted fail. How much is counted does not depend on where the camera is.
-  Below a zoom of 1 up to about a third more is counted for the same objects, and
-  up to about three quarters more for large art, so a world close to the limit can
-  fail when zoomed out. With the default limits, a town of evenly shaded houses of
-  9 × 7 tiles, with tiles of 48 × 24 and only what a screen shows of it, fits as
-  far as this:
+  Below a zoom of 1 more is counted for the same objects: up to about a third for
+  a whole town with its ground, and up to twice as much for single art. A world
+  close to the limit can thus fail when zoomed out. With the default limits, a
+  town of evenly shaded houses of 9 × 7 tiles, with tiles of 48 × 24 and only what
+  a screen shows of it, fits as far as this:
 
   | Screen | Zoom | Fits | Refused |
   |---|---|---|---|

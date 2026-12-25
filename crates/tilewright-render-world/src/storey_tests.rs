@@ -10,8 +10,8 @@
 
 use super::{
     Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, Error, FogField, GlowEffect,
-    HeightField, Level, Lighting, Projection, RetainedWorld, Visibility, WorldObject, WorldUpdate,
-    WorldView, compile,
+    HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection, RetainedWorld, Visibility,
+    WorldObject, WorldUpdate, WorldView, compile,
     face_tests::south,
     tests::{field, texture},
 };
@@ -1462,7 +1462,7 @@ fn a_contact_shadow_on_a_slope_ends_at_a_low_deck() {
     assert!(highest(&after, 34) > 0.9, "{}", highest(&after, 34));
 }
 
-/// Any object of a small town: a floor, a wall or somebody.
+/// Any object of a small town: a floor, a wall, a window or somebody.
 fn anything(numbers: &mut Numbers, id: u32) -> WorldObject {
     let tile = [0; 2].map(|_| i64::from(numbers.below(5)));
     let level = i16::try_from(numbers.below(3)).unwrap();
@@ -1472,8 +1472,11 @@ fn anything(numbers: &mut Numbers, id: u32) -> WorldObject {
             ..floor(id, tile)
         },
         3 => deck(id, tile),
+        // A window: its bars lie over its panes, and floors reach only some.
         4 => WorldObject {
-            faces: vec![south(30.0 + numbers.below(30) as f32)],
+            faces: (0..=numbers.below(4))
+                .map(|_| south(10.0 + numbers.below(50) as f32))
+                .collect(),
             ..art(48, 48)
         },
         5 => WorldObject {
@@ -1555,6 +1558,56 @@ fn what_fits_at_one_place_fits_wherever_the_camera_is() {
             view.camera.center = [0; 2].map(|_| f64::from(numbers.below(6_000)) / 1_000.0);
             let place = view.camera.center;
             assert!(compile(&view, limits).is_ok(), "{world}, {place:?}");
+        }
+    }
+}
+
+#[test]
+fn large_art_in_two_triangles_fits_wherever_the_camera_is() {
+    // Its edges lie on those of tiles, where moving it takes one strip more.
+    let uneven = WorldObject {
+        footprint: [1, 2],
+        faces: vec![super::ObjectFace {
+            corners: [[0.0, 70.0], [2.0, 70.0], [2.0, 0.0], [0.0, 0.0]].map(|[x, z]| [x, 1.0, z]),
+            shade: [1.0, 1.0, 1.0, 0.5],
+            ..south(0.0)
+        }],
+        ..art(1, 1)
+    };
+    // One flat picture here and two triangles there, as its light bends.
+    let turned = WorldObject {
+        footprint: [4, 1],
+        rotation_degrees: 105.0,
+        scale: [0.77, 2.0],
+        offset_px: [22.58, 9.36],
+        z: -11,
+        ..art(59, 196)
+    };
+    let mut numbers = Numbers(5);
+    for (index, art) in [uneven, turned].into_iter().enumerate() {
+        for (zoom, tile_width, tile_height) in [(1.37, 48, 24), (1.85, 48, 24), (1.85, 10, 6)] {
+            let mut view = view(vec![art.clone()]);
+            view.lighting = Some(Lighting::default());
+            view.camera = Camera {
+                projection: Projection::Isometric {
+                    tile_width,
+                    tile_height,
+                },
+                zoom,
+                width: 1_500,
+                height: 1_200,
+                ..view.camera
+            };
+            let limits = SceneLimits {
+                maximum_quads: least_quads(&view),
+                maximum_raster_samples: charge(&view),
+                ..SceneLimits::default()
+            };
+            for _ in 0..100 {
+                view.camera.center = [0; 2].map(|_| f64::from(numbers.below(6_000)) / 1_000.0);
+                let place = view.camera.center;
+                assert!(compile(&view, limits).is_ok(), "{index}, {zoom}, {place:?}");
+            }
         }
     }
 }
@@ -1989,4 +2042,128 @@ fn a_step_past_a_limit_is_refused() {
             world.assert_order("another");
         }
     }
+}
+
+/// The bars of a window lie over its panes, which reach higher.
+#[test]
+fn faces_keep_their_order_where_a_floor_reaches_only_some() {
+    let wall = WorldObject {
+        faces: vec![south(48.0), south(16.0)],
+        ..art(48, 48)
+    };
+    let view = view(vec![wall, floor(1, [2, 2])]);
+    let of_art = |quads: Vec<Quad>| {
+        let last = |quad: &Quad| quad.semantic_id.0 == ART && quad.part < 0x8000;
+        quads.into_iter().rfind(last).unwrap()
+    };
+    let (bar, last) = (of_art(uncut(&view)), of_art(quads(&view)));
+    assert_eq!(last.positions, bar.positions);
+}
+
+/// Each face has its number as its shade, which cutting keeps.
+#[test]
+fn pieces_follow_each_other_as_their_faces_do() {
+    let mut numbers = Numbers(41);
+    // Whole faces before, between and after cut ones, and faces that are gone.
+    let mut seen = [0; 4];
+    for case in 0..2_000 {
+        let count = 2 + numbers.below(30);
+        let faces = (0..count).map(|number| {
+            let mut face = south(4.0 + numbers.below(110) as f32);
+            let low = numbers.below(90) as f32;
+            let left = numbers.below(8) as f32 / 8.0;
+            for [across, down, height] in &mut face.corners {
+                *across = left + *across * 0.5;
+                *down -= if numbers.one_in(3) { 0.25 } else { 0.0 };
+                *height += low;
+            }
+            face.shade = [(number + 1) as f32 / 64.0; 4];
+            face
+        });
+        let wall = WorldObject {
+            faces: faces.collect(),
+            footprint: [0; 2].map(|_| 1 + u16::from(numbers.one_in(4))),
+            tile: [1, 1],
+            ..art(48, 48)
+        };
+        let mut objects = vec![wall];
+        for (id, tile) in (1..).zip((0..4).flat_map(|x| (0..4).map(move |y| [x, y]))) {
+            if numbers.one_in(2) {
+                objects.push(floor(id, tile));
+            }
+        }
+        let mut view = view(objects);
+        view.camera.zoom = [1.0, 2.0, 0.7][numbers.below(3) as usize];
+        view.camera.center = [0; 2].map(|_| f64::from(numbers.below(4_000)) / 1_000.0);
+        // A kept world numbers them alike, though it does not look at what lies
+        // beside the view.
+        view.camera.width = 60;
+        let mut elsewhere = view.camera;
+        elsewhere.center = [2.0, 2.0];
+        let mut world = RetainedWorld::new(elsewhere, SceneLimits::default());
+        world.frame(update(&view), elsewhere, 0).unwrap();
+        let kept = world.frame(WorldUpdate::default(), view.camera, 0).unwrap();
+        let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+        assert!(kept == fresh, "{case}");
+        view.camera.width = 400;
+        let number = |quad: &Quad| (quad.shade[0] * 64.0).round() as i32;
+        let of = |quads: Vec<Quad>, first: u16| -> Vec<Quad> {
+            let of_art = |quad: &Quad| quad.semantic_id.0 == ART && quad.part & 0x8000 == first;
+            quads.into_iter().filter(of_art).collect()
+        };
+        let whole = of(uncut(&view), 0);
+        for first in [0, 0x8000] {
+            // The last pixels under each floor are a draw of their own.
+            let scene = compile(&view, SceneLimits::default()).unwrap();
+            let drawn = of(scene.quads().to_vec(), first);
+            for pair in drawn.windows(2) {
+                let same = pair[0].painter_order == pair[1].painter_order;
+                assert!(!same || number(&pair[0]) <= number(&pair[1]), "{case}");
+                assert!(!same || pair[0].part < pair[1].part, "{case}");
+            }
+            if first == 0 {
+                let kept = |quad: &Quad| {
+                    let mut own = drawn.iter().filter(|piece| number(piece) == number(quad));
+                    own.any(|piece| piece.positions == quad.positions)
+                };
+                let kept: Vec<_> = whole.iter().map(kept).collect();
+                seen[0] += usize::from(kept.windows(2).any(|pair| pair == [true, false]));
+                seen[1] += usize::from(kept.windows(2).any(|pair| pair == [false, true]));
+                let gone = |quad: &Quad| drawn.iter().all(|piece| number(piece) != number(quad));
+                seen[2] += usize::from(whole.iter().any(gone));
+            } else {
+                seen[3] += usize::from(drawn.len() > 1);
+            }
+        }
+    }
+    assert!(seen.iter().all(|count| *count > 100), "{seen:?}");
+}
+
+/// Art with as many faces as there may be, with as few of them cut as many
+/// pieces as may be.
+#[test]
+fn whole_faces_have_numbers_beside_the_most_pieces() {
+    let wall = |cut: usize| WorldObject {
+        faces: (0..MAXIMUM_OBJECT_FACES)
+            .map(|index| south(if index < cut { 60.0 } else { 16.0 }))
+            .collect(),
+        ..art(48, 48)
+    };
+    let limits = SceneLimits {
+        maximum_quads: 1 << 20,
+        maximum_raster_samples: u64::MAX,
+        ..SceneLimits::default()
+    };
+    let mut fits = 0;
+    for cut in (0..=MAXIMUM_OBJECT_FACES).step_by(32) {
+        let view = view(vec![wall(cut), floor(1, [2, 2])]);
+        // Refused before it is drawn, or not at all.
+        let projector = super::Projector::new(&view, limits);
+        let objects: Vec<_> = view.objects.iter().collect();
+        let floors = projector.floors(&view, &objects).unwrap();
+        let counted = projector.cuts(&view, &objects, &floors, limits.maximum_quads);
+        assert_eq!(compile(&view, limits).is_ok(), counted.is_ok(), "{cut}");
+        fits += usize::from(counted.is_ok());
+    }
+    assert!(fits > 5, "{fits}");
 }
