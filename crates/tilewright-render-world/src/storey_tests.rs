@@ -1459,7 +1459,7 @@ fn a_contact_shadow_on_a_slope_ends_at_a_low_deck() {
     assert!(highest(&after, 34) > 0.9, "{}", highest(&after, 34));
 }
 
-/// Any object of a small town: a floor, a wall or somebody.
+/// Any object of a small town: a floor, a wall, a window or somebody.
 fn anything(numbers: &mut Numbers, id: u32) -> WorldObject {
     let tile = [0; 2].map(|_| i64::from(numbers.below(5)));
     let level = i16::try_from(numbers.below(3)).unwrap();
@@ -1469,8 +1469,11 @@ fn anything(numbers: &mut Numbers, id: u32) -> WorldObject {
             ..floor(id, tile)
         },
         3 => deck(id, tile),
+        // A window: its bars lie over its panes, and floors reach only some.
         4 => WorldObject {
-            faces: vec![south(30.0 + numbers.below(30) as f32)],
+            faces: (0..=numbers.below(4))
+                .map(|_| south(10.0 + numbers.below(50) as f32))
+                .collect(),
             ..art(48, 48)
         },
         5 => WorldObject {
