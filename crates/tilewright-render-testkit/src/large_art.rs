@@ -362,32 +362,74 @@ mod tests {
         }
     }
 
+    /// A lawn of 12 × 12 tiles that falls evenly along both axes.
+    fn slope(fall: [i32; 2]) -> WorldView {
+        let mut view = empty(2.0, [5.0, 4.0]);
+        view.stretch.linked_corners = true;
+        view.stretch.rule = CornerRule::Max;
+        view.stretch.cliff_threshold = Some(12);
+        let lawn = (0..12).flat_map(|y| (0..12).map(move |x| [x, y]));
+        view.objects = (1..)
+            .zip(lawn)
+            .map(|(id, tile)| {
+                let grass = world_texture(GRASS);
+                WorldObject::new(SemanticId(id), tile, 0, Anchor::Ground, grass)
+            })
+            .collect();
+        view.heights = HeightField {
+            origin: [0, 0],
+            width: 12,
+            height: 12,
+            heights: (0..144)
+                .map(|at| Some((4 - at % 12) * fall[0] + (4 - at / 12) * fall[1]))
+                .collect(),
+        };
+        view
+    }
+
+    #[test]
+    fn the_lawn_cuts_no_house_next_to_another_on_a_slope() {
+        let resources = world_provider().unwrap();
+        for (footprint, aside, beside) in [
+            ([3, 1], -24.0, [[5, 5], [5, 3]]),
+            ([1, 3], 24.0, [[5, 5], [3, 5]]),
+            ([2, 2], 0.0, [[6, 5], [5, 6]]),
+        ] {
+            let house = block(&resources, footprint);
+            for fall in [[4, 0], [0, 4], [2, 4], [1, 6]] {
+                for next in beside {
+                    let mut view = slope(fall);
+                    view.objects
+                        .extend([(ART, [4, 4]), (BODY, next)].map(|(id, tile)| WorldObject {
+                            footprint,
+                            offset_px: [aside, 0.0],
+                            ..WorldObject::new(SemanticId(id), tile, 3, Anchor::Standing, house)
+                        }));
+                    let shown = [0, 144].map(|from| {
+                        let mut view = view.clone();
+                        view.objects.drain(..from);
+                        let ids = render(&view, &resources).semantic_ids;
+                        ids.iter().filter(|id| **id >= ART).count()
+                    });
+                    assert_eq!(shown[0], shown[1], "{footprint:?} {fall:?} {next:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_house_on_a_slope_ends_in_an_even_line() {
         let resources = world_provider().unwrap();
         for (footprint, aside) in [([3_u16, 1_u16], -24.0), ([2, 2], 0.0), ([3, 2], -12.0)] {
             let house = block(&resources, footprint);
             for fall in [[6, 0], [3, 4], [2, 0], [0, 6]] {
-                let mut view = empty(2.0, [5.0, 4.0]);
-                view.stretch.linked_corners = true;
-                view.stretch.rule = CornerRule::Max;
-                view.stretch.cliff_threshold = Some(12);
-                let lawn = (0..12).flat_map(|y| (0..12).map(move |x| [x, y]));
-                view.objects = (1..)
-                    .zip(lawn)
-                    .map(|(id, tile)| {
-                        let grass = world_texture(GRASS);
-                        WorldObject::new(SemanticId(id), tile, 0, Anchor::Ground, grass)
-                    })
-                    .collect();
+                let mut view = slope(fall);
                 view.objects.push(WorldObject {
                     footprint,
                     offset_px: [aside, 0.0],
                     ..WorldObject::new(SemanticId(ART), [4, 4], 3, Anchor::Standing, house)
                 });
-                let mut heights: Vec<_> = (0..144)
-                    .map(|at| Some((4 - at % 12) * fall[0] + (4 - at / 12) * fall[1]))
-                    .collect();
+                let mut heights = view.heights.heights.clone();
                 let all = {
                     let mut view = view.clone();
                     view.objects.drain(..144);

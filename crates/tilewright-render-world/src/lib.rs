@@ -624,9 +624,10 @@ pub struct WorldObject {
     pub overhead: bool,
     /// Standing art that others stand on, such as a bed: in isometric views
     /// it draws before whoever stands on its tiles, not only before those on its
-    /// front one. Meant for low art two tiles long or wide; whoever stands right
-    /// beside its rear tile may show in front of its edge. Larger floors are
-    /// ground.
+    /// front one. Meant for low art of 1 × 2 or 2 × 1 tiles on level ground:
+    /// whoever stands behind it, right beside its front tile, may show in front
+    /// of its edge, and art of 2 × 2 still covers who stands on its rear tile.
+    /// Larger floors are ground.
     pub underfoot: bool,
     /// Art for the cliff faces under the tile, for ground of one tile. A
     /// face shows wherever the terrain drops at a hard edge in front of it.
@@ -2133,24 +2134,24 @@ impl Projector {
                 let rise =
                     self.foot_height(view, object, front) - self.standing_height(view, object);
                 let base = base + rise.max(0.0) * ppu;
-                // All of the art may show in front with the first strip.
-                let (mut left, mut right) = (centre - reach, centre + reach);
-                if slot > 0 {
-                    #[allow(clippy::cast_precision_loss)]
-                    let column = (front[0] - front[1]) as f64 * half;
-                    let last = strips.is_some_and(|strips| slot + 1 == strips.counts[side]);
-                    if side == 0 {
-                        right = right.min(column);
-                        left = if last { left } else { left.max(column - half) };
+                // Each strip holds back ground for the art above it, and the
+                // outermost for what reaches past it. Without linked corners
+                // the first one does so for all of the art.
+                #[allow(clippy::cast_precision_loss)]
+                let column = (front[0] - front[1]) as f64 * half;
+                let counts = strips.map_or([1; 2], |strips| strips.counts);
+                let every = slot == 0 && !self.stretch.linked_corners;
+                let [left, right] = [0, 1].map(|end| {
+                    if slot > 0 && end != side {
+                        0.0
+                    } else if every || counts[end] <= slot + 1 {
+                        f64::INFINITY
                     } else {
-                        left = left.max(column);
-                        right = if last {
-                            right
-                        } else {
-                            right.min(column + half)
-                        };
+                        half
                     }
-                }
+                });
+                let left = (centre - reach).max(column - left);
+                let right = (centre + reach).min(column + right);
                 if left < right {
                     let centre = f64::midpoint(left, right);
                     hold(object, (targets, base, centre, (right - left) / 2.0), front);

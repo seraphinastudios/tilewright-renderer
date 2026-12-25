@@ -369,17 +369,18 @@ never depends on the order of earlier updates.
   Large art: isometric standing art over several tiles, pictures and faces
   alike, draws in upright strips half a tile wide. Above each lies one front
   side of one tile of its footprint, and the strip sorts as if it stood on that
-  tile, so what stands beside the rear of a long thing covers it. Art wider
-  than its footprint sorts with the outermost tile. What lies lower than all
-  ground that draws before a strip, such as the feet of art that does not follow
-  the edge of its footprint, draws with the front one instead, so no ground in
-  front cuts it. With linked corners that line follows the drawn ground where it
-  runs on from the strip's own tile, so a house stays whole on an even slope,
-  while a tile raised behind a cliff covers it. Halo, contact shadow, light and
-  copies that show through are cut in the same way and look like one; every strip
-  has the object's identity.
-  Strips meet on whole pixels. Art no wider than its front tile stays whole, and
-  so does art that would fall into too many pieces.
+  tile, so what stands beside the rear of a long thing covers it. Art wider than
+  its footprint sorts with the outermost tile. What lies lower than all ground
+  that draws before a strip, such as the feet of art that does not follow the
+  edge of its footprint, draws with the front one instead, so no ground in front
+  cuts it. With linked corners that line follows the drawn ground where it runs
+  on from the strip's own tile, so a house stays whole on an even slope, while a
+  tile raised behind a cliff covers it. Where two large things touch on a slope,
+  a few pixels of the rear one's foot may show on the front one. Halo, contact
+  shadow, light and copies that show through are cut in the same way and look
+  like one; every strip has the object's identity. Strips meet on whole pixels.
+  Art no wider than its front tile stays whole, and so does art that would fall
+  into too many pieces.
 
   Pixel-art ground ends in steps, which reach up to one art pixel over the line
   a strip is cut along. The last art pixel of each strip above the ground in
@@ -396,9 +397,11 @@ never depends on the order of earlier updates.
 
   Art that is `underfoot`, such as a bed, sorts one diagonal further back
   wherever there is a tile of its footprint behind, so whoever stands on its
-  rear tile covers it. This fits things two tiles long or wide on level ground.
-  Larger floors are ground, one tile each: cut a picture over several tiles into
-  one-tile pictures.
+  rear tile covers it. This fits things of 1 × 2 or 2 × 1 tiles on level ground:
+  one of 2 × 2 still covers whoever stands on its rear tile. Whoever stands
+  behind it, right beside its front tile, may show over its edge. Larger floors
+  are ground, one tile each: cut a picture over several tiles into one-tile
+  pictures.
 
   Strips cost more of the scene's budgets than one picture does, wherever they
   lie. The upper part of each strip is an upright rectangle and is charged once;

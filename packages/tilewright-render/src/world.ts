@@ -168,8 +168,8 @@ export interface WorldObjectInput {
   readonly overhead?: boolean;
   /**
    * Others stand on this standing art, such as a bed: in isometric worlds it
-   * draws before whoever stands on any of its tiles. For low art two tiles long
-   * or wide; send larger floors as ground.
+   * draws before whoever stands on any of its tiles. For low art of 1 × 2 or
+   * 2 × 1 tiles; send larger floors as ground.
    */
   readonly underfoot?: boolean;
   /**

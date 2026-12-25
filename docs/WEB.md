@@ -327,8 +327,10 @@ renderer.render();
   `scale`, `rotation` or `glow` is refused, and so is one of several tiles in
   an isometric world: cut its picture into one-tile pictures.
 - `underfoot` marks standing art that others stand on, such as a bed: whoever
-  stands on its rear tile covers it. It fits art two tiles long on level ground;
-  make larger floors ground.
+  stands on its rear tile covers it. It fits art of 1 × 2 or 2 × 1 tiles on
+  level ground; art of 2 × 2 still covers its rear tile, so make a wide bed from
+  two. Whoever stands behind it, right beside its front tile, may show over its
+  edge. Make larger floors ground.
 - In an isometric world, standing art over several tiles counts for more against
   the limits than one on a single tile: usually 1.3 to 2.3 times the raster samples,
   up to 7 times if turned, and about 18 quads for 2 × 2 tiles or 42 for a house of
