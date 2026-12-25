@@ -9,9 +9,9 @@
 )]
 
 use super::{
-    Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, Error, FogField, FogStyle, GlowEffect,
-    HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection, RetainedWorld, UpdateError,
-    Visibility, WorldObject, WorldUpdate, WorldView, compile,
+    Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, EffectStyle, Error, FogField, FogStyle,
+    GlowEffect, HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection, RetainedWorld,
+    UpdateError, Visibility, WorldObject, WorldUpdate, WorldView, compile,
     face_tests::south,
     tests::{field, texture},
 };
@@ -2326,16 +2326,26 @@ fn a_step_past_a_limit_hides_no_other_error() {
         grayscale: 3.0,
         ..FogStyle::default()
     };
+    let much = EffectStyle {
+        amount: 2.0,
+        still: false,
+    };
     for (next, error) in [(twice, LIMIT), (one, Error::InvalidValue)] {
-        for (camera, style) in [(nowhere, None), (start.camera, Some(gray))] {
+        for (camera, style, effects) in [
+            (nowhere, None, None),
+            (start.camera, Some(gray), None),
+            (start.camera, None, Some(much)),
+        ] {
             let mut world = RetainedWorld::new(start.camera, limits);
             world.frame(all_of(&start), start.camera, 0).unwrap();
             let mut update = WorldUpdate::default();
             update.put(next.clone());
             update.fog_style = style;
+            update.effect_style = effects;
             let mut view = world.view();
             view.camera = camera;
             view.fog_style = style.unwrap_or(view.fog_style);
+            view.effect_style = effects.unwrap_or(view.effect_style);
             view.objects[0] = next.clone();
             assert_eq!(compile(&view, limits).err(), Some(error));
             let kept = world.frame(update, camera, 0);
