@@ -6,6 +6,7 @@
 import { type BindingsModule, type Bundle, loadBindings, webgpuAdapterAvailable } from './bindings.js';
 import { type Effect, type EffectArtInput, type EffectInput, createEffect } from './effects.js';
 import { TilewrightError } from './errors.js';
+import { type FigureInput, packFigure } from './figures.js';
 import { checkTextureSize } from './limits.js';
 import {
   MAXIMUM_QUADS,
@@ -147,6 +148,31 @@ function intrinsicSize(image: CanvasImageSource): [number, number] {
   }
   const sized = image as { width: number; height: number };
   return [sized.width, sized.height];
+}
+
+/** A new texture's revision, 1 by default, once its identity is valid. */
+function checkIdentity(texture: { readonly id: number; readonly revision?: number }): number {
+  const revision = texture.revision ?? 1;
+  for (const [name, value] of [
+    ['id', texture.id],
+    ['revision', revision],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new TilewrightError('invalid-texture', `texture ${name} must be a positive safe integer`);
+    }
+  }
+  return revision;
+}
+
+/** Frozen: builders cache each handle's parsed digest. */
+function handle(
+  id: number,
+  revision: number,
+  width: number,
+  height: number,
+  digest: string,
+): TextureHandle {
+  return Object.freeze({ id, revision, width, height, digest });
 }
 
 const TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype) as object;
@@ -436,15 +462,7 @@ export class TilewrightRenderer {
    * quads pick their frames.
    */
   uploadTexture(texture: TextureUpload): TextureHandle {
-    const revision = texture.revision ?? 1;
-    for (const [name, value] of [
-      ['id', texture.id],
-      ['revision', revision],
-    ] as const) {
-      if (!Number.isSafeInteger(value) || value < 1) {
-        throw new TilewrightError('invalid-texture', `texture ${name} must be a positive safe integer`);
-      }
-    }
+    const revision = checkIdentity(texture);
     checkTextureSize(texture.width, texture.height);
     this.#checkDeviceTextureSize(texture.width, texture.height);
     const rgba = plainBytes(texture.rgba, 'rgba', 'invalid-texture');
@@ -457,14 +475,21 @@ export class TilewrightRenderer {
     const digest = this.#call((inner) =>
       inner.uploadTexture(texture.id, revision, texture.width, texture.height, rgba),
     );
-    // Frozen: builders cache each handle's parsed digest.
-    return Object.freeze({
-      id: texture.id,
-      revision,
-      width: texture.width,
-      height: texture.height,
-      digest,
-    });
+    return handle(texture.id, revision, texture.width, texture.height, digest);
+  }
+
+  /**
+   * Puts a figure together from uploaded sheets, with dyes, into one ordinary
+   * texture whose frames lie side by side. With one layer it dyes a picture.
+   * The texture is stored under `id` and `revision` as `uploadTexture` does.
+   */
+  composeTexture(figure: FigureInput): TextureHandle {
+    const revision = checkIdentity(figure);
+    const { width, height, bytes } = packFigure(figure);
+    checkTextureSize(width, height);
+    this.#checkDeviceTextureSize(width, height);
+    const digest = this.#call((inner) => inner.composeTexture(figure.id, revision, bytes));
+    return handle(figure.id, revision, width, height, digest);
   }
 
   /**

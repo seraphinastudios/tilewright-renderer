@@ -143,7 +143,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       return;
     }
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
-    const { iso, flat, changed, resized, levels, open, terrain, surfaces } = result;
+    const { iso, flat, changed, resized, levels, open, terrain, surfaces, cut } = result;
     const { effects, art } = result;
     const { lit, storeys, sky, skyless, contact, water, lake, relit, unlit } = result;
     const { bloom, dull, covered, badBloom } = result;
@@ -187,6 +187,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.equal(effects.badArt, 'invalid-argument');
     assert.equal(effects.gone, 'unknown-texture');
     assert.notDeepEqual(art.digests.rgba8, surfaces.digests.rgba8);
+    assert.deepEqual(cut.digests, corpusCase('world-storey-cut').digests);
     assert.deepEqual(lit.digests, corpusCase('world-light').digests);
     assert.deepEqual(storeys.digests, corpusCase('world-light-storeys').digests);
     assert.deepEqual(sky.digests, corpusCase('world-light-sky').digests);
@@ -340,6 +341,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(picking.terrain.objects > 300 && picking.terrain.ground > 300);
     assert.deepEqual(picking.hill, { object: 100, ground: { object: 25, tile: [3, 3], level: 0, surface: 0 } });
     assert.equal(picking.surfaces.wrong, 0);
+    assert.equal(picking.cut.wrong, 0);
     assert.deepEqual(picking.road.ground, { object: 109, tile: [2, 4], level: 0, surface: 1 });
     assert.deepEqual(picking.below.ground, { object: 48, tile: [5, 7], level: 0, surface: 0 });
     assert.deepEqual(picking.outside, [{}, {}, {}]);

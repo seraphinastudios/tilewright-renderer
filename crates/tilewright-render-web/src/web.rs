@@ -13,6 +13,7 @@
 use crate::{
     effects::{decode_art, decode_effect, decode_placed},
     errors::{CodedError, parse_digest, safe_integer},
+    figures::compose_texture,
     packed::{SceneHeader, decode_scene},
     pick::pick,
     textures::WebTextures,
@@ -36,7 +37,7 @@ use tilewright_render_world::{
     PlacedEffect, Projection, RetainedWorld, RoundFog, SlopeLight, Stretch, WorldUpdate,
 };
 use tilewright_scene::{
-    Bloom, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
+    Bloom, Digest256, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
 };
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, OffscreenCanvas};
@@ -123,6 +124,17 @@ fn js_error(error: impl Into<CodedError>) -> JsError {
 
 fn render_error(error: &tilewright_render_api::Error) -> JsError {
     js_error(CodedError::from(error))
+}
+
+fn digest_hex(digest: Digest256) -> String {
+    digest
+        .0
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            hex.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
+            hex.push(char::from(b"0123456789abcdef"[usize::from(byte & 15)]));
+            hex
+        })
 }
 
 fn busy() -> JsError {
@@ -331,14 +343,29 @@ impl WebRenderer {
             .textures
             .insert(ResourceId(id), revision, width, height, rgba)
             .map_err(js_error)?;
-        Ok(digest
-            .0
-            .iter()
-            .fold(String::with_capacity(64), |mut hex, byte| {
-                hex.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
-                hex.push(char::from(b"0123456789abcdef"[usize::from(byte & 15)]));
-                hex
-            }))
+        Ok(digest_hex(digest))
+    }
+
+    /// Puts a packed figure together from stored textures, stores it as
+    /// texture `id` at `revision` as [`WebRenderer::upload_texture`] does, and
+    /// returns its digest.
+    ///
+    /// # Errors
+    /// Throws `invalid-argument`, `invalid-figure`, `invalid-texture`,
+    /// `unknown-texture` or `limit-exceeded`.
+    #[wasm_bindgen(js_name = composeTexture)]
+    pub fn compose_texture(
+        &self,
+        id: f64,
+        revision: f64,
+        figure: &[u8],
+    ) -> Result<String, JsError> {
+        self.ready()?;
+        let id = safe_integer(id, "id").map_err(js_error)?;
+        let revision = safe_integer(revision, "revision").map_err(js_error)?;
+        compose_texture(&self.textures, ResourceId(id), revision, figure)
+            .map(digest_hex)
+            .map_err(js_error)
     }
 
     /// Forgets an uploaded texture named by its full identity, the digest
@@ -1266,6 +1293,12 @@ impl WebWorld {
     #[wasm_bindgen(js_name = setGroundRanks)]
     pub fn set_ground_ranks(&self, ranks: u16) {
         self.staged.borrow_mut().ground_layer_ranks = Some(ranks);
+    }
+
+    /// Stages whether floors cut off what stands under them.
+    #[wasm_bindgen(js_name = setCutAtFloors)]
+    pub fn set_cut_at_floors(&self, on: bool) {
+        self.staged.borrow_mut().cut_at_floors = Some(on);
     }
 
     /// Stages the background colour.

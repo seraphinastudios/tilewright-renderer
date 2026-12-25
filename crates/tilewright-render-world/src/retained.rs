@@ -4,10 +4,10 @@
 //! A world kept between frames, so a frame costs only what changed.
 
 use crate::{
-    AmbientField, Anchor, Camera, Cutaway, Draw, EffectStyle, Error, FogField, FogStyle,
-    HeightField, Level, Light, LightCache, Lighting, PlacedEffect, Projector, RoundFog, Sky,
-    SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away, draw_order,
-    effects_ok, emit_scene, light_ok, object_ok, sight_ok,
+    AmbientField, Anchor, Camera, Cutaway, EffectStyle, Error, FogField, FogStyle, HeightField,
+    Level, Light, LightCache, Lighting, Order, PlacedEffect, Projector, RoundFog, Sky, SlopeLight,
+    Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away, draw_order, effects_ok,
+    emit_scene, light_ok, object_ok, sight_ok,
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
 use tilewright_scene::{Bloom, Grade, SceneBundle, SceneLimits, SemanticId};
@@ -30,6 +30,7 @@ pub struct WorldUpdate {
     /// Per level and number, the new heights of a further surface, or `None`
     /// to remove it.
     pub surfaces: BTreeMap<(i16, u16), Option<Arc<HeightField>>>,
+    pub cut_at_floors: Option<bool>,
     /// The new cutaway; `Some(None)` closes it.
     pub cutaway: Option<Option<Cutaway>>,
     /// Per level number, its new fog, or `None` to see all of it.
@@ -116,7 +117,7 @@ pub struct RetainedWorld {
     /// Sorted by semantic ID.
     objects: Vec<Arc<WorldObject>>,
     /// The last checked draw order, until a change invalidates it.
-    draws: Option<Vec<Draw>>,
+    order: Option<Arc<Order>>,
     /// The objects the last frame's cutaway cut.
     cut: Vec<bool>,
     /// Light worked out for earlier frames.
@@ -139,6 +140,7 @@ impl RetainedWorld {
                 ground_layer_ranks: 0,
                 levels: BTreeMap::new(),
                 surfaces: BTreeMap::new(),
+                cut_at_floors: false,
                 cutaway: None,
                 fog: BTreeMap::new(),
                 fog_style: FogStyle::default(),
@@ -156,7 +158,7 @@ impl RetainedWorld {
                 objects: Vec::new(),
             },
             objects: Vec::new(),
-            draws: None,
+            order: None,
             cut: Vec::new(),
             light: LightCache::default(),
             limits,
@@ -242,6 +244,7 @@ impl RetainedWorld {
             }
         }
         let keeps_order = self.keeps_order(&update, camera);
+        let changes_fog = !update.fog.is_empty();
         let objects = (update.clear || !update.objects.is_empty())
             .then(|| merged(&self.objects, update.clear, update.objects));
         let mut settings = WorldView {
@@ -256,6 +259,7 @@ impl RetainedWorld {
             heights: HeightField::empty(),
             levels: replaced(&self.settings.levels, update.levels),
             surfaces: replaced(&self.settings.surfaces, update.surfaces),
+            cut_at_floors: update.cut_at_floors.unwrap_or(self.settings.cut_at_floors),
             cutaway: update.cutaway.unwrap_or(self.settings.cutaway),
             fog: replaced(&self.settings.fog, update.fog),
             slope_light: update.slope_light.unwrap_or(self.settings.slope_light),
@@ -274,6 +278,8 @@ impl RetainedWorld {
         };
         let opens = |view: &WorldView| view.cutaway.map(|cutaway| (cutaway.tile, cutaway.level));
         let keeps_cut = keeps_order && opens(&settings) == opens(&self.settings);
+        // Which floors are drawn decides what they cut, and what that costs.
+        let keeps_cost = keeps_cut && !changes_fog;
         // The kept field is lent to the new settings, not copied, and handed
         // back if the frame fails.
         let replaces_heights = update.heights.is_some();
@@ -291,17 +297,22 @@ impl RetainedWorld {
                 .iter()
                 .map(|object| &**object)
                 .collect();
-            self.compiled(&settings, &list, keeps_order, keeps_cut, &mut light)
+            self.compiled(
+                &settings,
+                &list,
+                [keeps_order, keeps_cut, keeps_cost],
+                &mut light,
+            )
         };
         self.light = light;
         match result {
-            Ok((scene, draws, cut)) => {
+            Ok((scene, order, cut)) => {
                 self.settings = settings;
                 if let Some(objects) = objects {
                     self.objects = objects;
                 }
-                if draws.is_some() {
-                    self.draws = draws;
+                if order.is_some() {
+                    self.order = order;
                 }
                 if let Some(cut) = cut {
                     self.cut = cut;
@@ -326,12 +337,11 @@ impl RetainedWorld {
         &self,
         view: &WorldView,
         objects: &[&WorldObject],
-        keeps_order: bool,
-        keeps_cut: bool,
+        [keeps_order, keeps_cut, keeps_cost]: [bool; 3],
         light: &mut LightCache,
-    ) -> Result<(SceneBundle, Option<Vec<Draw>>, Option<Vec<bool>>), Error> {
-        let kept = self.draws.as_deref().filter(|_| keeps_order);
-        let draws = if kept.is_some() {
+    ) -> Result<(SceneBundle, Option<Arc<Order>>, Option<Vec<bool>>), Error> {
+        let kept = self.order.as_ref().filter(|_| keeps_order);
+        let order = if kept.is_some() {
             sight_ok(view)?;
             light_ok(view)?;
             effects_ok(view, self.limits)?;
@@ -342,23 +352,25 @@ impl RetainedWorld {
         } else {
             // Each object was checked when it came, in the last projection.
             let known = view.camera.projection == self.settings.camera.projection;
-            Some(draw_order(view, objects, known, self.limits)?)
+            Some(Arc::new(draw_order(view, objects, known, self.limits)?))
         };
         let cut = if keeps_cut {
             None
         } else {
             Some(cut_away(view, objects)?)
         };
+        let empty = Arc::default();
+        let current = order.as_ref().or(kept).unwrap_or(&empty);
         let scene = emit_scene(
             view,
             objects,
-            draws.as_deref().or(kept).unwrap_or_default(),
+            current,
             cut.as_deref().unwrap_or(&self.cut),
-            draws.is_some(),
+            order.is_some() || !(keeps_cost || current.cuts.is_empty()),
             light,
             self.limits,
         )?;
-        Ok((scene, draws, cut))
+        Ok((scene, order, cut))
     }
 
     /// Whether the kept draw order, and the checks made with it, still hold
@@ -375,6 +387,7 @@ impl RetainedWorld {
             && update.stretch.is_none()
             && update.slope_light.is_none()
             && update.ground_layer_ranks.is_none()
+            && update.cut_at_floors.is_none()
             // Wide art takes two quads in light and one without.
             && update
                 .lighting
@@ -577,10 +590,14 @@ mod tests {
         ] {
             let mut world = RetainedWorld::new(camera, SceneLimits::default());
             world.frame(filled(), camera, 0).unwrap();
-            let kept = world.draws.clone();
+            let kept = world
+                .order
+                .as_ref()
+                .map(|order| order.draws.clone())
+                .clone();
             let scene = world.frame(update, camera, 0).unwrap();
             assert_matches_compile(&world, &scene);
-            assert_ne!(world.draws, kept);
+            assert_ne!(world.order.as_ref().map(|order| order.draws.clone()), kept);
         }
         // The raster budget depends on the zoom and the viewport, and
         // charges art out of view, which the scene itself never sees.

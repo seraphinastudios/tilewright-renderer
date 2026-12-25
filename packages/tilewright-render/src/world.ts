@@ -126,7 +126,11 @@ export interface WorldObjectInput {
   readonly rank?: number;
   /** Order within a rank, −32,768 to 32,767. */
   readonly subLayer?: number;
-  /** Tiles covered along x and y; one by default. */
+  /**
+   * Tiles covered along x and y; one by default. Of standing art, those it
+   * fills from the ground up: a tree covers the tile of its trunk. Isometric
+   * ground covers one tile: cut a picture over several into one-tile pictures.
+   */
   readonly footprint?: Point;
   /** Extra screen offset in art pixels. */
   readonly offset?: Point;
@@ -163,6 +167,12 @@ export interface WorldObjectInput {
   readonly surface?: number;
   /** Covers its own level, as a roof does, so a cutaway there can open it. */
   readonly overhead?: boolean;
+  /**
+   * Others stand on this standing art, such as a bed: in isometric worlds it
+   * draws before whoever stands on any of its tiles. For low art of 1 × 2 or
+   * 2 × 1 tiles; send larger floors as ground.
+   */
+  readonly underfoot?: boolean;
   /**
    * Art for the cliff faces under a ground tile, shown wherever the terrain
    * drops at a hard edge in front of it. It spans one tile edge and repeats
@@ -224,8 +234,8 @@ export interface WorldObjectInput {
    * Draws these flat faces, in this order, for things with a shape such as
    * walls and roofs; at most 1,024. Only for `standing` objects, and without
    * `pivot`, `scale`, `rotation`, `glow`, `contact`, `showThrough` or
-   * `doubleDraw`. The object draws at one place in the order, so a long wall is
-   * best one object a tile.
+   * `doubleDraw`. An object of several tiles draws strip by strip, as
+   * pictures do, so a long wall is best one object a tile.
    */
   readonly faces?: readonly FaceInput[];
   /**
@@ -451,6 +461,8 @@ export interface WorldOptions {
   /** Ranks below this draw before every other object in top-down views. */
   readonly groundRanks?: number;
   readonly effectStyle?: EffectStyleInput;
+  /** See `World.setCutAtFloors`. */
+  readonly cutAtFloors?: boolean;
 }
 
 const HEAD_WORDS = 42;
@@ -464,6 +476,7 @@ const FLAG_DOUBLE_DRAW = 1 << 1;
 const FLAG_GLOW = 1 << 2;
 const FLAG_STANDING = 1 << 3;
 const FLAG_OVERHEAD = 1 << 6;
+const FLAG_UNDERFOOT = 1 << 13;
 const FLAG_CLIFF = 1 << 7;
 const FLAG_EMISSIVE = 1 << 8;
 const FLAG_SHADOW = 1 << 9;
@@ -628,6 +641,7 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     (glow ? FLAG_GLOW : 0) |
     (object.anchor === 'standing' ? FLAG_STANDING : 0) |
     (object.overhead ? FLAG_OVERHEAD : 0) |
+    (object.underfoot ? FLAG_UNDERFOOT : 0) |
     (object.cliff ? FLAG_CLIFF : 0) |
     (object.emissive ? FLAG_EMISSIVE : 0) |
     (object.shadow ? FLAG_SHADOW : 0) |
@@ -780,6 +794,9 @@ export class World {
     }
     if (options.effectStyle !== undefined) {
       this.setEffectStyle(options.effectStyle);
+    }
+    if (options.cutAtFloors !== undefined) {
+      this.setCutAtFloors(options.cutAtFloors);
     }
     this.#initial = new Map(this.#settings);
   }
@@ -1180,6 +1197,20 @@ export class World {
   setGroundRanks(ranks: number): this {
     integer(ranks, 'groundRanks', 0, 0xffff);
     this.#settings.set('groundRanks', (world) => world.setGroundRanks(ranks));
+    return this;
+  }
+
+  /**
+   * Whether standing art ends at the floor above its tile instead of showing
+   * over it, in isometric worlds. A floor is ground or `overhead` art of a
+   * higher level or surface. One that is not drawn, or fainter than half, cuts
+   * nothing.
+   */
+  setCutAtFloors(on: boolean): this {
+    if (typeof on !== 'boolean') {
+      throw new TilewrightError('invalid-argument', 'cutAtFloors must be a boolean');
+    }
+    this.#settings.set('cutAtFloors', (world) => world.setCutAtFloors(on));
     return this;
   }
 

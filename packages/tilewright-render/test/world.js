@@ -35,6 +35,7 @@ import {
   lightFromSky,
   lightStoreys,
   litWorld,
+  storeyCutWorld,
   surfacesWorld,
   terrainWorld,
   topDownWorld,
@@ -448,6 +449,11 @@ async function run() {
     renderer.effect(leaf, { leaf: { texture: { ...pillar, id: 999 }, frames: [half(0), half(20)] } }),
   );
 
+  renderer.resize(256, 192);
+  renderer.submitWorld(storeyCutWorld(renderer, textures));
+  const cut = await comparison(renderer);
+  picking.cut = picks(renderer);
+
   renderer.resize(224, 192);
   const joined = [];
   const slopes = hillside(renderer, textures.get(101));
@@ -515,6 +521,7 @@ async function run() {
     surfaces,
     effects,
     art,
+    cut,
     lit,
     storeys,
     sky,

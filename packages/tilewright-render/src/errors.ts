@@ -7,6 +7,8 @@
  * - `invalid-argument`: a value the API does not accept.
  * - `invalid-texture`: an upload with a bad identity, size or pixel length,
  *   or different pixels under a stored identity and revision.
+ * - `invalid-figure`: layers that do not fit their sheets or frames, or a
+ *   guide sheet that marks unknown dye areas.
  * - `invalid-scene`: a scene the renderer's scene contract rejects.
  * - `invalid-world`: a world change, camera or whole world the world compiler
  *   rejects.
@@ -28,6 +30,7 @@
 export type TilewrightErrorCode =
   | 'invalid-argument'
   | 'invalid-texture'
+  | 'invalid-figure'
   | 'invalid-scene'
   | 'invalid-world'
   | 'unknown-texture'
@@ -46,6 +49,7 @@ export type TilewrightErrorCode =
 const CODES = new Set<string>([
   'invalid-argument',
   'invalid-texture',
+  'invalid-figure',
   'invalid-scene',
   'invalid-world',
   'unknown-texture',

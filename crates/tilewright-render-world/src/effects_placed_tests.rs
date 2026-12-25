@@ -17,7 +17,7 @@ use tilewright_scene::{
     SceneLimits, SemanticId, TextureRect,
 };
 
-const ISOMETRIC: Projection = Projection::Isometric {
+pub(super) const ISOMETRIC: Projection = Projection::Isometric {
     tile_width: 48,
     tile_height: 24,
 };
@@ -33,7 +33,7 @@ fn texture(id: u64, width: u32, height: u32) -> TextureRef {
     }
 }
 
-fn person(id: u32, tile: [i64; 2]) -> WorldObject {
+pub(super) fn person(id: u32, tile: [i64; 2]) -> WorldObject {
     WorldObject::new(
         SemanticId(id),
         tile,
@@ -47,12 +47,12 @@ fn ground_id([x, y]: [i64; 2]) -> u32 {
     1 + u32::try_from(y * 9 + x).unwrap()
 }
 
-fn ground(id: u32, tile: [i64; 2]) -> WorldObject {
+pub(super) fn ground(id: u32, tile: [i64; 2]) -> WorldObject {
     WorldObject::new(SemanticId(id), tile, 1, Anchor::Ground, texture(1, 48, 23))
 }
 
 /// Flat ground on 9 × 9 tiles, seen from its middle.
-fn field(projection: Projection) -> WorldView {
+pub(super) fn field(projection: Projection) -> WorldView {
     let camera = Camera {
         projection,
         center: [4.5, 4.5],
@@ -80,31 +80,31 @@ fn effect(emitter: EmitterSpec) -> Arc<Effect> {
 }
 
 /// One spot that rests where the effect is.
-fn spot(size: f64) -> EmitterSpec {
+pub(super) fn spot(size: f64) -> EmitterSpec {
     let births = Births::Burst { count: 1, after: 0 };
     EmitterSpec::new(births, [20_000, 20_000], size)
 }
 
-fn placed(emitter: EmitterSpec, tile: [f64; 2], height: f64) -> PlacedEffect {
+pub(super) fn placed(emitter: EmitterSpec, tile: [f64; 2], height: f64) -> PlacedEffect {
     PlacedEffect {
         layer_rank: 3,
         ..PlacedEffect::new(effect(emitter), EffectPoint { tile, height })
     }
 }
 
-fn with(view: &WorldView, effects: impl IntoIterator<Item = PlacedEffect>) -> WorldView {
+pub(super) fn with(view: &WorldView, effects: impl IntoIterator<Item = PlacedEffect>) -> WorldView {
     WorldView {
         effects: (1..).zip(effects.into_iter().map(Arc::new)).collect(),
         ..view.clone()
     }
 }
 
-fn scene(view: &WorldView) -> SceneBundle {
+pub(super) fn scene(view: &WorldView) -> SceneBundle {
     compile(view, SceneLimits::default()).unwrap()
 }
 
 /// Whether the only run of particles is drawn after an object.
-fn over(view: &WorldView, id: u32) -> bool {
+pub(super) fn over(view: &WorldView, id: u32) -> bool {
     let scene = scene(view);
     let [run] = scene.particle_runs() else {
         panic!("{:?}", scene.particle_runs());
@@ -725,7 +725,7 @@ fn from_above_the_lowest_surface_over_a_particle_covers_it() {
 }
 
 /// The field with a floor 96 above it on 3 × 3 tiles in the middle.
-fn house(projection: Projection) -> WorldView {
+pub(super) fn house(projection: Projection) -> WorldView {
     let mut view = field(projection);
     let level = Level {
         heights: HeightField::empty(),
@@ -1202,10 +1202,10 @@ fn a_refused_effect_leaves_the_world_as_it_was() {
     assert_eq!(world.view(), before);
 }
 
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn roll(&mut self, sides: u32) -> u32 {
+    pub(super) fn roll(&mut self, sides: u32) -> u32 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut value = self.0;
         value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -1342,8 +1342,25 @@ fn what_is_thrown_down_may_bounce_into_the_view() {
     assert_eq!(scene(&view).particles().len(), 1);
 }
 
+/// Somebody, or something over several tiles, high enough to reach the floors.
+fn random_art(random: &mut Random, id: u32) -> WorldObject {
+    let tile = [0, 1].map(|_| i64::from(random.roll(9)));
+    let footprint = [0, 1].map(|_| u16::try_from(1 + random.roll(3)).unwrap());
+    if random.roll(2) == 0 {
+        return person(id, tile);
+    }
+    let art = texture(5, 30 + random.roll(4) * 40, 40 + random.roll(3) * 40);
+    WorldObject {
+        footprint,
+        underfoot: random.roll(4) == 0,
+        double_draw: random.roll(6) == 0,
+        show_through: if random.roll(6) == 0 { 0.4 } else { 0.0 },
+        ..WorldObject::new(SemanticId(id), tile, 3, Anchor::Standing, art)
+    }
+}
+
 /// Every kind of view the order knows, with random effects.
-fn random_view(random: &mut Random, projection: Projection) -> WorldView {
+pub(super) fn random_view(random: &mut Random, projection: Projection) -> WorldView {
     let mut view = bridge(projection);
     let upper = house(projection);
     view.levels = upper.levels;
@@ -1363,9 +1380,9 @@ fn random_view(random: &mut Random, projection: Projection) -> WorldView {
         heights: heights.collect(),
     };
     for id in 0..8 {
-        let tile = [0, 1].map(|_| i64::from(random.roll(9)));
-        view.objects.push(person(900 + id, tile));
+        view.objects.push(random_art(random, 900 + id));
     }
+    view.cut_at_floors = random.roll(4) > 0;
     view.effects = (0..12).map(|id| (id, Arc::new(random.effect()))).collect();
     view.objects.sort_by_key(|object| object.semantic_id);
     view
@@ -1381,6 +1398,7 @@ fn a_kept_world_with_effects_is_a_fresh_one_bit_for_bit() {
         let mut update = WorldUpdate {
             heights: Some(view.heights),
             stretch: Some(view.stretch),
+            cut_at_floors: Some(view.cut_at_floors),
             ground_layer_ranks: Some(view.ground_layer_ranks),
             levels: view
                 .levels
@@ -1417,8 +1435,11 @@ fn a_kept_world_with_effects_is_a_fresh_one_bit_for_bit() {
                 }
                 2 => camera.center = [0, 1].map(|_| random.part() * 9.0),
                 3 => {
-                    let tile = [0, 1].map(|_| i64::from(random.roll(9)));
-                    update.put(person(900 + random.roll(8), tile));
+                    let id = 900 + random.roll(8);
+                    update.put(random_art(&mut random, id));
+                    if random.roll(4) == 0 {
+                        update.cut_at_floors = Some(random.roll(2) == 0);
+                    }
                 }
                 4 => {
                     update.cutaway = Some((random.roll(3) > 0).then_some(Cutaway {
@@ -1461,7 +1482,7 @@ fn a_kept_world_with_effects_is_a_fresh_one_bit_for_bit() {
                 }
             }
         }
-        assert!(particles > 3_000, "{particles}");
+        assert!(particles > 2_500, "{particles}");
     }
 }
 

@@ -15,6 +15,7 @@
 
 pub mod effects;
 pub mod errors;
+pub mod figures;
 pub mod packed;
 pub mod pick;
 pub mod shapes;

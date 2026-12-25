@@ -9,9 +9,14 @@
 
 use crate::{
     Anchor, Draw, Effect, EffectMoment, EffectParticle, EffectPlace, EffectPoint, Error,
-    MAXIMUM_PARTICLE_CLIMB, MAXIMUM_TILE_COORDINATE, OrderKey, ParticleLook, Projection, Projector,
-    SPAN_MARGIN_PX, Sight, TextureRef, Visibility, WorldObject, WorldView, effects::circle,
-    holds_back, levels::tiles, surfaces::Terrain,
+    MAXIMUM_PARTICLE_CLIMB, MAXIMUM_TILE_COORDINATE, Order, OrderKey, ParticleLook, Projection,
+    Projector, SPAN_MARGIN_PX, Sight, TextureRef, Visibility, WorldObject, WorldView,
+    effects::circle,
+    holds_back,
+    large::{self, Part, Strips},
+    levels::tiles,
+    storeys,
+    surfaces::Terrain,
 };
 use std::{
     cell::OnceCell,
@@ -222,7 +227,7 @@ impl Particles {
         view: &WorldView,
         objects: &[&WorldObject],
         projector: &Projector,
-        draws: &[Draw],
+        order: &Order,
         cut: &[bool],
         quads: &mut Vec<Quad>,
     ) -> Self {
@@ -274,7 +279,7 @@ impl Particles {
             pictures,
             ..Self::default()
         };
-        let around = Around::new((view, objects), projector, draws, cut, &found);
+        let around = Around::new((view, objects), projector, order, cut, &found);
         particles.place(&around, quads, &active, &found);
         particles
     }
@@ -883,13 +888,54 @@ const ROWS: usize = 8;
 /// only the front tile counts.
 const MOST_TILES: i64 = 4_096;
 
+/// More than the coordinates of any two tiles differ by.
+#[allow(clippy::cast_precision_loss)]
+const FAR: f64 = 4.0 * MAXIMUM_TILE_COORDINATE as f64;
+
+/// The part whose tile a part is on.
+fn sorts(part: Part) -> Part {
+    match part {
+        Part::LastPixels(side, slot, _) => Part::Strip(side, slot),
+        _ => part,
+    }
+}
+
+/// How far a part of standing art reaches to the left and to the right, in art
+/// pixels, in any frame.
+#[allow(clippy::cast_precision_loss)]
+fn span(
+    projector: &Projector,
+    view: &WorldView,
+    object: &WorldObject,
+    part: Part,
+    strips: Option<Strips>,
+) -> Option<[f64; 2]> {
+    let Projection::Isometric { tile_width, .. } = projector.projection else {
+        return None;
+    };
+    let half = f64::from(tile_width) * 0.5;
+    let (front, _) = large::place(object, Part::Whole, None);
+    let (_, _, middle, reach) = holds_back(projector, view, object, front, false, half, 1.0, 1.0)?;
+    let counts = match part {
+        // Those under floors are not limited in number.
+        Part::LastPixels(..) => object.footprint,
+        _ => strips.map_or([1; 2], |strips| strips.counts),
+    };
+    let [column, _] = projector.world(front[0] as f64, front[1] as f64, 0.0);
+    let [low, high] = large::halves(part, counts).map(|halves| column + halves * half);
+    Some([low.max(middle - reach), high.min(middle + reach)])
+}
+
 /// What draws on the tiles around the particles.
 struct Around<'view> {
     view: &'view WorldView,
     objects: &'view [&'view WorldObject],
     projector: &'view Projector,
-    draws: &'view [Draw],
-    /// Tiles and the draws on them, sorted.
+    order: &'view Order,
+    /// Which objects the cutaway opens.
+    cut: &'view [bool],
+    /// Tiles and the draws on them, sorted. The strips of large art are on the
+    /// tiles below them.
     places: Vec<([i64; 2], u32)>,
     /// For each of the places, the corners of its ground in art pixels, once
     /// somebody asked.
@@ -940,6 +986,9 @@ struct Rise {
     /// How many tiles on it is.
     on: [i64; 2],
     draw: u32,
+    /// The draws of the last pixels right before all floors of its diagonal,
+    /// once somebody asked.
+    last_pixels: OnceCell<[u32; 2]>,
     corners: [f64; 4],
     highest: f64,
     /// Solid down to the bottom, as a level's own ground is. A deck, or the
@@ -956,8 +1005,8 @@ impl<'view> Around<'view> {
     fn new(
         (view, objects): (&'view WorldView, &'view [&'view WorldObject]),
         projector: &'view Projector,
-        draws: &'view [Draw],
-        cut: &[bool],
+        order: &'view Order,
+        cut: &'view [bool],
         found: &[Found],
     ) -> Self {
         let mut first = [i64::MAX; 2];
@@ -979,7 +1028,7 @@ impl<'view> Around<'view> {
         let lowest = effects.map(|placed| (placed.level, placed.surface)).min();
         let mut places = Vec::new();
         let mut widest = 0.0_f64;
-        for (index, draw) in (0_u32..).zip(draws) {
+        for (index, draw) in (0_u32..).zip(&order.draws) {
             let object = objects[draw.object as usize];
             // What the cutaway took away covers nothing, nor does somebody in
             // the fog.
@@ -988,6 +1037,8 @@ impl<'view> Around<'view> {
             let on = Some((object.level, object.surface));
             if draw.repeat
                 || hidden
+                // Like ground, it draws before all who stand.
+                || matches!(draw.part, Part::Band(..))
                 || (object.anchor == Anchor::Ground && !isometric && on <= lowest)
                 || cut.get(draw.object as usize) == Some(&true)
             {
@@ -1002,18 +1053,36 @@ impl<'view> Around<'view> {
             if (to[0] - from[0] + 1).saturating_mul(to[1] - from[1] + 1) > MOST_TILES {
                 from = to;
             }
-            if let Projection::Isometric { tile_width, .. } = projector.projection
-                && object.anchor == Anchor::Standing
-            {
-                let half = f64::from(tile_width) * 0.5;
-                let [column, _] = projector.world(end[0] as f64, end[1] as f64, 0.0);
-                let held = holds_back(projector, view, object, false, half, 1.0, 1.0);
-                if let Some((_, _, middle, reach)) = held {
-                    widest = widest.max((middle - column).abs() + reach);
+            let strips = large::find(&order.strips, draw.object);
+            let (own, _) = large::place(object, sorts(draw.part), strips);
+            if isometric && object.anchor == Anchor::Standing {
+                let [column, _] = projector.world(own[0] as f64, own[1] as f64, 0.0);
+                if let Some([left, right]) = span(projector, view, object, draw.part, strips) {
+                    widest = widest.max(column - left).max(right - column);
                 }
             }
+            if matches!(draw.part, Part::Whole) {
+                for y in from[1]..=to[1] {
+                    places.extend((from[0]..=to[0]).map(|x| ([x, y], index)));
+                }
+                continue;
+            }
+            // Its own tile also if the object has too many of them.
+            places.push((own, index));
+            let Part::Strip(..) = draw.part else {
+                continue;
+            };
+            let counts = strips.map_or([1; 2], |strips| strips.counts);
+            let halves = large::halves(draw.part, counts);
             for y in from[1]..=to[1] {
-                places.extend((from[0]..=to[0]).map(|x| ([x, y], index)));
+                #[allow(clippy::cast_possible_truncation)]
+                let [low, high] = halves.map(|half| {
+                    // Tiles are two halves wide.
+                    let column = half.clamp(-FAR, FAR) as i64;
+                    (column + (end[0] - end[1]) + y).clamp(from[0] - 1, to[0] + 1)
+                });
+                let tiles = (low.max(from[0])..=high.min(to[0])).map(|x| [x, y]);
+                places.extend(tiles.filter(|tile| *tile != own).map(|tile| (tile, index)));
             }
         }
         places.sort_unstable();
@@ -1022,7 +1091,8 @@ impl<'view> Around<'view> {
             view,
             objects,
             projector,
-            draws,
+            order,
+            cut,
             places,
             corners,
             widest,
@@ -1041,9 +1111,83 @@ impl<'view> Around<'view> {
         places
             .take_while(move |(_, ([x, y], _))| *x == first[0] && *y <= last)
             .map(move |(index, ([_, y], draw))| {
-                let object = self.draws[*draw as usize].object;
+                let object = self.order.draws[*draw as usize].object;
                 (start + index, *y, *draw, self.objects[object as usize])
             })
+    }
+
+    /// A draw, and the strips of its object.
+    fn part(&self, draw: u32) -> (Draw, Option<Strips>) {
+        let draw = self.order.draws[draw as usize];
+        (draw, large::find(&self.order.strips, draw.object))
+    }
+
+    /// The place before a floor that covers a particle, and before the last
+    /// pixels there of what stands in front of it. Those draw before all floors
+    /// of the diagonal, in the order of what they belong to.
+    fn under(&self, rise: &Rise, standing: &OrderKey) -> u32 {
+        if !self.view.cut_at_floors {
+            return rise.draw;
+        }
+        let [first, end] = *rise.last_pixels.get_or_init(|| {
+            let (floor, strips) = self.part(rise.draw);
+            let first = OrderKey {
+                rank: 0,
+                sub_layer: i16::MIN,
+                column: i64::MIN,
+                ..(self.projector).draw_key(self.view, self.objects, strips, &floor)
+            };
+            let after = OrderKey {
+                column: i64::MIN + 1,
+                ..first
+            };
+            [self.before(&first), self.before(&after)]
+        });
+        let last_pixels = &self.order.draws[first as usize..end as usize];
+        let behind = last_pixels.partition_point(|draw| !self.last_pixels_before(draw, standing));
+        if behind == last_pixels.len() {
+            return rise.draw;
+        }
+        u32::try_from(behind).map_or(rise.draw, |behind| rise.draw.min(first + behind))
+    }
+
+    /// Whether a draw shows the last pixels under a floor of something that is
+    /// in front of what sorts at `standing`, and so in front of that too.
+    fn last_pixels_before(&self, draw: &Draw, standing: &OrderKey) -> bool {
+        let Part::LastPixels(side, slot, _) = draw.part else {
+            return false;
+        };
+        let strips = large::find(&self.order.strips, draw.object);
+        let object = self.objects[draw.object as usize];
+        let own = (self.projector).strip_key(self.view, object, strips, side, slot);
+        own > *standing
+    }
+
+    /// Whether a floor ends the art of a draw below what is on this level and
+    /// surface.
+    fn ends_below(&self, draw: &Draw, strips: Option<Strips>, on: (i16, u16)) -> bool {
+        let object = self.objects[draw.object as usize];
+        if (object.level, object.surface) >= on {
+            return false;
+        }
+        let Some(floors) = storeys::find(&self.order.cuts, draw.object) else {
+            return false;
+        };
+        let counts = strips.map_or([1; 2], |strips| strips.counts);
+        let [low, high] = large::halves(draw.part, counts);
+        let tiles = [0, 1].into_iter().flat_map(|side| {
+            let slots = 0..object.footprint[side];
+            let below = slots.filter(move |slot| {
+                let [near, far] = [f64::from(*slot), f64::from(*slot) + 1.0];
+                if side == 0 {
+                    -far < high && -near > low
+                } else {
+                    near < high && far > low
+                }
+            });
+            below.map(move |slot| (side, usize::from(slot)))
+        });
+        floors.ends_below(self.view, self.objects, self.cut, tiles, on)
     }
 
     /// The corners of the ground at a place in the list.
@@ -1057,11 +1201,9 @@ impl<'view> Around<'view> {
 
     /// How many draws come before a key.
     fn before(&self, key: &OrderKey) -> u32 {
-        let count = self.draws.partition_point(|draw| {
-            let object = self.objects[draw.object as usize];
-            let own = self
-                .projector
-                .order_key(self.view, object, draw.repeat, draw.after);
+        let count = self.order.draws.partition_point(|draw| {
+            let strips = large::find(&self.order.strips, draw.object);
+            let own = (self.projector).draw_key(self.view, self.objects, strips, draw);
             own < *key
         });
         u32::try_from(count).unwrap_or(u32::MAX)
@@ -1139,6 +1281,7 @@ impl<'view> Around<'view> {
                     tile.rises.push(Rise {
                         on,
                         draw,
+                        last_pixels: OnceCell::new(),
                         corners,
                         highest,
                         solid: object.level == level && object.surface == 0,
@@ -1173,21 +1316,25 @@ impl<'view> Around<'view> {
     fn spot(&self, tile: &Tile, rank: SpotRank) -> Spot {
         let (level, surface, [x, y]) = tile.key;
         let mut least = 0;
-        for (_, _, draw, object) in self.on([x, y], y) {
+        for (_, _, index, object) in self.on([x, y], y) {
+            let (draw, strips) = self.part(index);
             if object.anchor == Anchor::Standing
                 && (object.level, object.surface) == (level, surface)
+                && !matches!(draw.part, Part::LastPixels(..))
             {
                 let own = (object.layer_rank, object.sub_layer);
                 let rank_of = (rank.layer_rank, rank.sub_layer);
                 if own < rank_of || (own == rank_of && rank.front) {
-                    least = draw + 1;
+                    let strip =
+                        strips.map_or(index, |strips| self.last_strip(tile, index, object, strips));
+                    least = least.max(strip + 1);
                 }
             }
         }
         let standing = self.standing(tile.key, rank);
         let natural = self.before(&standing);
         let stop = if tile.rows >= 2.0 {
-            self.stop(tile, natural)
+            self.stop(tile, natural.max(least), &standing)
         } else {
             u32::MAX
         };
@@ -1226,35 +1373,74 @@ impl<'view> Around<'view> {
             .collect()
     }
 
-    /// The first draw from `natural` on of standing art that the particles over
+    /// The last strip of large art on a tile that the particles over it may
+    /// touch: those above the tile, of which `draw` is one, and those that the
+    /// particles meet from left to right.
+    fn last_strip(&self, tile: &Tile, draw: u32, object: &WorldObject, strips: Strips) -> u32 {
+        let index = self.order.draws[draw as usize].object;
+        let others = strips.parts().filter_map(|part| {
+            if !matches!(part, Part::Strip(..)) || !self.meets(tile, object, part, Some(strips)) {
+                return None;
+            }
+            let (own, _) = large::place(object, part, Some(strips));
+            let mut on = self.on(own, own[1]);
+            on.find_map(|(_, _, draw, _)| {
+                let other = self.order.draws[draw as usize];
+                (other.object == index && other.part == part).then_some(draw)
+            })
+        });
+        others.fold(draw, u32::max)
+    }
+
+    /// Whether the particles over a tile meet a part of standing art from left
+    /// to right.
+    fn meets(&self, tile: &Tile, object: &WorldObject, part: Part, strips: Option<Strips>) -> bool {
+        let [left, right] = tile.sides;
+        // By all of its frames, in view or not, so that neither the camera nor
+        // an animation changes the order.
+        let art = span(self.projector, self.view, object, part, strips);
+        art.is_some_and(|art| {
+            let [from, to] = art.map(|across| self.projector.screen([across, 0.0])[0]);
+            from < to && from < right && to > left
+        })
+    }
+
+    /// The first draw from `first` on of standing art that the particles over
     /// a tile may touch: what is at most half a tile aside of the way to the
-    /// viewer, and what they meet from left to right.
-    fn stop(&self, tile: &Tile, natural: u32) -> u32 {
+    /// viewer, and what they meet from left to right. Of large art, only the
+    /// strips count that are above such tiles. `standing` is their place.
+    fn stop(&self, tile: &Tile, first: u32, standing: &OrderKey) -> u32 {
         let Projection::Isometric { tile_width, .. } = self.projector.projection else {
             return u32::MAX;
         };
         let half = f64::from(tile_width) * 0.5;
-        let (_, _, [x, y]) = tile.key;
+        let (level, surface, [x, y]) = tile.key;
         let aside = self.aside(tile, half);
-        let [left, right] = tile.sides;
+        #[allow(clippy::cast_precision_loss)]
+        let [column, _] = self.projector.world(x as f64, y as f64, 0.0);
+        let [left, right] = [column - half, column + half];
         let mut stop = u32::MAX;
         for i in -aside..=REACH {
             let across = [x + i, y + (i - aside).max(-i)];
             for (_, at, draw, object) in self.on(across, y + (i + aside).min(REACH - i)) {
-                if object.anchor != Anchor::Standing || !(natural..stop).contains(&draw) {
+                if object.anchor != Anchor::Standing || !(first..stop).contains(&draw) {
                     continue;
                 }
-                // By all of its frames, in view or not, so that neither the
-                // camera nor an animation changes the order.
-                let meets = || {
-                    let held = holds_back(self.projector, self.view, object, false, half, 1.0, 1.0);
-                    held.is_some_and(|(_, _, middle, reach)| {
-                        let [from, to] = [middle - reach, middle + reach]
-                            .map(|across| self.projector.screen([across, 0.0])[0]);
-                        from < right && to > left
-                    })
+                let (part, strips) = self.part(draw);
+                let last_pixels = matches!(part.part, Part::LastPixels(..));
+                if last_pixels && !self.last_pixels_before(&part, standing) {
+                    continue;
+                }
+                let near = match part.part {
+                    Part::Strip(..) => span(self.projector, self.view, object, part.part, strips)
+                        .is_some_and(|[from, to]| from < to && from < right && to > left),
+                    Part::LastPixels(..) => false,
+                    _ => (at - y - i).abs() <= 1,
                 };
-                if (at - y - i).abs() <= 1 || meets() {
+                if (near || self.meets(tile, object, part.part, strips))
+                    // What a floor under them ends does not reach them.
+                    && !self.ends_below(&part, strips, (level, surface))
+                {
                     stop = draw;
                 }
             }
@@ -1331,7 +1517,8 @@ impl Tile {
         one: &Found,
     ) -> Option<u32> {
         let Found { height, low, .. } = *one;
-        let spot = &self.spots[spot].1;
+        let (rank, spot) = &self.spots[spot];
+        let rank = *rank;
         // From below, one that touches it shows on top already. A large one
         // low under it may, or a blast under a bridge would show nothing.
         // What comes from above it, as snow does, lands on it.
@@ -1391,6 +1578,8 @@ impl Tile {
         } else {
             height
         };
+        let standing = around.standing(self.key, rank);
+        let mut first = spot.least;
         for rise in &self.rises {
             let [i, j] = rise.on;
             #[allow(clippy::cast_precision_loss)]
@@ -1419,10 +1608,15 @@ impl Tile {
                 crosses(height) || crosses(top)
             };
             if covers {
-                place = place.min(rise.draw);
+                place = place.min(around.under(rise, &standing));
+                // Where floors cut art, what is behind the particle on its tile
+                // ends below that floor as well.
+                if around.view.cut_at_floors && rise.above && rise.on == [0, 0] {
+                    first = 0;
+                }
             }
         }
-        Some(place.max(spot.least))
+        Some(place.max(first))
     }
 }
 

@@ -126,6 +126,12 @@ surface.
   sides of them if it has their rank. The rank of a new `PlacedEffect` is 0,
   which is behind everybody on the tile. The second copy of a `double_draw`
   object covers particles on its tile, as it covers other objects.
+- Art over several tiles that draws in [strips](ARCHITECTURE.md) is behind or in
+  front strip by strip, each on its own tile. A fire at the rear end of a long
+  table is over the table if its rank is higher, and behind somebody who stands
+  beside that end. It goes past every strip of the table that its tile's
+  particles touch, so a wide glow on a table may also draw over somebody beside
+  the nearer ones.
 - Two effects on one tile keep their order whether somebody stands there or
   not, and however wide their particles are: by rank, then the one farther back
   first. Each draws whole, unless something of its rank stands there. Under a
@@ -134,7 +140,10 @@ surface.
   lower, whatever its rank. A deck, or the floor of another level, covers what
   is under it. What rises to a deck or a floor from below ends there, unless a
   cutaway opened it, and so does what comes from above it and sinks to it, such
-  as snow.
+  as snow. With `cut_at_floors`, a floor also covers what is close under it on the
+  tile of a lamp or a stove of lower rank, whose own art ends there. Without it,
+  such flames show over the floor, as that art does. What stands under a floor does
+  not get in the way of a wide glow on the floor.
 - `flat` particles are under everything that stands on their tile, standing
   particles too.
 
@@ -185,6 +194,9 @@ Limits to know:
   isometric views a standing particle wider than about one and a half tiles can
   draw over a bank right beside it, and one wider than two over one farther
   aside; `flat` ones do so from about two and a half tiles on.
+- A roof of `overhead` standing art that cuts what is under it draws the last art
+  pixel of that before the fires on the same tile, so a fire behind may show
+  over that one row.
 - A particle is left out only while it is over the deck or the floor it came to.
   One that drifts past the edge shows again beside it.
 
