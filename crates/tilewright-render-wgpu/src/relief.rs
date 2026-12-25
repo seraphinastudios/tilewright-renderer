@@ -511,7 +511,9 @@ mod tests {
     /// multiply them by up to 2.
     #[test]
     fn straight_linear_art_stays_within_the_documented_steps() {
-        let side = 48_u32;
+        // With 33 texels a real card comes near all three bounds; with 48 it
+        // stays at half of them.
+        let side = 33_u32;
         let noise = |index: u32| (index.wrapping_mul(2_654_435_761) >> 13).to_le_bytes()[0];
         let mut art = b"ATX1".to_vec();
         art.extend_from_slice(&side.to_le_bytes());
@@ -558,8 +560,8 @@ mod tests {
         for (shade, lit, allowance) in [(1.0, false, 4), (2.0, false, 8), (2.0, true, 16)] {
             let lamps = [[1.0, 0.25], [-0.5, 1.0], [-1.0, -0.75], [0.25, -1.0]];
             let quads = (0_u8..).zip(lamps).map(|(index, _)| {
-                let [left, top] = [index % 2, index / 2].map(|at| 8.0 + f32::from(at) * 96.0);
-                let [right, bottom] = [left + 96.0, top + 96.0];
+                let [left, top] = [index % 2, index / 2].map(|at| 8.0 + f32::from(at) * 66.0);
+                let [right, bottom] = [left + 66.0, top + 66.0];
                 Quad {
                     semantic_id: SemanticId(u32::from(index) + 1),
                     positions: [[left, top], [right, top], [right, bottom], [left, bottom]],
