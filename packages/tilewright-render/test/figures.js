@@ -4,7 +4,7 @@
 // Browser half of the figure test; test/figures.test.mjs asserts on
 // `window.figuresResult`.
 
-import { TilewrightRenderer } from '../dist/index.js';
+import { TilewrightRenderer, decodeGuide } from '../dist/index.js';
 import { codeOf, equal, maximumDifference } from './compare.js';
 
 /** The noise figure of `every_machine_makes_the_same_bytes` in figure_tests.rs. */
@@ -71,28 +71,114 @@ function chunk(type, data) {
   return bytes;
 }
 
-/** A guide sheet of every red and green value as a PNG with a gamma of 1. */
-async function guidePng() {
-  const rgba = new Uint8Array(256 * 256 * 4);
-  const rows = new Uint8Array(256 * (256 * 4 + 1));
-  for (let y = 0; y < 256; y += 1) {
-    for (let x = 0; x < 256; x += 1) {
-      rgba.set([x, y, x ^ y, 255], (y * 256 + x) * 4);
-    }
-    rows.set(rgba.subarray(y * 1024, (y + 1) * 1024), y * 1025 + 1);
+/** Pixels as a PNG, with a gamma of 1 unless given other chunks. */
+async function pngOf(rgba, width, chunks = [chunk('gAMA', new Uint8Array([0, 1, 0x86, 0xa0]))]) {
+  const height = rgba.length / 4 / width;
+  const rows = new Uint8Array(height * (width * 4 + 1));
+  for (let y = 0; y < height; y += 1) {
+    rows.set(rgba.subarray(y * width * 4, (y + 1) * width * 4), y * (width * 4 + 1) + 1);
   }
-  const head = new Uint8Array([0, 0, 1, 0, 0, 0, 1, 0, 8, 6, 0, 0, 0]);
-  const png = new Blob(
+  const head = new Uint8Array(13);
+  new DataView(head.buffer).setUint32(0, width);
+  new DataView(head.buffer).setUint32(4, height);
+  head.set([8, 6], 8);
+  return new Blob(
     [
       new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
       chunk('IHDR', head),
-      chunk('gAMA', new Uint8Array([0, 1, 0x86, 0xa0])),
+      ...chunks,
       chunk('IDAT', await deflated(rows)),
       chunk('IEND', new Uint8Array()),
     ],
     { type: 'image/png' },
   );
-  return { rgba, png };
+}
+
+/** A chunk with a colour profile: the primaries of Display P3 and a gamma of 2.2. */
+async function wideProfile() {
+  const fixed = (values) => {
+    const bytes = new Uint8Array(values.length * 4);
+    const view = new DataView(bytes.buffer);
+    values.forEach((value, index) => view.setInt32(index * 4, Math.round(value * 65_536)));
+    return bytes;
+  };
+  const text = (value) => new TextEncoder().encode(value);
+  const joined = (...parts) => {
+    const all = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+    parts.reduce((at, part) => (all.set(part, at), at + part.length), 0);
+    return all;
+  };
+  const xyz = (...values) => joined(text('XYZ '), new Uint8Array(4), fixed(values));
+  // One curve entry: the gamma in 1/256.
+  const curve = joined(text('curv'), new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1, 2, 51, 0, 0]));
+  const words = (value) => [...value].flatMap((letter) => [0, letter.charCodeAt(0)]);
+  const name = (value) =>
+    joined(
+      text('mluc'),
+      new Uint8Array([0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 12]),
+      text('enUS'),
+      new Uint8Array([0, 0, 0, value.length * 2, 0, 0, 0, 28]),
+      new Uint8Array(words(value)),
+    );
+  const tags = [
+    ['desc', name('Wide')],
+    ['cprt', name('None')],
+    ['wtpt', xyz(0.9642, 1, 0.8249)],
+    ['rXYZ', xyz(0.5151, 0.2412, -0.0011)],
+    ['gXYZ', xyz(0.292, 0.6922, 0.0419)],
+    ['bXYZ', xyz(0.1571, 0.0666, 0.7841)],
+    ['rTRC', curve],
+    ['gTRC', curve],
+    ['bTRC', curve],
+  ];
+  const start = 128 + 4 + tags.length * 12;
+  const profile = new Uint8Array(tags.reduce((sum, [, data]) => sum + data.length, start));
+  const view = new DataView(profile.buffer);
+  view.setUint32(0, profile.length);
+  view.setUint32(8, 0x0430_0000);
+  profile.set(text('mntrRGB XYZ '), 12);
+  profile.set(new Uint8Array([7, 230, 0, 1, 0, 1]), 24);
+  profile.set(text('acsp'), 36);
+  profile.set(fixed([0.9642, 1, 0.8249]), 68);
+  view.setUint32(128, tags.length);
+  let at = start;
+  tags.forEach(([tag, data], index) => {
+    profile.set(text(tag), 132 + index * 12);
+    view.setUint32(136 + index * 12, at);
+    view.setUint32(140 + index * 12, data.length);
+    profile.set(data, at);
+    at += data.length;
+  });
+  return chunk('iCCP', joined(text('wide'), new Uint8Array(2), await deflated(profile)));
+}
+
+/** A guide sheet of every red and green value. */
+function everyValue() {
+  const rgba = new Uint8Array(256 * 256 * 4);
+  for (let at = 0; at < 65_536; at += 1) {
+    rgba.set([at & 255, at >> 8, (at & 255) ^ (at >> 8), 255], at * 4);
+  }
+  return rgba;
+}
+
+/** Whether `decodeGuide` keeps every value, and an ordinary decode does not. */
+async function decodes(renderer) {
+  const rgba = everyValue();
+  const exact = renderer.uploadTexture({ id: 40, width: 256, height: 256, rgba });
+  let id = 41;
+  const same = (image) => renderer.uploadImage(id++, image).digest === exact.digest;
+  const results = {};
+  for (const [name, chunks] of [
+    ['gamma', undefined],
+    ['profile', [await wideProfile()]],
+  ]) {
+    const png = await pngOf(rgba, 256, chunks);
+    results[name] = {
+      exact: same(await decodeGuide(await png.arrayBuffer())),
+      ordinary: same(await createImageBitmap(png)),
+    };
+  }
+  return results;
 }
 
 async function run() {
@@ -115,15 +201,6 @@ async function run() {
   const frame = await renderer.readFrame();
   const reference = renderer.renderReference();
 
-  // The recipe of docs/WEB.md for guide sheets.
-  const { rgba, png } = await guidePng();
-  const exact = renderer.uploadTexture({ id: 40, width: 256, height: 256, rgba });
-  const guide = renderer.uploadImage(
-    41,
-    await createImageBitmap(png, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }),
-  );
-  const corrected = renderer.uploadImage(42, await createImageBitmap(png));
-
   const code = (change) => codeOf(() => renderer.composeTexture({ ...figure, id: 31, ...change }));
   const [layer] = figure.layers;
   const result = {
@@ -133,8 +210,7 @@ async function run() {
     rgbaDifference: maximumDifference(frame.rgba, reference.rgba),
     semanticEqual: equal(frame.semanticIds, reference.semanticIds),
     picked: frame.semanticIds.includes(7),
-    guideExact: guide.digest === exact.digest,
-    correctedDiffers: corrected.digest !== exact.digest,
+    guides: await decodes(renderer),
     codes: {
       conflict: await code({ id: 30, outline: undefined }),
       outside: await code({ frame: [17, 18] }),

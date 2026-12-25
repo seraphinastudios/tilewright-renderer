@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
+import { TilewrightError, TilewrightRenderer, decodeGuide } from '../dist/index.js';
 import { launch } from './browser.mjs';
 import { serve } from './server.mjs';
 
@@ -98,6 +98,43 @@ test('invalid figures are refused before they are sent', () => {
   assert.equal(calls.length, count);
 });
 
+test('a guide sheet is decoded from what its pixels need', async (context) => {
+  const chunk = (type, ...data) => [0, 0, 0, data.length, ...Buffer.from(type), ...data, 1, 2, 3, 4];
+  const start = [137, 80, 78, 71, 13, 10, 26, 10];
+  const colors = ['iCCP', 'gAMA', 'cHRM', 'cICP', 'sRGB', 'tEXt'].flatMap((type) => chunk(type, 7));
+  const pixels = [chunk('PLTE', 5, 5, 5), chunk('tRNS', 9), chunk('IDAT', 8), chunk('IEND')].flat();
+  const decoded = [];
+  const before = globalThis.createImageBitmap;
+  context.after(() => {
+    globalThis.createImageBitmap = before;
+  });
+  globalThis.createImageBitmap = async (blob, options) => {
+    decoded.push(options, [...new Uint8Array(await blob.arrayBuffer())]);
+    return 'image';
+  };
+  const png = new Uint8Array([...start, ...colors, ...pixels, 1, 2]);
+  assert.equal(await decodeGuide(png), 'image');
+  // A part of a larger buffer will do as well.
+  const shifted = new Uint8Array([0, 0, 0, ...png]);
+  assert.equal(await decodeGuide(shifted.subarray(3)), 'image');
+  assert.equal(await decodeGuide(png.buffer), 'image');
+  const options = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
+  const plain = [...start, ...pixels];
+  assert.deepEqual(decoded, [options, plain, options, plain, options, plain]);
+
+  const refused = (bytes) =>
+    assert.rejects(decodeGuide(new Uint8Array(bytes)), { code: 'invalid-figure' });
+  await refused([]);
+  await refused([71, 73, 70, 56, 57, 97, 0, 0, 0, 0]);
+  await refused(start);
+  await refused([...start, ...colors]);
+  await refused([...start, 255, 255, 255, 255, ...Buffer.from('IDAT'), 0, 0, 0, 0]);
+  globalThis.createImageBitmap = async () => {
+    throw new Error('broken');
+  };
+  await assert.rejects(decodeGuide(png), { code: 'resource' });
+});
+
 for (const backend of ['webgl2', 'webgpu']) {
   test(`${backend} makes and draws a figure`, { timeout: 120_000 }, async (context) => {
     const site = await serve();
@@ -118,13 +155,14 @@ for (const backend of ['webgl2', 'webgpu']) {
       assert.equal(result.error, undefined, `${result.error}\n${result.stack}`);
       assert.equal(result.backend, backend);
       // The digest that `every_machine_makes_the_same_bytes` pins natively.
-      const digest = 'f652eceb19fe7f14a1b46e94637467932b796c2084eb1ca67bffe3cfbd0fa5a3';
+      const digest = '03bb6c8b41c26879456a380e7cfc6eef94b1dc1034165e162c1cbfae66bcb907';
       assert.deepEqual(result.composed, { id: 30, revision: 1, width: 40, height: 18, digest });
       assert.equal(result.again, digest);
       assert.ok(result.rgbaDifference <= 1, `differs by ${result.rgbaDifference}`);
       assert.ok(result.semanticEqual && result.picked);
-      assert.ok(result.guideExact, 'the guide sheet was colour corrected');
-      assert.ok(result.correctedDiffers, 'the test guide no longer shows colour correction');
+      // An ordinary decode has to change the values, or this shows nothing.
+      const guide = { exact: true, ordinary: false };
+      assert.deepEqual(result.guides, { gamma: guide, profile: guide });
       assert.deepEqual(result.codes, {
         conflict: 'invalid-texture',
         outside: 'invalid-figure',

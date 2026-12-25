@@ -7,7 +7,7 @@
  */
 
 import { TilewrightError } from './errors.js';
-import type { TextureHandle } from './index.js';
+import type { TextureHandle } from './renderer.js';
 import { type Point, U32_MAX, integer } from './scene.js';
 import { writeFrame } from './shapes.js';
 
@@ -42,7 +42,7 @@ export interface FigureLayerInput {
   readonly texture: TextureHandle;
   /**
    * A sheet of the same size that holds the dye area (red) and depth (green)
-   * of every texel. Decode it without colour correction. Without one nothing is
+   * of every texel. Decode it with `decodeGuide`. Without one nothing is
    * dyed, and `lift` alone decides which layer shows.
    */
   readonly guide?: TextureHandle;

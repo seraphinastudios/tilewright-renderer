@@ -266,11 +266,8 @@ ordinary texture that quads and world objects draw like any other.
 [Figures](FIGURES.md) describes the sheets, which layer shows, and the dyes.
 
 ```ts
-// Numbers, not colours: decode a guide sheet without colour correction.
-const guideSheet = await createImageBitmap(blob, {
-  colorSpaceConversion: 'none',
-  premultiplyAlpha: 'none',
-});
+// Numbers, not colours: decodeGuide takes the bytes of a PNG.
+const guideSheet = await decodeGuide(await response.arrayBuffer());
 const capeGuide = renderer.uploadImage(11, guideSheet);
 
 // An ordinary picture, with its first dye area red.
@@ -298,6 +295,12 @@ const walk = renderer.composeTexture({
 const frames = SpriteSheet.covering(walk, 56, 64);
 ```
 
+- Decode guide sheets with `decodeGuide`. It ignores colour profiles and gamma
+  values, by leaving them out of the PNG. `createImageBitmap` alone is not
+  enough: WebKit applies them even with `colorSpaceConversion: 'none'`, which
+  changes areas and so loses dyes without an error.
+- `uploadImage` reads an image through a canvas, which drops the colour of clear
+  texels, so an edge drawn smoothly can darken there. `uploadTexture` keeps it.
 - The result is stored as `uploadTexture` stores pixels: the same figure again
   under the same `id` and `revision` is accepted, another one is refused.
   Remove looks that are no longer drawn with `removeTexture`.
