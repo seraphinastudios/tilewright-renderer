@@ -220,7 +220,7 @@ pub(crate) fn cut_away(view: &WorldView, objects: &[&WorldObject]) -> Result<Vec
     }
     let mut area = 0_u64;
     // The shape `GroundMarks` sorts, so the two share one sort's code.
-    let key = |[x, y]: [i64; 2]| -> (GroundKey, u32) { ((((0, 0), x), y), 0) };
+    let key = |[x, y]: [i64; 2]| -> (GroundKey, u32) { (((0, x), y, 0), 0) };
     let mut surface = Vec::new();
     for object in objects.iter().filter(|object| covers(object)) {
         area += u64::from(object.footprint[0]) * u64::from(object.footprint[1]);
@@ -240,7 +240,7 @@ pub(crate) fn cut_away(view: &WorldView, objects: &[&WorldObject]) -> Result<Vec
     reached[start] = true;
     let mut open = vec![start];
     while let Some(index) = open.pop() {
-        let (((_, x), y), _) = surface[index];
+        let (((_, x), y, _), _) = surface[index];
         for next in [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]] {
             if let Ok(next) = surface.binary_search(&key(next))
                 && !std::mem::replace(&mut reached[next], true)
