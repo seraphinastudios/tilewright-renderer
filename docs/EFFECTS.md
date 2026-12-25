@@ -28,8 +28,8 @@ For one emitter at one clock:
 3. **Its way.** `speed * t / (1 + drag * t)` along the ground and upwards, a
    fall that ends in an even speed, sway made of parabolas, and a turn around
    the middle.
-4. **Its look.** Size, colour and shine come from tables of 64 steps, made
-   once when the effect is checked.
+4. **Its look.** Size, colour and shine come from tables of 64 entries, made
+   once when the effect is checked, and run straight from one to the next.
 
 Only `+`, `-`, `*`, `/`, square roots, rounding down and whole numbers are
 used, which native code and WebAssembly compute alike. A test pins the bits.
@@ -60,25 +60,25 @@ start. Emitters are drawn in the order of the list.
 
 | Field | Meaning | Limits | When left out |
 | --- | --- | --- | --- |
-| `births` | `{ "per_second": n }` with `after` and `lasts`, or `{ "burst": n }` with `after` | 4,096 alive at once; a pace in steps of 0.001 | needed |
+| `births` | `{ "per_second": n }` with `after` and `lasts`, or `{ "burst": n }` with `after` | 4,096 alive at once; 0.001 to 256,000 a second, in steps of 0.001; `lasts` from 1 | needed |
 | `life` | shortest and longest | 16 to 20,000 | needed |
-| `from` | `"point"`, `{ "disc": r }`, `{ "ring": r }`, or `{ "line": [x, y, height] }` from the effect's place to there | 16 tiles, 4,096 px | `"point"` |
+| `from` | `"point"`, `{ "disc": r }`, `{ "ring": r }`, `{ "line": [x, y, height] }` from the effect's place to there, or `"between"`: the line between the two points of its place | 16 tiles, 4,096 px | `"point"` |
 | `height` | how far above the effect's place they start | 0 to 4,096 | 0 |
 | `out` | speed along the ground, away from the middle; below 0 inwards | -64 to 64 tiles a second | 0 |
-| `aim` | `{ "toward": [x, y], "spread": part of a full turn }`: `out` goes there instead | spread 0 to 1 | all around |
+| `aim` | `{ "toward": [x, y], "spread": part of a full turn }`: `out` goes there instead | not both 0; spread 0 to 1 | all around |
 | `rise` | speed upwards | -4,096 to 4,096 px a second | 0 |
 | `pull` | falling | 0 to 4,096 px a second squared | 0 |
 | `drag` | slowing down | 0 to 64 | 0 |
 | `sway` | `{ "tiles": how far, "per_second": how often }` | 16 tiles, 16 a second | none |
 | `spin` | turns a second around the middle | -16 to 16 | 0 |
 | `ground` | on reaching the ground: `"end"`, `"stay"`, or `{ "bounce": part of the speed }` once | 0 to 1 | `"end"` |
-| `shape` | `"spot"`, `"ring"`, `{ "streak": times longer than wide }`, `"flake"`, or `{ "art": frames }` with `millis` for each frame | 1 to 64; 1,024 frames | `"spot"` |
+| `shape` | `"spot"`, `"ring"`, `{ "streak": times longer than wide }`, `"flake"`, or `{ "art": "name", "frames": n }` with `millis` for each frame | 1 to 64; a name of a to z, 0 to 9 and _; 1 to 1,024 frames; `millis` from 1 | `"spot"` |
 | `size` | `[part of life, pixels]` points; a streak's length | 0 to 255 px, 8 points | needed |
 | `color` | `[part of life, "#rrggbbaa"]` points | 8 points | needed |
 | `shine` | `[part of life, 0 to 1]` points: 1 adds light, 0 covers | 8 points | 0 |
 | `lit` | takes the light of the world, as smoke does | | false |
 | `flat` | lies on the ground | | false |
-| `carried` | moves with what the effect hangs on, instead of staying where it was born | | false |
+| `carried` | moves along the ground with what the effect hangs on, instead of staying where it was born | | false |
 
 Points come in order of time. Values run straight from one to the next, and
 stay level before the first and after the last.
@@ -104,8 +104,16 @@ effect.particles(&moment, |clock| place_at(clock), |particle| draw(particle));
 ```
 
 - `place_at` says where the effect was at a clock since its start. Particles
-  that are not `carried` ask for the moment of their birth, so a moving fire
+  that are not `carried` stay where it was at their birth, so a moving fire
   leaves its flames behind.
+- A place may have a second point (`EffectPlace::to`), such as the tip of a
+  blade whose hilt is the first. Particles `from` `"between"` start anywhere on
+  the line between them, as it is at their birth: a swung blade leaves flames
+  along its whole way. Without a second point they start at the one.
+- `carried` particles keep the height of their birth, whatever the effect does
+  then, so their landing does not move. Those that can never come down, with no
+  `pull` and no `rise` below 0, also go up and down with it, like a ring of
+  light around something that flies.
 - `end_millis` ends an effect softly: nothing more is born, and what is there
   lives out. `longest_life_millis` later it is empty.
 - `length_millis` is how long an effect lasts that ends by itself.
@@ -120,4 +128,6 @@ Things to know when making effects:
   spot burn out to flat white. Fewer and fainter ones, drawn after the smoke,
   keep their colour.
 - Particles do not notice walls.
-- The moment of landing is found to within 5 ms.
+- The moments of landing and of rest after a bounce are found to within a tenth
+  of a millisecond.
+- Births are exact up to 2^56 milliseconds after the start, two million years.

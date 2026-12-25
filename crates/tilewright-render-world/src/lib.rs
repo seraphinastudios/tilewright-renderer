@@ -21,8 +21,8 @@ mod terrain;
 
 pub use effects::{
     Aim, Births, EFFECT_LIFE_MILLIS, Effect, EffectError, EffectMoment, EffectParticle,
-    EffectPoint, EffectProblem, EffectSource, EffectSpec, EmitterShape, EmitterSpec, Landing,
-    MAXIMUM_EFFECT_EMITTERS, MAXIMUM_EFFECT_POINTS, MAXIMUM_EFFECT_RADIUS,
+    EffectPlace, EffectPoint, EffectProblem, EffectSource, EffectSpec, EmitterShape, EmitterSpec,
+    Landing, MAXIMUM_EFFECT_EMITTERS, MAXIMUM_EFFECT_POINTS, MAXIMUM_EFFECT_RADIUS,
     MAXIMUM_EMITTER_PARTICLES, MAXIMUM_PARTICLE_CLIMB, MAXIMUM_PARTICLE_DRAG,
     MAXIMUM_PARTICLE_FRAMES, MAXIMUM_PARTICLE_SIZE, MAXIMUM_PARTICLE_SPEED, MAXIMUM_PARTICLE_TURNS,
     ParticleLook, Sway,

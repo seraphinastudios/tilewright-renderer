@@ -43,15 +43,15 @@ pub const MAXIMUM_PARTICLE_TURNS: f64 = 16.0;
 /// Most frames [`EmitterShape::Art`] may run through.
 pub const MAXIMUM_PARTICLE_FRAMES: u16 = 1_024;
 
-/// Steps in the tables of size, colour and shine.
+/// Entries in the tables of size, colour and shine.
 const STEPS: usize = 64;
 
 /// How far ahead a streak looks to see where it is going, in milliseconds.
 const AHEAD_MILLIS: u32 = 16;
 
-/// Halvings that find when a particle reaches the ground: 5 ms at most from
-/// the true moment for the longest life.
-const LANDING_HALVINGS: u32 = 12;
+/// Halvings that find when a particle reaches the ground: a fiftieth of a
+/// millisecond at most from the true moment for the longest life.
+const LANDING_HALVINGS: u32 = 20;
 
 /// An effect as its file describes it, before it is checked.
 #[derive(Clone, Debug, PartialEq)]
@@ -103,8 +103,10 @@ pub struct EmitterSpec {
     pub lit: bool,
     /// Lies on the ground.
     pub flat: bool,
-    /// Moves along with what the effect hangs on, instead of staying where
-    /// it was born.
+    /// Moves along the ground with what the effect hangs on, instead of
+    /// staying where it was born. It keeps the height of its birth, or its
+    /// landing would move too; only when it can never come down, with no
+    /// `pull` and no `rise` below 0, does it go up and down along with that.
     pub carried: bool,
 }
 
@@ -163,6 +165,9 @@ pub enum EffectSource {
     /// On the line from the effect's place to this far away: two tile
     /// coordinates and a height in pixels.
     Line([f64; 3]),
+    /// On the line between the two points of an [`EffectPlace`], such as the
+    /// ends of a blade, as it is when the particle is born.
+    Between,
 }
 
 /// Sends particles one way instead of all around.
@@ -195,7 +200,7 @@ pub enum Landing {
 }
 
 /// What the particles of an emitter look like.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EmitterShape {
     /// Round and soft.
     Spot,
@@ -208,7 +213,13 @@ pub enum EmitterShape {
     Flake,
     /// Frames of a sprite sheet: once through over the life, or a new one
     /// every `millis`, over and over.
-    Art { frames: u16, millis: Option<u32> },
+    Art {
+        /// The picture's name, of a to z, 0 to 9 and _. Only the consumer
+        /// knows which picture that is.
+        name: String,
+        frames: u16,
+        millis: Option<u32>,
+    },
 }
 
 /// What is wrong with an [`EffectSpec`], and where.
@@ -232,8 +243,10 @@ pub enum EffectProblem {
     OutOfOrder,
     /// Not from 1 to `most` entries.
     Count { most: usize },
-    /// Neither coordinate says where to.
+    /// The coordinates do not say where to.
     NoDirection,
+    /// Not a name of a to z, 0 to 9 and _.
+    Name,
     /// More than [`MAXIMUM_EMITTER_PARTICLES`] would be alive at once.
     TooManyAlive { alive: u64 },
 }
@@ -254,6 +267,7 @@ impl fmt::Display for EffectError {
             }
             EffectProblem::Count { most } => write!(formatter, "must have 1 to {most} entries"),
             EffectProblem::NoDirection => formatter.write_str("must point somewhere"),
+            EffectProblem::Name => formatter.write_str("must be a name of a to z, 0 to 9 and _"),
             EffectProblem::TooManyAlive { alive } => write!(
                 formatter,
                 "{alive} particles would be alive at once, more than \
@@ -296,9 +310,24 @@ pub struct EffectPoint {
     pub height: f64,
 }
 
+/// Where an effect is at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectPlace {
+    pub at: EffectPoint,
+    /// The other end of [`EffectSource::Between`], as for a blade. Without
+    /// one, those particles start at the one point.
+    pub to: Option<EffectPoint>,
+}
+
+impl From<EffectPoint> for EffectPlace {
+    fn from(at: EffectPoint) -> Self {
+        Self { at, to: None }
+    }
+}
+
 /// One particle at one moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EffectParticle {
+pub struct EffectParticle<'a> {
     /// Its emitter's place in the effect's list.
     pub emitter: usize,
     pub place: EffectPoint,
@@ -308,7 +337,7 @@ pub struct EffectParticle {
     pub color: [u8; 4],
     /// 255 adds light, 0 covers what is behind.
     pub shine: u8,
-    pub look: ParticleLook,
+    pub look: ParticleLook<'a>,
     /// See [`EmitterSpec::lit`].
     pub lit: bool,
     /// See [`EmitterSpec::flat`].
@@ -317,7 +346,7 @@ pub struct EffectParticle {
 
 /// An [`EmitterShape`] for one particle.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ParticleLook {
+pub enum ParticleLook<'a> {
     Spot,
     Ring,
     Streak {
@@ -331,6 +360,8 @@ pub enum ParticleLook {
         turn: f64,
     },
     Art {
+        /// The emitter's picture.
+        name: &'a str,
         frame: u16,
     },
 }
@@ -346,12 +377,8 @@ struct Emitter {
     table: Vec<Step>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Step {
-    size: f32,
-    color: [u8; 4],
-    shine: u8,
-}
+/// Size, red, green, blue, opacity and shine at one part of a life.
+type Step = [f64; 6];
 
 /// [`Births`] in whole numbers.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -457,13 +484,14 @@ impl Effect {
     /// emitter, and in each the oldest first.
     ///
     /// `place` says where the effect is, or was, at a clock from the start
-    /// up to now. It must give the same finite answer for the same clock
-    /// whenever it is asked, or particles jump.
-    pub fn particles(
-        &self,
+    /// up to now: an [`EffectPoint`], or an [`EffectPlace`] with two. It must
+    /// give the same finite answer for the same clock whenever it is asked,
+    /// or particles jump.
+    pub fn particles<'a, P: Into<EffectPlace>>(
+        &'a self,
         moment: &EffectMoment,
-        place: impl Fn(u64) -> EffectPoint,
-        mut each: impl FnMut(EffectParticle),
+        place: impl Fn(u64) -> P,
+        mut each: impl FnMut(EffectParticle<'a>),
     ) {
         let Some(age) = moment.clock_millis.checked_sub(moment.start_millis) else {
             return;
@@ -471,7 +499,8 @@ impl Effect {
         let end = moment
             .end_millis
             .map(|end| end.saturating_sub(moment.start_millis));
-        let now = place(moment.clock_millis);
+        let place = |clock| -> EffectPlace { place(clock).into() };
+        let now = place(moment.clock_millis).at;
         for (number, emitter) in self.emitters.iter().enumerate() {
             let seed = mixed(
                 moment
@@ -484,28 +513,29 @@ impl Effect {
                 let life = spec.life[0] + luck.whole(LIFE, spec.life[1] - spec.life[0]);
                 // At most the longest life, so it fits.
                 let old = u32::try_from(age - birth.millis).unwrap_or(u32::MAX);
-                if old >= life || luck.part(AMOUNT) >= moment.amount {
+                // An amount that is not a number shows nothing.
+                let shows = luck.part(AMOUNT) < moment.amount;
+                if old >= life || !shows {
                     continue;
                 }
-                let step = emitter.table[old as usize * STEPS / life as usize];
-                if step.size <= 0.0 || step.color[3] == 0 {
+                let (size, color, shine) = emitter.step(old, life);
+                if size <= 0.0 || color[3] == 0 {
                     continue;
                 }
-                let from = if spec.carried {
-                    now
-                } else {
-                    place(moment.start_millis + birth.millis)
-                };
-                let Some(at) = emitter.place(&luck, from, old, life, false) else {
+                let mut from = emitter.born(&luck, place(moment.start_millis + birth.millis));
+                if spec.carried {
+                    from.follow(now, emitter.never_lands());
+                }
+                let Some(at) = emitter.place(&luck, &from, old, life, false) else {
                     continue;
                 };
                 each(EffectParticle {
                     emitter: number,
                     place: at,
-                    size: step.size,
-                    color: step.color,
-                    shine: step.shine,
-                    look: emitter.look(&luck, from, at, old, life),
+                    size,
+                    color,
+                    shine,
+                    look: emitter.look(&luck, &from, at, old, life),
                     lit: spec.lit,
                     flat: spec.flat,
                 });
@@ -645,7 +675,7 @@ impl Emitter {
         let climb = MAXIMUM_PARTICLE_CLIMB;
         let radius = MAXIMUM_EFFECT_RADIUS;
         match spec.from {
-            EffectSource::Point => {}
+            EffectSource::Point | EffectSource::Between => {}
             EffectSource::Disc(value) | EffectSource::Ring(value) => {
                 within("from", value, 0.0, radius)?;
             }
@@ -664,13 +694,14 @@ impl Emitter {
                 toward: [x, y],
                 spread,
             }) => {
-                within("aim", x, -speed, speed)?;
-                within("aim", y, -speed, speed)?;
                 within("aim", spread, 0.0, 1.0)?;
-                let length = (x * x + y * y).sqrt();
-                if length < 1e-6 {
+                // Made small or large enough to be squared.
+                let longest = x.abs().max(y.abs());
+                if !(x.is_finite() && y.is_finite() && longest > 0.0) {
                     return Err(("aim", EffectProblem::NoDirection));
                 }
+                let (x, y) = (x / longest, y / longest);
+                let length = (x * x + y * y).sqrt();
                 Some(([x / length, y / length], spread))
             }
         };
@@ -684,13 +715,21 @@ impl Emitter {
         if let Landing::Bounce(part) = spec.ground {
             within("ground", part, 0.0, 1.0)?;
         }
-        match spec.shape {
-            EmitterShape::Streak { long } => within("shape", long, 1.0, 64.0)?,
-            EmitterShape::Art { frames, millis } => {
+        match &spec.shape {
+            EmitterShape::Streak { long } => within("shape", *long, 1.0, 64.0)?,
+            EmitterShape::Art {
+                name,
+                frames,
+                millis,
+            } => {
+                let fits = |byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_');
+                if name.is_empty() || !name.bytes().all(fits) {
+                    return Err(("shape", EffectProblem::Name));
+                }
                 let most = f64::from(MAXIMUM_PARTICLE_FRAMES);
-                within("shape", f64::from(frames), 1.0, most)?;
+                within("shape", f64::from(*frames), 1.0, most)?;
                 if let Some(millis) = millis {
-                    within("shape", f64::from(millis), 1.0, f64::from(u32::MAX))?;
+                    within("shape", f64::from(*millis), 1.0, f64::from(u32::MAX))?;
                 }
             }
             EmitterShape::Spot | EmitterShape::Ring | EmitterShape::Flake => {}
@@ -707,7 +746,7 @@ impl Emitter {
         Ok(Self {
             births,
             aim,
-            table: (0..STEPS).map(|step| Step::new(spec, step)).collect(),
+            table: (0..STEPS).map(|step| entry(spec, step)).collect(),
             spec: EmitterSpec {
                 size: Vec::new(),
                 color: Vec::new(),
@@ -745,33 +784,68 @@ impl Emitter {
         Ok(pace)
     }
 
+    /// Whether its particles can only stay level or climb.
+    fn never_lands(&self) -> bool {
+        self.spec.pull == 0.0 && self.spec.rise[0] >= 0.0
+    }
+
+    /// Size, colour and shine at an age below the life.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn step(&self, old: u32, life: u32) -> (f32, [u8; 4], u8) {
+        let at = f64::from(old * (STEPS as u32 - 1)) / f64::from(life);
+        let before = at.floor();
+        // Below the last entry, as `old` is below `life`.
+        let entry = before as usize;
+        let (from, to) = (self.table[entry], self.table[entry + 1]);
+        let value = |index: usize| between([from[index], to[index]], at - before);
+        let byte = |index| (value(index) + 0.5).floor() as u8;
+        (value(0) as f32, [1, 2, 3, 4].map(byte), byte(5))
+    }
+
+    /// Where a particle starts, for an effect that is at `place` then.
+    fn born(&self, luck: &Luck, place: EffectPlace) -> Start {
+        let mut offset = [0.0; 2];
+        let mut height = self.spec.height;
+        let mut line = |[x, y, up]: [f64; 3]| {
+            let part = luck.part(DISTANCE);
+            offset = [x * part, y * part];
+            height += up * part;
+        };
+        match (self.spec.from, place.to) {
+            (EffectSource::Point, _) | (EffectSource::Between, None) => {}
+            (EffectSource::Disc(radius), _) => {
+                let radius = radius * luck.part(DISTANCE).sqrt();
+                offset = circle(luck.part(DIRECTION)).map(|axis| axis * radius);
+            }
+            (EffectSource::Ring(radius), _) => {
+                offset = circle(luck.part(DIRECTION)).map(|axis| axis * radius);
+            }
+            (EffectSource::Line(to), _) => line(to),
+            (EffectSource::Between, Some(to)) => line([
+                to.tile[0] - place.at.tile[0],
+                to.tile[1] - place.at.tile[1],
+                to.height - place.at.height,
+            ]),
+        }
+        Start {
+            middle: place.at,
+            offset,
+            height,
+        }
+    }
+
     /// Where a particle is, or `None` when it ended on the ground, unless it
     /// `stays` there.
     fn place(
         &self,
         luck: &Luck,
-        from: EffectPoint,
+        from: &Start,
         old: u32,
         life: u32,
         stays: bool,
     ) -> Option<EffectPoint> {
         let spec = &self.spec;
-        let around = circle(luck.part(DIRECTION));
-        let (mut offset, mut start) = ([0.0; 2], from.height + spec.height);
-        match spec.from {
-            EffectSource::Point => {}
-            EffectSource::Disc(radius) => {
-                let radius = radius * luck.part(DISTANCE).sqrt();
-                offset = around.map(|axis| axis * radius);
-            }
-            EffectSource::Ring(radius) => offset = around.map(|axis| axis * radius),
-            EffectSource::Line([x, y, height]) => {
-                let part = luck.part(DISTANCE);
-                offset = [x * part, y * part];
-                start += height * part;
-            }
-        }
-        let start = start.max(0.0);
+        let start = (from.middle.height + from.height).max(0.0);
         let climb = Climb {
             rise: luck.between(RISE, spec.rise),
             pull: spec.pull,
@@ -781,13 +855,13 @@ impl Emitter {
         let (time, height) = climb.landed(start, time, whole, spec.ground, stays)?;
 
         let way = match self.aim {
-            None => around,
+            None => circle(luck.part(DIRECTION)),
             Some((toward, spread)) => {
                 turned(toward, circle((luck.part(DIRECTION) - 0.5) * spread + 1.0))
             }
         };
         let far = luck.between(OUT, spec.out) * slowed(time, spec.drag);
-        offset = [offset[0] + way[0] * far, offset[1] + way[1] * far];
+        let mut offset = [from.offset[0] + way[0] * far, from.offset[1] + way[1] * far];
         let spin = luck.between(SPIN, spec.spin);
         if spin != 0.0 {
             offset = turned(offset, circle(spin * time));
@@ -801,7 +875,10 @@ impl Emitter {
             offset[1] += wave(phase * 0.77 + luck.part(SWAY_Y)) * swing;
         }
         Some(EffectPoint {
-            tile: [from.tile[0] + offset[0], from.tile[1] + offset[1]],
+            tile: [
+                from.middle.tile[0] + offset[0],
+                from.middle.tile[1] + offset[1],
+            ],
             height,
         })
     }
@@ -809,16 +886,16 @@ impl Emitter {
     fn look(
         &self,
         luck: &Luck,
-        from: EffectPoint,
+        from: &Start,
         at: EffectPoint,
         old: u32,
         life: u32,
-    ) -> ParticleLook {
-        match self.spec.shape {
+    ) -> ParticleLook<'_> {
+        match &self.spec.shape {
             EmitterShape::Spot => ParticleLook::Spot,
             EmitterShape::Ring => ParticleLook::Ring,
             EmitterShape::Streak { long } => ParticleLook::Streak {
-                long,
+                long: *long,
                 toward: self
                     .place(luck, from, old + AHEAD_MILLIS, life, true)
                     .unwrap_or(at),
@@ -826,14 +903,19 @@ impl Emitter {
             EmitterShape::Flake => ParticleLook::Flake {
                 turn: luck.part(TURN),
             },
-            EmitterShape::Art { frames, millis } => {
-                let count = u32::from(frames);
+            EmitterShape::Art {
+                name,
+                frames,
+                millis,
+            } => {
+                let count = u32::from(*frames);
                 let frame = match millis {
                     // Below the count, as `old` is below `life`.
                     None => old * count / life,
                     Some(millis) => old / millis % count,
                 };
                 ParticleLook::Art {
+                    name,
                     frame: u16::try_from(frame).unwrap_or(0),
                 }
             }
@@ -841,23 +923,34 @@ impl Emitter {
     }
 }
 
-impl Step {
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )]
-    fn new(spec: &EmitterSpec, step: usize) -> Self {
-        let at = step as f64 / (STEPS - 1) as f64;
-        let byte = |value: f64| (value + 0.5).floor() as u8;
-        let [size] = along(&spec.size, at, |size| [*size]);
-        let [shine] = along(&spec.shine, at, |shine| [*shine]);
-        Self {
-            size: size as f32,
-            color: along(&spec.color, at, |color| color.map(f64::from)).map(byte),
-            shine: byte(shine * 255.0),
+/// Where a particle was born.
+struct Start {
+    /// The effect's place, around which it turns.
+    middle: EffectPoint,
+    /// From there along the ground, in tiles.
+    offset: [f64; 2],
+    /// Above there, in pixels.
+    height: f64,
+}
+
+impl Start {
+    /// Moves it along with an effect that is now at `now`.
+    fn follow(&mut self, now: EffectPoint, up_and_down: bool) {
+        self.middle.tile = now.tile;
+        if up_and_down {
+            self.middle.height = now.height;
         }
     }
+}
+
+/// One entry of an emitter's table.
+#[allow(clippy::cast_precision_loss)]
+fn entry(spec: &EmitterSpec, step: usize) -> Step {
+    let at = step as f64 / (STEPS - 1) as f64;
+    let [size] = along(&spec.size, at, |size| [*size]);
+    let [red, green, blue, opacity] = along(&spec.color, at, |color| color.map(f64::from));
+    let [shine] = along(&spec.shine, at, |shine| [*shine]);
+    [size, red, green, blue, opacity, shine * 255.0]
 }
 
 /// Movement up and down. Its speed only ever falls, so a particle that
@@ -883,11 +976,13 @@ impl Climb {
             - self.rise / (risen * risen)
     }
 
-    /// The last moment above the ground, for one that is below it at the end
-    /// of its `whole` life. It does not depend on when it is asked, so what
-    /// lies on the ground lies still.
-    fn landing(self, start: f64, whole: f64) -> f64 {
-        let (mut above, mut below) = (0.0, whole);
+    /// The last moment above the ground, for one that is below it at `time`.
+    /// One that comes down within its `whole` life gets the same answer
+    /// whenever it is asked, so what lies on the ground lies still. A streak
+    /// also looks a little past the end of its life.
+    fn landing(self, start: f64, time: f64, whole: f64) -> f64 {
+        let lands = start + self.height(whole) < 0.0;
+        let (mut above, mut below) = (0.0, if lands { whole } else { time });
         for _ in 0..LANDING_HALVINGS {
             let middle = (above + below) * 0.5;
             if start + self.height(middle) >= 0.0 {
@@ -918,7 +1013,7 @@ impl Climb {
             Landing::End | Landing::Stay => 0.0,
             Landing::Bounce(part) => part,
         };
-        let first = self.landing(start, whole);
+        let first = self.landing(start, time, whole);
         if part == 0.0 {
             return Some((first, 0.0));
         }
@@ -930,7 +1025,7 @@ impl Climb {
         if height >= 0.0 {
             return Some((time, height));
         }
-        Some((first + again.landing(0.0, whole - first), 0.0))
+        Some((first + again.landing(0.0, time - first, whole - first), 0.0))
     }
 }
 

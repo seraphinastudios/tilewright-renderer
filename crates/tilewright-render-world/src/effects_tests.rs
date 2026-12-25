@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    Aim, Births, Effect, EffectError, EffectMoment, EffectParticle, EffectPoint, EffectProblem,
-    EffectSource, EffectSpec, EmitterShape, EmitterSpec, Landing, ParticleLook, Sway,
+    Aim, Births, Effect, EffectError, EffectMoment, EffectParticle, EffectPlace, EffectPoint,
+    EffectProblem, EffectSource, EffectSpec, EmitterShape, EmitterSpec, Landing, ParticleLook,
+    Sway,
 };
 
 const HERE: EffectPoint = EffectPoint {
@@ -41,7 +42,7 @@ fn at(clock_millis: u64) -> EffectMoment {
     }
 }
 
-fn shown(effect: &Effect, moment: &EffectMoment) -> Vec<EffectParticle> {
+fn shown<'a>(effect: &'a Effect, moment: &EffectMoment) -> Vec<EffectParticle<'a>> {
     let mut all = Vec::new();
     effect.particles(moment, |_| HERE, |particle| all.push(particle));
     all
@@ -138,6 +139,7 @@ fn everything() -> Vec<EmitterSpec> {
             },
             ground: Landing::Stay,
             shape: EmitterShape::Art {
+                name: "leaf_2".to_owned(),
                 frames: 6,
                 millis: None,
             },
@@ -166,7 +168,7 @@ fn checksum(effect: &Effect, clocks: impl Iterator<Item = u64>) -> u64 {
                 ParticleLook::Spot | ParticleLook::Ring => {}
                 ParticleLook::Streak { toward, .. } => point(toward),
                 ParticleLook::Flake { turn } => add(turn.to_bits()),
-                ParticleLook::Art { frame } => add(u64::from(frame)),
+                ParticleLook::Art { frame, .. } => add(u64::from(frame)),
             }
             add(u64::from(particle.size.to_bits()));
             add(u64::from(u32::from_le_bytes(particle.color)));
@@ -181,10 +183,13 @@ fn checksum(effect: &Effect, clocks: impl Iterator<Item = u64>) -> u64 {
 #[test]
 fn particles_are_the_same_to_the_bit() {
     let clocks = || (0..60).map(|step| step * 137);
-    assert_eq!(checksum(&effect(fire()), clocks()), 259_918_606_056_483_567);
+    assert_eq!(
+        checksum(&effect(fire()), clocks()),
+        10_647_133_350_418_521_200
+    );
     assert_eq!(
         checksum(&effect(everything()), clocks()),
-        4_115_632_348_884_476_379
+        6_822_785_730_537_678_987
     );
 }
 
@@ -328,6 +333,7 @@ fn a_smaller_amount_is_a_part_of_all() {
     assert!((all.len() / 3..all.len() * 2 / 3).contains(&half.len()));
     assert!(!few.is_empty() && few.len() < half.len());
     assert_eq!(some(0.0), []);
+    assert_eq!(some(f64::NAN), []);
 }
 
 #[test]
@@ -577,11 +583,18 @@ fn a_streak_points_where_it_goes() {
 fn art_runs_over_the_life_or_by_time() {
     let frame = |millis, clock| {
         let effect = effect(vec![EmitterSpec {
-            shape: EmitterShape::Art { frames: 4, millis },
+            shape: EmitterShape::Art {
+                name: "wisp".to_owned(),
+                frames: 4,
+                millis,
+            },
             ..EmitterSpec::new(burst(1), [1_000, 1_000], 8.0)
         }]);
         match shown(&effect, &at(clock))[0].look {
-            ParticleLook::Art { frame } => frame,
+            ParticleLook::Art { name, frame } => {
+                assert_eq!(name, "wisp");
+                frame
+            }
             look => panic!("{look:?}"),
         }
     };
@@ -608,17 +621,19 @@ fn looks_run_from_point_to_point() {
         (first.size, first.color, first.shine),
         (10.0, [0, 100, 255, 255], 255)
     );
-    // One step of 64 is 10 ms long.
     let later = shown(&effect, &at(400))[0];
-    close(f64::from(later.size), 50.0, 1e-6);
+    close(f64::from(later.size), 10.0 + 63.0 * 0.625, 1e-4);
     assert!(later.color[0] > 100 && later.color[1] < 70 && later.color[3] < 160);
-    // From three quarters of its life it cannot be seen.
-    assert_eq!(shown(&effect, &at(480)), []);
+    close(f64::from(later.shine), 255.0 * 0.375, 0.5);
+    // From three quarters of its life, and at most one entry of the table
+    // more, it cannot be seen.
+    assert_eq!(shown(&effect, &at(491)), []);
 }
 
+#[allow(clippy::too_many_lines)] // A list.
 #[test]
 fn a_broken_rule_names_its_field() {
-    use EffectProblem::{Count, NoDirection, OutOfOrder, OutOfRange, Reversed, TooManyAlive};
+    use EffectProblem::{Count, Name, NoDirection, OutOfOrder, OutOfRange, Reversed, TooManyAlive};
 
     let good = || EmitterSpec::new(rate(10.0), [500, 900], 4.0);
     let refused = |emitter: EmitterSpec| {
@@ -654,7 +669,38 @@ fn a_broken_rule_names_its_field() {
     refuses!("out", Reversed, out: [1.0, 0.5]);
     refuses!("out", OutOfRange { .. }, out: [0.0, 65.0]);
     refuses!("aim", NoDirection, aim: Some(Aim { toward: [0.0; 2], spread: 0.1 }));
-    refuses!("aim", OutOfRange { .. }, aim: Some(Aim { toward: [1.0; 2], spread: 1.1 }));
+    for toward in [[f64::NAN, 1.0], [1.0, f64::INFINITY]] {
+        refuses!("aim", NoDirection, aim: Some(Aim { toward, spread: 0.1 }));
+    }
+    for spread in [-0.1, 1.1, f64::NAN] {
+        refuses!("aim", OutOfRange { .. }, aim: Some(Aim { toward: [1.0; 2], spread }));
+    }
+    refuses!("births", OutOfRange { .. }, births: rate(0.000_9));
+    refuses!("births", OutOfRange { .. }, births: rate(256_000.1));
+    refuses!("from", OutOfRange { .. }, from: EffectSource::Disc(16.1));
+    refuses!("from", OutOfRange { .. }, from: EffectSource::Ring(-0.1));
+    refuses!("from", OutOfRange { .. }, from: EffectSource::Line([-16.1, 0.0, 0.0]));
+    refuses!("from", OutOfRange { .. }, from: EffectSource::Line([0.0, 16.1, 0.0]));
+    refuses!("from", OutOfRange { .. }, from: EffectSource::Line([0.0, 0.0, 4_097.0]));
+    refuses!("height", OutOfRange { .. }, height: 4_097.0);
+    refuses!("out", OutOfRange { .. }, out: [-65.0, 0.0]);
+    refuses!("rise", OutOfRange { .. }, rise: [-4_097.0, 0.0]);
+    refuses!("rise", OutOfRange { .. }, rise: [0.0, 4_097.0]);
+    refuses!("rise", Reversed, rise: [1.0, 0.0]);
+    refuses!("pull", OutOfRange { .. }, pull: 4_097.0);
+    refuses!("drag", OutOfRange { .. }, drag: 64.1);
+    refuses!("sway", OutOfRange { .. }, sway: Sway { tiles: -0.1, per_second: 1.0 });
+    refuses!("sway", OutOfRange { .. }, sway: Sway { tiles: 1.0, per_second: -0.1 });
+    refuses!("sway", OutOfRange { .. }, sway: Sway { tiles: 1.0, per_second: 16.1 });
+    refuses!("spin", OutOfRange { .. }, spin: [-17.0, 0.0]);
+    refuses!("spin", Reversed, spin: [1.0, 0.0]);
+    refuses!("ground", OutOfRange { .. }, ground: Landing::Bounce(-0.1));
+    refuses!("size", OutOfRange { .. }, size: vec![(0.0, -0.1)]);
+    refuses!("size", OutOfOrder, size: vec![(0.5, 1.0), (0.4, 1.0)]);
+    refuses!("color", OutOfRange { .. }, color: vec![(-0.1, [0; 4])]);
+    refuses!("color", OutOfOrder, color: vec![(0.5, [0; 4]), (0.5, [0; 4])]);
+    refuses!("shine", OutOfRange { .. }, shine: vec![(0.0, 1.1)]);
+    refuses!("shine", Count { most: 8 }, shine: Vec::new());
     refuses!("rise", OutOfRange { .. }, rise: [f64::NAN, 0.0]);
     refuses!("pull", OutOfRange { .. }, pull: -1.0);
     refuses!("drag", OutOfRange { .. }, drag: -1.0);
@@ -662,9 +708,18 @@ fn a_broken_rule_names_its_field() {
     refuses!("spin", OutOfRange { .. }, spin: [0.0, 17.0]);
     refuses!("ground", OutOfRange { .. }, ground: Landing::Bounce(1.1));
     refuses!("shape", OutOfRange { .. }, shape: EmitterShape::Streak { long: 0.5 });
-    refuses!("shape", OutOfRange { .. }, shape: EmitterShape::Art { frames: 0, millis: None });
-    refuses!("shape", OutOfRange { .. },
-        shape: EmitterShape::Art { frames: 1, millis: Some(0) });
+    refuses!("shape", OutOfRange { .. }, shape: EmitterShape::Streak { long: 64.5 });
+    let art = |name: &str, frames, millis| EmitterShape::Art {
+        name: name.to_owned(),
+        frames,
+        millis,
+    };
+    refuses!("shape", OutOfRange { .. }, shape: art("a", 0, None));
+    refuses!("shape", OutOfRange { .. }, shape: art("a", 1_025, None));
+    refuses!("shape", OutOfRange { .. }, shape: art("a", 1, Some(0)));
+    for name in ["", "Leaf", "a b", "a-b", "\u{e9}"] {
+        refuses!("shape", Name, shape: art(name, 1, None));
+    }
     refuses!("size", Count { most: 8 }, size: Vec::new());
     refuses!("size", OutOfRange { .. }, size: vec![(0.0, 256.0)]);
     refuses!("color", Count { most: 8 }, color: vec![(0.0, [0; 4]); 9]);
@@ -689,4 +744,243 @@ fn a_broken_rule_names_its_field() {
         error.to_string(),
         "emitters[1].life: the least is more than the most"
     );
+}
+
+/// What a particle carried by something that goes up and down does.
+#[test]
+fn a_carrier_does_not_move_the_ground() {
+    let place = |clock: u64| EffectPoint {
+        #[allow(clippy::cast_precision_loss)]
+        tile: [clock as f64 / 100.0, 0.0],
+        // Up by 60 pixels and down again, over and over.
+        #[allow(clippy::cast_precision_loss)]
+        height: 20.0 + (clock % 600).abs_diff(300) as f64 / 5.0,
+    };
+    let heights = |effect: &Effect, clock| {
+        let mut all = Vec::new();
+        effect.particles(&at(clock), place, |particle| {
+            all.push(particle.place.height);
+        });
+        all
+    };
+    for ground in [Landing::End, Landing::Stay, Landing::Bounce(0.5)] {
+        let falls = |carried| {
+            effect(vec![EmitterSpec {
+                pull: 400.0,
+                ground,
+                carried,
+                ..EmitterSpec::new(
+                    Births::Burst {
+                        count: 1,
+                        after: 40,
+                    },
+                    [2_000, 2_000],
+                    4.0,
+                )
+            }])
+        };
+        for clock in 0..2_100 {
+            assert_eq!(heights(&falls(true), clock), heights(&falls(false), clock));
+        }
+        assert_eq!(
+            heights(&falls(true), 1_900).is_empty(),
+            ground == Landing::End
+        );
+    }
+    // What can never land goes along.
+    let halo = effect(vec![EmitterSpec {
+        height: 5.0,
+        carried: true,
+        ..EmitterSpec::new(burst(1), [2_000, 2_000], 4.0)
+    }]);
+    assert_eq!(heights(&halo, 0), [85.0]);
+    assert_eq!(heights(&halo, 300), [25.0]);
+}
+
+#[test]
+fn a_blade_leaves_particles_along_its_length() {
+    // The hilt goes along x, and the tip turns from +y to up.
+    #[allow(clippy::cast_precision_loss)]
+    let blade = |clock: u64| EffectPlace {
+        at: EffectPoint {
+            tile: [clock as f64 / 1_000.0, 2.0],
+            height: 10.0,
+        },
+        to: Some(EffectPoint {
+            tile: [clock as f64 / 1_000.0, 3.0 - clock as f64 / 1_000.0],
+            height: 10.0 + clock as f64 / 50.0,
+        }),
+    };
+    for carried in [false, true] {
+        let effect = effect(vec![EmitterSpec {
+            from: EffectSource::Between,
+            carried,
+            ..EmitterSpec::new(
+                Births::Burst {
+                    count: 300,
+                    after: 500,
+                },
+                [900, 900],
+                4.0,
+            )
+        }]);
+        let mut parts = Vec::new();
+        effect.particles(&at(800), blade, |particle| {
+            let [x, y] = particle.place.tile;
+            close(x, if carried { 0.8 } else { 0.5 }, 1e-9);
+            // Where the blade was at the birth: half a tile and 10 pixels.
+            let part = (y - 2.0) * 2.0;
+            close(particle.place.height, 10.0 + 10.0 * part, 1e-9);
+            parts.push(part);
+        });
+        parts.sort_by(f64::total_cmp);
+        assert_eq!(parts.len(), 300);
+        assert!(parts[0] >= 0.0 && parts[0] < 0.03 && parts[299] > 0.97 && parts[299] <= 1.0);
+        // With one point they start there.
+        let point = |clock| EffectPlace {
+            to: None,
+            ..blade(clock)
+        };
+        effect.particles(&at(500), point, |particle| {
+            assert_eq!(particle.place, blade(500).at);
+        });
+    }
+}
+
+#[test]
+fn a_long_life_changes_without_steps() {
+    let effect = effect(vec![EmitterSpec {
+        size: vec![(0.0, 1.0), (1.0, 201.0)],
+        color: vec![(0.0, [0, 255, 0, 255]), (1.0, [255, 0, 255, 1])],
+        shine: vec![(0.0, 0.0), (1.0, 1.0)],
+        ..EmitterSpec::new(burst(1), [20_000, 20_000], 1.0)
+    }]);
+    let mut last = shown(&effect, &at(0))[0];
+    for clock in 1..20_000 {
+        let next = shown(&effect, &at(clock))[0];
+        close(f64::from(next.size - last.size), 0.01, 1e-3);
+        for channel in 0..4 {
+            assert!(next.color[channel].abs_diff(last.color[channel]) <= 1);
+        }
+        assert!(next.shine.abs_diff(last.shine) <= 1);
+        last = next;
+    }
+    assert_eq!((last.color, last.shine), ([255, 0, 255, 1], 255));
+}
+
+/// A streak looks a little ahead, also past the end of its life.
+#[test]
+fn a_streak_points_at_its_landing_to_the_end() {
+    // 32 pixels up, it falls through the ground at 400 ms.
+    let toward = |ground, life, clock| {
+        let effect = effect(vec![EmitterSpec {
+            height: 29.0,
+            out: [2.0, 2.0],
+            aim: Some(Aim {
+                toward: [1.0, 0.0],
+                spread: 0.0,
+            }),
+            pull: 400.0,
+            ground,
+            shape: EmitterShape::Streak { long: 6.0 },
+            ..EmitterSpec::new(burst(1), [life, life], 8.0)
+        }]);
+        let particle = shown(&effect, &at(clock))[0];
+        let ParticleLook::Streak { toward, .. } = particle.look else {
+            panic!("not a streak");
+        };
+        assert!(toward.height < particle.place.height);
+        assert!(toward.tile[0] > particle.place.tile[0]);
+        toward
+    };
+    for ground in [Landing::End, Landing::Stay] {
+        for (life, clock) in [(1_000, 395), (396, 395), (390, 389)] {
+            let toward = toward(ground, life, clock);
+            close(toward.height, 0.0, 0.0);
+            close(toward.tile[0], HERE.tile[0] + 0.8, 1e-3);
+        }
+    }
+}
+
+#[test]
+fn landing_and_rest_are_found_closely() {
+    // 1,000 pixels up, it lands after 20 s of its 20 s, less a little.
+    for (height, ground, rests) in [
+        (997.0, Landing::Stay, 10.0 * 2.0_f64.sqrt()),
+        (247.0, Landing::Bounce(0.5), 2.0 * 50.0_f64.sqrt()),
+    ] {
+        let effect = effect(vec![EmitterSpec {
+            height,
+            out: [10.0, 10.0],
+            aim: Some(Aim {
+                toward: [1.0e200, 0.0],
+                spread: 0.0,
+            }),
+            pull: 10.0,
+            ground,
+            ..EmitterSpec::new(burst(1), [20_000, 20_000], 4.0)
+        }]);
+        let lies = shown(&effect, &at(19_999))[0].place;
+        close(lies.height, 0.0, 0.0);
+        // A tenth of a millisecond at 10 tiles a second.
+        close(lies.tile[0] - HERE.tile[0], rests * 10.0, 0.001);
+    }
+}
+
+#[test]
+fn nothing_starts_below_the_ground() {
+    let effect = effect(vec![EmitterSpec {
+        from: EffectSource::Line([0.0, 0.0, -50.0]),
+        rise: [10.0, 10.0],
+        ..EmitterSpec::new(burst(200), [500, 500], 4.0)
+    }]);
+    let heights = |clock| -> Vec<f64> {
+        let all = shown(&effect, &at(clock));
+        all.iter().map(|particle| particle.place.height).collect()
+    };
+    let start = heights(0);
+    assert_eq!(start.len(), 200);
+    assert!(start.iter().all(|height| (0.0..=3.0).contains(height)));
+    assert!(start.iter().filter(|height| **height == 0.0).count() > 150);
+    for (before, after) in start.iter().zip(heights(100)) {
+        close(after - before, 1.0, 1e-9);
+    }
+}
+
+#[test]
+fn what_the_drawing_needs_comes_through() {
+    let one = |lit, flat| EmitterSpec {
+        lit,
+        flat,
+        ..EmitterSpec::new(burst(1), [500, 500], 4.0)
+    };
+    let effect = Effect::new(&EffectSpec {
+        emitters: vec![one(true, false), one(false, true)],
+        still_millis: 432,
+    })
+    .unwrap();
+    assert_eq!(effect.still_millis(), 432);
+    let flags: Vec<_> = shown(&effect, &at(0))
+        .iter()
+        .map(|particle| (particle.emitter, particle.lit, particle.flat))
+        .collect();
+    assert_eq!(flags, [(0, true, false), (1, false, true)]);
+}
+
+#[test]
+fn a_short_pace_has_few_alive() {
+    let short = |lasts| {
+        effect(vec![EmitterSpec::new(
+            Births::PerSecond {
+                rate: 100.0,
+                after: 0,
+                lasts,
+            },
+            [1_000, 1_000],
+            4.0,
+        )])
+    };
+    assert_eq!(short(None).most_particles(), 100);
+    assert_eq!(short(Some(95)).most_particles(), 10);
+    assert_eq!(shown(&short(Some(95)), &at(500)).len(), 10);
 }
