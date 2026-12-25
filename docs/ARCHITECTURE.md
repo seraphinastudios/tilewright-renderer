@@ -140,8 +140,9 @@ never depends on the order of earlier updates.
   share a corner share its point on screen, unless their bases differ. All faces
   move a small part of a pixel left and up, which keeps pixel centres off
   their edges and texel boundaries. The
-  object's faces draw in the order listed, at the object's one place in the painter
-  order; there is no depth buffer. The slope light shades a face by its normal at
+  object's faces draw in the order listed, at the object's place in the painter
+  order, or strip by strip if it covers several tiles (Large art); there is no
+  depth buffer. The slope light shades a face by its normal at
   each corner, falling evenly to nothing right opposite the light, so upright
   faces keep their texture where terrain would turn black. In a lit view a face shows the light
   of a tile it names, at most 8 tiles away, so the two sides of a wall can differ.
@@ -357,7 +358,7 @@ never depends on the order of earlier updates.
 - **Standing art** sits with its bottom centre on the front of its footprint,
   raised by the tile height and the object's `z`. With `linked_corners`,
   isometric art without faces is raised by the drawn ground there instead (see
-  Draw order). Multi-tile footprints order by their front tile.
+  Draw order). Art over several tiles draws in parts (Large art).
 - **Draw order.** Top-down scenes draw ground ranks first, then order by
   row. Isometric scenes walk the diagonals (x + y of an object's front tile)
   in slots. Slot k draws, each part by layer rank, sub-layer and column:
@@ -388,6 +389,56 @@ never depends on the order of earlier updates.
   lie is skipped before any integer arithmetic, so no offset or zoom can
   overflow it.
 
+  Large art: isometric standing art over several tiles, pictures and faces
+  alike, draws in upright strips half a tile wide. Above each lies one front
+  side of one tile of its footprint, and the strip sorts as if it stood on that
+  tile, so what stands beside the rear of a long thing covers it. Art wider than
+  its footprint sorts with the outermost tile. What lies lower than all ground
+  that draws before a strip, such as the feet of art that does not follow the
+  edge of its footprint, draws with the front one instead, so no ground in front
+  cuts it. With linked corners that line follows the drawn ground where it runs
+  on from the strip's own tile, so a house stays whole on an even slope, while a
+  tile raised behind a cliff covers it. Where two large things touch on a slope,
+  a few pixels of the rear one's foot may show on the front one. Halo, contact
+  shadow, light and copies that show through are cut in the same way and look
+  like one; every strip has the object's identity. Strips meet on whole pixels.
+  Art no wider than its front tile stays whole, and so does art that would fall
+  into too many pieces.
+
+  Pixel-art ground ends in steps, which reach up to one art pixel over the line
+  a strip is cut along. The last art pixel of each strip above the ground in
+  front of it therefore draws right after that ground, before whoever stands
+  there. At a front corner of a tile, that ground may still cover up to two art
+  pixels of the lowest row of a wide foot.
+
+  A footprint of several tiles is for things that fill those tiles from the
+  ground up, such as a wall or a table. What stands on one spot and only
+  spreads above, such as a tree, a lamp or a sign, gets the footprint of its
+  foot. Where standing art is cut at floors, a floor over some tiles of a
+  footprint ends the art above those only, and a floor beside the foot of a
+  tree leaves all of it whole.
+
+  Art that is `underfoot`, such as a bed, sorts one diagonal further back
+  wherever there is a tile of its footprint behind, so whoever stands on its
+  rear tile covers it. This fits things of 1 × 2 or 2 × 1 tiles on level ground:
+  one of 2 × 2 still covers whoever stands on its rear tile. Whoever stands
+  behind it, right beside its front tile, may show over its edge. Larger floors
+  are ground, one tile each: cut a picture over several tiles into one-tile
+  pictures.
+
+  Strips cost more of the scene's budgets than one picture does, wherever they
+  lie. The upper part of each strip is an upright rectangle and is charged once;
+  the part that follows the ground in front, and all of turned art and of art
+  close to a floor that cuts it, is charged a box for each triangle. A house of
+  5 × 4 tiles with a picture of 220 × 260 pixels is charged 1.6 to 1.8 times the
+  samples of the uncut picture from a zoom of 1 on, art of 96 × 100 pixels on 2
+  × 2 tiles 1.9 to 2.3 times. Flatter art costs more, as less of it is above the
+  ground in front: a table of 96 × 60 pixels 3 times, one of 96 × 30 5 times.
+  Turned art costs up to 7 times, and all of it more below a zoom of 1. That
+  house counts as 44 quads and art on 2 × 2 tiles as 20, below a zoom of 1 as up
+  to 68 and 33, and twice that if drawn twice. With the default limits a world
+  of 100 × 100 tiles holds some 2,400 such houses at zoom 1 and 570 at zoom 2.
+
   Flat ground therefore no longer cuts standing art where its foot meets the
   next diagonal, and the art draws once, so translucent and glowing tall art
   looks right there. Heights, cliffs and ramps that rise above an object's
@@ -405,8 +456,9 @@ never depends on the order of earlier updates.
   lower art and ground on the diagonals behind it, and art in front of a house
   covers its upper floor. Art on the tile under an upper floor draws after
   that floor, so the part of it taller than its storey shows above the floor;
-  the two floor tiles in front still trim that part's lower corners. Walls up
-  to one storey high show no such seams. Double-drawn isometric art draws once
+  the two floor tiles in front still trim that part's lower corners. A wall
+  shape exactly one storey high shows its top there, and a picture of one its
+  upper face. `cut_at_floors`, below, ends such art at the floor. Double-drawn isometric art draws once
   if the view has any level above its own, even an empty one, since the repeat
   would cover that level's floors.
 
@@ -421,7 +473,8 @@ never depends on the order of earlier updates.
   threshold of the water beside it bends down there, and the deck covers a
   little of who stands on that corner; bridges want `max`, which keeps banks
   level. As with storeys, the part of somebody's art that is taller than the gap
-  to the deck right above them shows over it. Double-drawn isometric art draws
+  to the deck right above them shows over it, unless `cut_at_floors` ends it
+  there. Double-drawn isometric art draws
   once if a higher surface of its level lies anywhere.
 
   With `linked_corners`, isometric standing art without faces stands on the
@@ -433,11 +486,72 @@ never depends on the order of earlier updates.
   `z` below 0 lowers the picture but not that comparison. The contact shadow of
   a footprint above 1×1 lies level at the height the art stands at.
 
+  With `cut_at_floors`, off by default, nothing standing in an isometric view
+  reaches through the floor above its own tile. A floor is ground or `overhead`
+  art of a higher level, or of a higher surface of the same level, whose tile
+  lies above the art's foot; of several, the lowest that is drawn counts. One
+  that the cutaway opens, the fog hides or that is fainter than half does not.
+  Art ends along the edge the floor turns to the viewer, as bent as the floor
+  is drawn there: from the front corner up along both sides of the footprint.
+  Footprints of several tiles are cut half a tile's width at a time, each by
+  the floor over the front tile there, so a tree half under a roof keeps its
+  other half. Art wider than its footprint goes on as if the outer floor did.
+  Floors beside the art's tiles do not cut it, but those in front of its rear
+  tiles cover it there, as each strip of large art has its own place (Large
+  art).
+  The cut applies to faces, turned and scaled art, halos, contact shadows and
+  the copies that show through alike, and cut art cannot be picked there.
+  Where heights take no pixels (a scale of 0), level floors cut nothing.
+  Light, texture and shade stay where they were. The foot of an object with
+  faces, and the height of overhead art with faces, is their lowest corner.
+
+  Art belongs to the tile it stands on, also where it passes in front of a
+  floor's edge: split a wall that goes on past a floor over its own tile by
+  storey, each part on its own level. Faces beyond the footprint are cut in the
+  same steps as wide pictures, so make a long wall one object a tile.
+
+  A floor's art may end in steps short of its edge. The last pixel of the cut
+  art on either side of the edge (an art pixel, at least one on screen)
+  therefore draws right before the floor, which covers it wherever it has art.
+  That leaves neither a gap nor a rim, but a floor with holes at its edge shows
+  that pixel there, and so does, faintly, one with an `alpha` from 0.5 to below
+  1. The last pixels under one floor follow each other as their objects do.
+  Where one tile of a deck is overhead art and those beside it are ground of the
+  same level, art under it that is wider than its tile shows a thin line on that
+  ground, on both sides of the overhead tile.
+
+  Pieces count against the scene's quads, as many as the art may take in view
+  and some to spare: a wall picture under a floor draws about 6 and counts 13.
+  The spare ones are there so that moving the camera alone does not make a world
+  that was accepted fail; only one very close to a limit still may, with
+  unevenly shaded, turned or very wide art. How much is counted differs a little
+  with the place of the camera in the first frame, and below a zoom of 1 up to
+  about a third more is counted for the same objects, and up to about three
+  quarters more for large art, so a world close to the limit can fail when
+  zoomed out. With the default limits, a town of evenly shaded houses of 9 × 7
+  tiles, with tiles of 48 × 24 and only what a screen shows of it, fits as far
+  as this:
+
+  | Screen | Zoom | Fits | Refused |
+  |---|---|---|---|
+  | 1920 × 1080 | 1 | 3 storeys of pictures or of walls of two faces, 2 storeys of three faces | 3 storeys of three faces |
+  | 2560 × 1440 | 1 | 3 storeys of pictures, 2 storeys of two faces | 3 storeys of two faces, 2 storeys of three faces |
+  | 3840 × 2160 | 1 | 1 storey of pictures or of one face | 1 storey of two faces, 2 storeys |
+  | 3840 × 2160 | 2 | 2 storeys of pictures or of two faces | 3 storeys of pictures or of two faces, 2 storeys of three faces |
+
+  All of these fit without the option. An object may fall into at most 14,336
+  pieces. The floors of a view that uses this, with the front sides of what
+  stands in it, may cover at most 262,144 tiles, and the floors over each cut
+  object may not add up to more than the scene's quad limit. Views without the
+  option, or with nothing on a higher level or surface, do no extra work.
+
   Seen from above, whatever lies under a higher surface draws right before the
   ground of the lowest one above it, and each surface's ground draws whole;
   everything else on the level follows row by row. A surface that only passes
   beside somebody covers them only if a lower one lies above them, and ground
-  never covers anybody on it.
+  never covers anybody on it. People under different surfaces draw surface by
+  surface, the lowest first and those in the open last, whatever their rows, so
+  one behind can cover a part of one in front.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches
@@ -557,7 +671,8 @@ never depends on the order of earlier updates.
 - **Validation.** Every quad the objects and their double-draw repeats will
   emit (16 for a bent or unevenly shaded isometric tile, 2 for a glowing
   object, 1 more for a contact shadow, up to 65 for a cliff face, 1 for each of an
-  object's faces, at most 1,024, and all of an
+  object's faces, at most 1,024, the most pieces that the strips of large art and
+  cuts under floors may take, and all of an
   object's once more if it shows through) is counted
   against the scene's quad budget before anything is ordered or culled,
   animations list at most 1,024 frames each and twice that budget together,
@@ -567,7 +682,8 @@ never depends on the order of earlier updates.
   object's costliest frame as if it were in view (its box widened a pixel and
   capped at the viewport, doubled when skewed). Every object and every
   animation frame is validated before culling or frame selection, so a view's
-  validity never depends on the camera or clock: semantic IDs are nonzero and
+  validity never depends on the camera or clock, but for the spare pieces that
+  `cut_at_floors` counts (see above): semantic IDs are nonzero and
   unique, frames carry full resource identities within the scene's dimension
   limit, frame rectangles are nonempty and inside their texture, frame
   durations sum to at most 2³² − 1 ms with no 0 ms frame in a multi-frame

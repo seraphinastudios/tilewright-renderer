@@ -446,6 +446,54 @@ export function surfacesWorld(renderer, textures) {
   return world;
 }
 
+/** Testkit's `storey_cut_world_scene`: a house whose floors cut what is under them. */
+export function storeyCutWorld(renderer, textures) {
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [3.5, 3] },
+    clearColor: [0.05, 0.05, 0.08, 1],
+    groundRanks: 2,
+    cutAtFloors: true,
+  });
+  world.setLevel(1, { elevation: 40 });
+  world.setSurface(0, 1, { origin: [5, 1], width: 1, height: 3, values: [30, 30, 30] });
+  const ground = (id, tile, texture, more) =>
+    world.put({ id, tile, rank: 1, anchor: 'ground', texture: textures.get(texture), ...more });
+  for (let index = 0; index < 49; index += 1) {
+    ground(index + 1, [index % 7, Math.floor(index / 7)], GRASS);
+  }
+  for (let index = 0; index < 9; index += 1) {
+    ground(101 + index, [1 + (index % 3), 1 + Math.floor(index / 3)], SAND, { level: 1 });
+  }
+  for (let index = 0; index < 3; index += 1) {
+    ground(201 + index, [5, 1 + index], SAND, { surface: 1 });
+  }
+  const pillar = textures.get(PILLAR);
+  const glow = { color: [1, 0.75, 0.25, 0.5], radius: 6 };
+  const contact = { radius: 0.5, strength: 0.75 };
+  world.put(standing(301, [3, 3], pillar, { scale: [1, 2], glow, contact }));
+  world.put(standing(302, [2, 3], pillar, { scale: [2, 2], rotation: 15 }));
+  world.put(standing(303, [3, 1], pillar, { footprint: [2, 2], scale: [4, 2] }));
+  world.put(standing(304, [5, 2], pillar));
+  world.put(standing(305, [2, 2], pillar, { level: 1 }));
+  world.put(standing(306, [5, 5], pillar, { scale: [1, 2] }));
+  const stone = textures.get(STONE);
+  const uvs = [
+    [0, 1],
+    [1, 1],
+    [1, 0],
+    [0, 0],
+  ];
+  // prettier-ignore
+  const faces = [
+    [[0, 1, 0], [1, 1, 0], [1, 1, 52], [0, 1, 52]],
+    [[1, 1, 0], [1, 0, 0], [1, 0, 52], [1, 1, 52]],
+    [[0, 0, 52], [1, 0, 52], [1, 1, 52], [0, 1, 52]],
+  ].map((corners) => ({ texture: stone, corners, uvs }));
+  world.put(standing(307, [1, 3], pillar, { faces, texture: undefined }));
+  return world;
+}
+
 /** Testkit's `lit_world_scene`: a garden at night around a lit room. */
 export function litWorld(renderer, textures) {
   const world = renderer.world({
