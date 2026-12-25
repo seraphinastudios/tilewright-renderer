@@ -1973,6 +1973,10 @@ fn only_plain_steps_are_repaired() {
         heights: Some(HeightField::empty()),
         ..step(|next| next.tile = [3, 3])
     };
+    let alone = WorldUpdate {
+        clear: true,
+        ..step(|next| next.tile = [3, 3])
+    };
     let cases = [
         ("a step", step(|next| next.tile = [3, 3]), true),
         ("a wider place", step(|next| next.footprint = [2, 1]), false),
@@ -1984,6 +1988,7 @@ fn only_plain_steps_are_repaired() {
         ("somebody comes", comes, false),
         ("too many", many, false),
         ("other heights", raised, false),
+        ("all others leave", alone, false),
     ];
     for (what, update, repaired) in cases {
         let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
@@ -2166,4 +2171,66 @@ fn whole_faces_have_numbers_beside_the_most_pieces() {
         fits += usize::from(counted.is_ok());
     }
     assert!(fits > 5, "{fits}");
+}
+
+/// Whether a kept world and a new one both take `next` in the place of who has
+/// its identity.
+fn takes(start: &WorldView, limits: SceneLimits, next: WorldObject) -> bool {
+    let mut world = RetainedWorld::new(start.camera, limits);
+    world.frame(all_of(start), start.camera, 0).unwrap();
+    let mut view = world.view();
+    view.revision += 1;
+    let known = |object: &&mut WorldObject| object.semantic_id == next.semantic_id;
+    *view.objects.iter_mut().find(known).unwrap() = next.clone();
+    let mut update = WorldUpdate::default();
+    update.put(next);
+    let kept = world.frame(update, start.camera, 0);
+    let fresh = compile(&view, limits);
+    assert_eq!(kept.is_ok(), fresh.is_ok());
+    fresh.is_ok()
+}
+
+#[test]
+fn a_step_under_too_many_floors_is_refused() {
+    let limits = SceneLimits {
+        maximum_quads: 200,
+        ..SceneLimits::default()
+    };
+    // Each of them is a floor over the one tile, but only the lowest cuts.
+    let mut objects: Vec<_> = (100..160).map(|id| floor(id, [1, 1])).collect();
+    objects.extend((1..=5).map(|id| WorldObject {
+        semantic_id: SemanticId(id),
+        tile: if id <= 2 { [1, 1] } else { [5, 5] },
+        ..art(20, 90)
+    }));
+    let start = view(objects);
+    let step = |id: usize| WorldObject {
+        tile: [1, 1],
+        ..start.objects[59 + id].clone()
+    };
+    assert!(takes(&start, limits, step(3)));
+    let mut three = start.clone();
+    three.objects[62] = step(3);
+    assert!(!takes(&three, limits, step(4)));
+}
+
+#[test]
+fn a_step_into_too_many_strips_is_refused() {
+    let limits = SceneLimits {
+        maximum_quads: 60,
+        ..SceneLimits::default()
+    };
+    let wide = WorldObject {
+        semantic_id: SemanticId(1),
+        tile: [0, 0],
+        footprint: [64, 64],
+        ..art(4, 4)
+    };
+    let aside = |pixels: f32| WorldObject {
+        offset_px: [pixels, 0.0],
+        ..wide.clone()
+    };
+    let start = view(vec![wide.clone()]);
+    assert!(takes(&start, limits, aside(-600.0)));
+    assert!(!takes(&start, limits, aside(-3_000.0)));
 }
