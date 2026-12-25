@@ -1,0 +1,247 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+use super::{INSTANCE_BYTES, WgpuRenderer};
+use std::sync::Arc;
+use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
+use tilewright_render_resources::ResourceProvider;
+use tilewright_render_testkit::{
+    ATLAS_ID, FakeResourceProvider, PARTICLE_BYTES, ReferenceRenderer, atlas_digest,
+    atlas_provider, offscreen_target, particles_scene, synthetic_digest, synthetic_provider,
+    synthetic_scene,
+};
+use tilewright_scene::{
+    Bloom, Particle, ParticleRun, ParticleShape, ParticleTexture, ResourceId, SceneBundle,
+    SceneLimits, TextureRect,
+};
+
+fn renderer(scene: &SceneBundle) -> Option<WgpuRenderer> {
+    let viewport = scene.viewport();
+    let made = WgpuRenderer::new(offscreen_target(viewport.width, viewport.height));
+    if made.is_err() {
+        eprintln!("skipping GPU particle test: no supported adapter");
+    }
+    made.ok()
+}
+
+fn reference(
+    scene: &SceneBundle,
+    resources: &Arc<FakeResourceProvider>,
+) -> Result<FrameOutput, Error> {
+    let viewport = scene.viewport();
+    ReferenceRenderer::new(offscreen_target(viewport.width, viewport.height))?.render(
+        RenderRequest {
+            scene,
+            resources: resources.clone(),
+        },
+    )
+}
+
+/// Both pictures and every plane, without any tolerance.
+fn assert_same(
+    renderer: &mut WgpuRenderer,
+    scene: &SceneBundle,
+    resources: &Arc<FakeResourceProvider>,
+) -> FrameOutput {
+    let actual = renderer
+        .render(RenderRequest {
+            scene,
+            resources: resources.clone(),
+        })
+        .unwrap();
+    let expected = reference(scene, resources).unwrap();
+    let off = actual
+        .rgba8
+        .iter()
+        .zip(&expected.rgba8)
+        .filter(|(actual, expected)| actual != expected)
+        .count();
+    assert_eq!(off, 0, "bytes differ");
+    assert_eq!(actual.semantic_ids, expected.semantic_ids);
+    assert_eq!(actual.depth, expected.depth);
+    assert_eq!(actual.coverage, expected.coverage);
+    actual
+}
+
+#[test]
+fn an_instance_is_as_large_as_the_reference_counts() {
+    assert_eq!(INSTANCE_BYTES, PARTICLE_BYTES);
+}
+
+#[test]
+fn particles_match_the_reference_exactly() {
+    let resources = atlas_provider().unwrap();
+    for (width, height) in [(160, 96), (201, 119), (640, 360)] {
+        let scene = particles_scene(width, height).unwrap();
+        let Some(mut renderer) = renderer(&scene) else {
+            return;
+        };
+        let frame = assert_same(&mut renderer, &scene, &resources);
+        // Without them the picture is another, but picking is the same.
+        let plain = scene
+            .with_particles(Vec::new(), Vec::new(), SceneLimits::default())
+            .unwrap();
+        let without = assert_same(&mut renderer, &plain, &resources);
+        assert_ne!(frame.rgba8, without.rgba8);
+        assert_eq!(frame.semantic_ids, without.semantic_ids);
+    }
+}
+
+#[test]
+fn particles_glow_with_bloom_and_lie_under_the_interface() {
+    let scene = particles_scene(200, 120).unwrap();
+    let Some(mut renderer) = renderer(&scene) else {
+        return;
+    };
+    let resources = atlas_provider().unwrap();
+    let bloomed = scene
+        .clone()
+        .with_bloom(Some(Bloom {
+            threshold: 0.5,
+            strength: 0.8,
+            radius: 20.0,
+        }))
+        .unwrap();
+    // The picture is exact, so its bloom is too.
+    let glows = assert_same(&mut renderer, &bloomed, &resources);
+    let plain = assert_same(&mut renderer, &scene, &resources);
+    assert_ne!(glows.rgba8, plain.rgba8);
+    let interface = |frame: &FrameOutput| frame.rgba8[(110 * 200 + 40) * 4..][..4].to_vec();
+    assert_eq!(interface(&glows), interface(&plain));
+}
+
+#[test]
+fn the_largest_particle_matches_at_every_turn() {
+    let scene = synthetic_scene(64, 64)
+        .unwrap()
+        .with_particles(Vec::new(), Vec::new(), SceneLimits::default())
+        .unwrap();
+    let Some(mut renderer) = renderer(&scene) else {
+        return;
+    };
+    let limits = SceneLimits::default();
+    let black = |particle| {
+        SceneBundle::from_quads(1, 0, scene.viewport(), [0.0; 4], [], limits)
+            .and_then(|scene| {
+                scene.with_particles(
+                    vec![particle],
+                    vec![ParticleRun {
+                        quads: 0,
+                        count: 1,
+                        texture: None,
+                    }],
+                    limits,
+                )
+            })
+            .unwrap()
+    };
+    let resources = synthetic_provider().unwrap();
+    let mut seen = 0;
+    for step in 0..24_i32 {
+        let angle = f64::from(step) * 0.27;
+        for half in [[8_192, 8_192], [8_192, 9], [1, 1], [5, 40]] {
+            let reach = f64::from(half[0]) * 0.9;
+            #[allow(clippy::cast_possible_truncation)]
+            let center = [angle.cos(), angle.sin()].map(|axis| 256 - (axis * reach) as i32);
+            let scene = black(Particle {
+                center,
+                half,
+                turn: Particle::turn_toward([angle.cos(), angle.sin()]),
+                color: [255, 130, 7, 255],
+                shine: 90,
+                shape: ParticleShape::Streak,
+            });
+            let frame = assert_same(&mut renderer, &scene, &resources);
+            seen += usize::from(frame.rgba8.iter().any(|value| *value != 0));
+        }
+    }
+    assert!(seen > 48, "{seen}");
+}
+
+/// A texture that only particles show is loaded, counted, kept, and freed.
+#[test]
+fn run_textures_are_cached_like_any_other() {
+    let scene = synthetic_scene(64, 64).unwrap();
+    let Some(mut renderer) = renderer(&scene) else {
+        return;
+    };
+    let resources = Arc::new(FakeResourceProvider::default());
+    for (id, digest, from) in [
+        (ResourceId(1), synthetic_digest(), synthetic_provider()),
+        (ATLAS_ID, atlas_digest(), atlas_provider()),
+    ] {
+        let blob = from
+            .unwrap()
+            .load(tilewright_render_resources::ResourceRequest {
+                id,
+                revision: 1,
+                digest,
+                maximum_bytes: 1 << 20,
+            })
+            .unwrap();
+        resources.insert(id, 1, blob.bytes().to_vec()).unwrap();
+    }
+    let with = |rect| {
+        let particle = Particle {
+            center: [256, 256],
+            half: [100, 100],
+            turn: Particle::UPRIGHT,
+            color: [255; 4],
+            shine: 0,
+            shape: ParticleShape::Art(rect),
+        };
+        scene
+            .clone()
+            .with_particles(
+                vec![particle],
+                vec![ParticleRun {
+                    quads: 1,
+                    count: 1,
+                    texture: Some(ParticleTexture {
+                        resource_id: ATLAS_ID,
+                        resource_revision: 1,
+                        resource_digest: atlas_digest(),
+                    }),
+                }],
+                SceneLimits::default(),
+            )
+            .unwrap()
+    };
+    let outside = with(TextureRect::whole(65, 64));
+    let request = RenderRequest {
+        scene: &outside,
+        resources: resources.clone(),
+    };
+    let failed = renderer.render(request).unwrap_err();
+    assert!(matches!(failed, Error::Resource(_)), "{failed:?}");
+    assert_eq!(reference(&outside, &resources).unwrap_err(), failed);
+
+    let inside = with(TextureRect::whole(64, 64));
+    let expected = reference(&inside, &resources).unwrap();
+    for loads in [2, 0] {
+        let frame = renderer
+            .render(RenderRequest {
+                scene: &inside,
+                resources: resources.clone(),
+            })
+            .unwrap();
+        assert_eq!(frame.metrics.resource_requests, loads);
+        if loads == 2 {
+            assert_eq!(
+                frame.metrics.uploaded_bytes,
+                expected.metrics.uploaded_bytes
+            );
+        }
+    }
+}
+
+#[test]
+fn shader_is_valid_portable_wgsl() {
+    let module = naga::front::wgsl::parse_str(include_str!("../particles.wgsl")).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+}

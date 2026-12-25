@@ -668,6 +668,28 @@
       }
     },
     {
+      "name": "particles",
+      "width": 200,
+      "height": 120,
+      "clock_millis": 375,
+      "maximum_rgba_channel_difference": 0,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 31,
+        "resource_requests": 1,
+        "uploaded_bytes": 16384,
+        "vertex_count": 186,
+        "vertex_allocation_bytes": 29440,
+        "target_allocation_bytes": 264000
+      },
+      "digests": {
+        "rgba8": "e27cf362f385a8472df09d49478d971dd0ff546eafd41bb505d4cac5e2ba10db",
+        "semantic_u32le": "045936f3e80d6be299c2866ab81f4cb6476e9f610e1f13f0436e0bf256382953",
+        "depth_i16le": "61f6db86087fe54075e50988e450f0a7289a41a830b348e8da0e6688a58488e5",
+        "coverage_u8": "2631e15a8bd84545cfc6b8796d03b8b115883be962a78fff46a55dc61c829905"
+      }
+    },
+    {
       "name": "shared-ui-dpi-125",
       "width": 400,
       "height": 240,
