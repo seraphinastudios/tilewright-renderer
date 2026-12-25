@@ -1043,24 +1043,22 @@ impl std::error::Error for Error {}
 /// measured from its own geometry before culling.
 ///
 /// # Errors
-/// Returns [`Error::InvalidValue`] for an invalid view and [`Error::Scene`]
-/// for a repeated semantic ID or when the view or the produced scene exceeds
-/// its limits, or its height field holds more than
-/// [`MAXIMUM_HEIGHT_FIELD_CELLS`] cells. Every quad the view's objects and
-/// double-draw repeats would emit, counted before culling (a bent or
-/// unevenly shaded isometric tile emits 16, a glowing object 2,
-/// a contact shadow one more, a cliff
-/// face up to 65 and each of [`WorldObject::faces`] one, all of it once more with [`WorldObject::show_through`],
-/// and on top of that the most pieces that isometric standing art over several
-/// tiles takes, about 18 for 2 × 2 tiles, or art under a floor with
-/// [`WorldView::cut_at_floors`]: 12 for a wall picture),
-/// must fit
-/// [`SceneLimits::maximum_quads`]. An animation lists at most
-/// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
-/// [`SceneLimits::maximum_quads`] together, faces included, naming at most
-/// [`MAXIMUM_SCENE_TEXTURES`] distinct textures across every frame and face; frames
-/// that are rectangles of one texture name it once. A frame rectangle that
-/// is empty or leaves its texture, frame durations summing past
+/// Returns [`Error::InvalidValue`] for an invalid view and [`Error::Scene`] for
+/// a repeated semantic ID or when the view or the produced scene exceeds its
+/// limits, or its height field holds more than [`MAXIMUM_HEIGHT_FIELD_CELLS`]
+/// cells. Every quad the view's objects and double-draw repeats would emit,
+/// counted before culling (a bent or unevenly shaded isometric tile emits 16, a
+/// glowing object 2, a contact shadow one more, a cliff face up to 65 and each
+/// of [`WorldObject::faces`] one, all of it once more with
+/// [`WorldObject::show_through`], and on top of that the most pieces that
+/// isometric standing art over several tiles takes, about 20 for 2 × 2 tiles,
+/// or art under a floor with [`WorldView::cut_at_floors`]: 12 for a wall
+/// picture), must fit [`SceneLimits::maximum_quads`]. An animation lists at
+/// most [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most
+/// twice [`SceneLimits::maximum_quads`] together, faces included, naming at
+/// most [`MAXIMUM_SCENE_TEXTURES`] distinct textures across every frame and
+/// face; frames that are rectangles of one texture name it once. A frame
+/// rectangle that is empty or leaves its texture, frame durations summing past
 /// [`MAXIMUM_ANIMATION_PERIOD_MILLIS`], or a 0 ms frame in a multi-frame
 /// animation whose durations are not all 0 is an invalid view.
 ///
@@ -1325,8 +1323,13 @@ fn emit_scene(
                 let draws = projector.draws(object) as u64;
                 raster_samples = raster_samples
                     .saturating_add(costliest.saturating_add(faces).saturating_mul(draws));
-                let shows_through = object.show_through > 0.0 && !last_pixels;
-                most_quads = most_quads.saturating_add(pieces * (1 + usize::from(shows_through)));
+                // Last pixels neither repeat nor show through.
+                let copies = if last_pixels {
+                    1
+                } else {
+                    projector.draws(object)
+                };
+                most_quads = most_quads.saturating_add(pieces * copies);
                 if raster_samples > limits.maximum_raster_samples
                     || most_quads > limits.maximum_quads
                 {

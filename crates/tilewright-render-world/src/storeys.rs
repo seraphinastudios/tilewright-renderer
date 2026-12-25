@@ -651,9 +651,9 @@ impl Projector {
         // An edge right between two strips may lie in either of them, and a
         // corner may add a piece. The third is a margin that no test holds: with
         // two, 1 of some 100,000 random worlds took one quad more than charged.
-        // Below a zoom of 1 what every strip adds makes up for it, but not for
-        // the ends of large art.
-        cutter.pieces += if split { 3 } else { 3 - spare };
+        // Below a zoom of 1 what every strip adds makes up for it. Both ends of
+        // large art may reach into one more strip each, which takes several.
+        cutter.pieces += if split { 5 } else { 3 - spare };
         let mut cost = 0_u64;
         let halves: &[&[usize]] = if flat(&quad, corners) {
             &[&[0, 1, 2, 3]]

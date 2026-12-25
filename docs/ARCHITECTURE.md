@@ -406,12 +406,15 @@ never depends on the order of earlier updates.
   Strips cost more of the scene's budgets than one picture does, wherever they
   lie. The upper part of each strip is an upright rectangle and is charged once;
   the part that follows the ground in front, and all of turned art and of art
-  close to a floor that cuts it, is charged a box for each triangle. A house of 5 × 4
-  tiles with a picture of 220 × 260 pixels is charged 1.6 to 1.8 times the
-  samples of the uncut picture, art of 2 × 2 tiles 1.9 to 2.3 times, turned art up
-  to 7 times. That house counts as 42 quads and the other as 18, below a zoom of
-  1 as 64 and 22. With the default limits a world of 100 × 100 tiles holds some 2,400 such houses at zoom 1
-  and 570 at zoom 2.
+  close to a floor that cuts it, is charged a box for each triangle. A house of
+  5 × 4 tiles with a picture of 220 × 260 pixels is charged 1.6 to 1.8 times the
+  samples of the uncut picture from a zoom of 1 on, art of 96 × 100 pixels on 2
+  × 2 tiles 1.9 to 2.3 times. Flatter art costs more, as less of it is above the
+  ground in front: a table of 96 × 60 pixels 3 times, one of 96 × 30 5 times.
+  Turned art costs up to 7 times, and all of it more below a zoom of 1. That
+  house counts as 44 quads and art on 2 × 2 tiles as 20, below a zoom of 1 as up
+  to 68 and 33, and twice that if drawn twice. With the default limits a world
+  of 100 × 100 tiles holds some 2,400 such houses at zoom 1 and 570 at zoom 2.
 
   Flat ground therefore no longer cuts standing art where its foot meets the
   next diagonal, and the art draws once, so translucent and glowing tall art
@@ -500,10 +503,11 @@ never depends on the order of earlier updates.
   that was accepted fail; only one very close to a limit still may, with
   unevenly shaded, turned or very wide art. How much is counted differs a little
   with the place of the camera in the first frame, and below a zoom of 1 up to
-  about a third more is counted for the same objects, and half more for large art,
-  so a world close to the limit can fail when zoomed out. With the default limits, a town of evenly
-  shaded houses of 9 × 7 tiles, with tiles of 48 × 24 and only what a screen
-  shows of it, fits as far as this:
+  about a third more is counted for the same objects, and up to about three
+  quarters more for large art, so a world close to the limit can fail when
+  zoomed out. With the default limits, a town of evenly shaded houses of 9 × 7
+  tiles, with tiles of 48 × 24 and only what a screen shows of it, fits as far
+  as this:
 
   | Screen | Zoom | Fits | Refused |
   |---|---|---|---|

@@ -332,9 +332,11 @@ renderer.render();
   two. Whoever stands behind it, right beside its front tile, may show over its
   edge. Make larger floors ground.
 - In an isometric world, standing art over several tiles counts for more against
-  the limits than one on a single tile: usually 1.3 to 2.3 times the raster samples,
-  up to 7 times if turned, and about 18 quads for 2 × 2 tiles or 42 for a house of
-  5 × 4, and up to half more below zoom 1.
+  the limits than one on a single tile: 1.2 to 2.3 times the raster samples for
+  art about as high as wide, 3 to 5 times for flat art such as a table, up to 7
+  times if turned, and more below zoom 1. It counts as about 20 quads for 2 × 2
+  tiles or 44 for a house of 5 × 4, up to about three quarters more below zoom
+  1, and twice that with `doubleDraw`.
 - `submitWorld` applies the changes together, draws at the drawing buffer's
   size and makes the result the current scene, as `submit` does. If the
   renderer refuses a change (`invalid-world`, `unknown-texture`,

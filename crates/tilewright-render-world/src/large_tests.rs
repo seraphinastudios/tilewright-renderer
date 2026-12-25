@@ -396,3 +396,34 @@ fn the_ground_before_flat_art_may_start_anywhere() {
         }
     }
 }
+
+#[test]
+fn a_camera_move_brings_out_no_more_of_large_art_than_was_charged() {
+    let twice = WorldObject {
+        double_draw: true,
+        ..thing(1, [0, 0], [2, 2], [96, 100])
+    };
+    // A pixel wider than its footprint: by rounding, either end lies in one
+    // more strip at some places.
+    let wide = thing(1, [0, 0], [2, 2], [97, 34]);
+    for (art, zoom, centers) in [
+        (twice, 1.0, [[90.0, 0.0], [2.0, 2.0]]),
+        (wide, 1.25, [[2.848, 0.960], [3.043, 2.474]]),
+    ] {
+        let mut view = view(vec![art.clone()]);
+        (view.camera.zoom, view.camera.center) = (zoom, centers[0]);
+        let limits = SceneLimits {
+            maximum_quads: least_quads(&view),
+            ..SceneLimits::default()
+        };
+        let mut world = RetainedWorld::new(view.camera, limits);
+        let update = WorldUpdate {
+            objects: [(art.semantic_id, Some(art))].into(),
+            ..WorldUpdate::default()
+        };
+        world.frame(update, view.camera, 0).unwrap();
+        view.camera.center = centers[1];
+        let frame = world.frame(WorldUpdate::default(), view.camera, 0);
+        assert!(frame.is_ok(), "zoom {zoom}: {frame:?}");
+    }
+}
