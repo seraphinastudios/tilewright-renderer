@@ -4,9 +4,9 @@
 //! Effects in a world: [`WorldView::effects`].
 
 use super::{
-    Aim, AmbientField, Anchor, Births, Camera, CornerRule, Cutaway, Effect, EffectArt, EffectPoint,
-    EffectSource, EffectSpec, EffectStyle, EmitterShape, EmitterSpec, Error, FogField, HeightField,
-    Landing, Level, Light, Lighting, MAXIMUM_WORLD_EFFECTS, PlacedEffect, Projection,
+    Aim, AmbientField, Anchor, Animation, Births, Camera, CornerRule, Cutaway, Effect, EffectArt,
+    EffectPoint, EffectSource, EffectSpec, EffectStyle, EmitterShape, EmitterSpec, Error, FogField,
+    HeightField, Landing, Level, Light, Lighting, MAXIMUM_WORLD_EFFECTS, PlacedEffect, Projection,
     RetainedWorld, Stretch, Sway, TextureRef, UpdateError, Visibility, WorldObject, WorldUpdate,
     WorldView, compile,
 };
@@ -1418,5 +1418,171 @@ fn a_kept_world_with_effects_is_a_fresh_one_bit_for_bit() {
             }
         }
         assert!(particles > 3_000, "{particles}");
+    }
+}
+
+#[test]
+fn neither_the_view_nor_a_picture_changes_who_stops_a_wide_particle() {
+    let pool = |view: &WorldView, size, ahead| {
+        let pool = PlacedEffect {
+            layer_rank: 0,
+            ..placed(spot(size), [4.5, 4.5], 0.0)
+        };
+        over(&with(view, [pool]), ground_id(ahead))
+    };
+    // Somebody it touches, first in view and then just past its edge.
+    let mut view = field(ISOMETRIC);
+    view.objects.push(person(900, [3, 5]));
+    view.camera.width = 240;
+    view.camera.height = 200;
+    let mut shown = Vec::new();
+    for step in [43.0, 44.0] {
+        view.camera.center = [4.5 + step / 24.0, 4.5 - step / 24.0];
+        let scene = scene(&view);
+        shown.push(scene.quads().iter().any(|quad| quad.semantic_id.0 == 900));
+        assert!(!pool(&view, 128.0, [5, 5]), "{step}");
+    }
+    assert_eq!(shown, [true, false]);
+
+    // Somebody whose wider picture touches it.
+    let mut view = field(ISOMETRIC);
+    let pictures = [texture(2, 30, 46), texture(3, 60, 46)];
+    view.objects.push(WorldObject {
+        animation: Animation::uniform(pictures, 200, 0),
+        ..person(900, [6, 3])
+    });
+    for clock in [1_000, 1_200] {
+        view.clock_millis = clock;
+        assert!(!pool(&view, 110.0, [5, 6]), "{clock}");
+    }
+}
+
+#[test]
+fn somebody_unseen_in_the_fog_stops_no_particle() {
+    let mut view = field(ISOMETRIC);
+    view.objects.push(person(900, [5, 5]));
+    let wide = with(&view, [placed(spot(128.0), [4.7, 4.7], 0.0)]);
+    assert!(!over(&wide, ground_id([6, 6])));
+    let fog = FogField {
+        origin: [0, 0],
+        width: 9,
+        height: 9,
+        tiles: (0..81)
+            .map(|at| match at {
+                50 => Visibility::Unseen,
+                _ => Visibility::Visible,
+            })
+            .collect(),
+    };
+    let mut wide = wide;
+    wide.fog.insert(0, Arc::new(fog));
+    assert!(over(&wide, ground_id([6, 6])));
+}
+
+#[test]
+fn only_higher_ground_ends_smoke() {
+    let deck = |x: i64, width: u32, heights: [i32; 2]| {
+        let row = (0..width).map(move |at| heights[usize::from(at * 2 >= width)]);
+        let deck = HeightField {
+            origin: [x, 0],
+            width,
+            height: 9,
+            heights: (0..9).flat_map(|_| row.clone()).map(Some).collect(),
+        };
+        let tiles = (0..9).flat_map(move |y| (0..i64::from(width)).map(move |at| [x + at, y]));
+        let tiles = (500..).zip(tiles).map(|(id, tile)| WorldObject {
+            surface: 1,
+            ..ground(id, tile)
+        });
+        (Arc::new(deck), tiles.collect::<Vec<_>>())
+    };
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let hill = |height| HeightField {
+            origin: [0, 0],
+            width: 9,
+            height: 9,
+            heights: (0..81)
+                .map(|at| Some(if at % 9 >= 6 { height } else { 0 }))
+                .collect(),
+        };
+        let add = |view: &mut WorldView, (deck, tiles)| {
+            view.surfaces.insert((0, 1), deck);
+            view.objects.extend::<Vec<_>>(tiles);
+        };
+        let mut above_hill = house(projection);
+        above_hill.heights = hill(120);
+        let mut above_roof = house(projection);
+        add(&mut above_roof, deck(6, 3, [120, 120]));
+        let mut step = field(projection);
+        add(&mut step, deck(4, 4, [40, 80]));
+        let mut beside_hill = field(projection);
+        beside_hill.heights = hill(60);
+        add(&mut beside_hill, deck(4, 2, [30, 30]));
+        // It drifts a tile a second over the higher ground from x 6 on.
+        let smoke = EmitterSpec {
+            height: 4.0,
+            rise: [40.0; 2],
+            out: [1.0; 2],
+            aim: Some(Aim {
+                toward: [1.0, 0.0],
+                spread: 0.0,
+            }),
+            ..spot(8.0)
+        };
+        for (name, mut view, (level, surface)) in [
+            ("a hill below", above_hill, (1, 0)),
+            ("a roof below", above_roof, (1, 0)),
+            ("its own step", step, (0, 1)),
+            ("a hill beside", beside_hill, (0, 1)),
+        ] {
+            view.stretch = Stretch {
+                rule: CornerRule::Max,
+                cliff_threshold: Some(12),
+                ..Stretch::default()
+            };
+            let smoke = PlacedEffect {
+                level,
+                surface,
+                ..placed(smoke.clone(), [5.5, 4.5], 0.0)
+            };
+            // Another effect on the ground must not change it.
+            let view = with(&view, [smoke, placed(spot(8.0), [1.5, 1.5], 0.0)]);
+            for clock_millis in (0..=2_000).step_by(100) {
+                let view = WorldView {
+                    clock_millis,
+                    ..view.clone()
+                };
+                let count = scene(&view).particles().len();
+                assert_eq!(count, 2, "{projection:?} {name} {clock_millis}");
+            }
+        }
+    }
+}
+
+#[test]
+fn from_above_who_flies_over_a_deck_lifts_no_fire_from_under_it() {
+    let mut view = bridge(TOP_DOWN);
+    view.objects.push(WorldObject {
+        z: 60,
+        ..person(900, [4, 4])
+    });
+    let fire = PlacedEffect {
+        layer_rank: 5,
+        ..placed(spot(20.0), [4.5, 4.5], 6.0)
+    };
+    let view = with(&view, [fire]);
+    assert!(!over(&view, deck_id([4, 4])) && !over(&view, 900));
+}
+
+#[test]
+fn a_particle_is_behind_wide_art_on_one_tile_far_aside() {
+    // Its front tile is five half tiles aside, its art reaches 128 px.
+    for tile in [[7, 2], [2, 7]] {
+        let mut view = field(ISOMETRIC);
+        let tree = texture(3, 256, 200);
+        let tree = WorldObject::new(SemanticId(900), tile, 3, Anchor::Standing, tree);
+        view.objects.push(tree);
+        let view = with(&view, [placed(spot(64.0), [4.5, 4.5], 0.0)]);
+        assert!(!over(&view, 900), "{tile:?}");
     }
 }
