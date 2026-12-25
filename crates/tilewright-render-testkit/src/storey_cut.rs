@@ -158,6 +158,7 @@ fn block(texture: TextureRef, height: f32) -> Vec<ObjectFace> {
 }
 
 #[cfg(test)]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 mod tests {
     use super::block;
     use crate::world::GRASS;
@@ -190,7 +191,25 @@ mod tests {
     /// One solid picture beside the corpus's own.
     fn solid(width: u32, height: u32) -> (TextureRef, Arc<FakeResourceProvider>) {
         let pixels = vec![[200, 90, 40, 255]; (width * height) as usize];
-        let (bytes, digest) = texture_envelope(width, height, &pixels);
+        picture(width, height, &pixels)
+    }
+
+    /// The same with a colour of its own for each texel.
+    fn noisy(width: u32, height: u32) -> (TextureRef, Arc<FakeResourceProvider>) {
+        let texel = |index: u32| {
+            let [_, blue, green, red] = index.wrapping_mul(0x9e37_79b1).to_be_bytes();
+            [red, green, blue, 255]
+        };
+        let pixels: Vec<_> = (0..width * height).map(texel).collect();
+        picture(width, height, &pixels)
+    }
+
+    fn picture(
+        width: u32,
+        height: u32,
+        pixels: &[[u8; 4]],
+    ) -> (TextureRef, Arc<FakeResourceProvider>) {
+        let (bytes, digest) = texture_envelope(width, height, pixels);
         let resources = world_provider().unwrap();
         resources.insert(ResourceId(900), 1, bytes).unwrap();
         let texture = TextureRef {
@@ -212,8 +231,9 @@ mod tests {
             },
             center,
             zoom,
-            width: 420,
-            height: 420,
+            // Odd, so that strips would end in the middle of pixels.
+            width: 421,
+            height: 421,
             sampling: Sampling::Nearest,
         };
         let mut view = RetainedWorld::new(camera, SceneLimits::default()).view();
@@ -394,6 +414,155 @@ mod tests {
             for tile in [[3, 3], [4, 2], [2, 4]] {
                 let art = WorldObject::new(SemanticId(ART), tile, 3, Anchor::Standing, texture);
                 ends_at_the_floor(&view, &art, &resources, &format!("{tile:?} {zoom}"));
+            }
+        }
+    }
+
+    #[test]
+    fn cut_art_keeps_its_texels_while_the_camera_moves() {
+        let tile = [3, 3];
+        let (width, height) = (48_u32, 110);
+        let (texture, resources) = noisy(width, height);
+        let art = WorldObject::new(SemanticId(ART), tile, 3, Anchor::Standing, texture);
+        for zoom in [1.25_f32, 1.5] {
+            // The lowest rows, below the floor, from the art's own corner.
+            let rows = |step: u32, cut: bool| {
+                let center = [3.3 + f64::from(step) * 0.0037, 2.9];
+                let mut view = floors(&[tile], zoom, center);
+                view.cut_at_floors = cut;
+                view.objects.push(art.clone());
+                let frame = render(&view, &resources);
+                let size = view.camera.width as usize;
+                let own = |at: &usize| frame.semantic_ids[*at] == ART;
+                let last = (0..size * size).rfind(own).unwrap() / size;
+                let first = last - (24.0 * zoom) as usize;
+                let row = first * size..(last + 1) * size;
+                let left = row.clone().filter(own).map(|at| at % size).min().unwrap();
+                let texels = row.filter(own).map(|at| {
+                    let color: [u8; 4] = frame.rgba8[at * 4..at * 4 + 4].try_into().unwrap();
+                    ([at % size - left, at / size - first], color)
+                });
+                texels.collect::<Vec<_>>()
+            };
+            let first = rows(0, true);
+            for step in 1..60 {
+                assert!(rows(step, true) == first, "zoom {zoom}, step {step}");
+            }
+            if zoom > 1.25 {
+                assert!(first == rows(0, false), "another texel at {zoom}");
+            }
+        }
+    }
+
+    /// Asserts that `rear` shows nowhere where `front` shows without it.
+    fn covers(view: &WorldView, [front, rear]: [&WorldObject; 2], case: &str) {
+        let (_, resources) = solid(48, 120);
+        let mut view = view.clone();
+        view.objects.push(front.clone());
+        let alone = render(&view, &resources);
+        view.objects.push(rear.clone());
+        let both = render(&view, &resources);
+        let shows = |frame: &FrameOutput, id: SemanticId| {
+            let ids = frame.semantic_ids.iter();
+            ids.map(|own| *own == id.0).collect::<Vec<_>>()
+        };
+        let front = shows(&alone, front.semantic_id);
+        let rear = shows(&both, rear.semantic_id);
+        assert!(front.iter().any(|shown| *shown), "{case}");
+        let over = front
+            .iter()
+            .zip(rear)
+            .filter(|(front, rear)| **front && *rear);
+        assert_eq!(over.count(), 0, "{case}");
+    }
+
+    #[test]
+    fn last_pixels_keep_the_order_of_their_objects() {
+        let (texture, _) = solid(48, 120);
+        let standing = |id: u32, tile: [i64; 2], rank: u16| {
+            WorldObject::new(SemanticId(id), tile, rank, Anchor::Standing, texture)
+        };
+        let deck = |view: &mut WorldView, tiles: &[[i64; 2]], height: i32| {
+            let heights = (0..49).map(|index| {
+                let tile = [index % 7, index / 7];
+                tiles.contains(&tile).then_some(height)
+            });
+            let field = HeightField {
+                origin: [0, 0],
+                width: 7,
+                height: 7,
+                heights: heights.collect(),
+            };
+            view.surfaces.insert((0, 1), Arc::new(field));
+            for (id, tile) in (100..).zip(tiles) {
+                view.objects.push(WorldObject {
+                    surface: 1,
+                    ..WorldObject::new(
+                        SemanticId(id),
+                        *tile,
+                        1,
+                        Anchor::Ground,
+                        world_texture(GRASS),
+                    )
+                });
+            }
+        };
+        let square = [[2, 2], [3, 2], [2, 3], [3, 3]];
+        for zoom in [1.0, 2.0, 3.0] {
+            for [front, rear] in [[50, 60], [60, 50]] {
+                let case = |name: &str| format!("{name}, zoom {zoom}, front {front}");
+                let level = floors(&hall(), zoom, [3.0, 3.0]);
+                let mut low = floors(&[], zoom, [3.0, 3.0]);
+                deck(&mut low, &square, 34);
+                for (name, view) in [("floor", &level), ("deck", &low)] {
+                    // One tile, two ranks.
+                    let pair = [standing(front, [3, 3], 4), standing(rear, [3, 3], 3)];
+                    covers(view, [&pair[0], &pair[1]], &case(name));
+                    // Art of two tiles over art on its rear one.
+                    let mut wide = standing(front, [2, 3], 3);
+                    wide.footprint = [2, 1];
+                    let behind = standing(rear, [2, 3], 3);
+                    covers(view, [&wide, &behind], &case(&format!("wide, {name}")));
+                    // One diagonal behind.
+                    let pair = [standing(front, [3, 3], 3), standing(rear, [3, 2], 3)];
+                    covers(
+                        view,
+                        [&pair[0], &pair[1]],
+                        &case(&format!("behind, {name}")),
+                    );
+                }
+                // The deck is too faint to cut, the floor above it cuts.
+                let mut faint = floors(&hall(), zoom, [3.0, 3.0]);
+                deck(&mut faint, &square, 34);
+                for object in &mut faint.objects {
+                    object.alpha = if object.surface == 1 { 0.3 } else { 1.0 };
+                }
+                let pair = [standing(front, [3, 3], 3), standing(rear, [3, 2], 3)];
+                covers(&faint, [&pair[0], &pair[1]], &case("faint deck"));
+                // A floor two levels up, and art of the one between behind.
+                let mut hall = floors(&[[3, 2], [2, 2]], zoom, [3.0, 3.0]);
+                for (level, elevation) in [(1, 40), (2, 80)] {
+                    let storey = Level {
+                        elevation,
+                        heights: HeightField::empty(),
+                    };
+                    hall.levels.insert(level, Arc::new(storey));
+                }
+                for (id, tile) in (200..).zip(square) {
+                    let template = hall.objects[0].clone();
+                    hall.objects.push(WorldObject {
+                        semantic_id: SemanticId(id),
+                        tile,
+                        level: 2,
+                        ..template
+                    });
+                }
+                let gallery = WorldObject {
+                    level: 1,
+                    ..standing(rear, [3, 2], 3)
+                };
+                let pillar = standing(front, [3, 3], 3);
+                covers(&hall, [&pillar, &gallery], &case("level between"));
             }
         }
     }

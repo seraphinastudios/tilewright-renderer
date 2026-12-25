@@ -36,7 +36,8 @@ up to the same 8,192 bound; targets and textures beyond the device's bound are
 rejected with a typed error. All float inputs must be finite; color channels are
 within 0–1; zero identities/revisions and all-zero digests are rejected. Each
 (semantic ID, part) pair is unique, so one object may own several quads, and a
-scene names at most 4,096 distinct textures. Sorting is stable by layer, depth,
+scene names at most 4,096 distinct textures and holds at most 32,768
+[particles](SCENE.md#particles), whose bounds count as raster samples too. Sorting is stable by layer, depth,
 painter order, semantic ID, then part.
 
 ## Quads, rasterisation and effects
@@ -461,13 +462,22 @@ never depends on the order of earlier updates.
   art).
   The cut applies to faces, turned and scaled art, halos, contact shadows and
   the copies that show through alike, and cut art cannot be picked there.
-  Light, texture and shade stay where they were.
+  Light, texture and shade stay where they were. The foot of an object with
+  faces, and the height of overhead art with faces, is their lowest corner.
+
+  Art belongs to the tile it stands on, also where it passes in front of a
+  floor's edge: split a wall that goes on past a floor over its own tile by
+  storey, each part on its own level. Faces beyond the footprint are cut in the
+  same steps as wide pictures, so make a long wall one object a tile.
 
   A floor's art may end in steps short of its edge. The last pixel of the cut
   art on either side of the edge (an art pixel, at least one on screen)
   therefore draws right before the floor, which covers it wherever it has art.
   That leaves neither a gap nor a rim, but a floor with holes at its edge shows
-  that pixel there. Pieces count against the scene's quads. An object may fall
+  that pixel there, and so does, faintly, one with an `alpha` from 0.5 to below
+  1. The last pixels under one floor follow each other as their objects do.
+  Pieces count against the scene's quads, as many as the art can take in view:
+  about 6 for a wall picture under a floor. An object may fall
   into at most 14,336 of them, and the floors of a view that uses this, with
   the front sides of what stands in it, may cover at most 262,144 tiles. Views without the option, or with
   nothing on a higher level or surface, do no extra work.
@@ -476,7 +486,9 @@ never depends on the order of earlier updates.
   ground of the lowest one above it, and each surface's ground draws whole;
   everything else on the level follows row by row. A surface that only passes
   beside somebody covers them only if a lower one lies above them, and ground
-  never covers anybody on it.
+  never covers anybody on it. People under different surfaces draw surface by
+  surface, the lowest first and those in the open last, whatever their rows, so
+  one behind can cover a part of one in front.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches
@@ -647,6 +659,11 @@ groups are created only on cache misses, and consecutive quads of one texture
 with the same sampling, such as layered characters drawn from one atlas, share
 a draw call whether they draw the whole texture or different frames.
 
+Particles take 32 bytes each in a buffer of their own, and a draw call for each
+run. Their shader, pipeline and buffer are made when a scene first has some; a
+scene without any does no extra work. Runs split the batches of the quads around
+them.
+
 The following historical fill-cost measurements describe the 0.3 sampling
 implementation, before staged RGBA8 sampling and physical-coordinate UVs.
 Current performance evidence must be measured for the new implementation.
@@ -691,7 +708,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 10; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 11; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change

@@ -49,9 +49,9 @@ pub(crate) enum Part {
     Band(usize, u16),
     /// What lies in front of all that the strips of art to stand on draw after.
     Low,
-    /// Only the last pixels under the floors this many diagonals behind the
-    /// object's front.
-    LastPixels(u16),
+    /// Only the last pixels under one floor: on which side of the object's
+    /// front it lies, how many tiles from the front one, and its index.
+    LastPixels(usize, u16, u32),
     /// Ground on this tile of the footprint.
     Tile([u16; 2]),
 }
@@ -63,8 +63,6 @@ pub(crate) struct Strips {
     pub counts: [u16; 2],
     footprint: [u16; 2],
     pub underfoot: bool,
-    /// Most quads they add.
-    pub quads: usize,
 }
 
 impl Strips {
@@ -121,6 +119,16 @@ pub(crate) fn parts(
     vec![Part::Whole]
 }
 
+/// The number of a tile of large ground, row by row; 0 for all else.
+pub(crate) fn number(object: &WorldObject, part: Part) -> usize {
+    match part {
+        Part::Tile([x, y]) if object.anchor == Anchor::Ground => {
+            usize::from(y) * usize::from(object.footprint[0]) + usize::from(x)
+        }
+        _ => 0,
+    }
+}
+
 /// The tile a part sorts at, and how many diagonals further back.
 pub(crate) fn place(object: &WorldObject, part: Part, strips: Option<Strips>) -> ([i64; 2], i64) {
     let [x, y] = object.tile;
@@ -135,7 +143,7 @@ pub(crate) fn place(object: &WorldObject, part: Part, strips: Option<Strips>) ->
             (tile, i64::from(behind - slot) - later)
         }
         Part::Tile([a, b]) => ([x + i64::from(a), y + i64::from(b)], 0),
-        Part::Whole | Part::Low | Part::LastPixels(_) => (front, 0),
+        Part::Whole | Part::Low | Part::LastPixels(..) => (front, 0),
     }
 }
 
@@ -156,7 +164,7 @@ impl Projector {
         clippy::cast_sign_loss,
         clippy::manual_clamp
     )]
-    pub(crate) fn strips_of(&self, object: &WorldObject) -> Option<Strips> {
+    pub(crate) fn strips_of(&self, view: &WorldView, object: &WorldObject) -> Option<Strips> {
         let Projection::Isometric { tile_width, .. } = self.projection else {
             return None;
         };
@@ -167,7 +175,7 @@ impl Projector {
         let margin = 2.0 / self.zoom;
         let mut counts = [1.0_f64; 2];
         let mut strips = 0.0;
-        for reach in reaches(self, object) {
+        for reach in reaches(self, view, object) {
             let [left, right] = [margin - reach.across[0], reach.across[1] + margin]
                 .map(|reach| (reach / half).ceil());
             counts = [counts[0].max(left), counts[1].max(right)];
@@ -183,7 +191,6 @@ impl Projector {
             counts,
             footprint: object.footprint,
             underfoot: object.underfoot,
-            quads: strips as usize * pieces,
         })
     }
 
