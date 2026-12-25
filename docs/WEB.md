@@ -623,7 +623,12 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   water, or has a pivot or a tint, and where the art of the ground in front
   reaches over the tile behind it, such as tufts of grass, which it would cover.
   `pick` then finds the rock on the strip as `object`, and still the tile as
-  `ground`. A rock takes a material's `dye` and `limit` too.
+  `ground`. The strip is drawn with the rock, so it covers what reaches onto the
+  rock's tile from behind: the edge of a contact shadow, or a few pixels of the
+  feet of somebody beside a cut corner. Seen from above, a few pixels of ground
+  at the corners of a rock's tile can keep the light of that tile. With a
+  `roughness` near 2 the surface can fold over itself and show single spots on
+  north and west sides. A rock takes a material's `dye` and `limit` too.
 
   Give rocks on raised ground or in a higher storey the height of their object
   as `base`. A rock's bumps and cuts are only drawn: give its tile a full body

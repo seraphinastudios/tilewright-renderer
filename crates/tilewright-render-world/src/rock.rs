@@ -13,8 +13,8 @@
 //! and square roots, which every machine rounds alike.
 
 use super::{
-    Builder, Error, Look, MAXIMUM_OBJECT_FACES, Point, SLACK, ShapeArt, Side, heights_ok, positive,
-    shades_ok,
+    Builder, Error, Look, MAXIMUM_FACE_HEIGHT, MAXIMUM_OBJECT_FACES, Point, SLACK, ShapeArt, Side,
+    heights_ok, positive, shades_ok,
 };
 
 /// Most squares a rock has along each side of its tile.
@@ -230,7 +230,8 @@ struct Spot {
     /// Height of the rock, before its lumps.
     top: i64,
     /// The lowest and highest ground that touches it, or a block's top; the
-    /// rock's own ground counts for the highest.
+    /// rock's own ground counts for the highest, and for the lowest where
+    /// nothing else touches it.
     foot: i64,
     ground: i64,
     /// The lowest ground there, the rock's own too.
@@ -481,6 +482,7 @@ impl Rock {
         let around = touching.iter().filter_map(|index| self.surface(*index));
         let foot = around.clone().min();
         let floors = touching.iter().map(|index| self.floors[*index]);
+        let under = floors.clone().min().unwrap_or(self.floors[4]);
         let rocks = |goes_on: fn(&RockTile) -> bool| {
             touching
                 .iter()
@@ -497,8 +499,8 @@ impl Rock {
             cut: moves,
             deep,
             top: self.height(at),
-            foot: foot.unwrap_or(self.floors[4]),
-            under: floors.clone().min().unwrap_or(self.floors[4]),
+            foot: foot.unwrap_or(under),
+            under,
             ground: floors.chain(around).max().unwrap_or(self.floors[4]),
             above: rocks(|tile| tile.above),
             below: rocks(|tile| tile.below),
@@ -587,7 +589,12 @@ impl Rock {
             }
             (at, scaled(own))
         };
-        let height = if spot.above { spot.top } else { spot.top + up };
+        // Ground as high as the rock runs on into its top, without a broken rim.
+        let height = if spot.above || spot.ground >= spot.top {
+            spot.top
+        } else {
+            spot.top + up
+        };
         // It leans away from the lumps, and outwards at the rim.
         let slope: [f64; 2] = std::array::from_fn(|axis| {
             let ends = [-512, 512].map(|by| {
@@ -824,6 +831,8 @@ impl Builder {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
         let base = f64::from(shape.base);
+        // Lumps and the foot reach a little past the heights that are allowed.
+        let limit = f64::from(MAXIMUM_FACE_HEIGHT);
         // Seen from above, nothing hides the ground to the west.
         for side in [Side::West, Side::South, Side::East] {
             if rock.shows_ground(side) && (side != Side::West || down == 0.0) {
@@ -834,10 +843,13 @@ impl Builder {
         }
         // Where a cut corner lies along the view, bumps turn some of a far side
         // towards the viewer. Those come first, as everything else covers them.
+        // Seen from above, the east side is beside the top as the west one is,
+        // and where the two meet on screen, a level top is always the nearer one.
         let mut patches = rock.patches(&[Side::North, Side::West, Side::East, Side::South]);
         let far = |patch: &Patch| matches!(patch.side, Some(Side::North | Side::West));
         patches.retain(|patch| !far(patch) || self.faces_viewer(patch));
-        patches.sort_by_key(|patch| !far(patch));
+        let beside = |patch: &Patch| down == 0.0 && patch.side == Some(Side::East);
+        patches.sort_by_key(|patch| !far(patch) && !beside(patch));
         // A corner cut to a slanting wall is lit in front of that, at the corner it
         // lost: a lamp's light gets there from all places in front of the wall and
         // from no other. Its own south and east sides may lie behind the lamp.
@@ -849,7 +861,7 @@ impl Builder {
                 let [x, y] = [0, 1].map(|axis| corner.at[axis] as f64 / UNIT as f64);
                 let up = corner.at[2] as f64 / FINE as f64;
                 Point {
-                    at: [x, y, up - base],
+                    at: [x, y, (up - base).clamp(-limit, limit)],
                     uv: self.seen(shape.repeat, [x, y], up),
                     // A little of each patch's own way keeps its edges visible.
                     normal: unit(std::array::from_fn(|axis| {

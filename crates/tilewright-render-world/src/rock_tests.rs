@@ -317,6 +317,65 @@ fn rock_on_a_step_in_the_ground_is_joined() {
     assert!(top([2, 1], 3.0) < 60.0 && top([3, 1], 3.0) < 60.0);
 }
 
+/// Points that touch only rock have their foot on the lowest ground there, which
+/// all tiles around them know, and not on that of the tile that asks.
+#[test]
+fn rock_on_a_step_is_joined_below_a_much_higher_one() {
+    let mut map = Map::new([4, 52], |at| match at {
+        [1, 49] => rock(24.0, HEIGHT),
+        [1, 50] => rock(0.0, HEIGHT),
+        [2, 49 | 50] => rock(0.0, 200.0),
+        _ => open(0.0),
+    });
+    (map.grain, map.roughness) = (4, 2.0);
+    map.assert_whole("a step below higher rock");
+}
+
+/// A cliff's top goes on in the ground behind it, with no gap between the two.
+#[test]
+fn rock_meets_ground_as_high_as_its_top() {
+    let map = Map::new([5, 3], |[_, y]| match y {
+        0 => open(HEIGHT),
+        1 => rock(0.0, HEIGHT),
+        _ => open(0.0),
+    });
+    map.assert_whole("a cliff below a plateau");
+    let rock = Rock::new(&map.shape([2, 1], 0.0), [2, 1], 1_881);
+    let tops = rock
+        .patches(&[])
+        .into_iter()
+        .flat_map(|patch| patch.corners);
+    let (behind, front): (Vec<_>, Vec<_>) = tops
+        .map(|corner| corner.at)
+        .filter(|at| !(UNIT / 4..UNIT * 5 / 8).contains(&at[1]))
+        .partition(|at| at[1] < UNIT / 4);
+    let level = 50 * FINE;
+    assert!(behind.iter().all(|at| at[1..] == [0, level]), "{behind:?}");
+    assert!(front.iter().all(|at| at[2] < level), "{front:?}");
+}
+
+/// Seen from above, a side to the east lies behind the top wherever both are
+/// on one pixel; otherwise the parts of a cut corner that face away would show.
+#[test]
+fn the_top_covers_the_east_side_seen_from_above() {
+    let map = Map::drawn(&["#...", "##..", "###.", "####"]);
+    for (projection, first) in [
+        (Projection::TopDown { tile_size: 32 }, true),
+        (ISOMETRIC, false),
+    ] {
+        for tile in [[1, 1], [2, 2]] {
+            let shape = Shape::Rock(Box::new(map.shape(tile, 0.0)));
+            let faces = shape_faces(&ShapePlace { tile, projection }, &[shape]).unwrap();
+            let top = faces.iter().position(|face| face.wall_top).unwrap();
+            // Its cut side, lit at the corner it lost.
+            let east = faces
+                .iter()
+                .rposition(|face| !face.wall_top && face.light_tile == [1, -1]);
+            assert_eq!(east.unwrap() < top, first, "{tile:?} in {projection:?}");
+        }
+    }
+}
+
 /// Somebody may stand right beside rock, so it takes no room from the ground there.
 #[test]
 fn rock_never_reaches_over_the_ground_beside_it() {
@@ -766,6 +825,22 @@ fn values_out_of_range_are_refused() {
         },
     ] {
         assert_eq!(build([0, 0], &wrong), Err(Error::InvalidValue));
+    }
+    // Heights at the ends of what is allowed make faces that are allowed.
+    let place = ShapePlace {
+        tile: [0, 0],
+        projection: Projection::Isometric {
+            tile_width: 128,
+            tile_height: 64,
+        },
+    };
+    for (floor, top) in [(0.0, 8_192.0), (-8_192.0, 0.0)] {
+        let mut high = shape.clone();
+        high.around = [open(floor); 9];
+        high.around[4] = rock(0.0, top);
+        let faces = shape_faces(&place, &[Shape::Rock(Box::new(high))]).unwrap();
+        let mut heights = faces.iter().flat_map(|face| face.corners).map(|at| at[2]);
+        assert!(heights.all(|up| up.abs() <= 8_192.0), "{floor} to {top}");
     }
     // Far too many rows are refused before they are built.
     let place = ShapePlace {
