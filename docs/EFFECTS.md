@@ -105,7 +105,9 @@ update.effects.insert(7, Some(Arc::new(PlacedEffect {
 ```
 
 Setting `end_millis` ends one softly, and `None` for its number takes it away at
-once. Effects never make a kept world sort again. Particles cannot be picked,
+once. Effects that are over count until they are taken away, and an update that
+would make more than 1,024 is refused. Effects never make a kept world sort
+again. Particles cannot be picked,
 and leave the picking of what is behind them alone.
 
 **Height.** An effect starts from the drawn ground under its place. All its
@@ -120,11 +122,16 @@ surface.
   things with the same two, a particle behind the middle of the tile draws
   before them and the others after. So a fire around somebody's feet is on both
   sides of them if it has their rank. The rank of a new `PlacedEffect` is 0,
-  which is behind everybody on the tile.
+  which is behind everybody on the tile. The second copy of a `double_draw`
+  object covers particles on its tile, as it covers other objects.
+- Two effects on one tile keep their order whether somebody stands there or
+  not: by rank, then the one farther back first. Each draws whole.
 - Ground that rises in front of it, such as a bank, covers it as far as it is
   lower. A deck, or the floor of another level, covers what is under it. What
-  rises to a deck or a floor from below ends there.
-- `flat` particles are under everything that stands on their tile.
+  rises to a deck or a floor from below ends there, and so does what was born
+  above it and sinks to it, such as snow.
+- `flat` particles are under everything that stands on their tile, standing
+  particles too.
 
 **Sight.** Particles show only over tiles that are `Visible` in the fog of
 their level. A cutaway takes the effects of the levels it opens along, and those
@@ -191,7 +198,8 @@ effect.particles(&moment, |clock| place_at(clock), |particle| draw(particle));
 - `length_millis` is how long an effect lasts that ends by itself.
 - `amount` thins an effect. Every particle has a fixed number and shows when
   that is below the amount, so a smaller amount shows a part of the same
-  particles, in the same places.
+  particles, in the same places. The first particle of a burst shows with any
+  amount above 0, so that no hit goes without a sign.
 - `most_particles` bounds what an effect can ever show at once, for budgets.
 
 Things to know when making effects:
