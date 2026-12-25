@@ -4,7 +4,8 @@
 //! Slope shading and cliff faces: what gives stretched terrain its form.
 
 use crate::{
-    Anchor, AnimationFrame, HeightField, Projection, Projector, TextureRef, WorldObject, WorldView,
+    Anchor, AnimationFrame, Projection, Projector, TextureRef, WorldObject, WorldView,
+    surfaces::Terrain,
 };
 use tilewright_scene::{MAXIMUM_SHADE, TextureRect};
 
@@ -175,9 +176,9 @@ impl Projector {
         if view.slope_light.strength <= 0.0 || !self.stretch.enabled {
             return None;
         }
-        let (heights, _) = Self::terrain(view, object);
+        let terrain = Terrain::of(view, object);
         let [x, y] = object.tile;
-        let own = heights.get(x, y).unwrap_or(0);
+        let own = terrain.heights.get(x, y).unwrap_or(0);
         let [across, down] = object.footprint.map(i64::from);
         // The length of a tile's side on the ground, in world pixels.
         let side = match self.projection {
@@ -188,7 +189,7 @@ impl Projector {
         };
         let steepness = f64::from(self.stretch.pixels_per_unit) / side;
         // Most ground is level.
-        if object.footprint == [1, 1] && heights.level_around(object.tile, own) {
+        if object.footprint == [1, 1] && terrain.heights.level_around(object.tile, own) {
             let shade = view.slope_light.shade([-0.0, -0.0, 1.0]);
             return (shade != 1.0).then_some([shade; 4]);
         }
@@ -199,7 +200,7 @@ impl Projector {
             // only through others have a cliff between them, not a slope.
             let inside = [x + (dx - 1).max(0), y + (dy - 1).max(0)];
             let [north_west, north_east, south_west, south_east] =
-                self.around(heights, [x + dx, y + dy], inside, own);
+                self.around(terrain, [x + dx, y + dy], inside, own);
             let slope = |pairs: [[Option<i32>; 2]; 2]| {
                 let mut slopes = pairs.into_iter().filter_map(|[from, to]| {
                     let (from, to) = (from?, to?);
@@ -225,18 +226,18 @@ impl Projector {
         let Some(cliff) = object.cliff.filter(|_| object.anchor == Anchor::Ground) else {
             return [None, None];
         };
-        let (heights, elevation) = Self::terrain(view, object);
+        let terrain = Terrain::of(view, object);
         let [x, y] = object.tile;
-        let own = heights.get(x, y).unwrap_or(0);
+        let own = terrain.heights.get(x, y).unwrap_or(0);
         let art = f64::from(cliff.frame().size().1);
         let ppu = f64::from(self.stretch.pixels_per_unit);
         // Under the ground's edges, which snap to whole screen pixels.
         let overlap = (1.0 / self.zoom).max(1.0);
         let face = |tile: [i64; 2], ends: [[i64; 2]; 2], isometric: bool, normal: [f64; 3]| {
-            let next = heights.get(tile[0], tile[1])?;
+            let next = terrain.heights.get(tile[0], tile[1])?;
             let height = |corner: [i64; 2], tile: [i64; 2], of: i32| {
                 if isometric {
-                    self.corner_height(heights, corner, tile, of)
+                    self.corner_height(terrain, corner, tile, of)
                 } else {
                     f64::from(of)
                 }
@@ -247,7 +248,7 @@ impl Projector {
             #[allow(clippy::cast_precision_loss)]
             let top = std::array::from_fn(|end| {
                 let [u, v] = ends[end].map(|value| value as f64);
-                self.world(u, v, tops[end] + elevation)
+                self.world(u, v, tops[end] + terrain.elevation)
             });
             let shade = if view.slope_light.strength > 0.0 {
                 view.slope_light.shade(normal)
@@ -281,21 +282,23 @@ impl Projector {
     /// ones that do not blend.
     pub(crate) fn around(
         &self,
-        heights: &HeightField,
+        terrain: Terrain<'_>,
         corner: [i64; 2],
         tile: [i64; 2],
         own: i32,
     ) -> [Option<i32>; 4] {
         let tiles = [[-1, -1], [0, -1], [-1, 0], [0, 0]]
             .map(|[east, south]| [corner[0] + east, corner[1] + south]);
-        let found = tiles.map(|[x, y]| heights.get(x, y));
+        let found = tiles.map(|[x, y]| terrain.heights.get(x, y));
         if !self.stretch.linked_corners {
             return found.map(|height| height.filter(|height| self.blends(*height, own)));
         }
-        // Outside the field, ground may lie at height 0; in a hole, none does.
+        // Outside a level's field, ground may lie at height 0; in a hole, none
+        // does.
         let links: [Option<i32>; 4] = std::array::from_fn(|index| {
             let [x, y] = tiles[index];
-            found[index].or_else(|| heights.index(x, y).is_none().then_some(0))
+            let beyond = || terrain.open && terrain.heights.index(x, y).is_none();
+            found[index].or_else(|| beyond().then_some(0))
         });
         let mut linked = tiles.map(|other| other == tile);
         // The furthest tile is three links away, and a round finds at least one.

@@ -16,6 +16,7 @@ mod retained;
 mod round_fog;
 mod shapes;
 mod sky;
+mod surfaces;
 mod terrain;
 
 pub use faces::{MAXIMUM_LIGHT_TILE_DISTANCE, MAXIMUM_OBJECT_FACES, ObjectFace};
@@ -34,6 +35,7 @@ pub use shapes::{
     Opening, Pane, Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
 };
 pub use sky::{MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Sky, SkyLight};
+pub use surfaces::MAXIMUM_SURFACES;
 pub use terrain::{CliffArt, SlopeLight};
 
 use levels::{cut_away, levels_ok, sight_ok};
@@ -43,6 +45,7 @@ use std::{
     fmt,
     sync::Arc,
 };
+use surfaces::{SurfaceKey, Terrain};
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
     Bloom, Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Grade, Layer, MAXIMUM_BLOOM_RADIUS,
@@ -582,7 +585,8 @@ pub struct WorldObject {
     /// Isometric views draw flat ground before the standing art behind it,
     /// so there the repeat only matters for raised ground or standing art
     /// on the next diagonal. There, objects under any higher level of the
-    /// view draw once: the repeat would cover that level's floors.
+    /// view, or higher surface of their level, draw once: the repeat would
+    /// cover its floors.
     ///
     /// Double draw is for opaque art. The repeat composites over the first
     /// copy, so [`compile`] rejects it together with `alpha < 1` or a glow.
@@ -592,6 +596,10 @@ pub struct WorldObject {
     pub pickable: bool,
     /// The level the object is on: 0, or a key of [`WorldView::levels`].
     pub level: i16,
+    /// The surface of its level the object is on: 0, the level's own ground, or
+    /// one of [`WorldView::surfaces`]. Its ground, height, contact shadow and
+    /// cliffs are that surface's.
+    pub surface: u16,
     /// Covers its own level, as a roof does, so a [`Cutaway`] on that level
     /// can open it.
     pub overhead: bool,
@@ -716,6 +724,7 @@ impl WorldObject {
             double_draw: false,
             pickable: true,
             level: 0,
+            surface: 0,
             overhead: false,
             cliff: None,
             emissive: false,
@@ -787,6 +796,8 @@ impl HeightField {
 /// Prefix sums of a height field's holes, so whether a rectangle of tiles
 /// covers one is answered in constant time.
 struct Holes {
+    /// Whether tiles outside the field have ground, as a level's do.
+    open: bool,
     origin: [i64; 2],
     width: usize,
     height: usize,
@@ -798,10 +809,11 @@ struct Holes {
 
 impl Holes {
     /// Counts the holes of a field whose cell count is already validated.
-    fn new(field: &HeightField) -> Option<Self> {
+    fn new(field: &HeightField, open: bool) -> Option<Self> {
         let width = usize::try_from(field.width).ok()?;
         let height = usize::try_from(field.height).ok()?;
         let mut holes = Self {
+            open,
             origin: field.origin,
             width,
             height,
@@ -823,10 +835,10 @@ impl Holes {
         Some(holes)
     }
 
-    /// Whether any tile of the footprint starting at `tile` is a hole.
+    /// Whether any tile of the footprint starting at `tile` has no ground.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn cover(&self, tile: [i64; 2], footprint: [u16; 2]) -> bool {
-        if self.sums.is_empty() {
+        if self.open && self.sums.is_empty() {
             return false;
         }
         // Tile coordinates are bounded to ±2⁴⁰, so this cannot overflow.
@@ -838,7 +850,11 @@ impl Holes {
         };
         let (left, right) = clip(tile[0], footprint[0], self.origin[0], self.width);
         let (top, bottom) = clip(tile[1], footprint[1], self.origin[1], self.height);
-        if left >= right || top >= bottom {
+        let inside = [right - left, bottom - top] == footprint.map(usize::from);
+        if !self.open && !inside {
+            return true;
+        }
+        if self.sums.is_empty() || left >= right || top >= bottom {
             return false;
         }
         let stride = self.width + 1;
@@ -910,6 +926,16 @@ pub struct WorldView {
     pub ground_layer_ranks: u16,
     /// The levels above and below the base level 0, by number.
     pub levels: BTreeMap<i16, Arc<Level>>,
+    /// More ground on the same tiles of a level, such as a bridge over water,
+    /// by level and by number from 1 up. Heights are relative to the level's
+    /// elevation, like its own. A surface lies only where it has a height: no
+    /// ground may lie on its other tiles, inside the field or out.
+    ///
+    /// Surfaces join only with themselves. A higher number draws later, so it
+    /// should lie higher. Fog, light, walls and cutaways stay the level's. A
+    /// level the view does not have makes its surfaces unused, not invalid. At
+    /// most [`MAXIMUM_SURFACES`], whose cells count with the levels'.
+    pub surfaces: BTreeMap<(i16, u16), Arc<HeightField>>,
     pub cutaway: Option<Cutaway>,
     /// Per level, what the viewer knows of it; all of it if absent.
     pub fog: BTreeMap<i16, Arc<FogField>>,
@@ -1252,9 +1278,12 @@ struct OrderKey {
     primary: i64,
     /// The level, in isometric views, which draw a slot level by level.
     level: i16,
-    /// Within a level's part of an isometric diagonal slot: ground that
+    /// The level's surface: a slot or row draws surface by surface.
+    surface: u16,
+    /// Within a surface's part of an isometric diagonal slot: ground that
     /// draws first (0), the standing art of the diagonal before (1), then
-    /// other ground (2).
+    /// other ground (2). Within its part of a top-down row, ground layers (0),
+    /// then everything else (1).
     phase: u8,
     rank: u32,
     sub_layer: i16,
@@ -1399,26 +1428,23 @@ fn validate(
     levels_ok(view)?;
     sight_ok(view)?;
     light_ok(view)?;
-    let holes = [(0, &view.heights)]
-        .into_iter()
-        .chain(
-            view.levels
-                .iter()
-                .map(|(level, terrain)| (*level, &terrain.heights)),
-        )
-        .map(|(level, heights)| Holes::new(heights).map(|holes| (level, holes)))
-        .collect::<Option<Vec<(i16, Holes)>>>()
-        .ok_or(Error::InvalidValue)?;
+    // Sorted by level and surface.
+    let mut holes = Vec::with_capacity(1 + view.levels.len() + view.surfaces.len());
+    for (key, heights) in surfaces::fields(view) {
+        let field = Holes::new(heights, key.1 == 0).ok_or(Error::InvalidValue)?;
+        holes.push((key, field));
+    }
     let valid = camera_ok(view)
         && objects.iter().all(|object| {
             (known || object_ok(object, view.camera.projection, limits))
-                // No tile ground covers may be one its level marks as having
+                // No tile ground covers may be one its surface marks as having
                 // no ground.
-                && holes.iter().any(|(level, holes)| {
-                    *level == object.level
-                        && (
-                    object.anchor != Anchor::Ground || !holes.cover(object.tile, object.footprint))
-                })
+                && holes
+                    .binary_search_by_key(&(object.level, object.surface), |(key, _)| *key)
+                    .is_ok_and(|index| {
+                        object.anchor != Anchor::Ground
+                            || !holes[index].1.cover(object.tile, object.footprint)
+                    })
         });
     if !valid {
         return Err(Error::InvalidValue);
@@ -1456,6 +1482,8 @@ struct Projector {
     light_origin: [i64; 2],
     /// All of the view's levels, ascending.
     levels: Vec<i16>,
+    /// All of the view's further surfaces, ascending.
+    surfaces: Vec<SurfaceKey>,
 }
 
 /// Pixels a quad's span must stay below the scene's dimension limit, so the
@@ -1515,6 +1543,7 @@ impl Projector {
                 levels.sort_unstable();
                 levels
             },
+            surfaces: view.surfaces.keys().copied().collect(),
         };
         projector.camera_world = projector.world(view.camera.center[0], view.camera.center[1], 0.0);
         projector
@@ -1646,11 +1675,11 @@ impl Projector {
         snap(reference) - reference
     }
 
-    /// Whether an object draws its second copy. Under another level of an
-    /// isometric view it does not: the copy would cover that level's floors.
+    /// Whether an object draws its second copy. Under another level or surface
+    /// of an isometric view it does not: the copy would cover its floors.
     fn repeats(&self, object: &WorldObject) -> bool {
         let covered = matches!(self.projection, Projection::Isometric { .. })
-            && object.level < self.top_level;
+            && (object.level < self.top_level || self.under_surface(object));
         object.double_draw && !covered
     }
 
@@ -1663,6 +1692,12 @@ impl Projector {
     /// flat ground on the next diagonal, which its lower corners overlap,
     /// and under ground there that rises above its base. A double-draw
     /// repeat draws at the end of the standing art of the next diagonal.
+    ///
+    /// Every level does so on its own within a slot, and so does every surface
+    /// of a level. A deck thus draws after what stands under it one diagonal
+    /// further back, which is what it covers on the screen, and what stands on
+    /// it after the deck in front of its feet. Seen from above, further
+    /// surfaces draw row by row with what stands there.
     fn order_key(
         &self,
         object: &WorldObject,
@@ -1678,6 +1713,7 @@ impl Projector {
         } else {
             u32::from(object.layer_rank)
         };
+        let ground = object.layer_rank < ground_ranks && !repeat;
         match self.projection {
             Projection::Isometric { .. } => {
                 let diagonal = front_x + front_y;
@@ -1692,6 +1728,7 @@ impl Projector {
                     group: 1,
                     primary,
                     level: object.level,
+                    surface: object.surface,
                     phase,
                     rank,
                     sub_layer: object.sub_layer,
@@ -1699,11 +1736,12 @@ impl Projector {
                     column: front_x,
                 }
             }
-            Projection::TopDown { .. } if object.layer_rank < ground_ranks && !repeat => OrderKey {
+            Projection::TopDown { .. } if ground && object.surface == 0 => OrderKey {
                 storey: object.level,
                 group: 0,
                 primary: i64::from(object.layer_rank),
                 level: 0,
+                surface: 0,
                 phase: 0,
                 rank: 0,
                 sub_layer: object.sub_layer,
@@ -1713,9 +1751,15 @@ impl Projector {
             Projection::TopDown { .. } => OrderKey {
                 storey: object.level,
                 group: 1,
-                primary: front_y + bump,
+                // Whoever stands on ground of several rows draws after it.
+                primary: if ground {
+                    object.tile[1]
+                } else {
+                    front_y + bump
+                },
                 level: 0,
-                phase: 0,
+                surface: object.surface,
+                phase: u8::from(!ground),
                 rank,
                 sub_layer: object.sub_layer,
                 row: 0,
@@ -1752,8 +1796,8 @@ impl Projector {
     /// O(n log g) after one O(g log g) sort, whatever the coordinates, and
     /// the result has no hash or seed in it.
     ///
-    /// Those rules hold within a level. Within a slot, a level draws after
-    /// every level below it, so upper ground covers lower art on the
+    /// Those rules hold within a surface of a level. Within a slot, a surface
+    /// draws after every one below it, so upper ground covers lower art on the
     /// diagonals behind it.
     fn ground_first(&self, view: &WorldView, objects: &[&WorldObject]) -> Vec<bool> {
         let Projection::Isometric { tile_width, .. } = self.projection else {
@@ -1810,7 +1854,11 @@ impl Projector {
             let (low, high) = (low as i64, high as i64);
             let columns = (!wide).then_some(low..=high);
             for target in targets {
-                marks.hold((object.level, target), columns.clone(), base);
+                marks.hold(
+                    ((object.level, object.surface), target),
+                    columns.clone(),
+                    base,
+                );
             }
         }
         objects
@@ -1826,34 +1874,25 @@ impl Projector {
             .collect()
     }
 
-    /// The height field of an object's level, and the level's elevation.
-    fn terrain<'view>(view: &'view WorldView, object: &WorldObject) -> (&'view HeightField, f64) {
-        view.levels
-            .get(&object.level)
-            .map_or((&view.heights, 0.0), |level| {
-                (&level.heights, f64::from(level.elevation))
-            })
-    }
-
     /// The height of the ground at an object's head tile, its level's
     /// elevation included.
     fn tile_height(view: &WorldView, object: &WorldObject) -> f64 {
-        let (heights, elevation) = Self::terrain(view, object);
-        let own = heights.get(object.tile[0], object.tile[1]).unwrap_or(0);
-        f64::from(own) + elevation
+        let terrain = Terrain::of(view, object);
+        let own = terrain.heights.get(object.tile[0], object.tile[1]);
+        f64::from(own.unwrap_or(0)) + terrain.elevation
     }
 
-    /// The heights of a ground tile's four corners, from its level alone.
+    /// The heights of a ground tile's four corners, from its surface alone.
     fn ground_corners(&self, view: &WorldView, object: &WorldObject) -> [f64; 4] {
         let [x, y] = object.tile;
-        let (heights, elevation) = Self::terrain(view, object);
-        let own = heights.get(x, y).unwrap_or(0);
+        let terrain = Terrain::of(view, object);
+        let own = terrain.heights.get(x, y).unwrap_or(0);
         // Most ground is level.
-        if heights.level_around(object.tile, own) {
-            return [f64::from(own) + elevation; 4];
+        if terrain.heights.level_around(object.tile, own) {
+            return [f64::from(own) + terrain.elevation; 4];
         }
         [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]]
-            .map(|corner| self.corner_height(heights, corner, object.tile, own) + elevation)
+            .map(|corner| self.corner_height(terrain, corner, object.tile, own) + terrain.elevation)
     }
 
     /// Quads one draw of an object emits before culling: a bent isometric
@@ -1882,7 +1921,7 @@ impl Projector {
     /// The height `tile`, which is `own` high, gives a corner of itself.
     fn corner_height(
         &self,
-        heights: &HeightField,
+        terrain: Terrain<'_>,
         corner: [i64; 2],
         tile: [i64; 2],
         own: i32,
@@ -1893,7 +1932,7 @@ impl Projector {
         let mut samples = [0_i32; 4];
         let mut count = 0;
         for height in self
-            .around(heights, corner, tile, own)
+            .around(terrain, corner, tile, own)
             .into_iter()
             .flatten()
         {
@@ -2939,19 +2978,19 @@ impl Sight {
     }
 }
 
-/// A level and one of its diagonals.
-type DiagonalKey = (i16, i64);
+/// A surface and one of its diagonals.
+type DiagonalKey = (SurfaceKey, i64);
 /// A diagonal and a column on it.
 type GroundKey = (DiagonalKey, i64);
 
-/// The marks on each ground tile key and on each diagonal of a level holding
+/// The marks on each ground tile key and on each diagonal of a surface holding
 /// ground, for [`Projector::ground_first`]. The
 /// keys are sorted once, so marking is a binary search and reading an
 /// object's mark an index, whatever the keys.
 struct GroundMarks {
     /// Unique keys in order, and their marks.
     columns: Vec<(GroundKey, f64)>,
-    /// Unique levels and diagonals in order, and their marks.
+    /// Unique surfaces and diagonals in order, and their marks.
     diagonals: Vec<(DiagonalKey, f64)>,
     /// Per object, its column and diagonal slots if it is ground.
     slots: Vec<Option<(u32, u32)>>,
@@ -2965,7 +3004,8 @@ impl GroundMarks {
             .filter(|(_, object)| object.anchor == Anchor::Ground)
             .filter_map(|(index, object)| {
                 let [x, y] = object.tile;
-                Some((((object.level, x + y), x - y), u32::try_from(index).ok()?))
+                let surface = (object.level, object.surface);
+                Some((((surface, x + y), x - y), u32::try_from(index).ok()?))
             })
             .collect();
         keys.sort_unstable();
@@ -2992,7 +3032,7 @@ impl GroundMarks {
         marks
     }
 
-    /// Holds back the ground of a level's `diagonal` in `columns`, or all of
+    /// Holds back the ground of a surface's `diagonal` in `columns`, or all of
     /// it, unless it stays at or below `base`.
     fn hold(
         &mut self,
@@ -3092,5 +3132,7 @@ mod pivot_tests;
 mod shape_tests;
 #[cfg(test)]
 mod sky_tests;
+#[cfg(test)]
+mod surface_tests;
 #[cfg(test)]
 mod walk_tests;

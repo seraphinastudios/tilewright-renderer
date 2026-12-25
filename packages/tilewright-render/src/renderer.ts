@@ -67,7 +67,7 @@ export interface Picked {
   readonly object?: number;
   /**
    * The topmost ground of a submitted world, pickable or not, whatever stands
-   * in front of it: its object, tile and level. A double-drawn tile counts
+   * in front of it: its object, tile, level and surface. A double-drawn tile counts
    * where its second copy shows. Ground opened by the cutaway
    * does not count; ground that `Fades` lets go does until it is gone.
    */
@@ -75,6 +75,8 @@ export interface Picked {
     readonly object: number;
     readonly tile: readonly [number, number];
     readonly level: number;
+    /** 0 for the level's own ground, or the number given to `setSurface`. */
+    readonly surface: number;
   };
 }
 
@@ -645,12 +647,12 @@ export class TilewrightRenderer {
     }) as [number, number];
     const outside = column < 0 || row < 0 || column >= this.#width || row >= this.#height;
     // Asked outside the scene too, so errors do not depend on the point.
-    const [object = 0, ground = 0, tileX = 0, tileY = 0, level = 0] = this.#call((inner) =>
+    const [object = 0, ground = 0, tileX = 0, tileY = 0, level = 0, surface = 0] = this.#call((inner) =>
       outside ? inner.pick(0xffff_ffff, 0xffff_ffff) : inner.pick(column, row),
     );
     return {
       ...(object === 0 ? {} : { object }),
-      ...(ground === 0 ? {} : { ground: { object: ground, tile: [tileX, tileY], level } }),
+      ...(ground === 0 ? {} : { ground: { object: ground, tile: [tileX, tileY], level, surface } }),
     };
   }
 

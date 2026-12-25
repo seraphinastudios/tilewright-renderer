@@ -95,6 +95,20 @@ never depends on the order of earlier updates.
   its own height field, relative to that elevation; elevations never fall from
   one level to the next one up. A level only lifts what is on it and orders
   it (below), so tiles keep their x and y on every level. At most 64 levels.
+- **Surfaces.** A level can have more ground on the same tiles, such as a
+  bridge over water: `surfaces`, by level and by number from 1 up, each with
+  its own height field relative to the level's elevation. An object names its
+  `surface`; 0, the default, is the level's own ground. Ground art, bending,
+  corners, slope light, cliffs, contact shadows, standing height and picked
+  ground use the object's surface, and surfaces never join each other. Fog,
+  light, walls and cutaways stay the level's.
+  - A surface lies only where it has a height. Ground on its other tiles is
+    refused, inside the field or out, and its edge has no side faces. Art may
+    stand there, at height 0.
+  - Within a slot or row, surfaces draw by number (below), so a higher number
+    should lie higher. Nothing checks that.
+  - At most 256 surfaces, whose tiles count towards the height fields' limit
+    of 2²⁰ together with the levels'.
 - **Cutaways.** Objects on higher levels, and `overhead` objects on the same
   level, cover the tiles below. A view's cutaway names a tile and its level.
   If ground or overhead art covers that tile, the whole surface connected to
@@ -367,6 +381,16 @@ never depends on the order of earlier updates.
   to one storey high show no such seams. Double-drawn isometric art draws once
   if the view has any level above its own, even an empty one, since the repeat
   would cover that level's floors.
+
+  The surfaces of a level follow the same rule within its part of the slot or
+  row: each draws its three parts, lowest number first. A deck therefore covers
+  whoever stands under it, and nobody on it is cut by the deck in front of
+  their feet. As with storeys, the part of somebody's art that is taller than
+  the gap to the deck right above them shows over it; and ground of a lower
+  surface that rises above a deck on its own diagonal does not hide who is on
+  the deck. Seen from above, the ground of further surfaces draws row by row
+  with what stands there instead of before everything on the level.
+  Double-drawn isometric art draws once under a higher surface of its level.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches

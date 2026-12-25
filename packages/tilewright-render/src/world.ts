@@ -146,13 +146,19 @@ export interface WorldObjectInput {
   };
   /**
    * Draw opaque tall art again after its next neighbours. Isometric worlds
-   * ignore this for objects below their highest level.
+   * ignore this for objects below their highest level, or below the highest
+   * surface of their level.
    */
   readonly doubleDraw?: boolean;
   /** Whether picking reports the object; true by default. */
   readonly pickable?: boolean;
   /** The level the object is on: 0 (the default) or one set with `setLevel`. */
   readonly level?: number;
+  /**
+   * The ground of its level the object is on: 0 (the default) for the level's
+   * own, or one set with `setSurface`.
+   */
+  readonly surface?: number;
   /** Covers its own level, as a roof does, so a cutaway there can open it. */
   readonly overhead?: boolean;
   /**
@@ -642,7 +648,8 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     words[25] = integer(glow.pulseMillis ?? 0, 'pulseMillis', 0, U32_MAX);
   }
   words[26] = frames.length;
-  words[27] = levelNumber(object.level ?? 0);
+  const surface = integer(object.surface ?? 0, 'surface', 0, 0xffff);
+  words[27] = (levelNumber(object.level ?? 0) & 0xffff) | (surface << 16);
   if (object.shadow) {
     floats[28] = finite(object.shadow.height, 'shadow height');
     floats[29] = finite(object.shadow.radius ?? 0.35, 'shadow radius');
@@ -886,6 +893,27 @@ export class World {
     const elevation = integer(input.elevation, 'elevation', -0x8000_0000, 0x7fff_ffff);
     const values = heightsArguments(input.heights ?? FLAT);
     this.#settings.set(`level ${level}`, (world) => world.setLevel(level, elevation, ...values));
+    return this;
+  }
+
+  /**
+   * Adds or replaces more ground over a level's own, such as a bridge, or
+   * removes it with `null`. `surface` is its number, from 1 up; a higher one
+   * draws later, so it should lie higher. Heights are relative to the level's
+   * elevation. The surface lies only where it has a height, so ground may
+   * not be put on its other tiles. Every object's surface must exist when the
+   * changes are submitted.
+   */
+  setSurface(level: number, surface: number, heights: HeightsInput | null): this {
+    levelNumber(level);
+    integer(surface, 'surface', 1, 0xffff);
+    const key = `surface ${level} ${surface}`;
+    if (heights === null) {
+      this.#settings.set(key, (world) => world.removeSurface(level, surface));
+      return this;
+    }
+    const values = heightsArguments(heights);
+    this.#settings.set(key, (world) => world.setSurface(level, surface, ...values));
     return this;
   }
 
