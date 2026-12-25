@@ -95,9 +95,9 @@ mod tests {
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_resources::{ResourceProvider, ResourceRequest};
     use tilewright_render_testkit::{
-        ReferenceRenderer, iso_world_scene, levels_world_scene, lit_world_scene, offscreen_target,
-        storey_cut_world_scene, surfaces_world_scene, terrain_world_scene, top_down_world_scene,
-        world_provider, world_texture,
+        ReferenceRenderer, iso_world_scene, large_art_world_scene, levels_world_scene,
+        lit_world_scene, offscreen_target, storey_cut_world_scene, surfaces_world_scene,
+        terrain_world_scene, top_down_world_scene, world_provider, world_texture,
     };
     use tilewright_render_world::{
         Anchor, Camera, Cutaway, GroundTile, HeightField, Projection, RetainedWorld, Stretch,
@@ -165,6 +165,7 @@ mod tests {
             levels_world_scene(224, 160).unwrap(),
             terrain_world_scene(224, 192).unwrap(),
             surfaces_world_scene(288, 224).unwrap(),
+            large_art_world_scene(320, 224).unwrap(),
             storey_cut_world_scene(256, 192).unwrap(),
             lit_world_scene(256, 192).unwrap(),
         ] {

@@ -596,7 +596,7 @@ fn semantic_ids_are_validated_whether_or_not_they_are_in_view() {
 
 #[test]
 fn ground_rejects_effects_it_cannot_apply() {
-    let edits: [fn(&mut WorldObject); 6] = [
+    let edits: [fn(&mut WorldObject); 7] = [
         |object| object.offset_px = [1.0, 0.0],
         |object| object.z = 4,
         |object| object.scale = [2.0, 1.0],
@@ -608,7 +608,8 @@ fn ground_rejects_effects_it_cannot_apply() {
                 pulse_millis: 0,
             });
         },
-        |object| object.footprint = [2, 1],
+        |object| object.footprint = [257, 1],
+        |object| object.underfoot = true,
     ];
     for edit in edits {
         let mut tile = ground(1, [0, 0]);
@@ -1446,23 +1447,25 @@ fn wide_footprints_draw_over_flat_ground_along_their_front() {
     }
     let mut view = ground_first_view(objects, HeightField::empty());
     let order = painter_ids(&view);
-    let wide_at = order.iter().position(|id| *id == 1).unwrap();
+    // Its front draws last, after all that lies above its rear tiles.
+    let wide_at = order.iter().rposition(|id| *id == 1).unwrap();
+    let ground_before = |order: &[u32]| order.iter().filter(|id| **id != 1).count();
     // Every ground tile of diagonals 0 to 3 draws first: on diagonal 3 the
     // art reaches all four tiles. Diagonal 4 follows.
     assert!(order[..wide_at].iter().all(|id| *id < 500));
-    assert_eq!(order[..wide_at].len(), 10);
+    assert_eq!(ground_before(&order[..wide_at]), 10);
     assert!(order[wide_at + 1..].iter().all(|id| *id >= 500));
     // Raising one tile of diagonal 3 sends only that tile after the object.
     view.heights = field([0, 0], 4, 1, &[Some(0), Some(0), Some(0), Some(16)]);
     view.stretch.enabled = false;
     let order = painter_ids(&view);
-    let wide_at = order.iter().position(|id| *id == 1).unwrap();
+    let wide_at = order.iter().rposition(|id| *id == 1).unwrap();
     assert_eq!(
         order[wide_at + 1],
         403,
         "raised tile (3, 0) still covers the object"
     );
-    assert_eq!(order[..wide_at].len(), 9);
+    assert_eq!(ground_before(&order[..wide_at]), 9);
 }
 
 #[test]
@@ -3904,16 +3907,23 @@ fn contact_shadows_fit_their_footprint_at_any_zoom_and_fade_with_sight() {
     view.camera.zoom = 2.0;
     // Its middle is tile point (1, 1.5) on ground 6 high, and the view's
     // middle is (0.5, 0.5), all at twice the size.
-    let shadow = quads_of(&view, 10)[0];
-    assert!(shadow.spot);
+    let quads = quads_of(&view, 10);
+    let shadow = quads.iter().filter(|quad| quad.spot);
+    let corners: Vec<_> = shadow.flat_map(|quad| quad.positions).collect();
     let [x, y] = [
         48.0 + 2.0 * (-0.5 * 24.0 + 4.0),
         32.0 + 2.0 * (1.5 * 12.0 - 6.0 + 2.0),
     ];
-    assert_eq!(
-        shadow.positions,
-        [[x, y - 48.0], [x + 96.0, y], [x, y + 48.0], [x - 96.0, y]]
+    // It is drawn in strips, those in view.
+    let within = |[a, b]: &[f32; 2]| (a - x).abs() / 2.0 + (b - y).abs() < 48.1;
+    assert!(
+        corners.len() > 4 && corners.iter().all(within),
+        "{corners:?}"
     );
+    let top = corners.iter().map(|at| at[1]).fold(f32::MAX, f32::min);
+    assert!((top - (y - 48.0)).abs() < 0.1, "{top}");
+    view.objects[0].footprint = [1, 1];
+    view.objects[0].contact.as_mut().unwrap().radius = 0.5;
 
     // The budgets count it: one quad and the whole view, twice as it is skewed.
     let accepted = |view: &WorldView, limits| compile(view, limits).is_ok();
@@ -3951,7 +3961,7 @@ fn contact_shadows_fit_their_footprint_at_any_zoom_and_fade_with_sight() {
     view.objects[0].contact = None;
     let without = cost(&view);
     assert_eq!(with.0, without.0 + 1);
-    assert_eq!(with.1, without.1 + 2 * 96 * 64);
+    assert_eq!(with.1, without.1 + 2 * 96 * 49);
 
     // One that stops nothing draws nothing.
     let mut view = iso_view(vec![object], HeightField::empty());

@@ -827,6 +827,7 @@ pub(crate) fn load_within(
                 "grayscale",
                 "glow",
                 "double_draw",
+                "underfoot",
                 "pickable",
             ],
             &context,
@@ -1048,6 +1049,9 @@ pub(crate) fn load_within(
             level: 0,
             surface: 0,
             overhead: false,
+            underfoot: optional(object, "underfoot")
+                .map_or(Some(false), Value::as_bool)
+                .ok_or_else(|| format!("{context}: underfoot must be a boolean"))?,
             emissive: false,
             shadow: None,
             contact: None,

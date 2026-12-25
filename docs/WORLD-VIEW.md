@@ -51,7 +51,7 @@ The output path must not exist; the write is atomic and never overwrites.
   A `pivot` goes with `texture`, or with a frame of an `animation`, and both its
   numbers are from -16,384 to 16,384.
   Ground objects take no `offset`, `z`, `scale`, `rotation` or `glow`,
-  top-down ground takes no `pivot`, isometric ground keeps the 1 × 1 footprint, and no ground footprint covers
+  top-down ground takes no `pivot`, isometric ground covers at most 256 tiles, only standing objects take `underfoot`, and no ground footprint covers
   a tile whose height is `null`. A glow radius is at most the width and height
   of every frame of its object. A frame `rect` is nonempty and lies inside its
   texture, an animation's frame durations sum to at most 4,294,967,295 ms, and
@@ -116,6 +116,7 @@ The output path must not exist; the write is atomic and never overwrites.
                                       // or frames from a sheet; see "Animation"
       "footprint": [2, 1],            // default [1, 1]
       // "pivot": [8.0, 24.0],         // with "texture" only; see "Pivots"
+      // "underfoot": true,           // standing art that others stand on, such as a bed
       "sub_layer": 0,
       "offset": [0.0, -4.0],          // art pixels
       "z": 6,                         // extra height units
@@ -133,6 +134,14 @@ The output path must not exist; the write is atomic and never overwrites.
 ```
 
 The comments above are for this document only; view files are strict JSON.
+
+## Footprints
+
+A footprint of several tiles is for things that fill those tiles from the
+ground up, such as a wall or a table. What stands on one spot and only spreads
+above, such as a tree, a lamp or a sign, gets the footprint of its foot.
+In an isometric world the art draws in strips, each in its place among what
+stands before and behind that part of the footprint.
 
 ## Pivots
 

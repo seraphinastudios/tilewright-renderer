@@ -51,6 +51,8 @@ pub const FLAG_WATER: u32 = 1 << 11;
 /// Two numbers for each animation frame follow the frame records: its pivot,
 /// or twice NaN for a frame without one.
 pub const FLAG_PIVOTS: u32 = 1 << 12;
+/// Others stand on the standing object.
+pub const FLAG_UNDERFOOT: u32 = 1 << 13;
 const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_DOUBLE_DRAW
     | FLAG_GLOW
@@ -62,7 +64,8 @@ const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_SHADOW
     | FLAG_CONTACT
     | FLAG_WATER
-    | FLAG_PIVOTS;
+    | FLAG_PIVOTS
+    | FLAG_UNDERFOOT;
 
 pub(crate) fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
@@ -305,6 +308,7 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         level: level.cast_signed(),
         surface,
         overhead: flags & FLAG_OVERHEAD != 0,
+        underfoot: flags & FLAG_UNDERFOOT != 0,
         cliff: None,
         emissive: flags & FLAG_EMISSIVE != 0,
         shadow,
@@ -609,6 +613,7 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
             | flag(object.anchor == Anchor::Standing, FLAG_STANDING)
             | (mode << MODE_SHIFT)
             | flag(object.overhead, FLAG_OVERHEAD)
+            | flag(object.underfoot, FLAG_UNDERFOOT)
             | flag(object.cliff.is_some(), FLAG_CLIFF)
             | flag(object.emissive, FLAG_EMISSIVE)
             | flag(object.shadow.is_some(), FLAG_SHADOW)
@@ -803,6 +808,7 @@ mod tests {
             level: -3,
             surface: 0xfffe,
             overhead: true,
+            underfoot: true,
             emissive: true,
             shadow: Some(Shadow {
                 height: 48.0,

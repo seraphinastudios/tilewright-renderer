@@ -286,6 +286,12 @@ renderer.render();
   `size` count changes not yet submitted. Changes to one object between two
   frames are sent once. `WorldObjectInput` documents every field. Do not
   change an input's arrays afterwards: a later `update` reads them again.
+- A footprint of several tiles is for things that fill those tiles from the
+  ground up, such as a wall or a table. What stands on one spot and only
+  spreads above, such as a tree, a lamp or a sign, gets the footprint of its
+  foot. Where standing art is cut at floors, a floor over some tiles of a
+  footprint ends the art above those only, and a floor beside the foot of a
+  tree leaves all of it whole.
 - Standing art has the middle of its bottom edge on the front corner of its
   footprint (from above, on the middle of its front edge). A `pivot` names
   another point of the picture to lie there, in the picture's own pixels from
@@ -318,8 +324,11 @@ renderer.render();
   Ground seen from above is stretched over its footprint, so a pivot there is
   refused, as is one on an object with `shapes` or `faces`.
 - Ground art covers its tile, so a ground object with an `offset`, `z`,
-  `scale`, `rotation` or `glow` is refused, and so is one of several tiles in
-  an isometric world.
+  `scale`, `rotation` or `glow` is refused. In an isometric world it may cover
+  up to 256 tiles.
+- `underfoot` marks standing art that others stand on, such as a bed: whoever
+  stands on its rear tile covers it. It fits art two tiles long on level ground;
+  make larger floors ground.
 - `submitWorld` applies the changes together, draws at the drawing buffer's
   size and makes the result the current scene, as `submit` does. If the
   renderer refuses a change (`invalid-world`, `unknown-texture`,
@@ -613,7 +622,7 @@ use `tilewright_render_web::world::encode_object`.
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots, bit 13 underfoot |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |

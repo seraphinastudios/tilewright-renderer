@@ -2841,11 +2841,11 @@ mod tests {
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
         fog_world_scene, grade_world_scene, graded_bloom_world_scene, iso_world_scene,
-        levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
-        offscreen_target, pivot_world_scene, show_through_world_scene, sky_world_scene,
-        storey_cut_world_scene, storeys_world_scene, surfaces_world_scene, synthetic_provider,
-        synthetic_scene, terrain_world_scene, top_down_world_scene, water_world_scene,
-        world_provider,
+        large_art_world_scene, levels_world_scene, lit_show_through_world_scene,
+        lit_water_world_scene, lit_world_scene, offscreen_target, pivot_world_scene,
+        show_through_world_scene, sky_world_scene, storey_cut_world_scene, storeys_world_scene,
+        surfaces_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
+        top_down_world_scene, water_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -3836,6 +3836,7 @@ mod tests {
             levels_world_scene(224, 160).unwrap(),
             terrain_world_scene(224, 192).unwrap(),
             surfaces_world_scene(288, 224).unwrap(),
+            large_art_world_scene(320, 224).unwrap(),
             storey_cut_world_scene(256, 192).unwrap(),
             lit_world_scene(256, 192).unwrap(),
             storeys_world_scene(256, 192).unwrap(),
@@ -3852,6 +3853,25 @@ mod tests {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;
             }
+        }
+    }
+
+    #[test]
+    fn large_art_has_no_seams_when_a_gpu_adapter_is_available() {
+        let (resources, cases) = tilewright_render_testkit::seam_cases();
+        let viewport = cases[0].scene.viewport();
+        let target = offscreen_target(viewport.width, viewport.height);
+        let Ok(mut renderer) = WgpuRenderer::new(target) else {
+            eprintln!("skipping GPU seams: no supported adapter");
+            return;
+        };
+        let mut render = |scene| {
+            let resources = resources.clone();
+            renderer.render(RenderRequest { scene, resources }).unwrap()
+        };
+        for case in &cases {
+            case.check(&render(&case.scene), &render(&case.outline))
+                .unwrap();
         }
     }
 

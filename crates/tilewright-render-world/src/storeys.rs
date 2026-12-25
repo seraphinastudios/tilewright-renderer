@@ -16,6 +16,7 @@
 use crate::{
     Anchor, Error, GroundKey, MAXIMUM_CUTAWAY_TILES, Projection, Projector, Sight, WorldObject,
     WorldView,
+    large::{Part, Strips},
 };
 use tilewright_scene::Quad;
 
@@ -29,9 +30,12 @@ const COVERING_ALPHA: f32 = 0.5;
 const PIECES: u16 = 0x0800;
 const LAST_PIXELS: u16 = 0x8000;
 
+/// The bit of the part numbers of a double-drawn object's second copy.
+const REPEAT_PARTS: u16 = 0x8000;
+
 /// How many pieces of either kind one object may be cut into, so that no part
 /// is that of a copy that shows through.
-const MAXIMUM_PIECES: [usize; 2] = [0x3800, 0x8000];
+pub(crate) const MAXIMUM_PIECES: [usize; 2] = [0x3800, 0x8000];
 
 /// Most pieces of either kind that one strip of a quad turns into. If its two
 /// triangles are cut on their own, each has three corners; every edge they are
@@ -88,15 +92,15 @@ pub(crate) fn find(cuts: &[Cut], object: u32) -> Option<&Cut> {
 /// How far an object's art reaches, in art pixels from the front corner of its
 /// footprint at the height it stands at: to the left and right, and up.
 #[derive(Clone, Copy)]
-struct Reach {
-    across: [f64; 2],
+pub(crate) struct Reach {
+    pub across: [f64; 2],
     up: f64,
     /// How many quads it is at most.
-    quads: usize,
+    pub quads: usize,
 }
 
 /// Every reach of an object's quads: one for a picture, one for each face.
-fn reaches(projector: &Projector, object: &WorldObject) -> Vec<Reach> {
+pub(crate) fn reaches(projector: &Projector, object: &WorldObject) -> Vec<Reach> {
     let Projection::Isometric {
         tile_width,
         tile_height,
@@ -256,8 +260,9 @@ impl Projector {
                         continue;
                     }
                     let (height, ends) = if floor.anchor == Anchor::Ground {
-                        let corners = self.ground_corners(view, floor);
-                        (Self::tile_height(view, floor), [corners[2], corners[far]])
+                        let corners = self.ground_corners_at(view, floor, tile);
+                        let height = Self::ground_height(view, floor, tile);
+                        (height, [corners[2], corners[far]])
                     } else {
                         let height = Self::tile_height(view, floor) + f64::from(floor.z);
                         (height, [height; 2])
@@ -323,47 +328,61 @@ impl Projector {
 
     /// The width of the part of cut art that draws before the floor, to either
     /// side of the floor's edge: an art pixel, but no less than one on screen.
-    fn last_pixel(&self) -> f64 {
+    pub(crate) fn last_pixel(&self) -> f64 {
         self.zoom.max(1.0)
     }
 
-    /// The lines to cut an object along in this frame, or `None` if no floor
-    /// above it is drawn. `cut` says which objects the cutaway opens.
+    /// The lines to cut an object along in this frame, or `None` if it draws
+    /// at one place and no floor above it is drawn. `cut` says which objects the
+    /// cutaway opens.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn cutter(
         &self,
         view: &WorldView,
         objects: &[&WorldObject],
         cut: &[bool],
-        found: &Cut,
-        pass: CutPass,
+        object: &WorldObject,
+        found: Option<&Cut>,
+        strips: Option<Strips>,
+        shown: Part,
         check: bool,
     ) -> Option<Cutter> {
-        let object = objects.get(found.object as usize)?;
         let [x, y] = object.tile;
         let [across, down] = object.footprint.map(i64::from);
         let front = [x + across, y + down];
-        let ends = found.sides.each_ref().map(|side| {
-            side.iter()
-                .map(|floors| {
-                    let drawn = |floor: &&Floor| {
-                        let index = floor.object as usize;
-                        let opened = cut.get(index) == Some(&true);
-                        let floor = objects[index];
-                        let alpha = Sight::of(view, floor, opened).opacity * floor.alpha;
-                        !opened && alpha >= COVERING_ALPHA
-                    };
-                    floors.iter().find(drawn).map(|floor| floor.ends)
-                })
-                .collect::<Vec<_>>()
+        let mut ends = found.map(|found| {
+            found.sides.each_ref().map(|side| {
+                side.iter()
+                    .map(|floors| {
+                        let drawn = |floor: &&Floor| {
+                            let index = floor.object as usize;
+                            let opened = cut.get(index) == Some(&true);
+                            let floor = objects[index];
+                            let alpha = Sight::of(view, floor, opened).opacity * floor.alpha;
+                            !opened && alpha >= COVERING_ALPHA
+                        };
+                        floors.iter().find(drawn).map(|floor| floor.ends)
+                    })
+                    .collect::<Vec<_>>()
+            })
         });
-        if ends.iter().flatten().all(Option::is_none) {
-            return None;
+        if ends
+            .as_ref()
+            .is_none_or(|ends| ends.iter().flatten().all(Option::is_none))
+        {
+            if matches!(shown, Part::LastPixels(_)) {
+                return None;
+            }
+            ends = Some(strips?.counts.map(|count| vec![None; usize::from(count)]));
         }
+        let ends = ends?;
         Some(Cutter {
             front,
             ends,
+            strips,
+            ground: self.standing_height(view, object),
             last: self.last_pixel(),
-            pass,
+            shown,
             check,
             next: 0,
         })
@@ -403,6 +422,41 @@ impl Projector {
             let [x, y] = cutter.front.map(|value| value as f64);
             self.screen(self.world(x + (out - back) / 2.0, y + (-out - back) / 2.0, height))
         };
+        // Where the ground starts that draws after this strip: in steps of
+        // half a tile down for every half tile to the side, and up again.
+        let low = cutter.strips.and_then(|strips| {
+            #[allow(clippy::cast_possible_truncation)]
+            let slot = index.min(usize::from(strips.counts[side]) - 1) as u16;
+            let behind = i64::from(strips.behind(side, slot));
+            (behind > 0).then(|| {
+                [index, index + 1].map(|steps| {
+                    #[allow(clippy::cast_possible_wrap)]
+                    let down = (steps as i64 - behind).rem_euclid(2) - behind;
+                    #[allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
+                    let [x, y, down, steps] =
+                        [cutter.front[0], cutter.front[1], down, steps as i64]
+                            .map(|value| value as f64);
+                    let out = if side == 0 { -steps } else { steps };
+                    // Where level ground draws its art, which ends half an art
+                    // pixel above the corners of its tile.
+                    let [across, corner] =
+                        self.world(x + f64::midpoint(out, down), y + (down - out) / 2.0, 0.0);
+                    let rise = cutter.ground * f64::from(self.stretch.pixels_per_unit);
+                    let edge = corner - 0.5;
+                    let [left, top] = self.screen([across, edge - rise]);
+                    [
+                        left + self.ground_shift(0, across, rise),
+                        top + self.ground_shift(1, edge, rise),
+                    ]
+                })
+            })
+        });
+        let sorts = cutter.strips.map_or((0, 0), |strips| {
+            match index.min(usize::from(strips.counts[side]) - 1) {
+                0 => (0, 0),
+                slot => (side, slot),
+            }
+        });
         let [near, far] = heights.unwrap_or([0.0; 2]);
         let line = [point(index, near), point(index + 1, far)];
         Strip {
@@ -415,6 +469,8 @@ impl Projector {
             .map(crate::snap),
             line: heights.map(|_| line),
             slot: inner,
+            low,
+            sorts,
             tilt,
             outward: index < ends.len() || (index - ends.len()) % 2 == 1,
         }
@@ -478,16 +534,20 @@ impl Projector {
             let mut lines = strips.iter().filter_map(|strip| strip.line);
             lines.any(|line| line.iter().any(|[_, y]| *y + by > top))
         };
-        let uncut = !reaches(edge);
-        let drawn = if uncut && cutter.pass == CutPass::Rest {
+        let last_pixels = matches!(cutter.shown, Part::LastPixels(_));
+        let split = cutter.strips.is_some() && !last_pixels;
+        let uncut = !reaches(edge) && !split;
+        let drawn = if uncut && !last_pixels {
             self.push(quads.as_deref_mut(), quad, corners, span, skewed)?
         } else {
             0
         };
         // What no floor reaches here, one may reach a part of a pixel on.
-        if !reaches(edge + 2.0) {
+        if !split && !reaches(edge + 2.0) {
             return Ok(drawn);
         }
+        // What the pieces show is worked out from the whole.
+        let quad = off_ties(quad, corners);
         let mut cost = 0_u64;
         let halves: &[&[usize]] = if flat(&quad, corners) {
             &[&[0, 1, 2, 3]]
@@ -501,27 +561,50 @@ impl Projector {
                     .iter()
                     .map(|corner| Point::corner(corners, *corner))
                     .collect();
-                strip.cut(&mut shape, cutter.pass, edge);
-                let wanted = match cutter.pass {
-                    CutPass::Rest => true,
-                    CutPass::LastPixels(slot) => {
-                        strip.line.is_some() && strip.slot == usize::from(slot)
-                    }
-                };
-                if wanted {
-                    cost = cost.saturating_add(self.piece_cost(&shape, quad.glow));
+                strip.cut(&mut shape, last_pixels, edge);
+                let [mut band, mut lower] = [Vec::new(), Vec::new()];
+                if let Some(low) = strip.low.filter(|_| split) {
+                    let under = line(low);
+                    let high = CUT_TIE_OFFSET_PX - cutter.last;
+                    band.clone_from(&shape);
+                    lower.clone_from(&shape);
+                    clip(&mut shape, |at| high - under(at));
+                    clip(&mut band, |at| under(at) - high);
+                    clip(&mut band, |at| CUT_TIE_OFFSET_PX - under(at));
+                    clip(&mut lower, |at| under(at) - CUT_TIE_OFFSET_PX);
                 }
-                if uncut || !in_view {
-                    continue;
-                }
-                for start in (1..shape.len().saturating_sub(1)).step_by(2) {
-                    let last = (start + 2).min(shape.len() - 1);
-                    let points = [0, start, start + 1, last].map(|index| shape[index]);
-                    let part = cutter.next()?;
+                for (index, shape) in [&shape, &band, &lower].into_iter().enumerate() {
+                    let sorts = |side, slot| strip.sorts == (side, usize::from(slot));
+                    let wanted = match cutter.shown {
+                        Part::LastPixels(slot) => {
+                            index == 0 && strip.line.is_some() && strip.slot == usize::from(slot)
+                        }
+                        Part::Strip(side, slot) if index == 0 => sorts(side, slot),
+                        Part::Band(side, slot) => index == 1 && sorts(side, slot),
+                        // The front strip of other art lies as far in front.
+                        Part::Strip(_, slot) => {
+                            index == 2
+                                && slot == 0
+                                && cutter.strips.is_some_and(|strips| !strips.underfoot)
+                        }
+                        Part::Low => index == 2,
+                        Part::Whole | Part::Tile(_) => true,
+                    };
                     if wanted {
-                        let piece = cutter.piece(&quad, part, points);
-                        let at = points.map(|point| point.at);
-                        self.push(quads.as_deref_mut(), piece, at, span, true)?;
+                        cost = cost.saturating_add(self.piece_cost(shape, quad.glow));
+                    }
+                    if uncut || !in_view {
+                        continue;
+                    }
+                    for start in (1..shape.len().saturating_sub(1)).step_by(2) {
+                        let last = (start + 2).min(shape.len() - 1);
+                        let points = [0, start, start + 1, last].map(|index| shape[index]);
+                        let part = cutter.next()?;
+                        if wanted {
+                            let at = points.map(|point| point.at);
+                            let piece = piece(&quad, quad.part & REPEAT_PARTS | part, points);
+                            self.push(quads.as_deref_mut(), piece, at, span, true)?;
+                        }
                     }
                 }
             }
@@ -532,7 +615,7 @@ impl Projector {
     /// Raster samples a cut shape may cost wherever it lies: its box for every
     /// triangle, and for the two more that corners may add which a shift of
     /// less than a pixel brings out.
-    fn piece_cost(&self, shape: &[Point], glow: Option<tilewright_scene::Glow>) -> u64 {
+    pub(crate) fn piece_cost(&self, shape: &[Point], glow: Option<tilewright_scene::Glow>) -> u64 {
         if shape.len() < 3 {
             return 0;
         }
@@ -544,15 +627,6 @@ impl Projector {
     }
 }
 
-/// Which part of cut art a draw shows.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CutPass {
-    /// All that no floor hides.
-    Rest,
-    /// The last pixels under the floors this many diagonals behind the front.
-    LastPixels(u16),
-}
-
 /// Cuts an object's quads in one draw.
 pub(crate) struct Cutter {
     /// The front corner of the object's footprint, in tiles.
@@ -561,7 +635,10 @@ pub(crate) struct Cutter {
     ends: [Vec<Option<[f64; 2]>>; 2],
     /// See [`Projector::last_pixel`].
     last: f64,
-    pass: CutPass,
+    strips: Option<Strips>,
+    /// The height of the ground the object stands on.
+    ground: f64,
+    shown: Part,
     /// Whether to charge what lies out of view too.
     check: bool,
     /// The number of the next piece in view. Both kinds of draws count all.
@@ -575,34 +652,35 @@ impl Cutter {
     }
 
     fn next(&mut self) -> Result<u16, Error> {
-        let maximum = match self.pass {
-            CutPass::Rest => MAXIMUM_PIECES[0],
-            CutPass::LastPixels(_) => MAXIMUM_PIECES[1],
+        let (first, maximum) = if matches!(self.shown, Part::LastPixels(_)) {
+            (LAST_PIXELS, MAXIMUM_PIECES[1])
+        } else {
+            (PIECES, MAXIMUM_PIECES[0])
         };
         let next = self.next;
         if usize::from(next) >= maximum {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
         self.next += 1;
-        Ok(next)
+        Ok(first + next)
     }
+}
 
-    /// A piece of `quad`, with what its corners give these points.
-    fn piece(&self, quad: &Quad, part: u16, points: [Point; 4]) -> Quad {
-        let first = match self.pass {
-            CutPass::Rest => PIECES,
-            CutPass::LastPixels(_) => LAST_PIXELS,
-        };
-        Quad {
-            part: first + part,
-            uvs: points.map(|point| point.mix(quad.uvs)),
-            shade: points.map(|point| point.mix(quad.shade.map(|shade| [shade]))[0]),
-            light: quad.light.map(|light| tilewright_scene::QuadLight {
-                at: points.map(|point| point.mix(light.at)),
-                ..light
-            }),
-            ..*quad
-        }
+/// A piece of `quad`, with what its corners give these points.
+pub(crate) fn piece(quad: &Quad, part: u16, points: [Point; 4]) -> Quad {
+    Quad {
+        part,
+        uvs: points.map(|point| point.mix(quad.uvs)),
+        shade: points.map(|point| point.mix(quad.shade.map(|shade| [shade]))[0]),
+        light: quad.light.map(|light| tilewright_scene::QuadLight {
+            at: points.map(|point| point.mix(light.at)),
+            ..light
+        }),
+        water: quad.water.map(|water| tilewright_scene::QuadWater {
+            at: points.map(|point| point.mix(water.at)),
+            ..water
+        }),
+        ..*quad
     }
 }
 
@@ -614,6 +692,11 @@ struct Strip {
     line: Option<[[f64; 2]; 2]>,
     /// How many diagonals behind the front that floor lies.
     slot: usize,
+    /// Two points on the line below which art lies over ground that draws after
+    /// this strip, if it does not draw last.
+    low: Option<[[f64; 2]; 2]>,
+    /// The side and number of the strip it sorts with.
+    sorts: (usize, usize),
     /// How far a level edge rises for every pixel to the side.
     tilt: f64,
     /// Whether the edge leads from the front corner of its tile to the side,
@@ -624,14 +707,13 @@ struct Strip {
 impl Strip {
     /// Keeps the part of a shape in this strip that a draw shows, with the
     /// last pixels reaching `edge` to either side of the floor's edge.
-    fn cut(&self, shape: &mut Vec<Point>, pass: CutPass, edge: f64) {
+    fn cut(&self, shape: &mut Vec<Point>, last_pixels: bool, edge: f64) {
         let [left, right] = self.between;
         clip(shape, |[x, _]| x - left);
         clip(shape, |[x, _]| right - x);
         let Some([near, far]) = self.line else { return };
-        let slope = (far[1] - near[1]) / (far[0] - near[0]);
-        let under = |[x, y]: [f64; 2]| y - near[1] - (x - near[0]) * slope;
-        if pass == CutPass::Rest {
+        let under = line([near, far]);
+        if !last_pixels {
             clip(shape, |at| under(at) - edge);
             return;
         }
@@ -654,21 +736,35 @@ impl Strip {
     }
 }
 
+/// How far a point lies below the line through two others.
+fn line([near, far]: [[f64; 2]; 2]) -> impl Fn([f64; 2]) -> f64 {
+    let slope = (far[1] - near[1]) / (far[0] - near[0]);
+    move |[x, y]| y - near[1] - (x - near[0]) * slope
+}
+
 /// A point of a quad, and how much each of the quad's corners counts there.
 #[derive(Clone, Copy)]
-struct Point {
-    at: [f64; 2],
+pub(crate) struct Point {
+    pub at: [f64; 2],
     weights: [f64; 4],
 }
 
 impl Point {
-    fn corner(corners: [[f64; 2]; 4], corner: usize) -> Self {
+    pub fn corner(corners: [[f64; 2]; 4], corner: usize) -> Self {
         let mut weights = [0.0; 4];
         weights[corner] = 1.0;
         Self {
             at: corners[corner],
             weights,
         }
+    }
+
+    /// The same place between four other corners.
+    pub fn of(&self, corners: [[f64; 2]; 4]) -> [f64; 2] {
+        [0, 1].map(|axis| {
+            let parts = self.weights.iter().zip(corners);
+            parts.map(|(weight, corner)| weight * corner[axis]).sum()
+        })
     }
 
     #[allow(clippy::cast_possible_truncation)]
@@ -691,9 +787,36 @@ impl Point {
     }
 }
 
+/// How far upright art moves up and left under the pixels of its pieces, in
+/// pixels.
+const TEXEL_TIE_OFFSET_PX: f64 = 1.0 / 256.0;
+
+/// Moves the texture under an upright quad by a tiny part of a pixel.
+///
+/// At zooms such as 1.5 the edges of texels run through the middle of pixels.
+/// Whole art takes the later texel there. Pieces have other corners, whose
+/// rounding would pick the one or the other.
+#[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
+fn off_ties(mut quad: Quad, corners: [[f64; 2]; 4]) -> Quad {
+    let size = [corners[1][0] - corners[0][0], corners[3][1] - corners[0][1]];
+    let upright = corners[0][1] == corners[1][1] && corners[0][0] == corners[3][0];
+    if !upright || size.iter().any(|size| *size <= 0.0) {
+        return quad;
+    }
+    let ends = [quad.uvs[1][0], quad.uvs[3][1]];
+    let first = quad.uvs[0];
+    for uv in &mut quad.uvs {
+        for axis in 0..2 {
+            let texture = f64::from(ends[axis]) - f64::from(first[axis]);
+            uv[axis] = (f64::from(uv[axis]) + texture / size[axis] * TEXEL_TIE_OFFSET_PX) as f32;
+        }
+    }
+    quad
+}
+
 /// Whether a quad's two triangles are one flat picture: all it takes from its
 /// corners changes evenly across it.
-fn flat(quad: &Quad, corners: [[f64; 2]; 4]) -> bool {
+pub(crate) fn flat(quad: &Quad, corners: [[f64; 2]; 4]) -> bool {
     fn even<const N: usize>([a, b, c, d]: [[f64; N]; 4]) -> bool {
         (0..N).all(|axis| (a[axis] - b[axis] + c[axis] - d[axis]).abs() < 1.0e-5)
     }
@@ -702,19 +825,27 @@ fn flat(quad: &Quad, corners: [[f64; 2]; 4]) -> bool {
         .is_none_or(|light| even(light.at.map(|at| at.map(f64::from))));
     light
         && even(corners)
+        && quad
+            .water
+            .is_none_or(|water| even(water.at.map(|at| at.map(f64::from))))
         && even(quad.uvs.map(|uv| uv.map(f64::from)))
         && even(quad.shade.map(|shade| [f64::from(shade)]))
 }
 
 /// Keeps the part of a convex shape where `inside` is not negative.
-fn clip(shape: &mut Vec<Point>, inside: impl Fn([f64; 2]) -> f64) {
-    if shape.iter().all(|point| inside(point.at) >= 0.0) {
+pub(crate) fn clip(shape: &mut Vec<Point>, inside: impl Fn([f64; 2]) -> f64) {
+    clip_by(shape, |point| inside(point.at));
+}
+
+/// The same for anything that a point tells.
+pub(crate) fn clip_by(shape: &mut Vec<Point>, inside: impl Fn(&Point) -> f64) {
+    if shape.iter().all(|point| inside(point) >= 0.0) {
         return;
     }
     let mut kept = Vec::with_capacity(shape.len() + 1);
     for (index, point) in shape.iter().enumerate() {
         let next = &shape[(index + 1) % shape.len()];
-        let (here, there) = (inside(point.at), inside(next.at));
+        let (here, there) = (inside(point), inside(next));
         if here >= 0.0 {
             kept.push(*point);
         }

@@ -8,6 +8,8 @@ mod corpus;
 mod crowd;
 #[cfg(test)]
 mod ground_first;
+mod large_art;
+mod large_seams;
 #[cfg(test)]
 mod pivots;
 #[cfg(test)]
@@ -27,6 +29,8 @@ pub use crowd::{
     CROWD_ATLAS_ID, CROWD_FRAME, CROWD_LAYER_IDS, CROWD_SHEET, CROWD_TILE, CROWD_TILES_ID, Crowd,
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
 };
+pub use large_art::large_art_world_scene;
+pub use large_seams::{SeamCase, seam_cases};
 pub use storey_cut::storey_cut_world_scene;
 pub use surfaces::surfaces_world_scene;
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};

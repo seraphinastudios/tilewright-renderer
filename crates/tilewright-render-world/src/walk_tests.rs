@@ -618,7 +618,7 @@ fn what_moves_or_goes_takes_its_shadow_with_it() {
 fn another_projection_checks_every_object_again() {
     let mut view = dark();
     let wide = WorldObject {
-        footprint: [2, 1],
+        footprint: [257, 1],
         ..WorldObject::new(
             SemanticId(90_000),
             [3, 3],
@@ -630,7 +630,7 @@ fn another_projection_checks_every_object_again() {
     view.objects.push(wide);
     let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
     world.frame(changes(&view), view.camera, 0).unwrap();
-    // Isometric ground covers one tile each.
+    // Isometric ground covers fewer tiles.
     let top_down = view.camera;
     view.camera.projection = Projection::Isometric {
         tile_width: 32,

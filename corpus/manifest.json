@@ -360,6 +360,28 @@
       }
     },
     {
+      "name": "world-large-art",
+      "width": 320,
+      "height": 224,
+      "clock_millis": 0,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 105,
+        "resource_requests": 4,
+        "uploaded_bytes": 12416,
+        "vertex_count": 630,
+        "vertex_allocation_bytes": 70560,
+        "target_allocation_bytes": 788480
+      },
+      "digests": {
+        "rgba8": "13e4fdf501f49c61680d786235361b3968c9258786670d25a43d1e7b4ea73c50",
+        "semantic_u32le": "ea830286d4c52652e4e51bc36e4860b9c95aba79cf479630ed0b5dda6f8a671c",
+        "depth_i16le": "88d94c791d61e1c072baa2d3466fe76bc0b561439b056e31780a1e1e9b150d8c",
+        "coverage_u8": "bacfff097342bcc2450cbdbbe499947096283de592c945c366443da7f3e0f38a"
+      }
+    },
+    {
       "name": "world-storey-cut",
       "width": 256,
       "height": 192,
@@ -367,11 +389,11 @@
       "maximum_rgba_channel_difference": 1,
       "performance": {
         "maximum_cpu_micros": 500000,
-        "quad_count": 96,
+        "quad_count": 100,
         "resource_requests": 4,
         "uploaded_bytes": 12416,
-        "vertex_count": 576,
-        "vertex_allocation_bytes": 64512,
+        "vertex_count": 600,
+        "vertex_allocation_bytes": 67200,
         "target_allocation_bytes": 540672
       },
       "digests": {

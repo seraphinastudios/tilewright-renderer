@@ -333,7 +333,7 @@ never depends on the order of earlier updates.
 - **Standing art** sits with its bottom centre on the front of its footprint,
   raised by the tile height and the object's `z`. With `linked_corners`,
   isometric art without faces is raised by the drawn ground there instead (see
-  Draw order). Multi-tile footprints order by their front tile.
+  Draw order). Art over several tiles draws in parts (Large art).
 - **Draw order.** Top-down scenes draw ground ranks first, then order by
   row. Isometric scenes walk the diagonals (x + y of an object's front tile)
   in slots. Slot k draws, each part by layer rank, sub-layer and column:
@@ -363,6 +363,41 @@ never depends on the order of earlier updates.
   the coordinates. A column range that lies wholly outside where ground can
   lie is skipped before any integer arithmetic, so no offset or zoom can
   overflow it.
+
+  Large art: isometric standing art over several tiles, pictures and faces
+  alike, draws in upright strips half a tile wide. Above each lies one front
+  side of one tile of its footprint, and the strip sorts as if it stood on that
+  tile, so what stands beside the rear of a long thing covers it. Art wider
+  than its footprint sorts with the outermost tile. What lies lower than all
+  ground that draws before a strip, such as the feet of art that does not follow
+  the edge of its footprint, draws with the front one instead, so no ground in
+  front cuts it. Halo, contact shadow, light and copies that show through are cut
+  in the same way and look like one; every strip has the object's identity.
+  Strips meet on whole pixels. Art no wider than its front tile stays whole, and
+  so does art that would fall into too many pieces.
+
+  Pixel-art ground ends in steps, which reach up to one art pixel over the line
+  a strip is cut along. The last art pixel of each strip above the ground in
+  front of it therefore draws right after that ground, before whoever stands
+  there. At a front corner of a tile, that ground may still cover up to two art
+  pixels of the lowest row of a wide foot, and a little more on slopes.
+
+  A footprint of several tiles is for things that fill those tiles from the
+  ground up, such as a wall or a table. What stands on one spot and only
+  spreads above, such as a tree, a lamp or a sign, gets the footprint of its
+  foot. Where standing art is cut at floors, a floor over some tiles of a
+  footprint ends the art above those only, and a floor beside the foot of a
+  tree leaves all of it whole.
+
+  Art that is `underfoot`, such as a bed, sorts one diagonal further back
+  wherever there is a tile of its footprint behind, so whoever stands on its
+  rear tile covers it. This fits things two tiles long or wide on level ground.
+  Larger floors are ground: isometric ground may cover up to 256 tiles. Each
+  draws the part of the picture over it at its own place and height, and those at
+  the rim what reaches beyond. Tiles share their edges, and no part of the
+  picture draws twice. A narrow band along the two front sides of each tile draws
+  with the next tile there, as other ground between them in the order would cover
+  it.
 
   Flat ground therefore no longer cuts standing art where its foot meets the
   next diagonal, and the art draws once, so translucent and glowing tall art
@@ -421,8 +456,9 @@ never depends on the order of earlier updates.
   Footprints of several tiles are cut half a tile's width at a time, each by
   the floor over the front tile there, so a tree half under a roof keeps its
   other half. Art wider than its footprint goes on as if the outer floor did.
-  Floors beside the art's tiles do not cut it: a large footprint still draws
-  over the floors in front of its rear tiles, as it draws after them.
+  Floors beside the art's tiles do not cut it, but those in front of its rear
+  tiles cover it there, as each strip of large art has its own place (Large
+  art).
   The cut applies to faces, turned and scaled art, halos, contact shadows and
   the copies that show through alike, and cut art cannot be picked there.
   Light, texture and shade stay where they were.
