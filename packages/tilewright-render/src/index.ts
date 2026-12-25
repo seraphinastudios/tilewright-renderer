@@ -61,6 +61,7 @@ export {
   type SlopeLightInput,
   type StretchInput,
   type WallsInput,
+  type WorldObjectChanges,
   type WorldObjectInput,
   type WorldOptions,
 } from './world.js';

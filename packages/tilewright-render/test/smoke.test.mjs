@@ -163,6 +163,12 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.notDeepEqual(litThrough.digests.rgba8, through.digests.rgba8);
     assert.equal(groundThrough, 'invalid-world');
     assert.deepEqual(terrain.digests, corpusCase('world-terrain').digests);
+    // Linking corners reaches the compiler, and closes the cracks of a hillside.
+    for (const { semanticEqual, depthEqual, coverageEqual } of result.joined) {
+      assert.ok(semanticEqual && depthEqual && coverageEqual);
+    }
+    const [apart, linked] = result.joined.map(({ cracks }) => cracks);
+    assert.ok(apart > 0 && linked === 0, `${apart} pixels open without links, ${linked} with them`);
     assert.deepEqual(lit.digests, corpusCase('world-light').digests);
     assert.deepEqual(storeys.digests, corpusCase('world-light-storeys').digests);
     assert.deepEqual(sky.digests, corpusCase('world-light-sky').digests);
@@ -348,6 +354,10 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual([gone.pixel, gone.picked], [[0, 0, 255, 255], { object: 6, ground }]);
     // An outline with the picture's pivot and its own edge lies right around it.
     assert.deepEqual(result.outlines, { apart: [], wrong: 36 });
+    // On linked slopes a window shows what the whole map does, wherever it is.
+    const { moves, different, unlinked } = result.windowed;
+    assert.ok(moves > 2 && unlinked > 0, `${moves} moves, unlinked ground differs by ${unlinked}`);
+    assert.deepEqual(different, []);
     assert.deepEqual(result.fading, [true, false]);
     assert.deepEqual([result.fadeCodes, result.ghostGone], [new Array(7).fill('none'), true]);
     if (process.env.TILEWRIGHT_REQUIRE_WEBGPU !== '0') {
