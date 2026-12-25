@@ -557,7 +557,8 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   world it shows the light of its `lightTile`, at most 8 tiles away. Set
   `wallTop` on the top of a wall, so that walls of its own level shade it from the
   sky the less the higher it lies in its storey, and at the storey's top not at
-  all; `shapes` do so themselves. It has no effect with more than 42 levels under
+  all; `shapes` do so themselves. If its `normals` differ, lamplight fades over it
+  from corner to corner of its tile. It has no effect with more than 42 levels under
   `facing`. A face that is rough, stands back from its tile's edge or sticks out
   past it takes the light a flat one there would once `side` says whether it
   belongs to the `south` or the `east` side; a level one with a `side`, for ground

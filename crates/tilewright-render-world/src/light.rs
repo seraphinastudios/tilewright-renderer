@@ -1812,6 +1812,8 @@ struct Inputs {
     topped: Vec<(i16, f32)>,
     /// The tiles whose light those show.
     tops: Arc<Shown>,
+    /// The tiles with rough ones.
+    rough: Vec<(i16, [i64; 2])>,
     storeys: Vec<(i16, f64)>,
     lights: BTreeMap<u32, Light>,
     brightness: Vec<f32>,
@@ -1860,38 +1862,52 @@ pub(crate) enum Part {
     Faced,
     /// That on the tops of walls.
     Tops,
+    /// The same for tops with a bent surface, see [`Plane::round`]. They name
+    /// the tiles around their own as well.
+    Rough,
 }
 
 /// Names the level at an index of a view's; a [`Part`] adds its number.
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) const fn level_name(index: usize) -> u16 {
-    index as u16 * 3
+    index as u16 * 4
 }
 
 /// The level that [`level_name`] named, and which of its light counts, given how
 /// high its storeys are. A top of a wall above that of its storey is as any face.
 fn level_of(light: &QuadLight, storeys: &[(i16, f64)], tall: &[f32]) -> (i16, Part) {
-    let index = usize::from(light.level / 3);
+    let index = usize::from(light.level / 4);
     let within = |at: &[f32; 3]| at[2] <= tall[index] * (1.0 + 1.0e-5);
-    let part = match light.level % 3 {
+    let part = match light.level % 4 {
         1 => Part::Faced,
         2 if tall[index] > 0.0 && light.at.iter().all(within) => Part::Tops,
+        // Bumps may rise above it.
+        3 if tall[index] >= 0.0 => Part::Rough,
         _ => Part::All,
     };
     (storeys[index].0, part)
 }
 
+/// The height of storeys as their tops count it: any will do if none is known.
+fn share_of(tall: f32) -> f32 {
+    if tall > 0.0 { tall } else { 1.0 }
+}
+
 /// How high the walls of each level reach, in units of the height at which
 /// lights are faded, or 0 if nothing says so. Without a sky it does not matter,
-/// nor with more levels than a field has layers for if all of them showed tops
-/// of walls: what is in view must not decide how those look.
+/// but to rough tops. It is -1 with more levels than a field has layers for if
+/// all of them showed tops of walls: what is in view must not decide how those
+/// look.
 #[allow(clippy::cast_possible_truncation)]
 fn tall(view: &WorldView, storeys: &[(i16, f64)], fade_height: f32) -> Vec<f32> {
     let full = f64::from(fade_height).max(1.0);
     let parts = 2 + usize::from(view.lighting.is_some_and(|lighting| lighting.facing));
     let room = storeys.len() * parts <= MAXIMUM_LIGHT_LEVELS as usize;
     let height = |index: usize| {
-        let Some(sky) = view.sky.filter(|_| room) else {
+        if !room {
+            return -full;
+        }
+        let Some(sky) = view.sky else {
             return 0.0;
         };
         storeys
@@ -2032,7 +2048,7 @@ impl Extent {
             match part {
                 Part::All => {}
                 Part::Faced => add(&mut extent.faced, number),
-                Part::Tops => add(&mut extent.topped, number),
+                Part::Tops | Part::Rough => add(&mut extent.topped, number),
             }
             for axis in 0..2 {
                 let [start, end] = [axis, axis + 2].map(|at| i64::from(light.tiles[at]));
@@ -2108,22 +2124,31 @@ pub(crate) fn light_quads(
     let size = span.map(|side| side as u32);
     let mut shown = Shown::new(first, size, &levels);
     let mut tops = Shown::new(first, size, &topped);
+    let mut rough = Vec::new();
     for quad in &mut *quads {
         let Some(light) = &mut quad.light else {
             continue;
         };
         let (number, part) = level_of(light, &storeys, &tall);
         let place = |levels: &[i16]| levels.binary_search(&number).unwrap_or(0);
-        if part == Part::Tops {
+        let topped_by = matches!(part, Part::Tops | Part::Rough);
+        if part == Part::Rough {
+            let tile = [0, 1]
+                .map(|axis| camera_tile[axis] + i64::from(light.tiles[axis]) + 1 - TILE_OFFSET);
+            if rough.last() != Some(&(number, tile)) {
+                rough.push((number, tile));
+            }
+        }
+        if topped_by {
             // From the ground's light to that above the walls, evenly.
-            let tall = tall[usize::from(light.level / 3)];
+            let tall = share_of(tall[usize::from(light.level / 4)]);
             for at in &mut light.at {
                 at[2] = (at[2] / tall).clamp(-65_536.0, 1.0);
             }
         }
         light.level = match part {
             Part::Faced => levels.len() + place(&faced),
-            Part::Tops => levels.len() + faced.len() + place(&topped),
+            Part::Tops | Part::Rough => levels.len() + faced.len() + place(&topped),
             Part::All => place(&levels),
         } as u16;
         for axis in 0..2 {
@@ -2142,14 +2167,19 @@ pub(crate) fn light_quads(
         }
         let corner = |from| [0, 1].map(|axis| first[axis] + i64::from(light.tiles[from + axis]));
         shown.add(place(&levels), corner(0), corner(2));
-        if part == Part::Tops {
+        if topped_by {
             tops.add(place(&topped), corner(0), corner(2));
         }
     }
+    rough.sort_unstable();
+    rough.dedup();
     let front = front(view.camera.projection);
     let share = |level: i16| {
         let place = storeys.binary_search_by_key(&level, |(level, _)| *level);
-        (level, place.map_or(0.0, |place| tall[place].min(1.0)))
+        (
+            level,
+            place.map_or(0.0, |place| share_of(tall[place]).min(1.0)),
+        )
     };
     let inputs = Inputs {
         lighting,
@@ -2161,6 +2191,7 @@ pub(crate) fn light_quads(
         faced,
         topped: topped.into_iter().map(share).collect(),
         tops: Arc::new(tops),
+        rough,
         storeys,
         lights: view.lights.clone(),
         brightness: flicker(view),
@@ -2276,6 +2307,8 @@ struct Changes {
     shown: Arc<Shown>,
     /// Per level of the field, by its squares row by row.
     squares: Vec<Vec<bool>>,
+    /// How far tiles show the light of others: rough tops do.
+    near: i64,
 }
 
 impl Changes {
@@ -2332,6 +2365,7 @@ impl Changes {
         Self {
             squares: squares.collect(),
             shown,
+            near: i64::from(!inputs.rough.is_empty()),
         }
     }
 
@@ -2348,9 +2382,13 @@ impl Changes {
         }
     }
 
-    /// Notes a tile of a level.
-    fn tile(&mut self, level: i16, tile: [i64; 2]) {
-        self.square(level, tile.map(|side| side.div_euclid(FIELD_STEP)));
+    /// Notes a tile of a level, and those that show its light.
+    fn tile(&mut self, level: i16, [x, y]: [i64; 2]) {
+        let near = self.near;
+        for tile in [[-near, -near], [near, -near], [-near, near], [near; 2]] {
+            let tile = [x + tile[0], y + tile[1]];
+            self.square(level, tile.map(|side| side.div_euclid(FIELD_STEP)));
+        }
     }
 
     /// Notes all tiles that a mask lights.
@@ -2400,6 +2438,13 @@ impl Changes {
     /// Notes the tiles near those where walls, fog or the share of ambient light
     /// differ from the last field's.
     fn fields(&mut self, inputs: &Inputs, last: &Inputs) {
+        for [some, others] in [[inputs, last], [last, inputs]] {
+            for tile in &some.rough {
+                if others.rough.binary_search(tile).is_err() {
+                    self.tile(tile.0, tile.1);
+                }
+            }
+        }
         for level in &inputs.levels {
             // Fog counts from the tiles beside a tile.
             let fog = [last, inputs].map(|inputs| inputs.fog.get(level));
@@ -2412,7 +2457,8 @@ impl Changes {
             // look at the tiles around them. Without shares, walls say nothing.
             let ambient = [last, inputs].map(|inputs| inputs.ambient.get(level));
             let walls = [last, inputs].map(|inputs| inputs.walls.get(level));
-            if ambient[0] != ambient[1] || ambient[1].is_some() && walls[0] != walls[1] {
+            let count = ambient[1].is_some() || self.near > 0;
+            if ambient[0] != ambient[1] || count && walls[0] != walls[1] {
                 self.around(inputs, *level, 2, |tile| {
                     [0, 1].map(|index| {
                         (
@@ -2428,6 +2474,7 @@ impl Changes {
 
 /// Refreshes the masks of the lights in reach, and lays out every level. What
 /// did not change is taken from the last field.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Within a field.
 fn field(
     inputs: &Inputs,
     last: Option<&(Inputs, Arc<LightField>)>,
@@ -2473,6 +2520,12 @@ fn field(
             {
                 let layer = inputs.levels.len() + inputs.faced.len() + tops;
                 let share = Some(inputs.topped[tops].1);
+                light.round(*level, square, &mut sums);
+                if light.sky.is_none() {
+                    let span = light.span(square);
+                    let span = span.map(|at| at.map(|side| side as usize * steps as usize));
+                    layers.copy(&mut samples, [index, layer], span);
+                }
                 light.write(square, share, &sums, layers.of(&mut samples, layer));
             }
             if let Some(faces) = faces {
@@ -2599,6 +2652,15 @@ impl Layers {
     fn of<'a>(&self, samples: &'a mut [[u16; 4]], index: usize) -> &'a mut [[u16; 4]] {
         let count = 2 * self.across * self.down;
         &mut samples[index * count..][..count]
+    }
+
+    /// Copies a span of samples from one level to another.
+    fn copy(&self, samples: &mut [[u16; 4]], levels: [usize; 2], span: [[usize; 2]; 2]) {
+        let [[left, top], [right, bottom]] = span;
+        for row in (top..bottom).flat_map(|row| [row, self.down + row]) {
+            let [from, to] = levels.map(|level| (2 * level * self.down + row) * self.across);
+            samples.copy_within(from + left..from + right, to + left);
+        }
     }
 
     /// The samples of a field before anything is worked out: those of the last
@@ -2844,6 +2906,90 @@ impl<'a> Plane<'a> {
         }
     }
 
+    /// Gives tiles with rough tops the lamplight of their corners instead, evenly
+    /// from one to the next, so that all that meet at a corner agree there. It is
+    /// that of the brightest open tile at the corner, and none within solid ones.
+    /// Without a sky, notes only these as touched: the light on tops is that of
+    /// the level itself everywhere else, and is copied from there.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    fn round(&self, level: i16, square: [i64; 2], sums: &mut Sums) {
+        let steps = self.inputs.lighting.steps as usize;
+        let samples = || (0..steps).flat_map(|y| (0..steps).map(move |x| [x, y]));
+        // Tiles go by their x first.
+        let of = |x: i64| (level, [square[0] * FIELD_STEP + x, i64::MIN]);
+        let rough = &self.inputs.rough;
+        let [from, to] = [0, FIELD_STEP].map(|x| rough.partition_point(|tile| *tile < of(x)));
+        if self.sky.is_none() {
+            sums.touched.fill(false);
+        }
+        let mut lamps = Vec::new();
+        for (_, tile) in &rough[from..to] {
+            if tile[1].div_euclid(FIELD_STEP) != square[1] {
+                continue;
+            }
+            let [column, row] = tile.map(|side| side.rem_euclid(FIELD_STEP) as usize);
+            // The tiles around it, row by row.
+            let around = AROUND.map(|[x, y]| [tile[0] + x, tile[1] + y]);
+            let open = around.map(|tile| !solid(self.wall(tile)));
+            // By lamp, the light at each corner on the ground and high up.
+            lamps.clear();
+            for lamp in &self.lamps {
+                let Reach { origin, size } = lamp.mask.reach;
+                let [left, top] = [0, 1].map(|axis| tile[axis] - origin[axis]);
+                if left < -1 || top < -1 || left > size[0] as i64 || top > size[1] as i64 {
+                    continue;
+                }
+                let light = [&lamp.lit.ground, &lamp.lit.raised].map(|values| {
+                    CORNERS.map(|[x, y]| {
+                        let shown = CORNERS.map(|[right, below]| {
+                            // The tile beside the corner that has it at its own
+                            // right or left, and below or above.
+                            let place = (y + 1 - below) * 3 + x + 1 - right;
+                            let at = [around[place][0] - origin[0], around[place][1] - origin[1]];
+                            let [column, row] =
+                                at.map(|side| usize::try_from(side).unwrap_or(usize::MAX));
+                            if !open[place] || column >= size[0] || row >= size[1] {
+                                return 0.0;
+                            }
+                            let last = steps - 1;
+                            let line = (row * steps + below * last) * size[0] * steps;
+                            let at = line + column * steps + right * last;
+                            values.get(at).copied().unwrap_or(0.0)
+                        });
+                        shown.into_iter().fold(0.0, f32::max)
+                    })
+                });
+                if light != [[0.0; 4]; 2] {
+                    lamps.push((light, lamp.color));
+                }
+            }
+            for (number, plane) in sums.planes.iter_mut().enumerate() {
+                // What each corner has of all lamps.
+                let corners: [[f32; 3]; 4] = std::array::from_fn(|corner| {
+                    lamps.iter().fold([0.0; 3], |sum, (light, color)| {
+                        let light = light[number][corner];
+                        std::array::from_fn(|channel| sum[channel] + light * color[channel])
+                    })
+                });
+                for [x, y] in samples() {
+                    let [right, below] = [x, y].map(|at| at as f32 / (steps - 1) as f32);
+                    // Exact at both ends, so that neighbours agree.
+                    let mix = |a: f32, b: f32, at: f32| a * (1.0 - at) + b * at;
+                    let at = (row * steps + y) * SIDE * steps + column * steps + x;
+                    plane[at] = std::array::from_fn(|channel| {
+                        let [a, b, c, d] = corners.map(|corner| corner[channel]);
+                        mix(mix(a, b, right), mix(c, d, right), below)
+                    });
+                }
+            }
+            sums.touched[row * SIDE + column] = true;
+        }
+    }
+
     /// Writes the ground plane and then the raised one on a square, with what
     /// [`Self::sum`] gave for it. Given a
     /// share, writes the light at the top of the walls instead of the raised
@@ -2870,14 +3016,18 @@ impl<'a> Plane<'a> {
         for (row, column) in (span[0][1]..span[1][1])
             .flat_map(|row| (span[0][0]..span[1][0]).map(move |column| (row, column)))
         {
+            let within = [column - from[0], row - from[1]].map(|side| side as usize);
+            let lamps = sums.touched[within[1] * tiles + within[0]];
+            // See `round`: the light of these is there.
+            if tops.is_some() && self.sky.is_none() && !lamps {
+                continue;
+            }
             #[cfg(test)]
             WRITTEN.set(WRITTEN.get() + 1);
             let tile = [self.inputs.origin[0] + column, self.inputs.origin[1] + row];
-            let within = [column - from[0], row - from[1]].map(|side| side as usize);
             let (row, column) = (row as usize, column as usize);
             let shares = self.shares(tile);
             let sight = self.sight(tile);
-            let lamps = sums.touched[within[1] * tiles + within[0]];
             let plain = !lamps && shares.is_none() && sight.is_none();
             // A tile with the same light all over is worked out once.
             let even = match self.sky {
@@ -3153,6 +3303,9 @@ impl<'a> Plane<'a> {
     }
 }
 
+/// The corners of a tile, row by row.
+const CORNERS: [[usize; 2]; 4] = [[0, 0], [1, 0], [0, 1], [1, 1]];
+
 /// The 3 × 3 tiles around one, row by row.
 const AROUND: [[i64; 2]; 9] = [
     [-1, -1],
@@ -3343,6 +3496,7 @@ mod tests {
             let levels = LEVELS.map(|(level, _)| level);
             let shown = Shown::all([-500; 2], [1_500; 2], &levels);
             let mut changes = Changes {
+                near: 0,
                 squares: shown
                     .levels
                     .iter()

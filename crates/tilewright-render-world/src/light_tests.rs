@@ -3117,36 +3117,282 @@ fn ground_in_a_cut_corner_has_the_shadow_in_front_of_it() {
     assert!(seen[0] > 4 && seen[1] > 4, "{seen:?}");
 }
 
-/// The tops of a mass of rock show the lamplight in front of it, back to its
-/// edge, and as far as it goes that of a lamp behind; its sides do not show that.
-#[test]
-fn tops_of_natural_rock_are_lit_from_the_front_to_the_back() {
-    let tiles: Vec<_> = (5..=7).flat_map(|y| (5..=7).map(move |x| [x, y])).collect();
-    let top = |face: &ObjectFace| face.wall_top;
-    let view = rocks(ISOMETRIC, &tiles, [8.75, 8.5], 6.0);
-    for facing in [false, true] {
-        let light = |tile| {
-            let lights = on_rock(&view, &tiles, tile, facing, top);
-            assert_eq!(lights.len(), 16);
-            lights.iter().map(|(_, light)| light[0]).collect::<Vec<_>>()
+/// A view of rock on these tiles, each an object that stands on its own.
+fn massif(tiles: &[[i64; 2]], lamp: [f64; 2], radius: f32) -> WorldView {
+    let mut view = rocks(ISOMETRIC, tiles, lamp, radius);
+    let lighting = view.lighting.as_mut().unwrap();
+    (lighting.tile_height, lighting.fade_height) = (36.0, 96.0);
+    for (id, tile) in (5_000..).zip(tiles) {
+        stand(&mut view, *tile, craggy(tiles, *tile));
+        view.objects.last_mut().unwrap().semantic_id = SemanticId(id);
+    }
+    view
+}
+
+/// The light on the tops of rock: per tile, all its samples high up, and what a
+/// renderer looks up at each point of its faces.
+type Tops = BTreeMap<[u16; 2], (Vec<[u16; 4]>, BTreeMap<[i64; 2], f32>)>;
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn rock_tops(view: &WorldView) -> Tops {
+    let lit = scene(view);
+    let field = lit.light().unwrap();
+    let steps = field.steps() as usize;
+    let [width, height] = field.size().map(|side| side as usize * steps);
+    let mut tops = Tops::new();
+    for quad in lit.quads() {
+        let object = view
+            .objects
+            .iter()
+            .find(|o| o.semantic_id == quad.semantic_id);
+        let face = object.and_then(|object| object.faces.get(usize::from(quad.part)));
+        let Some(light) = quad
+            .light
+            .filter(|_| face.is_some_and(|face| face.wall_top))
+        else {
+            continue;
         };
-        let [front, back] = [[7, 7], [5, 5]].map(light);
-        assert!(back.iter().all(|light| *light > 0.2), "{back:?}");
-        let corner = |lights: &[f32]| lights.iter().copied().fold(0.0, f32::max);
-        near(corner(&front), corner(&back));
+        // Its own tile, whichever others it may look at.
+        let own = (0..2).map(|axis| {
+            let middle = light.at.iter().map(|at| at[axis]).sum::<f32>() / 4.0;
+            middle.floor() as u16
+        });
+        let tile = <[u16; 2]>::try_from(own.collect::<Vec<_>>()).unwrap();
+        let plane = (usize::from(light.level) * 2 + 1) * height;
+        let sample = |tile: [u16; 2], x: usize, y: usize| {
+            let [column, row] = tile.map(|side| usize::from(side) * steps);
+            field.samples()[(plane + row + y) * width + column + x]
+        };
+        let (samples, points) = tops.entry(tile).or_default();
+        *samples = (0..steps * steps)
+            .map(|at| sample(tile, at % steps, at / steps))
+            .collect();
+        for at in light.at {
+            let tile = [0, 1].map(|axis| {
+                let tile = (at[axis] + 1.0 / 1_023.0).floor() as u16;
+                tile.clamp(light.tiles[axis], light.tiles[axis + 2] - 1)
+            });
+            let within = [0, 1].map(|axis| {
+                (at[axis] - f32::from(tile[axis])).clamp(0.0, 1.0) * (steps - 1) as f32
+            });
+            let low = within.map(|at| (at as usize).min(steps - 2));
+            let part = [0, 1].map(|axis| within[axis] - low[axis] as f32);
+            let red = |x, y| f32::from(sample(tile, low[0] + x, low[1] + y)[0]) / LIGHT_STEPS;
+            let mix = |a: f32, b: f32, at: f32| a + (b - a) * at;
+            let shown = mix(
+                mix(red(0, 0), red(1, 0), part[0]),
+                mix(red(0, 1), red(1, 1), part[0]),
+                part[1],
+            );
+            let point = [0, 1].map(|axis| (at[axis] * 4_096.0).round() as i64);
+            points.insert(point, shown);
+        }
     }
-    let deep: Vec<_> = (0..12).flat_map(|y| (6..12).map(move |x| [x, y])).collect();
-    let view = rocks(ISOMETRIC, &deep, [5.25, 6.5], 3.0);
-    for facing in [false, true] {
-        let lights = on_rock(&view, &deep, [6, 6], facing, top);
-        assert!(lights.iter().all(|(_, light)| light[0] > 0.0), "{lights:?}");
+    tops
+}
+
+/// Rock around a room, on four diagonals.
+fn diagonals() -> Vec<[i64; 2]> {
+    let tiles = (0..12_i64).flat_map(|y| (0..12_i64).map(move |x| [x, y]));
+    tiles
+        .filter(|[x, y]| [4, 5].contains(&((2 * x - 11).abs() / 2 + (2 * y - 11).abs() / 2)))
+        .collect()
+}
+
+#[test]
+fn tops_of_natural_rock_agree_where_they_meet() {
+    let mass: Vec<_> = (4..8).flat_map(|y| (3..8).map(move |x| [x, y])).collect();
+    for (tiles, lamp) in [
+        (&diagonals(), [5.5, 5.5]),
+        (&diagonals(), [5.0, 6.0]),
+        (&mass, [2.25, 5.5]),
+        (&mass, [9.0, 8.5]),
+    ] {
+        let mut view = massif(tiles, lamp, 7.0);
+        for sky in [
+            None,
+            Some(Sky {
+                wall_height: 20.0,
+                ..Sky::default()
+            }),
+        ] {
+            view.sky = sky;
+            let tops = rock_tops(&view);
+            assert_eq!(tops.len(), tiles.len());
+            let steps = (tops.values().next().unwrap().0.len()).isqrt();
+            let (mut met, mut lit, mut worst) = (0, 0, 0.0_f32);
+            for ([x, y], (own, points)) in &tops {
+                lit += u32::from(own.iter().any(|light| light[0] != own[0][0]));
+                for (next, down) in [([x + 1, *y], false), ([*x, y + 1], true)] {
+                    let Some((next, others)) = tops.get(&next) else {
+                        continue;
+                    };
+                    for at in 0..steps {
+                        let (last, first) = if down {
+                            ((steps - 1) * steps + at, at)
+                        } else {
+                            (at * steps + steps - 1, at * steps)
+                        };
+                        assert_eq!(own[last], next[first], "{x} {y} {at}");
+                    }
+                    for (place, light) in points {
+                        if let Some(other) = others.get(place) {
+                            worst = worst.max((light - other).abs());
+                            met += 1;
+                        }
+                    }
+                }
+            }
+            assert!(worst < 1.0e-5, "{worst}");
+            assert!(met > 40 && lit > 3, "{met} {lit}");
+        }
     }
-    let view = rocks(ISOMETRIC, &tiles, [4.25, 6.5], 3.0);
+}
+
+/// Whichever side the lamp is on; and rock's sides do not show one behind it.
+#[test]
+fn light_on_rock_ends_one_row_from_its_edge() {
+    let mass: Vec<_> = (3..9).flat_map(|y| (3..9).map(move |x| [x, y])).collect();
+    for (lamp, near) in [([2.25, 5.5], [3, 5]), ([9.75, 5.5], [8, 5])] {
+        for facing in [false, true] {
+            let mut view = massif(&mass, lamp, 6.0);
+            view.lighting.as_mut().unwrap().facing = facing;
+            let ambient = massif(&mass, [100.0; 2], 1.0);
+            let (lit, dark) = (rock_tops(&view), rock_tops(&ambient));
+            let first = lit.keys().next().copied().unwrap();
+            let light = |tops: &Tops, tile: [u16; 2]| {
+                let at = [0, 1].map(|axis| first[axis] + tile[axis] - 3);
+                tops[&at].0.iter().map(|light| light[0]).max().unwrap()
+            };
+            let dark = dark.values().next().unwrap().0[0][0];
+            assert!(light(&lit, near) > dark + 1_000);
+            for tile in (3..9).flat_map(|y| (3..9).map(move |x| [x, y])) {
+                if tile[0] != near[0] {
+                    assert_eq!(light(&lit, tile), dark, "{tile:?}");
+                }
+            }
+        }
+    }
+    let view = rocks(ISOMETRIC, &mass, [2.25, 5.5], 6.0);
     for side in [Side::South, Side::East] {
-        let lights = on_rock(&view, &tiles, [7, 7], true, |face| upright(face, side));
+        let lights = on_rock(&view, &mass, [8, 8], true, |face| upright(face, side));
         assert!(
             lights.iter().all(|(_, light)| light[0] == 0.0),
             "{lights:?}"
         );
     }
+}
+
+#[test]
+fn kept_light_on_rock_is_that_of_a_fresh_view() {
+    let home = diagonals();
+    let mut view = massif(&home, [5.5, 5.5], 6.0);
+    view.objects.sort_by_key(|object| object.semantic_id);
+    (view.camera.width, view.camera.height) = (120, 100);
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut update = changes(&view);
+    update.lights.insert(1, Some(view.lights[&1]));
+    update.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+    let mut state = 7_u32;
+    let mut next = |bound: u32| {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (state >> 16) % bound
+    };
+    let mut tops = 0;
+    for step in 0..500 {
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        assert!(kept.light() == scene(&view).light(), "step {step}");
+        tops += u32::from(kept.light().is_some_and(|light| light.levels() > 1));
+        update = WorldUpdate::default();
+        match next(6) {
+            0 => {
+                // Rock comes or goes, without its wall.
+                let id = SemanticId(5_000 + next(8));
+                if view.objects.iter().any(|object| object.semantic_id == id) {
+                    view.objects.retain(|object| object.semantic_id != id);
+                    update.remove(id);
+                } else {
+                    let tile = home[usize::try_from(id.0 - 5_000).unwrap()];
+                    stand(&mut view, tile, craggy(&home, tile));
+                    (view.camera.width, view.camera.height) = (120, 100);
+                    let object = view.objects.last_mut().unwrap();
+                    object.semantic_id = id;
+                    update.put(object.clone());
+                    view.objects.sort_by_key(|object| object.semantic_id);
+                }
+            }
+            1 | 2 => {
+                let mut field = WallField::clone(&view.walls[&0]);
+                let [x, y] = [next(12), next(12)].map(|side| side as usize);
+                let tile = &mut field.tiles[y * SIDE as usize + x];
+                *tile = if next(2) > 0 {
+                    solid()
+                } else {
+                    Wall::default()
+                };
+                view.walls.insert(0, Arc::new(field));
+                update.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+            }
+            3 => {
+                let at = [next(48), next(48)].map(|side| f64::from(side) / 4.0);
+                view.lights
+                    .insert(next(2), Light::new(at, 1.5 + next(5) as f32, [1.0; 3]));
+                let lights = view.lights.iter();
+                update.lights = lights.map(|(id, light)| (*id, Some(*light))).collect();
+            }
+            4 => {
+                view.sky = (next(2) > 0).then(|| Sky {
+                    wall_height: 20.0,
+                    ..Sky::default()
+                });
+                update.sky = Some(view.sky);
+            }
+            _ => view.camera.center = [next(24), next(24)].map(|side| f64::from(side) - 6.0),
+        }
+    }
+    assert!(tops > 100, "{tops}");
+}
+
+/// Without a sky, only tiles with rough tops are worked out for the light on tops.
+/// Under one that gives no light, all are.
+#[test]
+fn light_on_tops_is_the_same_whether_copied_or_worked_out() {
+    let home = diagonals();
+    let mut differ = 0;
+    for (step, lamp) in [[5.5, 5.5], [5.0, 6.0], [1.25, 9.5], [11.5, 4.75]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut view = massif(&home, lamp, 7.0);
+        let lighting = view.lighting.as_mut().unwrap();
+        lighting.facing = step % 2 == 0;
+        lighting.ambient = [0.3, 0.4, 0.5];
+        lighting.fade = 0.4;
+        let mut tiles = vec![[u8::MAX; 3]; 144];
+        tiles[30..70].fill([90, 160, 10]);
+        let ambient = AmbientField {
+            origin: [0, 0],
+            width: 12,
+            height: 12,
+            tiles,
+        };
+        view.ambient.insert(0, Arc::new(ambient));
+        let copied = scene(&view);
+        view.sky = Some(Sky {
+            open: [0.0; 3],
+            wall_height: 96.0,
+            ..Sky::default()
+        });
+        let whole = scene(&view);
+        let light = copied.light().unwrap();
+        assert!(copied.light() == whole.light(), "{lamp:?}");
+        // The ordinary light and that on tops, which comes last.
+        let level = light.samples().len() / light.levels() as usize;
+        let (first, last) = (
+            &light.samples()[..level],
+            light.samples().rchunks(level).next(),
+        );
+        differ += u32::from(Some(first) != last);
+    }
+    assert_eq!(differ, 4);
 }

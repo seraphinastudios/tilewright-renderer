@@ -191,7 +191,7 @@ never depends on the order of earlier updates.
   at and so take the light in front. Level faces with a side move onto the
   pixel grid as the ground art of their tile does, so they cover it texel for
   texel. All faces of its sides name their side, and its top is a wall top, so
-  light does not depend on bumps. Of a far side, which shows only in a cut
+  light does not depend on bumps; see *Rough tops* below. Of a far side, which shows only in a cut
   corner, the light is that of the side beside it. Light, sight and picking keep
   to tiles.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
@@ -275,6 +275,17 @@ never depends on the order of earlier updates.
     front. It looks two tiles far, enough for 3 × 3 solid ones; behind that
     nothing changes. The light of the sky and shares of ambient
     light do not follow this, as the sky lights such a top from above.
+  - *Rough tops.* A top of a wall whose normals differ, as rock's do, takes its
+    lamplight from the corners of its tile, evenly from one to the next. A
+    corner has that of the brightest open tile that touches it, and none if all
+    four are solid. So all tiles that meet at a corner agree there, light fades
+    over the wall from a lit room to the dark outside, and it goes one row deep
+    into a mass of rock. Such faces may also look at the tiles around their own,
+    as rock moves points a little way over the edge. Their light is a layer of
+    its own, that of the tops of walls; without a sky it is a copy of the
+    level's, in which only these tiles are worked out again. The light of
+    the sky and shares of ambient light are those of any solid tile. With more
+    than 42 levels under `facing` these tops are lit as other solid tiles are.
   - *Tops of walls.* A face marked as the top of a wall (`ObjectFace::wall_top`,
     which wall shapes set on theirs) is not shaded by walls of its own level. It
     goes evenly from the light on the ground to the sky's light above the walls
