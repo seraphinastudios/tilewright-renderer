@@ -164,6 +164,9 @@ in all. `Particle::drawn` gives that form, which every renderer uses.
 | `Ring` | 16 | 0.8 to 1.3 |
 | `Flake` | 24 | 0.5 to 2 |
 
+So a flake under about 6 pixels across is drawn faint: use `Spot` for small snow.
+Art keeps its size, and art smaller than a pixel may blink as a quad does.
+
 Everything about a pixel is worked out in whole numbers, and the colour is
 multiplied with the opacity before it reaches the blending unit. That leaves it a
 single product to round, which no value puts in doubt. Where the unit rounds it to
