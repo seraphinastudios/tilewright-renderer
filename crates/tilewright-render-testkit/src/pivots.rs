@@ -48,7 +48,8 @@ fn trimmed_art_draws_as_the_whole_does() {
         lit_world_view(256, 192),
     ];
     for (index, mut view) in views.into_iter().enumerate() {
-        for zoom in [1.0, 2.0, 3.0] {
+        // The last ones make texels that are not whole pixels wide.
+        for zoom in [1.0, 2.0, 3.0, 0.75, 1.1, 1.25, 1.5] {
             view.camera.zoom = zoom;
             // Light bends along the sides of the wide ones.
             for (object, footprint) in view
@@ -59,6 +60,7 @@ fn trimmed_art_draws_as_the_whole_does() {
             {
                 object.footprint = footprint;
                 object.offset_px = [2.0, -1.0];
+                object.animation.frames[0].pivot = Some([8.0, 40.0]);
                 if !object.double_draw {
                     object.scale = [2.0, 1.0];
                     object.show_through = 0.5;
@@ -83,8 +85,10 @@ fn trimmed_art_draws_as_the_whole_does() {
                 .zip(&trimmed.rgba8)
                 .map(|(whole, trimmed)| whole.abs_diff(*trimmed))
                 .max();
-            // Light is interpolated between other corners.
-            assert!(most <= Some(1), "{index} at {zoom}: {most:?}");
+            // Light is interpolated between other corners, which lie on parts
+            // of a pixel at the last zooms.
+            let allowed = if zoom.fract() == 0.0 { 1 } else { 2 };
+            assert!(most <= Some(allowed), "{index} at {zoom}: {most:?}");
         }
     }
 }

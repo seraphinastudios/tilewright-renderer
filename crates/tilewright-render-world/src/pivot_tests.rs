@@ -7,9 +7,9 @@
 
 use super::{
     Anchor, Animation, AnimationError, AnimationFrame, Camera, ContactShadow, Error, GlowEffect,
-    HeightField, Lighting, MAXIMUM_PIVOT, Projection, RetainedWorld, Shadow, Sky, SkyLight,
-    WorldObject, WorldUpdate, WorldView, compile,
-    tests::{field, ground, iso_view, quads_of, reached, sunk, texture},
+    HeightField, Lighting, MAXIMUM_PIVOT, ObjectFace, Projection, Projector, RetainedWorld, Shadow,
+    Sky, SkyLight, WorldObject, WorldUpdate, WorldView, compile,
+    tests::{field, ground, ground_first_view, iso_view, quads_of, reached, sunk, texture},
 };
 use tilewright_scene::{Quad, SceneLimits, SemanticId, TextureRect};
 
@@ -121,9 +121,9 @@ fn a_pivot_is_the_bottom_centre_unless_it_says_otherwise() {
     for (width, height) in [(40, 60), (33, 47)] {
         #[allow(clippy::cast_precision_loss)]
         let bottom_centre = [width as f32 / 2.0, height as f32];
-        for zoom in [0.75, 1.0, 2.0, 3.3] {
+        for zoom in [0.75, 1.0, 2.0, 3.3, 4.0] {
             let mut object = figure([0, 0], width, height);
-            object.scale = [1.7, 0.6];
+            object.scale = [2.0, 0.5];
             object.offset_px = [3.3, -2.0];
             object.rotation_degrees = 20.0;
             object.glow = Some(GlowEffect {
@@ -137,7 +137,21 @@ fn a_pivot_is_the_bottom_centre_unless_it_says_otherwise() {
                 let plain = project(plain.clone());
                 let mut named = plain.clone();
                 named.objects[0] = pivoted(named.objects[0].clone(), Some(bottom_centre));
-                assert_eq!(quads_of(&plain, FIGURE), quads_of(&named, FIGURE));
+                let [plain, named] = [plain, named].map(|view| quads_of(&view, FIGURE));
+                assert_eq!(plain.len(), 2);
+                if [2.0, 4.0].contains(&zoom) {
+                    assert_eq!(plain, named);
+                    continue;
+                }
+                // At other sizes the pivot is snapped instead of the corner.
+                for (plain, named) in plain.iter().zip(&named) {
+                    let corners = plain.positions.as_flattened().iter();
+                    assert!(
+                        corners
+                            .zip(named.positions.as_flattened())
+                            .all(|(plain, named)| (plain - named).abs() < 1.01)
+                    );
+                }
             }
         }
     }
@@ -154,7 +168,7 @@ fn a_pivot_scales_with_the_art_and_moves_its_glow() {
     });
     let corners = |pivot| {
         let mut view = iso_view(vec![pivoted(object.clone(), pivot)], HeightField::empty());
-        view.camera.zoom = 3.0;
+        view.camera.zoom = 2.0;
         view.camera.width = 960;
         view.camera.height = 960;
         let quads = quads_of(&view, FIGURE);
@@ -166,8 +180,85 @@ fn a_pivot_scales_with_the_art_and_moves_its_glow() {
     let after = corners(Some([17.0, 26.0]));
     let outside = corners(Some([-3.0, 50.0]));
     for (before, (after, outside)) in before.into_iter().zip(after.into_iter().zip(outside)) {
-        assert_eq!(after, [before[0] - 42.0, before[1] + 6.0]);
-        assert_eq!(outside, [before[0] + 78.0, before[1] - 30.0]);
+        assert_eq!(after, [before[0] - 28.0, before[1] + 4.0]);
+        assert_eq!(outside, [before[0] + 52.0, before[1] - 20.0]);
+    }
+}
+
+/// The texel of the untrimmed 33 × 48 art that each pixel centre along an
+/// axis takes from a frame trimmed by `cut` px, as renderers work it out.
+fn texels(quad: &Quad, axis: usize, cut: u32) -> Vec<(u32, u32)> {
+    let (start, end) = (quad.positions[0][axis], quad.positions[2][axis]);
+    #[allow(clippy::cast_precision_loss)]
+    let size = ([33, 48][axis] - cut) as f32;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    (0..400_u32)
+        .filter(|pixel| (start..end).contains(&(*pixel as f32 + 0.5)))
+        .map(|pixel| {
+            let along = (pixel as f32 + 0.5 - start) / (end - start);
+            (pixel, (along * size).floor() as u32 + cut)
+        })
+        .collect()
+}
+
+/// Frames that show parts of one picture and name one point of it put every
+/// texel on the same pixels, also where a texel is not a whole number of
+/// pixels wide.
+#[test]
+fn trimmed_frames_hold_still_at_every_size() {
+    for (zoom, scale) in [
+        (1.0, 1.0),
+        (3.0, 1.0),
+        (1.0, 0.75),
+        (1.1, 1.0),
+        (1.25, 1.0),
+        (1.5, 1.0),
+        (1.5, 1.5),
+        (2.0, 1.3),
+        (0.6, 1.0),
+    ] {
+        for project in [|view| view, from_above] {
+            for camera in 0..40 {
+                let shown = |cut: u32| {
+                    let mut object = figure([0, 0], 33, 48);
+                    let rect = TextureRect {
+                        x: cut,
+                        y: cut,
+                        width: 33 - cut,
+                        height: 48 - cut,
+                    };
+                    #[allow(clippy::cast_precision_loss)]
+                    let pivot = [16.0 - cut as f32, 45.5 - cut as f32];
+                    object.animation.frames = vec![AnimationFrame {
+                        pivot: Some(pivot),
+                        ..AnimationFrame::part(texture(2, 33, 48), rect, 0)
+                    }];
+                    object.scale = [scale; 2];
+                    let mut view = project(iso_view(vec![object], HeightField::empty()));
+                    view.camera.zoom = zoom;
+                    view.camera.center[0] += f64::from(camera) * 0.013;
+                    (view.camera.width, view.camera.height) = (400, 400);
+                    quads_of(&view, FIGURE)[0]
+                };
+                let whole = shown(0);
+                for cut in 1..=5 {
+                    let trimmed = shown(cut);
+                    for axis in [0, 1] {
+                        let mut expected = texels(&whole, axis, 0);
+                        expected.retain(|(_, texel)| *texel >= cut);
+                        assert_eq!(
+                            texels(&trimmed, axis, cut),
+                            expected,
+                            "zoom {zoom}, scale {scale}, camera {camera}, {cut} px, axis {axis}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -189,8 +280,8 @@ fn a_pivot_moves_the_picture_as_an_offset_does() {
                 let moved_by_pivot = pivoted(object, Some([10.0 - right, 40.0 - down]));
                 let quads = |object| {
                     let mut view = iso_view(vec![object], HeightField::empty());
-                    view.camera.zoom = 1.5;
-                    view.camera.width = 640;
+                    view.camera.zoom = 2.0;
+                    view.camera.width = 960;
                     view.camera.height = 480;
                     view.lighting = Some(Lighting::default());
                     quads_of(&view, FIGURE)
@@ -290,6 +381,94 @@ fn narrow_ground_art_lies_where_its_pivot_says() {
     }
 }
 
+/// Art 16 px high is cut into rows of 4 px where it bends, so a pivot 4 px
+/// higher puts each row where the next one was.
+#[test]
+fn ground_art_lies_as_low_as_its_pivot_says() {
+    for zoom in [1.0, 1.5, 3.0] {
+        for heights in [[0; 4], [0, 9, 4, 2]] {
+            let quads = |down: f32| {
+                let mut tile = ground(1, [0, 0]);
+                tile.animation = Animation::still(texture(1, 48, 16));
+                let heights = field([0, 0], 2, 2, &heights.map(Some));
+                let mut view = iso_view(vec![pivoted(tile, Some([24.0, down]))], heights);
+                view.camera.zoom = zoom;
+                (view.camera.width, view.camera.height) = (640, 640);
+                quads_of(&view, 1)
+            };
+            let (low, lower) = (quads(16.0), quads(12.0));
+            let pairs: Vec<_> = if heights == [0; 4] {
+                assert_eq!((low.len(), lower.len()), (1, 1));
+                let mut moved = low[0].positions;
+                for corner in &mut moved {
+                    corner[1] += 4.0 * zoom;
+                }
+                vec![(lower[0].positions, moved)]
+            } else {
+                assert_eq!((low.len(), lower.len()), (16, 16));
+                let next = low[4..].iter().map(|quad| quad.positions);
+                lower.iter().map(|quad| quad.positions).zip(next).collect()
+            };
+            for (is, should) in pairs {
+                assert!(
+                    is.as_flattened()
+                        .iter()
+                        .zip(should.as_flattened())
+                        .all(|(is, should)| (is - should).abs() < 1.0e-3),
+                    "zoom {zoom}: {is:?}, {should:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Frames of one size are checked each by itself if their pivots differ.
+#[test]
+fn a_frame_whose_pivot_reaches_too_far_is_refused_at_every_clock() {
+    let compiled = |pivots: &[f32], clock_millis| {
+        let mut tile = ground(1, [0, 0]);
+        tile.animation = Animation::uniform(pivots.iter().map(|_| texture(1, 48, 23)), 100, 0);
+        for (frame, across) in tile.animation.frames.iter_mut().zip(pivots) {
+            frame.pivot = Some([*across, 23.0]);
+        }
+        let heights = field([0, 0], 2, 2, &[Some(0), Some(9), Some(4), Some(2)]);
+        let mut view = iso_view(vec![tile], heights);
+        view.clock_millis = clock_millis;
+        view.camera.zoom = 8.0;
+        let limits = SceneLimits {
+            maximum_dimension: 1_024,
+            ..SceneLimits::default()
+        };
+        compile(&view, limits).map(|_| ())
+    };
+    for clock in [0, 100] {
+        assert_eq!(compiled(&[24.0, 20.0], clock), Ok(()));
+        assert_eq!(
+            compiled(&[24.0, MAXIMUM_PIVOT], clock),
+            Err(Error::InvalidValue)
+        );
+    }
+}
+
+/// Light bends at the front corner of several tiles, so the art is cut there,
+/// and the wider side counts towards the largest span.
+#[test]
+fn the_sides_of_lit_art_are_as_wide_as_its_pivot_makes_them() {
+    let compiled = |across: f32| {
+        let mut object = pivoted(figure([0, 0], 1_000, 40), Some([across, 40.0]));
+        object.footprint = [1, 3];
+        #[allow(clippy::cast_precision_loss)]
+        let widest = SceneLimits::default().maximum_dimension as f32;
+        object.scale = [widest * 0.0015, 1.0];
+        let mut view = iso_view(vec![object], HeightField::empty());
+        view.lighting = Some(Lighting::default());
+        compile(&view, SceneLimits::default()).map(|_| ())
+    };
+    assert_eq!(compiled(500.0), Ok(()));
+    assert_eq!(compiled(0.0), Err(Error::InvalidValue));
+    assert_eq!(compiled(1_000.0), Err(Error::InvalidValue));
+}
+
 #[test]
 fn pivots_that_cannot_apply_are_refused() {
     let compiled = |view: &WorldView| compile(view, SceneLimits::default()).map(|_| ());
@@ -320,6 +499,50 @@ fn pivots_that_cannot_apply_are_refused() {
     let view = iso_view(vec![tile], HeightField::empty());
     assert_eq!(compiled(&view), Ok(()));
     assert_eq!(compiled(&from_above(view)), refused);
+    // Faces are drawn instead of the picture.
+    let mut wall = figure([0, 0], 8, 8);
+    wall.faces = vec![ObjectFace {
+        texture: texture(2, 8, 8),
+        rect: None,
+        corners: [
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 8.0],
+            [0.0, 1.0, 8.0],
+        ],
+        uvs: [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        normals: [[0.0; 3]; 4],
+        shade: [1.0; 4],
+        alpha: 1.0,
+        light_tile: [0, 0],
+    }];
+    let mut view = iso_view(vec![wall.clone()], HeightField::empty());
+    assert_eq!(compiled(&view), Ok(()));
+    view.objects = vec![pivoted(wall, Some([4.0, 8.0]))];
+    assert_eq!(compiled(&view), refused);
+}
+
+#[test]
+fn a_pivot_moves_what_ground_reaches() {
+    let first = |pivots: [f32; 2]| {
+        let mut tile = ground(1, [1, 0]);
+        tile.animation = Animation::uniform([texture(1, 48, 23); 2], 100, 0);
+        for (frame, across) in tile.animation.frames.iter_mut().zip(pivots) {
+            frame.pivot = Some([across, 23.0]);
+        }
+        let view = ground_first_view(
+            vec![sunk(20, 40), tile, ground(2, [2, -1]), ground(3, [-1, 2])],
+            HeightField::empty(),
+        );
+        Projector::new(&view, SceneLimits::default())
+            .ground_first(&view, &view.objects.iter().collect::<Vec<_>>())[1..]
+            .to_vec()
+    };
+    assert_eq!(first([24.0, 24.0]), [false, true, true]);
+    // To either side, in any frame. The furthest counts for all ground.
+    for pivots in [[64.0, 24.0], [24.0, 64.0], [24.0, -16.0]] {
+        assert_eq!(first(pivots), [false, false, false], "{pivots:?}");
+    }
 }
 
 #[test]

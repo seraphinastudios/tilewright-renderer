@@ -144,8 +144,14 @@ pub struct AnimationFrame {
     ///
     /// It may lie outside the frame, up to [`MAXIMUM_PIVOT`] away, and scales
     /// with the object. It moves the picture with its glow, and so what is
-    /// picked, but not the object's shadows, light or place in the order.
-    /// Rotation still turns the placed picture around its own centre.
+    /// picked, but not the object's shadows or place in the order. The
+    /// picture takes the light where it then lies, as with
+    /// [`offset_px`](WorldObject::offset_px). Rotation still turns the placed
+    /// picture around its own centre.
+    ///
+    /// Where an art pixel covers a whole number of screen pixels, the art's
+    /// edges lie on whole pixels as without a pivot. At other scales and zooms
+    /// the pivot does, so that frames still hold still.
     ///
     /// Standing art and isometric ground take one. [`compile`] rejects it on
     /// top-down ground, which is stretched over its footprint, and on an
@@ -2458,11 +2464,22 @@ impl Projector {
         };
         let width = art_w * f64::from(object.scale[0]) * self.zoom;
         let height = art_h * f64::from(object.scale[1]) * self.zoom;
-        // How far the pivot lies from the art's top left corner on screen.
-        let [across, down] =
-            [0, 1].map(|axis| pivot[axis] * f64::from(object.scale[axis]) * self.zoom);
-        let left = snap(anchor[0] - across + f64::from(object.offset_px[0]) * self.zoom);
-        let top = snap(anchor[1] + f64::from(object.offset_px[1]) * self.zoom - down);
+        // The art's left or top edge, and how far from it the pivot lies.
+        let edge = |axis: usize| {
+            let texel = f64::from(object.scale[axis]) * self.zoom;
+            let into = pivot[axis] * texel;
+            let offset = f64::from(object.offset_px[axis]) * self.zoom;
+            if texel.fract() == 0.0 || !object.animation.has_pivots() {
+                return (snap(anchor[axis] - into + offset), into);
+            }
+            // The edges of frames that name one point lie parts of a pixel
+            // apart here. Snapping each would shift what they show against
+            // each other, so the point they share is snapped instead. As for
+            // ground, the small offset keeps texels' edges off pixel centres.
+            let into = into + GROUND_TIE_OFFSET_PX;
+            (snap(anchor[axis] + offset) - into, into)
+        };
+        let ((left, across), (top, _)) = (edge(0), edge(1));
         let rotation = f64::from(object.rotation_degrees).to_radians();
         let rotate = |corners: [[f64; 2]; 4]| -> [[f64; 2]; 4] {
             if rotation == 0.0 {

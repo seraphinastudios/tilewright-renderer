@@ -413,7 +413,7 @@ never depends on the order of earlier updates.
   widths or trimmed ones hold still. It scales with the object and moves the
   picture and what comes with it: glow, picking, culling and the copy that shows
   through. Contact and cast shadows and the order key stay, and so does the
-  light in the world, in which the picture then lies elsewhere. Rotation turns
+  light in the world, which the picture takes where it then lies. Rotation turns
   the placed picture about its own centre. Isometric ground takes a pivot too,
   which lies on the front corner of its tile and places art narrower than the
   tile, flat or bent; what the art covers is still ordered by its tile.
@@ -455,8 +455,10 @@ never depends on the order of earlier updates.
   width as it or the camera moves. Both snap positions rounded to 1/1,024 px, so
   an edge exactly between two pixels, such as that of a figure the camera
   follows in a window of odd size, does not flicker with the rounding noise of
-  each frame. Bent ground keeps its unsnapped mesh and
-  overlap. Quads entirely outside the viewport are culled.
+  each frame. Where a texel is not a whole number of pixels wide, snapping each
+  frame's corner would shift frames of other sizes against each other by a
+  pixel, so art with pivots snaps the point its pivots name instead, less the
+  same 1/128 px as ground. Bent ground keeps its unsnapped mesh and overlap. Quads entirely outside the viewport are culled.
 - **What content provides.** Geometry closes every seam between flat ground
   quads and keeps texels consistent between tiles, but whether art covers the
   boundary between its own texels and a neighbour's is the art's job. Flat

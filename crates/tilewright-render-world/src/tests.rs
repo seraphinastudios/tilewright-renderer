@@ -1318,7 +1318,7 @@ fn ground_tie_offset_and_margin_keep_their_reviewed_values() {
 
 /// A larger isometric view centred near the origin, so no test tile is
 /// culled.
-fn ground_first_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
+pub(crate) fn ground_first_view(objects: Vec<WorldObject>, heights: HeightField) -> WorldView {
     let mut view = iso_view(objects, heights);
     view.camera.width = 320;
     view.camera.height = 240;
