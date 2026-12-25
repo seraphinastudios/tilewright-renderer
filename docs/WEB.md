@@ -656,7 +656,9 @@ function update() {
 - An `area` as the last argument sends only that rectangle of the window, for
   levels with few tiles. The defaults then begin at its edge.
 - Set these things through the window only. If `submitWorld` refuses the changes,
-  call `forget()` and send everything again. After `busy` that is not needed.
+  call `forget()` and send everything again; after `busy` that is not needed. Do the
+  same for another map: `forget()` takes away all levels, fog, walls and ambient light
+  that the window sent, so objects on those levels have to go too.
 
 ### Fades
 
@@ -676,16 +678,19 @@ renderer.submitWorld(world, { clockMillis: Math.floor(now) });
   on its way out comes back from as far as it is. Its third argument is the part
   that shows at once: 1 for no fade, or what `remove` returned for an object with
   another ID that this one replaces.
-- An object on its way out cannot be picked. It stays in the world until `frame`
-  removes it. `remove` and `removeGhosts` do so at once: remove the ghosts of a
-  level before the level.
+- `pick` does not report an object on its way out as `object`; ground still counts as
+  `ground`, with its old ID. It stays in the world until `frame` removes it.
+  `remove` and `removeGhosts` do so at once.
+- If a submit is refused while objects are on their way out, for example because
+  their ground, level or texture is gone, it is made without them: all of them
+  are gone at once. To keep the others, remove the ghosts of a level before it.
 - Shadows fade in `shadowSteps`, 4 by default, since each step works out the
   light around the object again. `contact` shadows fade with the art.
-- `World.update` may change an object that fades, but not its `alpha`, `shadow` or
-  `pickable`; `show` it again for those.
+- `World.update` may change an object that fades, but not its `alpha`, `shadow`,
+  `pickable` or `doubleDraw`; `show` it again for those. `doubleDraw` is off meanwhile.
 - `millis: 0` turns fading off, for viewers who prefer reduced motion.
-- After `world.clear()`, or a refused submit, call `clear()` too and show
-  everything again.
+- After a submit that is refused all the same, call both `world.clear()` and
+  `fades.clear()`, and show everything again.
 
 ### Outlines
 
@@ -711,12 +716,14 @@ decodes it. `checkPng` reads the size it states, from a `Blob` or bytes, and
 refuses what is not a PNG (`invalid-texture`) or too large (`limit-exceeded`):
 
 ```ts
-await checkPng(blob, { maximumSide: 2048 });
+await checkPng(blob, { maximumSide: 1024 });
 renderer.uploadImage(1, await createImageBitmap(blob));
 ```
 
-Without `maximumSide` the limits are those of a texture. Only the first bytes are
-read, so decoding can still fail.
+With `maximumSide` that is the only limit. A picture of 2,048 × 2,048 passes here, but
+is a few bytes too large for one texture. Without it the picture must fit a
+texture: 8,192 pixels a side and 16 MiB. Only the first bytes are read, so
+decoding can still fail.
 
 ## Packed scenes
 

@@ -82,7 +82,8 @@ function finitePoint([x, y]: Point): Point {
  * then as `World` describes it, for example visible for fog.
  *
  * Set these things through the window only. If a submit is refused, the world
- * drops what it was sent: call `forget` and send everything again.
+ * drops what it was sent: call `forget` and send everything again. Do the same for
+ * another map.
  */
 export class TileWindow {
   readonly width: number;
@@ -93,6 +94,8 @@ export class TileWindow {
   #top = 0;
   /** What was sent last, by name; null where it was taken away. */
   readonly #sent = new Map<string, Sent | null>();
+  /** Takes away each thing that was ever sent, by name; a refused submit may have kept it. */
+  readonly #removals = new Map<string, () => unknown>();
 
   constructor(world: World, options: TileWindowOptions) {
     this.#world = world;
@@ -137,7 +140,8 @@ export class TileWindow {
 
   /** The heights of level 0; `null` where there is no ground. */
   setHeights(values: ArrayLike<number | null>, area?: TileArea): boolean {
-    return this.#send('heights', area, 0, [{ name: 'values', values, each: 1 }], (place, [heights]) =>
+    const none = () => this.#world.setHeights({ ...NOWHERE, values: [] });
+    return this.#send('heights', none, area, 0, [{ name: 'values', values, each: 1 }], (place, [heights]) =>
       this.#world.setHeights({ ...place, values: heights as Values }),
     );
   }
@@ -149,11 +153,12 @@ export class TileWindow {
     area?: TileArea,
   ): boolean {
     const name = `level ${level}`;
+    const none = () => this.#world.setLevel(level, null);
     if (input === null) {
-      return this.#remove(name, () => this.#world.setLevel(level, null));
+      return this.#remove(name, none);
     }
     const { elevation, values } = input;
-    return this.#send(name, area, elevation, [{ name: 'values', values, each: 1 }], (place, [heights]) =>
+    return this.#send(name, none, area, elevation, [{ name: 'values', values, each: 1 }], (place, [heights]) =>
       this.#world.setLevel(level, { elevation, ...(heights && { heights: { ...place, values: heights } }) }),
     );
   }
@@ -161,10 +166,11 @@ export class TileWindow {
   /** What the viewer knows of a level, as in `FogInput`; `null` makes all of it visible. */
   setFog(level: number, tiles: ArrayLike<number> | null, area?: TileArea): boolean {
     const name = `fog ${level}`;
+    const none = () => this.#world.setFog(level, null);
     if (tiles === null) {
-      return this.#remove(name, () => this.#world.setFog(level, null));
+      return this.#remove(name, none);
     }
-    return this.#send(name, area, 0, [{ name: 'tiles', values: tiles, each: 1 }], (place, [fog]) =>
+    return this.#send(name, none, area, 0, [{ name: 'tiles', values: tiles, each: 1 }], (place, [fog]) =>
       this.#world.setFog(level, { ...place, tiles: fog as ArrayLike<number> }),
     );
   }
@@ -172,15 +178,16 @@ export class TileWindow {
   /** What stops light on a level; `null` removes its walls. */
   setWalls(level: number, walls: WindowWalls | null, area?: TileArea): boolean {
     const name = `walls ${level}`;
+    const none = () => this.#world.setWalls(level, null);
     if (walls === null) {
-      return this.#remove(name, () => this.#world.setWalls(level, null));
+      return this.#remove(name, none);
     }
     const lists = [
       { name: 'bodies', values: walls.bodies, each: 1 },
       { name: 'sides', values: walls.sides, each: 4 },
       { name: 'floors', values: walls.floors, each: 1 },
     ];
-    return this.#send(name, area, 0, lists, (place, [bodies, sides, floors]) =>
+    return this.#send(name, none, area, 0, lists, (place, [bodies, sides, floors]) =>
       this.#world.setWalls(level, { ...place, bodies, sides, floors } as TileArea & WindowWalls),
     );
   }
@@ -188,17 +195,25 @@ export class TileWindow {
   /** How much ambient light reaches a level, as in `AmbientInput`; `null` for all of it everywhere. */
   setAmbient(level: number, tiles: ArrayLike<number> | null, area?: TileArea): boolean {
     const name = `ambient ${level}`;
+    const none = () => this.#world.setAmbient(level, null);
     if (tiles === null) {
-      return this.#remove(name, () => this.#world.setAmbient(level, null));
+      return this.#remove(name, none);
     }
-    return this.#send(name, area, 0, [{ name: 'tiles', values: tiles, each: 3 }], (place, [shares]) =>
+    return this.#send(name, none, area, 0, [{ name: 'tiles', values: tiles, each: 3 }], (place, [shares]) =>
       this.#world.setAmbient(level, { ...place, tiles: shares as ArrayLike<number> }),
     );
   }
 
-  /** Forgets what was sent, so that everything is sent again: after a refused submit, or for another map. */
+  /**
+   * Starts anew, after a refused submit or for another map: takes away all that
+   * the window ever sent, so that nothing of it stays unless it is sent again
+   * before the next submit. Objects on levels that go have to go too.
+   */
   forget(): void {
     this.#sent.clear();
+    for (const remove of this.#removals.values()) {
+      remove();
+    }
   }
 
   #move([x, y]: Point): void {
@@ -207,12 +222,13 @@ export class TileWindow {
     this.#top = snap(y, this.height);
   }
 
-  #remove(name: string, apply: () => unknown): boolean {
+  #remove(name: string, none: () => unknown): boolean {
     if (this.#sent.get(name) === null) {
       return false;
     }
-    apply();
+    none();
     this.#sent.set(name, null);
+    this.#removals.set(name, none);
     return true;
   }
 
@@ -230,6 +246,7 @@ export class TileWindow {
 
   #send(
     name: string,
+    none: () => unknown,
     area: TileArea | undefined,
     elevation: number,
     lists: readonly List[],
@@ -256,6 +273,7 @@ export class TileWindow {
     apply(inside, cut);
     // Only once the world has taken them.
     this.#sent.set(name, { place, lists: cut });
+    this.#removals.set(name, none);
     return true;
   }
 

@@ -325,6 +325,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual(ghost.picked, { object: 6, ground });
     assert.deepEqual([gone.pixel, gone.picked], [[0, 0, 255, 255], { object: 6, ground }]);
     assert.deepEqual(result.fading, [true, false]);
+    assert.deepEqual([result.fadeCodes, result.ghostGone], [new Array(7).fill('none'), true]);
     if (process.env.TILEWRIGHT_REQUIRE_WEBGPU !== '0') {
       assert.deepEqual(result.fallback, {
         backend: backend === 'webgpu' ? 'webgl2' : 'webgpu',

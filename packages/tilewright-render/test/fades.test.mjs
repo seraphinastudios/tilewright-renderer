@@ -9,8 +9,8 @@ import { Fades } from '../dist/index.js';
 import { fakeWorld, texture } from './fake-world.mjs';
 
 const start = (options) => {
-  const { world } = fakeWorld();
-  return { world, fades: new Fades(world, { millis: 100, ...options }) };
+  const fake = fakeWorld();
+  return { fake, world: fake.world, submit: fake.submit, fades: new Fades(fake.world, { millis: 100, ...options }) };
 };
 const object = (id, more = {}) => ({ id, tile: [1, 2], anchor: 'standing', texture, ...more });
 const near = (value, wanted) => assert.ok(Math.abs(value - wanted) < 1e-9, `${value} is not ${wanted}`);
@@ -155,4 +155,112 @@ test('bad options, times and objects are refused, and leave no fade', () => {
   assert.throws(() => fades.show(object(1, { anchor: 'flying' }), 0), invalid);
   assert.deepEqual([world.size, fades.frame(0)], [0, false]);
   assert.throws(() => fades.frame(undefined), invalid);
+});
+
+test('an object drawn twice is drawn once while it is faded', () => {
+  const { world, fades } = start();
+  const twice = () => world.get(1).doubleDraw === true;
+  const tree = object(1, { doubleDraw: true });
+  const check = () => assert.ok(!twice() || (world.get(1).alpha ?? 1) === 1);
+  fades.show(tree, 0);
+  assert.equal(twice(), false);
+  fades.frame(50);
+  assert.equal(twice(), false);
+  fades.frame(100);
+  assert.deepEqual([twice(), world.get(1).alpha], [true, 1]);
+  fades.hide(1, 200);
+  check();
+  fades.frame(250);
+  assert.equal(twice(), false);
+  // Back, away and back again on the way.
+  fades.show(tree, 250);
+  assert.equal(twice(), false);
+  fades.hide(1, 270);
+  fades.frame(280);
+  assert.equal(twice(), false);
+  fades.show(tree, 280);
+  fades.frame(400);
+  assert.equal(twice(), true);
+  // Hidden and shown before anything faded.
+  fades.hide(1, 500);
+  fades.show(tree, 500);
+  assert.deepEqual([twice(), world.get(1).pickable], [true, undefined]);
+  // One that is not drawn twice stays so.
+  fades.show(object(2), 500);
+  fades.frame(700);
+  assert.ok(!world.get(2).doubleDraw);
+});
+
+test('a ghost that the renderer refuses goes at once, and the submit is made without it', () => {
+  const { fake, world, submit, fades } = start();
+  world.put(object(1, { anchor: 'ground' })).put(object(2)).put(object(3));
+  submit();
+  fades.hide(1, 0);
+  fades.show(object(4), 0);
+  fades.frame(50);
+  submit();
+  // Its tile loses its ground: refused as long as object 1 is there.
+  world.setHeights({ origin: [1, 2], width: 1, height: 1, values: [null] });
+  let tries = 0;
+  fake.fail = (calls) => {
+    tries += 1;
+    const [, , removed] = calls.findLast(([name]) => name === 'change') ?? [];
+    return removed?.includes(1) ? undefined : new Error('invalid-world: no ground');
+  };
+  fades.frame(60);
+  const calls = submit();
+  assert.equal(tries, 2);
+  assert.equal(calls.filter(([name]) => name === 'setHeights').length, 2, 'the heights are sent again');
+  assert.deepEqual([1, 2, 3, 4].map((id) => world.get(id) !== undefined), [false, true, true, true]);
+  assert.equal(world.size, 3);
+  near(world.get(4).alpha, 0.6);
+  fake.fail = undefined;
+  assert.equal(fades.frame(100), false);
+  assert.equal(world.size, 3);
+  // Shown again it is an ordinary object.
+  fades.show(object(1), 200);
+  fades.frame(300);
+  fake.fail = () => ((tries += 1), new Error('invalid-world: something else'));
+  tries = 0;
+  assert.throws(submit, { code: 'invalid-world' });
+  assert.equal(tries, 1);
+});
+
+test('a refusal that is not about ghosts drops the changes as ever', () => {
+  const { fake, world, submit, fades } = start();
+  let tries = 0;
+  world.put(object(1)).put(object(2));
+  submit();
+  fake.fail = () => ((tries += 1), new Error('invalid-world: bad'));
+  world.update(2, { tile: [9, 9] });
+  assert.throws(submit, { code: 'invalid-world' });
+  assert.equal(tries, 1, 'without ghosts there is nothing else to try');
+  fades.hide(1, 0);
+  world.update(2, { tile: [9, 9] });
+  assert.throws(submit, { code: 'invalid-world' });
+  assert.equal(tries, 3);
+  assert.deepEqual([world.size, world.get(1).pickable, world.get(2).tile], [2, undefined, [1, 2]]);
+  // Busy keeps everything, the ghost too.
+  fades.clear();
+  fades.hide(1, 0);
+  fake.fail = () => ((tries += 1), new Error('busy: a readback'));
+  assert.throws(submit, { code: 'busy' });
+  assert.deepEqual([tries, world.get(1).pickable], [4, false]);
+});
+
+test('an object has its own alpha when it goes, and fades as long as the defaults say', () => {
+  const { world } = fakeWorld();
+  const fades = new Fades(world);
+  world.put(object(1, { alpha: 0.4, shadow: { height: 9 } }));
+  fades.hide(1, 0);
+  assert.equal(world.get(1).alpha, 0.4);
+  const strengths = [];
+  for (const now of [50, 125, 200, 249]) {
+    assert.equal(fades.frame(now), true);
+    near(world.get(1).alpha, 0.4 * (1 - now / 250));
+    strengths.push(world.get(1).shadow.strength ?? 1);
+  }
+  assert.deepEqual(strengths, [1, 0.5, 0.25, 0.25]);
+  assert.equal(fades.frame(250), false);
+  assert.equal(world.size, 0);
 });

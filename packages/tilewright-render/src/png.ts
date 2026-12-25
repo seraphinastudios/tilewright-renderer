@@ -11,18 +11,21 @@ import { integer } from './scene.js';
 const HEAD_BYTES = 24;
 
 export interface PngOptions {
-  /** The largest side to accept, in pixels; `MAXIMUM_TEXTURE_SIDE` by default, and at most that. */
+  /**
+   * The largest side to accept, in pixels, at most `MAXIMUM_TEXTURE_SIDE`. It is
+   * then the only limit. By default the picture must fit one texture:
+   * `MAXIMUM_TEXTURE_SIDE` and `MAXIMUM_TEXTURE_BYTES`.
+   */
   readonly maximumSide?: number;
 }
 
 /**
  * Reads the size that a PNG states, without decoding it, and refuses one that is
- * no use as a texture: a small file can claim a huge picture, which the browser
+ * too large: a small file can claim a huge picture, which the browser
  * would make room for. Resolves with the size.
  *
  * Fails with `invalid-texture` for what is not a PNG or has no pixels, and with
- * `limit-exceeded` for a side above `maximumSide` or more pixels than a texture
- * holds. Only the start is read, so a file that passes can still fail to decode.
+ * `limit-exceeded` for one that is too large. Only the start is read, so a file that passes can still fail to decode.
  */
 export async function checkPng(
   png: Blob | ArrayBuffer | ArrayBufferView,
@@ -48,6 +51,10 @@ export async function checkPng(
   if (width > maximum || height > maximum) {
     throw new TilewrightError('limit-exceeded', `a ${width} × ${height} image exceeds ${maximum} pixels a side`);
   }
-  checkTextureSize(width, height);
+  if (options.maximumSide === undefined) {
+    checkTextureSize(width, height);
+  } else if (width === 0 || height === 0) {
+    throw new TilewrightError('invalid-texture', 'the image has no pixels');
+  }
   return { width, height };
 }

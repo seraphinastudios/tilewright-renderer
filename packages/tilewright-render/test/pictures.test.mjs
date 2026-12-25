@@ -104,6 +104,10 @@ test('what is no PNG, or claims a size of no use, is refused', async () => {
   await assert.rejects(checkPng(head(8192, 8192)), large);
   assert.deepEqual(await checkPng(head(64, 65), { maximumSide: 65 }), { width: 64, height: 65 });
   await assert.rejects(checkPng(head(64, 65), { maximumSide: 64 }), large);
+  // A side that is given is the limit, whatever a texture holds.
+  assert.deepEqual(await checkPng(head(2048, 2048), { maximumSide: 2048 }), { width: 2048, height: 2048 });
+  await assert.rejects(checkPng(head(2048, 2048)), large);
+  await assert.rejects(checkPng(head(5, 0), { maximumSide: 9 }), invalid);
   for (const maximumSide of [0, 1.5, MAXIMUM_TEXTURE_SIDE + 1]) {
     await assert.rejects(checkPng(head(1, 1), { maximumSide }), { code: 'invalid-argument' });
   }

@@ -9,7 +9,7 @@
 
 import { webgpuAdapterAvailable } from './bindings.js';
 import { TilewrightError } from './errors.js';
-import { type Backend, type RendererOptions, TilewrightRenderer } from './index.js';
+import { type Backend, type RendererOptions, TilewrightRenderer } from './renderer.js';
 
 const BACKENDS: readonly Backend[] = ['webgpu', 'webgl2'];
 

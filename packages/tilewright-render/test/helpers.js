@@ -120,8 +120,32 @@ async function run() {
   const over = fades.frame(100);
   const gone = await at(24, 24);
 
+  // What the renderer refuses for whole objects must not stop a fade.
+  const submitted = () => codeOf(() => renderer.submitWorld(world));
+  const fadeCodes = [];
+  fades.show({ id: 102, tile: [2, 2], anchor: 'standing', rank: 5, texture: red, doubleDraw: true }, 200);
+  for (const now of [200, 250, 300]) {
+    fades.frame(now);
+    fadeCodes.push(await submitted());
+  }
+  fades.hide(102, 300);
+  fadeCodes.push(await submitted());
+  // Tile [1, 1] loses its ground while the ground fades.
+  fades.hide(6, 300);
+  fades.frame(350);
+  fadeCodes.push(await submitted());
+  const heights = new Array(tiles.size).fill(0);
+  heights[tiles.index(1, 1)] = null;
+  tiles.setHeights(heights);
+  fadeCodes.push(await submitted());
+  const ghostGone = world.get(6) === undefined;
+  tiles.forget();
+  fadeCodes.push(await submitted());
+
   renderer.destroy();
   return {
+    fadeCodes,
+    ghostGone,
     backend: renderer.backend,
     failures: failures.length,
     size,

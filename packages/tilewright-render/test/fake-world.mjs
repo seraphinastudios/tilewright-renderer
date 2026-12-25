@@ -8,7 +8,10 @@ import { TilewrightRenderer } from '../dist/index.js';
 
 export const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
 
-/** `submit()` returns the binding calls it made, without those of every submit. */
+/**
+ * `submit()` returns the binding calls it made, without those of every submit.
+ * `fail`, an error or a function of the calls that may return one, refuses it.
+ */
 export function fakeWorld() {
   let calls = [];
   const state = { fail: undefined };
@@ -28,8 +31,9 @@ export function fakeWorld() {
       maximumTextureSide: 8_192,
       createWorld: () => binding,
       submitWorld() {
-        if (state.fail) {
-          throw state.fail;
+        const error = typeof state.fail === 'function' ? state.fail(calls) : state.fail;
+        if (error) {
+          throw error;
         }
       },
     },

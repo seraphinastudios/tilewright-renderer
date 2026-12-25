@@ -5,7 +5,7 @@
 
 import { TilewrightError } from './errors.js';
 import { integer } from './scene.js';
-import type { World, WorldObjectInput } from './world.js';
+import { World, type WorldObjectInput } from './world.js';
 
 export interface FadesOptions {
   /**
@@ -24,6 +24,7 @@ interface Fade {
   /** How it looks when all of it shows. */
   readonly alpha: number;
   readonly shadow: WorldObjectInput['shadow'];
+  readonly doubleDraw: boolean;
   readonly going: boolean;
   /** The part of it that showed at the time `since`. */
   readonly from: number;
@@ -40,11 +41,17 @@ interface Fade {
  * `performance.now()` or a frame's own time.
  *
  * An object on its way out, a ghost, is only a picture: it stays in the world,
- * but it cannot be picked. While an object fades, `World.update` may change
- * anything but its `alpha`, `shadow` and `pickable`: `show` it again for those.
+ * but `pick` does not report it as an `object`. Ground still counts as `ground`,
+ * with the ghost's ID, until it is gone. If a submit is refused with ghosts, for
+ * example because their ground, level or texture is gone, it is made without
+ * them, and all of them are gone at once.
  *
- * If a submit is refused, the world is as it was before the changes: `clear` both,
- * and show everything again.
+ * While an object fades, `World.update` may change anything but its `alpha`,
+ * `shadow`, `pickable` and `doubleDraw`: `show` it again for those. Art drawn
+ * twice cannot be translucent, so it is drawn once meanwhile.
+ *
+ * If a submit is refused all the same, the world is as it was before the changes:
+ * `clear` the world and the fades, and show everything again.
  */
 export class Fades {
   readonly #world: World;
@@ -74,16 +81,17 @@ export class Fades {
     if (typeof from !== 'number' || !(from >= 0 && from <= 1)) {
       throw new TilewrightError('invalid-argument', 'from must be from 0 to 1');
     }
-    const { id, alpha = 1, shadow } = object;
+    const { id, alpha = 1, shadow, doubleDraw = false } = object;
     const before = this.#fading(id);
     const part = before ? this.#part(before, now) : this.#world.get(id) || this.#millis === 0 ? 1 : from;
     if (part === 1) {
       this.#world.put(object);
-      this.#all.delete(id);
+      this.#forget(id);
       return this;
     }
-    const fade: Fade = { alpha, shadow, going: false, from: part, since: now, part, step: this.#step(part) };
-    this.#world.put({ ...object, alpha: alpha * part, ...(shadow && { shadow: this.#shadow(shadow, fade.step) }) });
+    const fade: Fade = { alpha, shadow, doubleDraw, going: false, from: part, since: now, part, step: this.#step(part) };
+    this.#world.put({ ...object, alpha: alpha * part, doubleDraw: false, ...(shadow && { shadow: this.#shadow(shadow, fade.step) }) });
+    this.#forget(id);
     this.#all.set(id, fade);
     return this;
   }
@@ -102,10 +110,16 @@ export class Fades {
       return true;
     }
     // What the world has now, until the next frame.
-    const { alpha, shadow, part: drawn, step } =
-      before ?? { alpha: object.alpha ?? 1, shadow: object.shadow, part: 1, step: this.#steps };
-    this.#world.update(id, { pickable: false });
-    this.#all.set(id, { alpha, shadow, going: true, from: part, since: now, part: drawn, step });
+    const { alpha, shadow, doubleDraw, part: drawn, step } = before ?? {
+      alpha: object.alpha ?? 1,
+      shadow: object.shadow,
+      doubleDraw: object.doubleDraw ?? false,
+      part: 1,
+      step: this.#steps,
+    };
+    this.#world.update(id, { pickable: false, doubleDraw: false });
+    this.#all.set(id, { alpha, shadow, doubleDraw, going: true, from: part, since: now, part: drawn, step });
+    World.ghosts(this.#world).add(id);
     return true;
   }
 
@@ -127,9 +141,10 @@ export class Fades {
       }
       if (part !== fade.part) {
         const step = this.#step(part);
-        const { alpha, shadow } = fade;
+        const { alpha, shadow, doubleDraw } = fade;
         this.#world.update(id, {
           alpha: alpha * part,
+          ...(part === 1 && doubleDraw && { doubleDraw }),
           ...(shadow && step !== fade.step && { shadow: this.#shadow(shadow, step) }),
         });
         fade.part = part;
@@ -157,7 +172,7 @@ export class Fades {
 
   /**
    * Removes the ghosts that `which` picks, or all of them, at once: for example
-   * those on a level that is about to be removed, which could not be submitted.
+   * those on a level that is about to be removed, so that the others may go on.
    */
   removeGhosts(which: (object: WorldObjectInput) => boolean = () => true): void {
     for (const [id, { going }] of this.#all) {
@@ -170,7 +185,14 @@ export class Fades {
 
   /** Forgets every fade and leaves the world alone: for use with `World.clear`. */
   clear(): void {
-    this.#all.clear();
+    for (const id of this.#all.keys()) {
+      this.#forget(id);
+    }
+  }
+
+  #forget(id: number): void {
+    World.ghosts(this.#world).delete(id);
+    this.#all.delete(id);
   }
 
   #time(now: number): void {

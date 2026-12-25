@@ -139,3 +139,75 @@ test('bad options and values are refused, and values that were refused are not r
     assert.throws(() => window.setLevel(0, { elevation: 1 }), invalid);
   }
 });
+
+test('levels do not get in each other\'s way', () => {
+  const { window, submit } = start();
+  const kinds = {
+    setFog: (level, value) => window.setFog(level, filled(window, value)),
+    setWalls: (level, value) => window.setWalls(level, { floors: filled(window, value) }),
+    setAmbient: (level, value) => window.setAmbient(level, filled(window, value, 3)),
+  };
+  for (const [name, set] of Object.entries(kinds)) {
+    assert.deepEqual([set(1, 1), set(2, 1), set(-1, 2)], [true, true, true], name);
+    const sent = submit();
+    assert.deepEqual(sent.map(([call, level]) => [call, level]), [[name, 1], [name, 2], [name, -1]]);
+    assert.deepEqual([set(1, 1), set(2, 1), set(-1, 2)], [false, false, false], name);
+    assert.deepEqual([set(2, 2), set(1, 1), set(-1, 2)], [true, false, false], name);
+    assert.deepEqual(submit().map(([, level]) => level), [2]);
+  }
+  window.setWalls(1, { floors: Array.from({ length: 24 }, (_, at) => at) });
+  const tiles = submit()[0].at(-1);
+  assert.deepEqual([...tiles.slice(23 * 6)], [0, 0, 0, 0, 0, 23], 'a floor is the sixth of a tile');
+  assert.equal(window.setWalls(1, { bodies: Array.from({ length: 24 }, (_, at) => at) }), true, 'bodies are not floors');
+});
+
+test('an area may have any width, for every number of values a tile', () => {
+  const { window, submit } = start();
+  const numbered = (each) => Array.from({ length: 24 * each }, (_, at) => at % 256);
+  const area = { origin: [1, 1], width: 3, height: 2 };
+  // Tiles 7 to 9 and 13 to 15.
+  const tiles = [7, 8, 9, 13, 14, 15];
+  const cut = (each) => tiles.flatMap((tile) => Array.from({ length: each }, (_, part) => (tile * each + part) % 256));
+  window.setHeights(numbered(1), area);
+  window.setAmbient(0, numbered(3), area);
+  window.setWalls(0, { bodies: numbered(1), sides: numbered(4), floors: numbered(1) }, area);
+  const [heights, ambient, walls] = submit();
+  assert.deepEqual(heights.slice(1, 5), [1, 1, 3, 2]);
+  assert.deepEqual([...heights[5]], cut(1));
+  assert.deepEqual([...ambient.at(-1)], cut(3));
+  assert.deepEqual([...walls.at(-1)], tiles.flatMap((tile) => [tile, ...[0, 1, 2, 3].map((side) => tile * 4 + side), tile]));
+  const other = numbered(1);
+  other[14] = 200;
+  assert.equal(window.setHeights(other, area), true, 'a change in its second row');
+  other[10] = 200;
+  assert.equal(window.setHeights(other, area), false, 'a change beside it');
+});
+
+test('forgetting takes away what is not sent again, also after a refused submit', () => {
+  const { window, fake, submit } = start();
+  const all = () => {
+    window.setHeights(filled(window, 3));
+    window.setLevel(2, { elevation: 40 });
+    window.setFog(2, filled(window, 1));
+    window.setWalls(2, { bodies: filled(window, 1) });
+    window.setAmbient(2, filled(window, 1, 3));
+  };
+  all();
+  submit();
+  window.forget();
+  // Another map that has fog there too, but no such level.
+  window.setFog(2, filled(window, 0));
+  fake.fail = new Error('invalid-world: refused');
+  assert.throws(submit, { code: 'invalid-world' });
+  fake.fail = undefined;
+  window.forget();
+  window.setFog(2, filled(window, 0));
+  const calls = new Map(submit().map((call) => [call[0], call.slice(1)]));
+  assert.deepEqual([...calls.keys()].sort(), ['removeAmbient', 'removeLevel', 'removeWalls', 'setFog', 'setHeights']);
+  assert.deepEqual(calls.get('setHeights').slice(2, 4), [0, 0], 'level ground');
+  assert.deepEqual(calls.get('removeLevel'), [2]);
+  // A window that sent nothing takes nothing away.
+  const unused = start();
+  unused.window.forget();
+  assert.deepEqual(unused.submit(), []);
+});
