@@ -212,6 +212,97 @@ fn soft_edges_leave_no_holes() {
 }
 
 #[test]
+fn the_most_solid_of_faint_texels_gives_the_color() {
+    let behind = sheet(3, &[[10, 0, 0, 120], [10, 0, 0, 90], [10, 0, 0, 127]]);
+    let front = sheet(3, &[[20, 0, 0, 2], [20, 0, 0, 90], [20, 0, 0, 128]]);
+    let parts = [part([0, 0], [3, 1], [0, 0])];
+    let front = FigureLayer {
+        lift: 255,
+        ..plain(&front, &parts)
+    };
+    let behind = plain(&behind, &parts);
+    for layers in [[behind, front], [front, behind]] {
+        assert_eq!(
+            row(&layers, 3).unwrap().pixels(),
+            [[10, 0, 0, 120], [20, 0, 0, 90], [20, 0, 0, 128]].concat()
+        );
+    }
+}
+
+#[test]
+fn clear_pixels_keep_their_color() {
+    // Clear texels in an area, outside, in an unknown area, and with no color.
+    let color = sheet(4, &[[128, 128, 128, 0], [9, 8, 7, 0], [9, 8, 7, 0], [0; 4]]);
+    let guide = sheet(4, &[1, 0, 9, 1].map(|area| [area, 128, 0, 255]));
+    let parts = [part([0, 0], [4, 1], [0, 0])];
+    let layer = FigureLayer {
+        guide: Some(&guide),
+        dyes: [Some(RED), None, None, None],
+        ..plain(&color, &parts)
+    };
+    let expected = [[170, 32, 36, 0], [9, 8, 7, 0], [9, 8, 7, 0], [0; 4]].concat();
+    // A nearer layer without a color there changes nothing.
+    let empty = sheet(4, &[[0; 4]; 4]);
+    let nearer = FigureLayer {
+        lift: 9,
+        ..plain(&empty, &parts)
+    };
+    let figure = row(&[layer, nearer], 4).unwrap();
+    assert_eq!(figure.pixels(), expected);
+    assert_eq!(figure.winners(), [NO_LAYER; 4]);
+    // Whatever shows, however faint, gives its own color.
+    let faint = sheet(4, &[[50, 60, 70, 1]; 4]);
+    let farther = FigureLayer {
+        lift: -255,
+        ..plain(&faint, &parts)
+    };
+    assert_eq!(row(&[layer, farther], 4).unwrap().pixels(), faint.rgba);
+}
+
+#[test]
+fn a_soft_edge_lies_over_the_outline() {
+    let soft = sheet(
+        6,
+        &[
+            [200, 0, 0, 1],
+            [0; 4],
+            [200, 100, 0, 100],
+            [200, 100, 0, 128],
+            [200, 100, 0, 127],
+            [200, 100, 0, 40],
+        ],
+    );
+    let parts = [part([0, 0], [6, 1], [0, 0])];
+    let outlined = |line| {
+        compose_figure(&Figure {
+            frame: [6, 1],
+            frames: 1,
+            layers: &[plain(&soft, &parts)],
+            outline: Some(line),
+        })
+        .unwrap()
+    };
+    let figure = outlined([0, 0, 0, 255]);
+    // The line touches the solid part, and a stray faint texel gets none.
+    assert_eq!(
+        figure.pixels(),
+        [
+            [200, 0, 0, 1],
+            [0; 4],
+            [78, 39, 0, 255],
+            [200, 100, 0, 128],
+            [100, 50, 0, 255],
+            [200, 100, 0, 40],
+        ]
+        .concat()
+    );
+    let line = OUTLINE_LAYER;
+    assert_eq!(figure.winners(), [0, NO_LAYER, line, 0, line, 0]);
+    // Over a line that is half clear, the edge counts for more.
+    assert_eq!(outlined([0, 0, 0, 128]).pixels()[8..12], [112, 56, 0, 178]);
+}
+
+#[test]
 fn the_outline_surrounds_the_figure_within_its_frame() {
     let dot = sheet(1, &[[10, 20, 30, 255]]);
     let parts = [
@@ -350,9 +441,9 @@ fn every_machine_makes_the_same_bytes() {
     assert_eq!(
         digest[..],
         [
-            0xf6, 0x52, 0xec, 0xeb, 0x19, 0xfe, 0x7f, 0x14, 0xa1, 0xb4, 0x6e, 0x94, 0x63, 0x74,
-            0x67, 0x93, 0x2b, 0x79, 0x6c, 0x20, 0x84, 0xeb, 0x1c, 0xa6, 0x7b, 0xff, 0xe3, 0xcf,
-            0xbd, 0x0f, 0xa5, 0xa3
+            0x03, 0xbb, 0x6c, 0x8b, 0x41, 0xc2, 0x68, 0x79, 0x45, 0x6a, 0x38, 0x0e, 0x7c, 0xfc,
+            0x6e, 0xef, 0x94, 0xb1, 0xdc, 0x10, 0x34, 0x16, 0x5e, 0x16, 0x2c, 0x1c, 0xbf, 0xae,
+            0x66, 0xbc, 0xb9, 0x07
         ]
     );
 }

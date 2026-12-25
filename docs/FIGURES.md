@@ -53,13 +53,20 @@ ones the last listed shows.
 Hiding is up to the caller. Depth hides hair inside a helmet but not hair
 below it: leave the hair layer out.
 
-A texel less than half solid never covers one at least half solid, and a pixel
-is as solid as the most solid texel there. So a soft edge over another
-layer leaves no hole in the figure, and a figure that is half clear
-throughout stays evenly clear.
+A texel less than half solid never covers one at least half solid. Where all
+are less than half solid, the most solid one shows, and the nearest only of
+equally solid ones. A pixel is as solid as the most solid texel there. So a
+soft edge over another layer leaves no hole in the figure, and a figure that is
+half clear throughout stays evenly clear.
 
-`outline` draws one line, a pixel wide, around the whole figure. It stays
-inside the frame, so leave a clear pixel at the edges.
+A pixel where every layer is clear keeps the colour of the nearest clear texel
+that has one, dyed like the rest. Smooth sampling mixes such colours into the
+edge, so art should carry its colours a little past the edge.
+
+`outline` draws one line, a pixel wide, around the part of the whole figure that
+is at least half solid. A soft edge lies over the line, not between it and the
+figure. What is fainter than half gets no line. The line stays inside the frame,
+so leave a clear pixel at the edges.
 `ComposedFigure::winners` tells which layer shows at each pixel.
 
 ## Dyes
