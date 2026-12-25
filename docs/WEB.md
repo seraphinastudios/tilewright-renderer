@@ -23,14 +23,14 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,268 KB | 477 KB |
-| `full` | WebGPU and WebGL2 | 3,484 KB | 1,254 KB |
+| `webgpu` | WebGPU | 1,279 KB | 481 KB |
+| `full` | WebGPU and WebGL2 | 3,496 KB | 1,259 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 240 KB gzipped of each, 17 of them for `shapes` and 35
+world compiler takes about 245 KB gzipped of each, 17 of them for `shapes` and 35
 for effects. The sizes are for the `web` Cargo profile (size-optimised except the
 world compiler, the scene and wgpu crates and the crate that puts figures
 together, link-time optimisation, one codegen unit) without a separate `wasm-opt`

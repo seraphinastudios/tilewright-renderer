@@ -7,7 +7,11 @@
 
 use super::{
     Anchor, HeightField, Level, Lighting, PlacedEffect, WorldObject, WorldView, compile,
-    effects_placed_tests::{ISOMETRIC, Random, field, ground, person, placed, scene, spot, with},
+    effects_placed_tests::{
+        ISOMETRIC, Random, field, ground, person, placed, random_view, scene, spot, with,
+    },
+    repair::REPAIRED,
+    retained::{RetainedWorld, WorldUpdate},
     tests::texture,
 };
 use std::sync::Arc;
@@ -549,4 +553,90 @@ fn a_world_of_pieces_at_its_limits_takes_no_harm_from_effects() {
         shown.push(compiled.particles().len());
     }
     assert!(shown.is_sorted() && shown[2] == 3, "{shown:?}");
+}
+
+/// A fire over every tile of ground, on every level and surface.
+fn burning(random: &mut Random) -> WorldView {
+    let mut view = random_view(random, ISOMETRIC);
+    let ground = |object: &&WorldObject| object.anchor == Anchor::Ground;
+    let fires: Vec<_> = view
+        .objects
+        .iter()
+        .filter(ground)
+        .map(|object| {
+            let within = object.tile.map(|at| at as f64 + 0.5);
+            let size = 4.0 + f64::from(random.roll(40));
+            PlacedEffect {
+                level: object.level,
+                surface: object.surface,
+                layer_rank: 3,
+                ..placed(spot(size), within, f64::from(random.roll(30)))
+            }
+        })
+        .collect();
+    view.effects = (0..).zip(fires.into_iter().map(Arc::new)).collect();
+    view
+}
+
+#[test]
+fn fires_keep_their_places_while_people_walk() {
+    let limits = SceneLimits::default();
+    let before = REPAIRED.get();
+    let mut steps = 0;
+    for seed in 0..40 {
+        let mut random = Random(seed);
+        let view = burning(&mut random);
+        let mut world = RetainedWorld::new(view.camera, limits);
+        let mut update = WorldUpdate {
+            heights: Some(view.heights),
+            stretch: Some(view.stretch),
+            cut_at_floors: Some(true),
+            ground_layer_ranks: Some(view.ground_layer_ranks),
+            ..WorldUpdate::default()
+        };
+        let levels = view.levels.into_iter();
+        update.levels = levels.map(|(level, one)| (level, Some(one))).collect();
+        let surfaces = view.surfaces.into_iter();
+        update.surfaces = surfaces.map(|(key, one)| (key, Some(one))).collect();
+        let effects = view.effects.iter();
+        update.effects = effects.map(|(id, one)| (*id, Some(one.clone()))).collect();
+        let people = view.objects.iter();
+        let people: Vec<_> = people
+            .filter(|object| object.anchor == Anchor::Standing && !object.overhead)
+            .cloned()
+            .collect();
+        for object in view.objects {
+            update.put(object);
+        }
+        world.frame(update, view.camera, 0).unwrap();
+        for step in 0..60 {
+            let mut update = WorldUpdate::default();
+            let effects = u32::try_from(view.effects.len()).unwrap();
+            let id = random.roll(effects);
+            let fire = PlacedEffect {
+                start_millis: 0,
+                layer_rank: u16::try_from(random.roll(5)).unwrap(),
+                ..(*view.effects[&random.roll(effects)]).clone()
+            };
+            update.effects = [(id, (random.roll(3) > 0).then(|| Arc::new(fire)))].into();
+            // Effects alone neither make an order anew nor repair it.
+            let walks = random.roll(4) > 0;
+            if walks {
+                let known = &people[random.roll(u32::try_from(people.len()).unwrap()) as usize];
+                update.put(WorldObject {
+                    tile: [0; 2].map(|_| i64::from(random.roll(8))),
+                    offset_px: [0; 2].map(|_| random.roll(32) as f32 - 16.0),
+                    ..known.clone()
+                });
+                steps += 1;
+            }
+            let order = world.order_place();
+            let kept = world.frame(update, view.camera, 0).unwrap();
+            assert!(kept.particles().len() > 10);
+            assert!(kept == scene(&world.view()), "{seed}, {step}");
+            world.assert_order("fires");
+            assert!(walks || world.order_place() == order, "{seed}, {step}");
+        }
+    }
+    assert_eq!(REPAIRED.get() - before, steps);
 }
