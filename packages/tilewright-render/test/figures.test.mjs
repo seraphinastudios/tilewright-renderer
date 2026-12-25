@@ -5,7 +5,9 @@
 // binding, and what browsers make of a figure with both backends.
 
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
+import { deflateSync } from 'node:zlib';
 import { TilewrightError, TilewrightRenderer, decodeSheet } from '../dist/index.js';
 import { launch } from './browser.mjs';
 import { START, chunk, pngOf } from './png.mjs';
@@ -228,9 +230,41 @@ test('a sheet needs nothing but its pixels, and those whole', async () => {
   await written({ type: 5 });
   await written({ type: 3 });
   await written({ type: 3, data: samples(15).map((value) => value & 1), palette: [1, 2, 3] });
+  // A palette of broken entries, even if none of them is used.
+  for (const length of [1, 2, 4, 5, 7]) {
+    await written({ type: 3, data: new Uint8Array(15), palette: samples(length) });
+  }
+  await refused(pngOf({ width: 0, height: 1, type: 6, data: [] }));
+  await refused(pngOf({ width: 1, height: 0, type: 6, data: [] }));
   // Nothing is inflated of a picture that is too large.
   await refused(pngOf({ width: 8_193, height: 1, type: 6, data: [] }), 'limit-exceeded');
   await refused(pngOf({ width: 4_096, height: 4_096, type: 6, data: [] }), 'limit-exceeded');
+});
+
+test('a sheet that holds more than it says is given up early', async (context) => {
+  const given = [];
+  const Whole = globalThis.DecompressionStream;
+  globalThis.DecompressionStream = class {
+    constructor(format) {
+      const count = new TransformStream({
+        transform(piece, controller) {
+          given.push(piece.length);
+          controller.enqueue(piece);
+        },
+      });
+      this.writable = count.writable;
+      this.readable = count.readable.pipeThrough(new Whole(format));
+    }
+  };
+  context.after(() => {
+    globalThis.DecompressionStream = Whole;
+  });
+  const stream = deflateSync(randomBytes(4_000_000));
+  const png = pngOf({ width: 16, height: 16, type: 6, data: [], stream });
+  await assert.rejects(decodeSheet(png), { code: 'invalid-figure', message: /more than its pixels/ });
+  assert.ok(Math.max(...given) <= 4_096, `${Math.max(...given)} bytes at a time`);
+  const all = given.reduce((sum, length) => sum + length, 0);
+  assert.ok(all < stream.length / 2, `${all} of ${stream.length} bytes`);
 });
 
 for (const backend of ['webgl2', 'webgpu']) {

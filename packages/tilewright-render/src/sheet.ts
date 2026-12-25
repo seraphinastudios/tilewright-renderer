@@ -13,6 +13,8 @@ import { checkTextureSize } from './limits.js';
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 /** How many bytes a pixel of 8 bits a channel takes, by the PNG's colour type. */
 const CHANNELS: Readonly<Record<number, number>> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+/** How much of a file is inflated at a time: at most about 4 MB come out. */
+const PIECE_BYTES = 4_096;
 
 /** A sheet's pixels, as `uploadTexture` takes them. */
 export interface SheetPixels {
@@ -76,10 +78,35 @@ function chunksOf(bytes: Uint8Array): Map<string, Uint8Array<ArrayBuffer>[]> {
   return chunks;
 }
 
-/** Inflates to exactly `length` bytes, however much the data claims to hold. */
+function* piecesOf(
+  data: readonly Uint8Array<ArrayBuffer>[],
+): Generator<Uint8Array<ArrayBuffer>, undefined> {
+  for (const part of data) {
+    for (let at = 0; at < part.length; at += PIECE_BYTES) {
+      yield part.subarray(at, at + PIECE_BYTES);
+    }
+  }
+}
+
+/**
+ * Inflates to exactly `length` bytes, however much the data claims to hold. Some
+ * browsers inflate all they are given before they hand anything out, so they are
+ * given a little at a time.
+ */
 async function inflate(data: Uint8Array<ArrayBuffer>[], length: number): Promise<Uint8Array> {
   const bytes = new Uint8Array(length);
-  const reader = new Blob(data).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+  const pieces = piecesOf(data);
+  const source = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      const { value } = pieces.next();
+      if (value) {
+        controller.enqueue(value);
+      } else {
+        controller.close();
+      }
+    },
+  });
+  const reader = source.pipeThrough(new DecompressionStream('deflate')).getReader();
   let at = 0;
   for (;;) {
     let part: ReadableStreamReadResult<Uint8Array>;
@@ -177,6 +204,9 @@ export async function decodeSheet(png: ArrayBuffer | Uint8Array): Promise<SheetP
     throw refused('has no header');
   }
   const [width, height] = [viewOf(head).getUint32(0), viewOf(head).getUint32(4)];
+  if (width === 0 || height === 0) {
+    throw refused('has no pixels');
+  }
   checkTextureSize(width, height);
   const [depth, type, ...ways] = [...head.subarray(8)] as [number, number, ...number[]];
   const channels = CHANNELS[type];
@@ -189,6 +219,9 @@ export async function decodeSheet(png: ArrayBuffer | Uint8Array): Promise<SheetP
   }
   if (type === 3 && !palette) {
     throw refused('has no palette');
+  }
+  if (type === 3 && palette && palette.length % 3 !== 0) {
+    throw refused('is damaged');
   }
   const stride = Math.ceil((width * channels * depth) / 8);
   const rows = await inflate(chunks.get('IDAT') ?? [], height * (stride + 1));
