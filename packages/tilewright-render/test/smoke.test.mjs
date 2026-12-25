@@ -3,7 +3,8 @@
 
 // Headless Chromium smoke tests: the corpus atlas scene, built with the
 // TypeScript API, and world views kept in the renderer, rendered with WebGPU
-// and with WebGL2, against the CPU reference; lost WebGL2 contexts; and traps. Both backends are required:
+// and with WebGL2, against the CPU reference; the page helpers; lost WebGL2
+// contexts; and traps. Both backends are required:
 // set TILEWRIGHT_REQUIRE_WEBGPU=0 to skip, rather than fail, WebGPU where the
 // browser offers no adapter. The trap tests need a full bundle built with
 // TILEWRIGHT_WEB_TEST_HOOKS=1, as tools/validate-web.sh builds it; with that
@@ -312,6 +313,49 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.equal(picking.resized, 'invalid-target');
     assert.deepEqual(picking.scene, { object: 7 });
     assert.equal(result.busyPick, 'busy');
+  });
+}
+
+for (const backend of ['webgl2', 'webgpu']) {
+  test(`${backend} draws a world with the page helpers`, TIMEOUT, async (context) => {
+    const { result, messages } = await visit(`helpers.html?backend=${backend}`, 'helpersResult');
+    if (
+      result.unavailable &&
+      backend === 'webgpu' &&
+      process.env.TILEWRIGHT_REQUIRE_WEBGPU === '0'
+    ) {
+      context.skip(`no WebGPU adapter: ${result.error}`);
+      return;
+    }
+    assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
+    assert.deepEqual([result.backend, result.failures], [backend, 0]);
+    assert.deepEqual(result.size, { width: 16, height: 16 });
+    assert.equal(result.text, 'invalid-texture');
+    assert.deepEqual(result.sent, [true, true, true, true, false]);
+    const { whole, beside, below, unseen, ghost, gone } = result;
+    for (const [name, view] of Object.entries({ whole, beside, below, unseen, ghost, gone })) {
+      assert.ok(view.rgbaDifference <= 1, `${name}: RGBA differs by ${view.rgbaDifference}`);
+      assert.ok(view.semanticEqual, `${name}: semantic plane differs`);
+    }
+    const ground = { object: 6, tile: [1, 1], level: 0 };
+    assert.deepEqual([whole.pixel, whole.picked], [[255, 0, 0, 255], { object: 100, ground }]);
+    assert.deepEqual([beside.pixel, beside.picked.object], [[255, 255, 255, 255], 101]);
+    assert.deepEqual([below.pixel, below.picked.object], [[255, 255, 255, 255], 101]);
+    assert.deepEqual([unseen.pixel.slice(0, 3), unseen.picked], [[0, 0, 0], {}]);
+    // Half of it shows, and a click goes through it.
+    assert.ok(ghost.pixel[0] > 100 && ghost.pixel[0] < 200 && ghost.pixel[2] > 100, `ghost ${ghost.pixel}`);
+    assert.deepEqual(ghost.picked, { object: 6, ground });
+    assert.deepEqual([gone.pixel, gone.picked], [[0, 0, 255, 255], { object: 6, ground }]);
+    assert.deepEqual(result.fading, [true, false]);
+    assert.deepEqual([result.fadeCodes, result.ghostGone], [new Array(7).fill('none'), true]);
+    if (process.env.TILEWRIGHT_REQUIRE_WEBGPU !== '0') {
+      assert.deepEqual(result.fallback, {
+        backend: backend === 'webgpu' ? 'webgl2' : 'webgpu',
+        failed: [[backend, 'string']],
+        second: true,
+        presented: true,
+      });
+    }
   });
 }
 

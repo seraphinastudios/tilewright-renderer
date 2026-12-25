@@ -713,6 +713,8 @@ export class World {
   #changes = new Map<number, Changed | null>();
   #cleared = false;
   #size = 0;
+  /** Objects on their way out, which a submit may do without. */
+  readonly #ghosts = new Set<number>();
   /** Settings to send, by name, so the last of each wins. */
   #settings = new Map<string, (world: WebWorld) => void>();
   /** The settings the world was made with, until a submit has sent them. */
@@ -801,6 +803,7 @@ export class World {
       this.#changes.set(id, null);
       this.#size -= 1;
     }
+    this.#ghosts.delete(id);
     return had;
   }
 
@@ -808,6 +811,7 @@ export class World {
   clear(): this {
     this.#cleared = true;
     this.#changes.clear();
+    this.#ghosts.clear();
     this.#size = 0;
     return this;
   }
@@ -1113,6 +1117,32 @@ export class World {
   }
 
   /**
+   * The IDs of objects that are only there to fade away. A submit that is refused
+   * with them is tried again without them. Not part of the public API: only
+   * `Fades` uses it.
+   */
+  static ghosts(self: World): Set<number> {
+    return self.#ghosts;
+  }
+
+  /** Takes the ghosts out of `changes` after a refusal; returns whether there were any. */
+  #dropGhosts(changes: Map<number, Changed | null>, cleared: boolean, error: unknown): boolean {
+    if (error instanceof WebAssembly.RuntimeError || TilewrightError.from(error).code === 'busy') {
+      return false;
+    }
+    let dropped = false;
+    for (const id of this.#ghosts) {
+      if (changes.has(id) ? changes.get(id) !== null : !cleared && this.#objects.has(id)) {
+        changes.set(id, null);
+        this.#size -= 1;
+        dropped = true;
+      }
+    }
+    this.#ghosts.clear();
+    return dropped;
+  }
+
+  /**
    * Stages every change on `world`, submits them with `submit` and keeps
    * them. If they are refused, every change is dropped. Not part of the public API:
    * only `TilewrightRenderer.submitWorld` calls it.
@@ -1124,7 +1154,7 @@ export class World {
     self.#changes = new Map();
     self.#cleared = false;
     self.#settings = new Map();
-    try {
+    const send = (): void => {
       for (const apply of settings.values()) {
         apply(world);
       }
@@ -1140,6 +1170,19 @@ export class World {
         world.change(...packed(changes));
       }
       submit();
+    };
+    try {
+      try {
+        send();
+      } catch (error) {
+        // A page that takes away ground, a level or a texture cannot know that
+        // a fading object still needs it.
+        if (!self.#dropGhosts(changes, cleared, error)) {
+          throw error;
+        }
+        world.discard();
+        send();
+      }
     } catch (error) {
       if (TilewrightError.from(error).code === 'busy') {
         self.#changes = changes;
