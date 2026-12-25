@@ -10,8 +10,8 @@
 
 use super::{
     Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, Error, FogField, GlowEffect,
-    HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection, RetainedWorld, Visibility,
-    WorldObject, WorldUpdate, WorldView, compile,
+    HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection, RetainedWorld, UpdateError,
+    Visibility, WorldObject, WorldUpdate, WorldView, compile,
     face_tests::south,
     tests::{field, texture},
 };
@@ -2173,8 +2173,8 @@ fn whole_faces_have_numbers_beside_the_most_pieces() {
     assert!(fits > 5, "{fits}");
 }
 
-/// Whether a kept world and a new one both take `next` in the place of who has
-/// its identity.
+/// Whether a kept world takes `next` in the place of who has its identity. A
+/// new one does the same, and else names the same error.
 fn takes(start: &WorldView, limits: SceneLimits, next: WorldObject) -> bool {
     let mut world = RetainedWorld::new(start.camera, limits);
     world.frame(all_of(start), start.camera, 0).unwrap();
@@ -2186,8 +2186,40 @@ fn takes(start: &WorldView, limits: SceneLimits, next: WorldObject) -> bool {
     update.put(next);
     let kept = world.frame(update, start.camera, 0);
     let fresh = compile(&view, limits);
-    assert_eq!(kept.is_ok(), fresh.is_ok());
-    fresh.is_ok()
+    let taken = fresh.is_ok();
+    assert_eq!(kept.err(), fresh.err().map(UpdateError::World));
+    taken
+}
+
+#[test]
+fn a_step_past_two_limits_names_the_same_one() {
+    // One quad for the floor and one for who stands beside it.
+    let limits = SceneLimits {
+        maximum_quads: 2,
+        ..SceneLimits::default()
+    };
+    let beside = WorldObject {
+        semantic_id: SemanticId(1),
+        tile: [5, 5],
+        ..art(600, 20)
+    };
+    // A shadow is one more.
+    let shaded = |scale: f32| WorldObject {
+        contact: Some(ContactShadow {
+            radius: 0.5,
+            strength: 1.0,
+        }),
+        tile: [1, 1],
+        scale: [scale; 2],
+        ..beside.clone()
+    };
+    let start = view(vec![beside.clone(), floor(100, [1, 1])]);
+    assert!(takes(&start, limits, beside.clone()));
+    assert!(!takes(&start, limits, shaded(1.0)));
+    // And under the floor, where its pieces are counted before all quads are,
+    // it is also larger than any quad may be.
+    assert!(!takes(&start, limits, shaded(16.0)));
+    assert!(!takes(&start, SceneLimits::default(), shaded(16.0)));
 }
 
 #[test]

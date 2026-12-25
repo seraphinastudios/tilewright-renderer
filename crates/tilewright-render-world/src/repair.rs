@@ -66,8 +66,9 @@ impl Order {
         let projector = Projector::new(view, limits);
         let whole =
             |object: &WorldObject| projector.quads_per_draw(view, object) * projector.draws(object);
-        // The limits here are those of a new order, all but the one on
-        // quads: the scene checks that anyway, together with its other charges.
+        // The limits here are those of a new order. The scene checks that on quads
+        // too, but later: here it names the same error as a new world, where
+        // something else is wrong besides.
         // Whose draws are made again.
         let mut again = vec![false; objects.len()];
         for (index, before) in changed {
@@ -76,7 +77,7 @@ impl Order {
             self.quads = (self.quads - whole(before)).saturating_add(whole(object));
             self.textures.extend(textures_of(object));
         }
-        if self.textures.len() > MAXIMUM_SCENE_TEXTURES {
+        if self.quads > limits.maximum_quads || self.textures.len() > MAXIMUM_SCENE_TEXTURES {
             return false;
         }
         self.cuts.retain(|cut| !again[cut.object as usize]);
