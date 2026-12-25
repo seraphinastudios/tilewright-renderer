@@ -2134,7 +2134,7 @@ impl Projector {
         &self,
         view: &WorldView,
         objects: &[&WorldObject],
-        strips: &impl Fn(usize) -> Option<large::Strips>,
+        strips: &dyn Fn(usize) -> Option<large::Strips>,
         ground_reach: Option<f64>,
     ) -> Vec<Option<u16>> {
         let Projection::Isometric { tile_width, .. } = self.projection else {

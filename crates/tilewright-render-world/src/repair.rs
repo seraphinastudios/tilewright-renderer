@@ -82,15 +82,19 @@ impl Order {
         self.cuts.retain(|cut| !again[cut.object as usize]);
         self.strips.retain(|(index, _)| !again[*index as usize]);
         for (index, _) in changed {
-            match projector.cut_of(view, objects, &self.floors, *index) {
-                Ok(cut) => self.cuts.extend(cut),
-                Err(_) => return false,
+            let Ok(cut) = projector.cut_of(view, objects, &self.floors, *index) else {
+                return false;
+            };
+            // Put in one by one, as code to sort them takes 11 KB in browsers.
+            if let Some(cut) = cut {
+                let at = self.cuts.partition_point(|other| other.object < *index);
+                self.cuts.insert(at, cut);
             }
-            let strips = projector.strips_of(view, objects[*index as usize]);
-            self.strips.extend(strips.map(|strips| (*index, strips)));
+            if let Some(strips) = projector.strips_of(view, objects[*index as usize]) {
+                let at = self.strips.partition_point(|(other, _)| other < index);
+                self.strips.insert(at, (*index, strips));
+            }
         }
-        self.cuts.sort_by_key(|cut| cut.object);
-        self.strips.sort_by_key(|(index, _)| *index);
         let last_draws = self.cuts.iter().map(Cut::last_draws).sum::<usize>();
         if last_draws > limits.maximum_quads {
             return false;
