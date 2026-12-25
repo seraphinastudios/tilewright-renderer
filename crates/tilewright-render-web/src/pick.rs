@@ -96,7 +96,8 @@ mod tests {
     use tilewright_render_resources::{ResourceProvider, ResourceRequest};
     use tilewright_render_testkit::{
         ReferenceRenderer, iso_world_scene, levels_world_scene, lit_world_scene, offscreen_target,
-        terrain_world_scene, top_down_world_scene, world_provider, world_texture,
+        surfaces_world_scene, terrain_world_scene, top_down_world_scene, world_provider,
+        world_texture,
     };
     use tilewright_render_world::{
         Anchor, Camera, Cutaway, GroundTile, HeightField, Projection, RetainedWorld, Stretch,
@@ -163,6 +164,7 @@ mod tests {
             top_down_world_scene(96, 64).unwrap(),
             levels_world_scene(224, 160).unwrap(),
             terrain_world_scene(224, 192).unwrap(),
+            surfaces_world_scene(288, 224).unwrap(),
             lit_world_scene(256, 192).unwrap(),
         ] {
             let frame = reference(&scene);
@@ -194,6 +196,67 @@ mod tests {
             height: 120,
             sampling: Sampling::Nearest,
         }
+    }
+
+    #[test]
+    fn a_road_over_water_is_found_where_it_shows() {
+        let textures = textures();
+        let isometric = Projection::Isometric {
+            tile_width: 48,
+            tile_height: 24,
+        };
+        let camera = camera(isometric, [1.5, 3.5], 1.0);
+        let rises = [0, 8, 16, 24, 16, 8, 0];
+        let mut update = WorldUpdate {
+            stretch: Some(Stretch {
+                cliff_threshold: Some(8),
+                linked_corners: true,
+                ..Stretch::default()
+            }),
+            ..WorldUpdate::default()
+        };
+        let road = HeightField {
+            origin: [1, 0],
+            width: 1,
+            height: 7,
+            heights: rises.map(Some).to_vec(),
+        };
+        update.surfaces.insert((0, 1), Some(road.into()));
+        let water = (0..7).flat_map(|y| (0..3).map(move |x| ([x, y], 0)));
+        let tiles: Vec<_> = water.chain((0..7).map(|y| ([1, y], 1))).collect();
+        for (id, (tile, surface)) in (1..).zip(&tiles) {
+            update.put(WorldObject {
+                surface: *surface,
+                ..object(id, *tile, Anchor::Ground, GRASS)
+            });
+        }
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        let scene = world.frame(update, camera, 0).unwrap();
+        let plane = reference(&scene);
+        let mut found = [0; 2];
+        for pixel in pixels(160, 120) {
+            let picked = pick(&scene, Some(&world), &textures, pixel).unwrap();
+            let expected = id(&plane, pixel).map(|id| {
+                let (tile, surface) = tiles[id.0 as usize - 1];
+                found[usize::from(surface)] += 1;
+                let level = 0;
+                (
+                    id,
+                    GroundTile {
+                        tile,
+                        level,
+                        surface,
+                    },
+                )
+            });
+            assert_eq!(picked.ground, expected, "{pixel:?}");
+        }
+        assert!(found.iter().all(|found| *found > 100), "{found:?}");
+        // The middle of the road's highest tile, which the camera
+        // is on, 24 up.
+        let picked = pick(&scene, Some(&world), &textures, [80, 60 - 24]).unwrap();
+        let ground = picked.ground.unwrap().1;
+        assert_eq!((ground.tile, ground.surface), ([1, 3], 1));
     }
 
     #[test]
@@ -243,7 +306,14 @@ mod tests {
             let expected = id(&bare, pixel).map(|id| {
                 let index = i64::from(id.0) - 1;
                 let tile = [index % 4, index / 4];
-                (id, GroundTile { tile, level: 0 })
+                (
+                    id,
+                    GroundTile {
+                        tile,
+                        level: 0,
+                        surface: 0,
+                    },
+                )
             });
             assert_eq!(picked.ground, expected, "{pixel:?}");
             found += u32::from(expected.is_some());

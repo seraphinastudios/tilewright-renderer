@@ -274,8 +274,7 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         tile_coordinate(f64::from_bits(head.long(index)))
             .ok_or_else(|| malformed("tile coordinates must be whole and in range"))
     };
-    let level =
-        i16::try_from(head.word(27).cast_signed()).map_err(|_| malformed("level out of range"))?;
+    let [level, surface] = head.halves(27);
     let [rank, sub_layer] = head.halves(2);
     Ok(WorldObject {
         semantic_id: SemanticId(head.word(0)),
@@ -303,7 +302,8 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         glow,
         double_draw: flags & FLAG_DOUBLE_DRAW != 0,
         pickable: flags & FLAG_PICKABLE != 0,
-        level,
+        level: level.cast_signed(),
+        surface,
         overhead: flags & FLAG_OVERHEAD != 0,
         cliff: None,
         emissive: flags & FLAG_EMISSIVE != 0,
@@ -648,7 +648,7 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     });
     glow.into_iter().for_each(&mut word);
     word(u32::try_from(frames.len()).unwrap_or(u32::MAX));
-    word(i32::from(object.level).cast_unsigned());
+    word(u32::from(object.level.cast_unsigned()) | u32::from(object.surface) << 16);
     let shadow = object.shadow.map_or([0; 3], |shadow| {
         [shadow.height, shadow.radius, shadow.strength].map(f32::to_bits)
     });
@@ -801,6 +801,7 @@ mod tests {
             double_draw: false,
             pickable: false,
             level: -3,
+            surface: 0xfffe,
             overhead: true,
             emissive: true,
             shadow: Some(Shadow {
@@ -970,7 +971,6 @@ mod tests {
         assert!(with_word(1, 4).contains("shadow values without"));
         assert!(with_word(1, 4 | 1 << 9).contains("contact values without"));
         assert!(with_word(1, 4 | 1 << 9 | 1 << 10).contains("water values without"));
-        assert!(with_word(27, 1 << 15).contains("level out of range"));
         // The count is checked before frames are read or allocated.
         assert!(with_word(26, u32::MAX).starts_with("limit-exceeded"));
         let tile = |value: f64| {

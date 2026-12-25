@@ -27,6 +27,7 @@ function subject(options = {}, bundle = 'world') {
       'change',
       'clear',
       'discard',
+      'removeSurface',
       'setAmbient',
       'setCamera',
       'setClearColor',
@@ -35,6 +36,7 @@ function subject(options = {}, bundle = 'world') {
       'setHeights',
       'setLighting',
       'setStretch',
+      'setSurface',
       'setWalls',
     ].map((name) => [name, log(name)]),
   );
@@ -102,6 +104,30 @@ test('corners are linked only when asked to', () => {
   assert.deepEqual(sent(), ['setStretch', true, 1, 8, true, 1]);
   world.setStretch({ cliffThreshold: 8 });
   assert.deepEqual(sent(), ['setStretch', true, 0, 8, false, 1]);
+});
+
+test('surfaces reach the bindings, and objects name theirs', () => {
+  const { world, submit } = subject();
+  const road = { origin: [1, -2], width: 2, height: 1, values: [8, null] };
+  world.setSurface(0, 1, road).setSurface(-2, 65_535, road).setSurface(-2, 7, null);
+  world.put(tree(1)).put(tree(2, { surface: 1 })).put(tree(3, { level: -2, surface: 65_535 }));
+  const calls = submit(0);
+  const values = Int32Array.of(8, -(2 ** 31));
+  assert.deepEqual(
+    calls.filter(([name]) => name.endsWith('Surface')),
+    [
+      ['setSurface', 0, 1, 1, -2, 2, 1, values],
+      ['setSurface', -2, 65_535, 1, -2, 2, 1, values],
+      ['removeSurface', -2, 7],
+    ],
+  );
+  const records = calls.find(([name]) => name === 'change')[1].slice();
+  const view = new DataView(records.buffer);
+  const place = (index) => {
+    const at = index * (HEAD + FRAME) + 27 * 4;
+    return [view.getInt16(at, true), view.getUint16(at + 2, true)];
+  };
+  assert.deepEqual([0, 1, 2].map(place), [[0, 0], [0, 1], [-2, 65_535]]);
 });
 
 test('a contact shadow has a default size and strength', () => {
@@ -459,6 +485,11 @@ test('arguments are checked before they are staged', () => {
   refused(() => world.setHeights({ origin: [0, 0], width: 2, height: 2, values: [0, 0, 0] }));
   refused(() => world.setHeights({ origin: [0, 0], width: 1, height: 1, values: [0.5] }));
   refused(() => world.put(tree(1, { level: 32_768 })));
+  refused(() => world.put(tree(1, { surface: -1 })));
+  refused(() => world.put(tree(1, { surface: 65_536 })));
+  refused(() => world.setSurface(0, 0, null));
+  refused(() => world.setSurface(0.5, 1, null));
+  refused(() => world.setSurface(0, 1, { origin: [0, 0], width: 2, height: 1, values: [0] }));
   refused(() => world.setSlopeLight({ strength: Number.NaN }));
   refused(() => world.put(tree(1, { cliff: { texture: { id: 0 } } })));
   refused(() => world.setLevel(0, { elevation: 0 }));

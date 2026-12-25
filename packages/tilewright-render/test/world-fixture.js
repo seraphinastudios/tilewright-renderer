@@ -414,6 +414,38 @@ export function terrainWorld(renderer, textures) {
   return world;
 }
 
+/** Testkit's `surfaces_world_scene`: a road that bends over the ground below it. */
+export function surfacesWorld(renderer, textures) {
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [3, 4.5] },
+    clearColor: [0.05, 0.05, 0.08, 1],
+    groundRanks: 2,
+    stretch: { rule: 'max', cliffThreshold: 12, linkedCorners: true },
+    slopeLight: { strength: 0.75 },
+  });
+  const rises = [0, 12, 24, 36, 48, 36, 24, 12, 0];
+  const values = rises.flatMap((height) => [height, height]);
+  world.setSurface(0, 1, { origin: [2, 0], width: 2, height: 9, values });
+  for (let index = 0; index < 54; index += 1) {
+    const tile = [index % 6, Math.floor(index / 6)];
+    world.put({ id: index + 1, tile, rank: 1, anchor: 'ground', texture: textures.get(GRASS) });
+  }
+  for (let index = 0; index < 18; index += 1) {
+    const tile = [2 + (index % 2), Math.floor(index / 2)];
+    const texture = textures.get(SAND);
+    world.put({ id: 101 + index, tile, surface: 1, rank: 1, anchor: 'ground', texture });
+  }
+  const contact = { radius: 0.4, strength: 0.75 };
+  const pillar = textures.get(PILLAR);
+  world.put(standing(200, [2, 4], pillar, { surface: 1, contact }));
+  world.put(standing(201, [3, 6], pillar, { surface: 1, contact }));
+  world.put(standing(202, [2, 4], pillar, { contact }));
+  world.put(standing(203, [4, 5], pillar, { contact }));
+  world.put(standing(204, [1, 6], textures.get(ORB), { contact }));
+  return world;
+}
+
 /** Testkit's `lit_world_scene`: a garden at night around a lit room. */
 export function litWorld(renderer, textures) {
   const world = renderer.world({
