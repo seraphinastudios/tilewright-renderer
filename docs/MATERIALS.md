@@ -40,11 +40,18 @@ from its neighbours on both sides.
 The same heights give the same bytes on every machine, and so the same digest.
 
 `relief_from_normals` takes the RGBA8 pixels of a normal map from another tool.
-Clear pixels become level.
+It expects one with three channels, as most tools write them: right, up and
+towards the viewer, where a byte of 0 is −1 and 255 is 1. Each normal is brought
+to a length of 1. Clear pixels become level, and so do points that face away
+from the viewer, such as a black background.
 
 - `flip` is for maps in which green points down.
-- `shine` keeps blue. Leave it off for ordinary bluish normal maps, where blue
-  is the way towards the viewer.
+- `shine` is for pictures that are relief maps already, with shine in blue. Their
+  numbers are copied. Leave it off for ordinary bluish maps.
+
+A map with two channels, only right and up, has 0 in blue when it is opened as
+RGBA8. Every point then faces away, and the relief map is level. Fill blue in
+first.
 
 A map with its envelope is at most 16 MiB, as any texture.
 

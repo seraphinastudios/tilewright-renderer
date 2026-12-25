@@ -89,14 +89,18 @@ pub struct NormalRelief {
     /// Whether green points down the picture in the map, and not up as in
     /// relief maps, Blender and glTF.
     pub flip: bool,
-    /// Whether blue is shine, as in relief maps. Ordinary normal maps have
-    /// the way towards the viewer there, which is left out.
+    /// Whether the picture is a relief map already, with shine in blue. Its
+    /// red, green and blue are copied as they are.
     pub shine: bool,
 }
 
 /// Makes a relief map from the RGBA8 pixels of a normal map, row by row from
-/// the top left. Clear pixels become level: what they hold is not meant to be
-/// seen, but blends into their neighbours.
+/// the top left. In red, green and blue, a byte of 0 is -1 and 255 is 1. The
+/// map needs all three. Each normal is brought to a length of 1.
+///
+/// Clear pixels become level: what they hold is not meant to be seen, but
+/// blends into their neighbours. So do normals that face away from the viewer,
+/// such as a black background.
 ///
 /// # Errors
 /// Returns [`Error::InvalidFormat`] for an empty side or bytes that are not
@@ -114,19 +118,24 @@ pub fn relief_from_normals(
     }
     let mut pixels = Vec::with_capacity(normals.len());
     for normal in normals.chunks_exact(4) {
-        let [right, up, shine, alpha] = [normal[0], normal[1], normal[2], normal[3]];
-        if alpha == 0 {
-            pixels.extend_from_slice(&[RELIEF_LEVEL, RELIEF_LEVEL, 0, 255]);
-            continue;
-        }
-        // 0 would lean a little further than 1 to a side.
-        let [right, up] = [right, up].map(|byte| byte.max(1));
-        pixels.extend_from_slice(&[
-            right,
-            if options.flip { up.wrapping_neg() } else { up },
-            if options.shine { shine } else { 0 },
-            255,
-        ]);
+        let [red, green, blue, alpha] = [normal[0], normal[1], normal[2], normal[3]];
+        // No byte is exactly 0, so 127 and 128 are as far from it, no normal is
+        // without a length, and turning one around loses nothing.
+        let [right, up, out] =
+            [red, green, blue].map(|byte| (f64::from(byte) * 2.0 - 255.0) / 255.0);
+        let [right, up, shine] = if alpha == 0 || (out < 0.0 && !options.shine) {
+            [RELIEF_LEVEL, RELIEF_LEVEL, 0]
+        } else if options.shine {
+            // 0 would lean a little further than 1 to a side.
+            let up = green.max(1);
+            let up = if options.flip { up.wrapping_neg() } else { up };
+            [red.max(1), up, blue]
+        } else {
+            let long = (right * right + up * up + out * out).sqrt();
+            let up = if options.flip { -up } else { up };
+            [lean(right / long), lean(up / long), 0]
+        };
+        pixels.extend_from_slice(&[right, up, shine, 255]);
     }
     Ok(Rgba8Image {
         width,
@@ -201,6 +210,13 @@ mod tests {
             ..plain
         };
         assert_eq!(made(&[0.0, 2.0, 4.0], 1, 3, long), [[128, 218]; 3]);
+        assert_eq!(made(&[0.0, 1.0, 2.0], 3, 1, long), [[38, 128]; 3]);
+        let wide = HeightRelief {
+            rise: [2.0, 1.0],
+            ..plain
+        };
+        assert_eq!(made(&[0.0, 2.0, 4.0], 3, 1, wide), [[38, 128]; 3]);
+        assert_eq!(made(&[0.0, 1.0, 2.0], 1, 3, wide), [[128, 218]; 3]);
         let hollow = HeightRelief {
             strength: -1.0,
             ..plain
@@ -274,44 +290,91 @@ mod tests {
     #[test]
     fn normal_maps_keep_their_leans() {
         let normals = [
-            [10, 20, 250, 255],
-            [0, 1, 255, 9],
+            // 45 degrees to the right, however long the normal is. No byte is
+            // quite 0, which shows in the shorter one.
+            [191, 128, 191, 255],
+            [255, 128, 255, 9],
+            // Level, as tools write it.
             [128, 128, 255, 255],
-            [255, 255, 0, 255],
-            [3, 4, 5, 0],
+            [127, 127, 255, 255],
+            [60, 200, 230, 255],
+            [0, 0, 128, 255],
+            // A black background, one that faces away, and a clear pixel.
+            [0, 0, 0, 255],
+            [191, 191, 0, 255],
+            [3, 4, 250, 0],
         ];
         let made = |options| -> Vec<[u8; 4]> {
-            relief_from_normals(&normals.concat(), 5, 1, options)
+            relief_from_normals(&normals.concat(), 9, 1, options)
                 .unwrap()
                 .pixels()
                 .chunks(4)
                 .map(|pixel| pixel.try_into().unwrap())
                 .collect()
         };
-        let clear = [128, 128, 0, 255];
+        let level = [128, 128, 0, 255];
+        let plain = made(NormalRelief::default());
         assert_eq!(
-            made(NormalRelief::default()),
+            plain,
             [
-                [10, 20, 0, 255],
-                [1, 1, 0, 255],
-                clear,
-                [255, 255, 0, 255],
-                clear
+                [218, 129, 0, 255],
+                [218, 128, 0, 255],
+                level,
+                level,
+                [68, 193, 0, 255],
+                [38, 38, 0, 255],
+                level,
+                level,
+                level
             ]
         );
-        let other = NormalRelief {
+        // Turning green around by hand gives what `flip` does.
+        let flip = NormalRelief {
             flip: true,
-            shine: true,
+            shine: false,
         };
+        let turned = normals.map(|[right, up, out, alpha]| [right, 255 - up, out, alpha]);
+        let turned = relief_from_normals(&turned.concat(), 9, 1, NormalRelief::default()).unwrap();
+        assert_eq!(made(flip).concat(), turned.pixels());
+        assert_eq!(made(flip)[4], [68, 63, 0, 255]);
+    }
+
+    #[test]
+    fn relief_maps_are_copied() {
+        let made = relief_from_heights(
+            &[0.0, 1.0, 0.5, 3.0, 2.0, 0.0],
+            3,
+            2,
+            HeightRelief::default(),
+        )
+        .unwrap();
+        let copy = |pixels: &[u8], flip| {
+            relief_from_normals(pixels, 3, 2, NormalRelief { flip, shine: true }).unwrap()
+        };
+        assert_eq!(copy(made.pixels(), false), made);
+        let turned = copy(made.pixels(), true);
+        assert_ne!(turned, made);
+        assert_eq!(copy(turned.pixels(), true), made);
+        // Shine stays, 0 is held at 1, and clear pixels become level.
+        let other = [
+            [10, 20, 250, 255],
+            [0, 0, 9, 9],
+            [127, 128, 0, 255],
+            [255, 1, 255, 255],
+            [3, 4, 5, 0],
+            [128; 4],
+        ];
         assert_eq!(
-            made(other),
+            copy(&other.concat(), true).pixels(),
             [
                 [10, 236, 250, 255],
-                [1, 255, 255, 255],
-                [128, 128, 255, 255],
-                [255, 1, 0, 255],
-                clear
+                [1, 255, 9, 255],
+                [127, 128, 0, 255],
+                [255, 255, 255, 255],
+                [128, 128, 0, 255],
+                [128, 128, 128, 255],
             ]
+            .concat()
         );
     }
 
@@ -338,9 +401,11 @@ mod tests {
         let cases = [
             heights(&[], 0, 1, plain),
             heights(&[0.0; 3], 2, 2, plain),
+            heights(&[0.0; 5], 2, 2, plain),
             heights(&[0.0, f32::NAN], 2, 1, plain),
             heights(&[0.0, f32::INFINITY], 2, 1, plain),
             relief_from_normals(&[0; 7], 2, 1, NormalRelief::default()).map(|_| ()),
+            relief_from_normals(&[0; 12], 2, 1, NormalRelief::default()).map(|_| ()),
             relief_from_normals(&[], 1, 0, NormalRelief::default()).map(|_| ()),
         ];
         assert!(cases.iter().all(|case| *case == Err(Error::InvalidFormat)));
@@ -368,6 +433,19 @@ mod tests {
         assert_eq!(heights(&[], 2_048, 2_048, plain), Err(Error::LimitExceeded));
         assert_eq!(
             heights(&[], u32::MAX, u32::MAX, plain),
+            Err(Error::LimitExceeded)
+        );
+    }
+
+    #[test]
+    fn the_largest_map_just_fits() {
+        // With the header's 12 bytes, exactly 16 MiB.
+        let pixels = 4_194_301;
+        let clear = vec![0; pixels as usize * 4];
+        let map = relief_from_normals(&clear, pixels, 1, NormalRelief::default()).unwrap();
+        assert_eq!(map.envelope().len(), crate::DEFAULT_MAXIMUM_RESOURCE_BYTES);
+        assert_eq!(
+            relief_from_normals(&[], pixels + 1, 1, NormalRelief::default()),
             Err(Error::LimitExceeded)
         );
     }
