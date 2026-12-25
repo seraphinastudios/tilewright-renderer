@@ -34,7 +34,11 @@ Guide sheets hold numbers, not colours. Decode them without colour
 correction, or areas and depths shift; a dye area above 4 is refused. They are
 best saved as PNG without colour profile and gamma value (the chunks iCCP, gAMA,
 cHRM, cICP and sRGB), because some decoders apply those whatever they are told.
-In browsers, `decodeGuide` ignores them.
+In browsers, `decodeSheet` ignores them.
+
+Load colour sheets by a way that keeps faint texels exactly, too. A browser's
+canvas does not: it loses colour where alpha is low, and all of it where alpha is
+0. `decodeSheet` reads both kinds of sheet from PNG files.
 
 A layer without a guide has no dye areas and lies at depth 128 everywhere.
 

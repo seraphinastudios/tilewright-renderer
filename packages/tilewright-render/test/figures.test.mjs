@@ -6,9 +6,9 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { crc32 } from 'node:zlib';
-import { TilewrightError, TilewrightRenderer, decodeGuide } from '../dist/index.js';
+import { TilewrightError, TilewrightRenderer, decodeSheet } from '../dist/index.js';
 import { launch } from './browser.mjs';
+import { START, chunk, pngOf } from './png.mjs';
 import { serve } from './server.mjs';
 
 const texture = (id) => ({ id, revision: 1, width: 4, height: 2, digest: 'ab'.repeat(32) });
@@ -122,48 +122,88 @@ test('invalid figures are refused before they are sent', () => {
   assert.equal(calls.length, count);
 });
 
-test('a guide sheet is decoded from what its pixels need', async (context) => {
-  const chunk = (type, ...data) => {
-    const body = Buffer.from([...Buffer.from(type), ...data]);
-    const checksum = Buffer.alloc(4);
-    checksum.writeUInt32BE(crc32(body));
-    return [0, 0, 0, data.length, ...body, ...checksum];
-  };
-  const start = [137, 80, 78, 71, 13, 10, 26, 10];
-  const colors = ['iCCP', 'gAMA', 'cHRM', 'cICP', 'sRGB', 'tEXt'].flatMap((type) => chunk(type, 7));
-  const pixels = [chunk('PLTE', 5, 5, 5), chunk('tRNS', 9), chunk('IDAT', 8), chunk('IEND')].flat();
-  const decoded = [];
-  const before = globalThis.createImageBitmap;
-  context.after(() => {
-    globalThis.createImageBitmap = before;
-  });
-  globalThis.createImageBitmap = async (blob, options) => {
-    decoded.push(options, [...new Uint8Array(await blob.arrayBuffer())]);
-    return 'image';
-  };
-  const png = new Uint8Array([...start, ...colors, ...pixels, 1, 2]);
-  assert.equal(await decodeGuide(png), 'image');
-  // A part of a larger buffer will do as well.
-  const shifted = new Uint8Array([0, 0, 0, ...png]);
-  assert.equal(await decodeGuide(shifted.subarray(3)), 'image');
-  assert.equal(await decodeGuide(png.buffer), 'image');
-  const options = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
-  const plain = [...start, ...pixels];
-  assert.deepEqual(decoded, [options, plain, options, plain, options, plain]);
+/** Eight-bit samples in which every filter has something to predict. */
+const samples = (count) => Uint8Array.from({ length: count }, (_, at) => (at * at * 7 + at * 30) & 255);
 
-  const refused = (bytes) =>
-    assert.rejects(decodeGuide(new Uint8Array(bytes)), { code: 'invalid-figure' });
+test('a sheet is decoded to exactly the numbers in its file', async () => {
+  const [width, height] = [13, 11];
+  const count = width * height;
+  const texels = (texel) => Uint8Array.from({ length: count * 4 }, (_, at) => texel(at >> 2)[at & 3]);
+  const [grey, two, three, four] = [1, 2, 3, 4].map((channels) => samples(count * channels));
+  const palette = samples(17 * 3);
+  const entry = (value) => [...palette.subarray(value * 3, value * 3 + 3), [9, 200][value] ?? 255];
+  const cases = [
+    // Also the colour of clear and faint texels.
+    [{ type: 6, data: four }, four],
+    [{ type: 2, data: three }, texels((at) => [...three.subarray(at * 3, at * 3 + 3), 255])],
+    [
+      { type: 2, data: three, clear: [0, three[3], 0, three[4], 0, three[5]] },
+      texels((at) => {
+        const color = three.subarray(at * 3, at * 3 + 3);
+        return [...color, color.every((value, c) => value === three[3 + c]) ? 0 : 255];
+      }),
+    ],
+    [{ type: 4, data: two }, texels((at) => [two[at * 2], two[at * 2], two[at * 2], two[at * 2 + 1]])],
+    [{ type: 0, data: grey }, texels((at) => [grey[at], grey[at], grey[at], 255])],
+    [
+      { type: 0, data: grey, clear: [0, grey[5]] },
+      texels((at) => [grey[at], grey[at], grey[at], grey[at] === grey[5] ? 0 : 255]),
+    ],
+    [
+      { type: 3, data: grey.map((value) => value % 17), palette, clear: [9, 200] },
+      texels((at) => entry(grey[at] % 17)),
+    ],
+  ];
+  for (const depth of [1, 2, 4]) {
+    const most = 2 ** depth - 1;
+    const values = grey.map((value) => value & most);
+    cases.push(
+      [
+        { type: 3, depth, data: values, palette: palette.subarray(0, (most + 1) * 3), clear: [9, 200] },
+        texels((at) => entry(values[at])),
+      ],
+      [
+        { type: 0, depth, data: values },
+        texels((at) => [...Array(3).fill((values[at] * 255) / most), 255]),
+      ],
+    );
+  }
+  for (const [picture, rgba] of cases) {
+    for (const filter of [0, 1, 2, 3, 4, (y) => y % 5]) {
+      const made = await decodeSheet(pngOf({ width, height, filter, ...picture }));
+      assert.deepEqual(made, { width, height, rgba }, `type ${picture.type}, ${picture.depth ?? 8} bits, filter ${filter}`);
+    }
+  }
+});
+
+test('a sheet needs nothing but its pixels, and those whole', async () => {
+  const [width, height] = [5, 3];
+  const data = samples(width * height * 4);
+  const extras = ['iCCP', 'gAMA', 'cHRM', 'cICP', 'sRGB', 'tEXt'].map((type) => chunk(type, [7]));
+  const png = pngOf({ width, height, type: 6, data, extras });
+  const expected = { width, height, rgba: data };
+  // A part of a larger buffer will do as well, and what follows the end.
+  const larger = new Uint8Array([0, 0, 0, ...png, 1, 2]);
+  assert.deepEqual(await decodeSheet(larger.subarray(3)), expected);
+  assert.deepEqual(await decodeSheet(png.buffer), expected);
+  // Pixel data in several chunks.
+  const split = pngOf({ width, height, type: 6, data, pieces: 4 });
+  assert.deepEqual(await decodeSheet(split), expected);
+
+  const refused = (bytes, code = 'invalid-figure') =>
+    assert.rejects(decodeSheet(new Uint8Array(bytes)), { code });
   await refused([]);
   await refused([71, 73, 70, 56, 57, 97, 0, 0, 0, 0]);
-  await refused(start);
-  await refused([...start, ...colors]);
+  await refused(START);
+  await refused([...START, ...chunk('IEND', [])]);
+  await refused(png.subarray(0, -12));
   // One wrong bit anywhere, also in what is left out.
   const damaged = (type, offset) => {
     const bytes = Buffer.from(png);
     bytes[bytes.indexOf(type) + offset] ^= 1;
     return bytes;
   };
-  for (const type of ['iCCP', 'PLTE', 'tRNS', 'IDAT']) {
+  for (const type of ['iCCP', 'IHDR', 'IDAT']) {
     await refused(damaged(type, 4));
     await refused(damaged(type, -1));
   }
@@ -172,11 +212,25 @@ test('a guide sheet is decoded from what its pixels need', async (context) => {
   const renamed = Buffer.from(png);
   renamed[renamed.indexOf('IDAT')] ^= 32;
   await refused(renamed);
-  await refused([...start, 255, 255, 255, 255, ...Buffer.from('IDAT'), 0, 0, 0, 0]);
-  globalThis.createImageBitmap = async () => {
-    throw new Error('broken');
-  };
-  await assert.rejects(decodeGuide(png), { code: 'resource' });
+  await refused([...START, 255, 255, 255, 255, ...Buffer.from('IDAT'), 0, 0, 0, 0]);
+
+  // Right checksums do not help a badly written file.
+  const written = (change) => refused(pngOf({ width, height, type: 6, data, ...change }));
+  await written({ extras: [chunk('ABCD', [])] });
+  await written({ filter: 5 });
+  await written({ data: samples(width * height * 4 - width * 4) });
+  await written({ data: samples(width * height * 4 + width * 4) });
+  await written({ stream: Buffer.from([1, 2, 3, 4]) });
+  await written({ pieces: 0 });
+  await written({ interlace: 1 });
+  await written({ depth: 16 });
+  await written({ depth: 4 });
+  await written({ type: 5 });
+  await written({ type: 3 });
+  await written({ type: 3, data: samples(15).map((value) => value & 1), palette: [1, 2, 3] });
+  // Nothing is inflated of a picture that is too large.
+  await refused(pngOf({ width: 8_193, height: 1, type: 6, data: [] }), 'limit-exceeded');
+  await refused(pngOf({ width: 4_096, height: 4_096, type: 6, data: [] }), 'limit-exceeded');
 });
 
 for (const backend of ['webgl2', 'webgpu']) {
@@ -199,18 +253,27 @@ for (const backend of ['webgl2', 'webgpu']) {
       assert.equal(result.error, undefined, `${result.error}\n${result.stack}`);
       assert.equal(result.backend, backend);
       // The digests that `every_machine_makes_the_same_bytes` pins natively.
-      const digest = '9de23986ddf67b016fdefef7756558088312bc7136a0ef13ef956b6d3f1b02db';
+      const [unlined, digest, shaded] = [
+        '61326c32bdc69a9f770df45b7d6a681b17252eb5888238ed47c3c518e6f692a9',
+        '03ffaa08c1d5972dd21bb7310a1554efb6f9fa2163fc9bfe07920358c774c912',
+        'b5a834de50eb1fdb6fdb9da9f74fa161ad1e3f9f08627b21bbce41b18630b716',
+      ];
       assert.deepEqual(result.composed, { id: 30, revision: 1, width: 40, height: 18, digest });
       assert.equal(result.again, digest);
-      const shaded = '9cfdc550a1f052f31dc3edbbb89e3514e8d3c5baa833e43755e9d62732a597fc';
       assert.equal(result.shaded, shaded);
-      const unlined = '54db2cec9870752946236cfbed1b1968e2727fd5250f2e844638ee04179a1c0c';
       assert.equal(result.unlined, unlined);
+      // The same figure without a soft texel.
+      assert.deepEqual(result.hard, [
+        '425f27fdbaac4c1100613404015195282b9ec8e0f4c37358ab4b4f094884ca31',
+        '72deb6380ab9947dfbd33f0c0c9e255b29d1deda843a39bd02cc4dc8860ab10c',
+        'ad7698a17110c53126513ca6ec61bd56b35733e00d35279e345fb38b31b95e50',
+      ]);
       assert.ok(result.rgbaDifference <= 1, `differs by ${result.rgbaDifference}`);
       assert.ok(result.semanticEqual && result.picked);
       // An ordinary decode has to change the values, or this shows nothing.
-      const guide = { exact: true, ordinary: false };
-      assert.deepEqual(result.guides, { gamma: guide, profile: guide });
+      const sheet = { exact: true, ordinary: false };
+      assert.deepEqual(result.sheets, { gamma: sheet, profile: sheet, soft: sheet });
+      assert.ok(result.browsersOwn, 'decodes what the browser wrote');
       assert.deepEqual(result.codes, {
         damaged: 'invalid-figure',
         conflict: 'invalid-texture',

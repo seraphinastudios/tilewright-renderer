@@ -39,7 +39,7 @@ export {
   type TextureRect,
 } from './scene.js';
 export type { DyeInput, FigureInput, FigureLayerInput, FigurePartInput, OutlineInput } from './figures.js';
-export { decodeGuide } from './guide.js';
+export { decodeSheet, type SheetPixels } from './sheet.js';
 export {
   type World,
   type AmbientInput,

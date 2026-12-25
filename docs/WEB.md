@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,437 KB | 408 KB |
-| `full` | WebGPU and WebGL2 | 4,876 KB | 1,337 KB |
+| `webgpu` | WebGPU | 1,469 KB | 417 KB |
+| `full` | WebGPU and WebGL2 | 4,910 KB | 1,346 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -266,9 +266,13 @@ ordinary texture that quads and world objects draw like any other.
 [Figures](FIGURES.md) describes the sheets, which layer shows, and the dyes.
 
 ```ts
-// Numbers, not colours: decodeGuide takes the bytes of a PNG.
-const guideSheet = await decodeGuide(await response.arrayBuffer());
-const capeGuide = renderer.uploadImage(11, guideSheet);
+// Colour and guide sheets alike: decodeSheet takes the bytes of a PNG.
+const sheet = async (id, address) => {
+  const png = await (await fetch(address)).arrayBuffer();
+  return renderer.uploadTexture({ id, ...(await decodeSheet(png)) });
+};
+const cape = await sheet(10, 'cape.png');
+const capeGuide = await sheet(11, 'cape.guide.png');
 
 // An ordinary picture, with its first dye area red.
 const redCape = renderer.composeTexture({
@@ -296,22 +300,23 @@ const walk = renderer.composeTexture({
 const frames = SpriteSheet.covering(walk, 56, 64);
 ```
 
-- Decode guide sheets with `decodeGuide`. It ignores colour profiles and gamma
-  values, by leaving them out of the PNG. `createImageBitmap` alone is not
-  enough: WebKit applies them even with `colorSpaceConversion: 'none'`, which
-  changes areas and so loses dyes without an error.
+- Read colour and guide sheets with `decodeSheet`. It decodes the PNG itself, so
+  every browser gets exactly the numbers in the file. The ways around it do not:
+  `uploadImage` reads an image through a canvas, which loses colour where a soft
+  edge is faint, and WebKit applies a colour profile or gamma value even with
+  `colorSpaceConversion: 'none'`, which changes areas and so loses dyes without
+  an error. `decodeSheet` ignores both.
+- `decodeSheet` takes PNG files with 8 bits a channel, or a palette or grey of 1
+  to 8 bits, not interlaced. It refuses any other, and a cut off or damaged one,
+  with `invalid-figure`, and one too large for a texture with `limit-exceeded`.
 - `outline` is one colour or a shade: the line then takes the mean colour of what
   it touches times `shade` / 256, from 1 to 255. 165 gives a faint line. Without
   `outline` there is none.
 - `level` says how light the art of a dyed area is where it is plainly lit, 1 to
   255 and 128 by default. Art as light as that becomes the dye itself.
-- `decodeGuide` refuses a cut off or damaged PNG with `invalid-figure`, by the
-  checksums of all its chunks, also of those it leaves out. A badly written file
-  whose checksums are right can still come out blank in WebKit, which reports no
-  error for it.
-- `uploadImage` reads an image through a canvas, which drops the colour of clear
-  texels. `composeTexture` gives the clear pixels around a figure the colour of
-  what they touch, so its edge does not darken when it is drawn smoothly.
+- Layers may have [soft edges](FIGURES.md#soft-edges). `composeTexture` gives the
+  clear pixels around a figure the colour of what they touch, so its edge does
+  not darken when it is drawn smoothly.
 - The result is stored as `uploadTexture` stores pixels: the same figure again
   under the same `id` and `revision` is accepted, another one is refused.
   Remove looks that are no longer drawn with `removeTexture`.
@@ -321,10 +326,11 @@ const frames = SpriteSheet.covering(walk, 56, 64);
   with different numbers of frames, sheets of different sizes, or a guide that
   marks an area above 4, which is what a colour-corrected guide often does.
 - It runs on the calling thread, and its time grows with the area of the parts.
-  Eight frames of ten layers that all fill the frame took 1.6 ms at 40 × 50
-  pixels a frame, 3.5 ms at 64 × 72 and 5.7 ms at 80 × 100, SHA-256 and storing
-  included (medians in Chrome 159 on a busy Ryzen 9 9950X3D). So cut the parts to
-  what they show, and make many looks over several frames.
+  Eight frames of ten layers with soft edges and a line, all filling the frame,
+  took 2.1 ms at 40 × 50 pixels a frame, 4.4 ms at 64 × 72 and 7.4 ms at 80 × 100,
+  SHA-256 and storing included. These are the best of 40 runs in Chrome 159 on a
+  very busy Ryzen 9 9950X3D; the medians were about a quarter higher. So cut the
+  parts to what they show, and make many looks over several frames.
 
 A figure crosses into WebAssembly as one buffer of little-endian words: the
 frame's width and height, the number of frames and of layers, and the
@@ -934,8 +940,8 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   `createRenderer` fall back from this backend to the other.
 
 `test/figures.test.mjs` composes, on both backends, the figure that a Rust test
-pins and expects the same digest, draws it, and checks that a guide sheet
-stored with a gamma value decodes unchanged.
+pins and expects the same digest, draws it, and checks that sheets with a
+gamma value, a colour profile or soft edges decode unchanged.
 
 Another test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;

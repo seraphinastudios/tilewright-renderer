@@ -4,11 +4,11 @@
 // Browser half of the figure test; test/figures.test.mjs asserts on
 // `window.figuresResult`.
 
-import { TilewrightRenderer, decodeGuide } from '../dist/index.js';
+import { TilewrightRenderer, decodeSheet } from '../dist/index.js';
 import { codeOf, equal, maximumDifference } from './compare.js';
 
-/** The noise figure of `every_machine_makes_the_same_bytes` in figure_tests.rs. */
-function noiseFigure(renderer) {
+/** The noise figures of `every_machine_makes_the_same_bytes` in figure_tests.rs. */
+function noiseFigure(renderer, alphas, firstId) {
   let seed = 1;
   const noise = () => {
     seed ^= seed << 13;
@@ -23,14 +23,14 @@ function noiseFigure(renderer) {
     for (let at = 0; at < color.length; at += 4) {
       const paint = noise();
       const more = noise();
-      const alpha = [0, 90, 255, 255][(more >>> 16) & 3];
+      const alpha = alphas[(more >>> 16) & 3];
       color.set([paint & 255, (paint >>> 8) & 255, (paint >>> 16) & 255, alpha], at);
       guide.set([(more & 255) % 5, (more >>> 8) & 255, 0, 255], at);
     }
     const sheet = (id, rgba) => renderer.uploadTexture({ id, width, height, rgba });
     return {
-      texture: sheet(10 + index, color),
-      guide: index === 3 ? undefined : sheet(20 + index, guide),
+      texture: sheet(firstId + index, color),
+      guide: index === 3 ? undefined : sheet(firstId + 4 + index, guide),
       lift: index * 20 - 30,
       dyes: [0, 1, 2, 3].map((area) =>
         area === index
@@ -153,36 +153,46 @@ async function wideProfile() {
   return chunk('iCCP', joined(text('wide'), new Uint8Array(2), await deflated(profile)));
 }
 
-/** A guide sheet of every red and green value. */
-function everyValue() {
+/** A sheet of every red and green value, opaque or of every alpha. */
+function everyValue(soft = false) {
   const rgba = new Uint8Array(256 * 256 * 4);
   for (let at = 0; at < 65_536; at += 1) {
-    rgba.set([at & 255, at >> 8, (at & 255) ^ (at >> 8), 255], at * 4);
+    rgba.set([at & 255, at >> 8, (at & 255) ^ (at >> 8), soft ? at >> 8 : 255], at * 4);
   }
   return rgba;
 }
 
-/** Whether `decodeGuide` keeps every value, and an ordinary decode does not. */
+/** Whether `decodeSheet` keeps every value, and an ordinary decode does not. */
 async function decodes(renderer) {
-  const rgba = everyValue();
-  const exact = renderer.uploadTexture({ id: 40, width: 256, height: 256, rgba });
-  let id = 41;
-  const same = (image) => renderer.uploadImage(id++, image).digest === exact.digest;
+  let id = 40;
   const results = {};
-  for (const [name, chunks] of [
-    ['gamma', undefined],
-    ['profile', [await wideProfile()]],
+  for (const [name, soft, chunks] of [
+    ['gamma', false, undefined],
+    ['profile', false, [await wideProfile()]],
+    ['soft', true, []],
   ]) {
+    const rgba = everyValue(soft);
     const png = await pngOf(rgba, 256, chunks);
+    const sheet = await decodeSheet(await png.arrayBuffer());
+    const { digest } = renderer.uploadTexture({ id: id++, width: 256, height: 256, rgba });
     results[name] = {
-      exact: same(await decodeGuide(await png.arrayBuffer())),
-      ordinary: same(await createImageBitmap(png)),
+      exact: renderer.uploadTexture({ id: id++, ...sheet }).digest === digest,
+      ordinary: renderer.uploadImage(id++, await createImageBitmap(png)).digest === digest,
     };
   }
   return results;
 }
 
-/** A guide sheet with some of its pixel data overwritten. */
+/** Whether `decodeSheet` reads a PNG that the browser itself wrote. */
+async function decodesTheBrowsersOwn() {
+  const canvas = new OffscreenCanvas(256, 256);
+  const image = new ImageData(new Uint8ClampedArray(everyValue()), 256, 256);
+  canvas.getContext('2d').putImageData(image, 0, 0);
+  const sheet = await decodeSheet(await (await canvas.convertToBlob()).arrayBuffer());
+  return equal(sheet.rgba, image.data);
+}
+
+/** A sheet with some of its pixel data overwritten. */
 async function damagedSheet() {
   const bytes = new Uint8Array(await (await pngOf(everyValue(), 256)).arrayBuffer());
   return bytes.fill(0xff, bytes.length / 2, bytes.length / 2 + 8);
@@ -197,7 +207,8 @@ async function run() {
   } catch (error) {
     return { unavailable: true, error: String(error) };
   }
-  const figure = noiseFigure(renderer);
+  const figure = noiseFigure(renderer, [0, 90, 200, 255], 10);
+  const hard = noiseFigure(renderer, [0, 255, 255, 255], 20);
   const composed = renderer.composeTexture(figure);
   const again = renderer.composeTexture({ ...figure, revision: 1 });
 
@@ -219,9 +230,13 @@ async function run() {
     rgbaDifference: maximumDifference(frame.rgba, reference.rgba),
     semanticEqual: equal(frame.semanticIds, reference.semanticIds),
     picked: frame.semanticIds.includes(7),
-    guides: await decodes(renderer),
+    hard: [undefined, 0x090807, { shade: 165 }].map(
+      (outline, index) => renderer.composeTexture({ ...hard, id: 34 + index, outline }).digest,
+    ),
+    sheets: await decodes(renderer),
+    browsersOwn: await decodesTheBrowsersOwn(),
     codes: {
-      damaged: await codeOf(async () => decodeGuide(await damagedSheet())),
+      damaged: await codeOf(async () => decodeSheet(await damagedSheet())),
       conflict: await code({ id: 30, outline: undefined }),
       outside: await code({ frame: [17, 18] }),
       colorAsGuide: await code({ layers: [{ ...layer, guide: layer.texture }] }),
