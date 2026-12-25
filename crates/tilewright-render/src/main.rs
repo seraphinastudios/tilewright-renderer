@@ -12,10 +12,10 @@ use tilewright_render_api::{
 use tilewright_render_testkit::{
     ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
     dense_scene, faces_world_scene, facing_world_scene, fog_world_scene, grade_world_scene,
-    iso_world_scene, levels_world_scene, lit_world_scene, shapes_world_scene, shared_ui_provider,
-    shared_ui_scene, show_through_world_scene, sky_world_scene, storeys_world_scene,
-    structural_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
-    top_down_world_scene, water_world_scene, world_provider,
+    iso_world_scene, levels_world_scene, lit_world_scene, pivot_world_scene, shapes_world_scene,
+    shared_ui_provider, shared_ui_scene, show_through_world_scene, sky_world_scene,
+    storeys_world_scene, structural_scene, synthetic_provider, synthetic_scene,
+    terrain_world_scene, top_down_world_scene, water_world_scene, world_provider,
 };
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SceneLimits;
@@ -163,7 +163,7 @@ type CorpusCase = (
     >,
 );
 
-fn corpus_cases() -> [CorpusCase; 23] {
+fn corpus_cases() -> [CorpusCase; 24] {
     [
         (
             "overlap-square",
@@ -229,6 +229,7 @@ fn corpus_cases() -> [CorpusCase; 23] {
             fog_world_scene(256, 192),
             world_provider(),
         ),
+        ("world-pivot", pivot_world_scene(256, 192), world_provider()),
         (
             "world-show-through",
             show_through_world_scene(224, 160),
@@ -828,6 +829,60 @@ mod tests {
         animated(r#"{"frames": [{"texture": 7, "rect": [1, 1, 2, 2]}]}"#).unwrap();
         let output = directory.path().join("frame.png");
         render_world(&view, &output, true).unwrap();
+    }
+
+    #[test]
+    fn stills_and_frames_take_pivots() {
+        let directory = tempfile::tempdir().unwrap();
+        let view = write_view(directory.path(), None);
+        let text = fs::read_to_string(&view).unwrap();
+        assert!(text.contains("\"anchor\": \"ground\""));
+        let loaded = |anchor: &str, art: &str| {
+            let changed = text
+                .replace(
+                    "\"anchor\": \"ground\"",
+                    &format!("\"anchor\": \"{anchor}\""),
+                )
+                .replace("\"texture\": 7}", &format!("{art}}}"));
+            assert_ne!(changed, text);
+            fs::write(&view, changed).unwrap();
+            view_file::load(&view).map(|loaded| {
+                let frames = &loaded.view.objects[0].animation.frames;
+                frames.iter().map(|frame| frame.pivot).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            loaded("standing", r#""texture": 7, "pivot": [1.5, -2]"#),
+            Ok(vec![Some([1.5, -2.0])])
+        );
+        let animated = r#""animation": {"frames": [7, {"texture": 7, "pivot": [0, 9]}]}"#;
+        assert_eq!(
+            loaded("standing", animated),
+            Ok(vec![None, Some([0.0, 9.0])])
+        );
+        let output = directory.path().join("frame.png");
+        render_world(&view, &output, true).unwrap();
+        for (anchor, art, expected) in [
+            ("standing", r#""texture": 7, "pivot": [1]"#, "objects[0]"),
+            (
+                "standing",
+                r#""texture": 7, "pivot": [1, 20000]"#,
+                "objects[0].texture: pivot is not two numbers from -16384 to 16384",
+            ),
+            (
+                "standing",
+                r#""animation": {"frames": [7]}, "pivot": [1, 2]"#,
+                "an animation's frames have their own",
+            ),
+            (
+                "ground",
+                r#""texture": 7, "pivot": [1, 2]"#,
+                "top-down ground is stretched over its footprint and takes no pivot",
+            ),
+        ] {
+            let error = loaded(anchor, art).unwrap_err();
+            assert!(error.contains(expected), "{art}: {error}");
+        }
     }
 
     #[test]

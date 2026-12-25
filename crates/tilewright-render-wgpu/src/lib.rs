@@ -2842,9 +2842,9 @@ mod tests {
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
         fog_world_scene, grade_world_scene, graded_bloom_world_scene, iso_world_scene,
         levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
-        offscreen_target, show_through_world_scene, sky_world_scene, storeys_world_scene,
-        synthetic_provider, synthetic_scene, terrain_world_scene, top_down_world_scene,
-        water_world_scene, world_provider,
+        offscreen_target, pivot_world_scene, show_through_world_scene, sky_world_scene,
+        storeys_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
+        top_down_world_scene, water_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -3838,6 +3838,7 @@ mod tests {
             storeys_world_scene(256, 192).unwrap(),
             sky_world_scene(256, 192).unwrap(),
             contact_world_scene(192, 128).unwrap(),
+            pivot_world_scene(256, 192).unwrap(),
             bloom_world_scene(255, 190).unwrap(),
             water_world_scene(192, 128).unwrap(),
             lit_water_world_scene(255, 190).unwrap(),

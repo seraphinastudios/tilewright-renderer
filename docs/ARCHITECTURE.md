@@ -328,9 +328,9 @@ never depends on the order of earlier updates.
   it horizontally stands lower, in screen pixels of lift, than the ground's
   highest corner. An object's base is its tile's height plus its `z`;
   ground corners are taken after stretching. Screen x does not depend on
-  heights, so the overlap test uses only each object's widest frame, scale,
-  rotation, glow and offset, widened by two screen pixels for snapping; when
-  it cannot rule a pair out, the ground stays in part 3.
+  heights, so the overlap test uses only each object's widest frame, pivots,
+  scale, rotation, glow and offset, widened by two screen pixels for snapping;
+  when it cannot rule a pair out, the ground stays in part 3.
 
   A double-drawn object's repeat draws in the slot two diagonals past its
   own, so a standing one also holds back the ground there that rises above
@@ -368,9 +368,9 @@ never depends on the order of earlier updates.
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches
   ground two or more diagonals ahead, which draws after it and cuts it as
-  before: art that hangs below its foot (a downward offset), a glow halo,
-  whose padding extends below the foot, and rotated art, whose corners can
-  swing below it. Ground art taller than its diamond can likewise overlap
+  before: art that hangs below its foot (a downward offset, or a pivot above
+  its bottom edge), a glow halo, whose padding extends below the foot, and
+  rotated art, whose corners can swing below it. Ground art taller than its diamond can likewise overlap
   art behind it.
 
   Double-drawn objects repeat after the standing art of the next diagonal
@@ -407,6 +407,16 @@ never depends on the order of earlier updates.
   `next_change_after`, `period_millis` and `validate` expose the same choice
   and checks to consumers. See
   [world-view files](WORLD-VIEW.md#animation) for a worked example.
+- **Pivots.** Standing art has its bottom centre at the front of its footprint,
+  whatever a frame's size. A frame's `pivot`, in the frame's own pixels from its
+  top left corner, names another point to lie there, so frames of different
+  widths or trimmed ones hold still. It scales with the object and moves the
+  picture and what comes with it: glow, picking, culling and the copy that shows
+  through. Contact and cast shadows and the order key stay, and so does the
+  light in the world, which the picture takes where it then lies. Rotation turns
+  the placed picture about its own centre. Isometric ground takes a pivot too,
+  which lies on the front corner of its tile and places art narrower than the
+  tile, flat or bent; what the art covers is still ordered by its tile.
 - **Pixel grid.** Flat ground (top-down tiles and flat isometric tiles)
   snaps each of its four edges to whole pixels on its own. Neighbouring
   ground computes a shared world edge from the same value, so tiles that meet
@@ -442,8 +452,16 @@ never depends on the order of earlier updates.
   the right and lower part of the art, it outweighs it, so tied centres there
   take the earlier texel. Standing art snaps its top-left corner the same way
   and keeps its exact scaled size, so a sprite never gains or loses a pixel of
-  width as it or the camera moves. Bent ground keeps its unsnapped mesh and
-  overlap. Quads entirely outside the viewport are culled.
+  width as it or the camera moves. Both snap positions rounded to 1/1,024 px, so
+  an edge exactly between two pixels, such as that of a figure the camera
+  follows in a window of odd size, does not flicker with the rounding noise of
+  each frame. Where a texel is not a whole number of pixels wide, snapping each
+  frame's corner would shift frames of other sizes against each other by a
+  pixel, so art with pivots snaps the point its pivots name instead, less the
+  same 1/128 px as ground. Their edges are still rounded to 1/256 px one by one,
+  so at a zoom with many decimals frames of other sizes may differ in one row or
+  column. Bent ground keeps its unsnapped mesh and overlap. Quads entirely
+  outside the viewport are culled.
 - **What content provides.** Geometry closes every seam between flat ground
   quads and keeps texels consistent between tiles, but whether art covers the
   boundary between its own texels and a neighbour's is the art's job. Flat
@@ -481,7 +499,9 @@ never depends on the order of earlier updates.
   durations sum to at most 2³² − 1 ms with no 0 ms frame in a multi-frame
   animation that moves, every quad an object produces (after scale, rotation,
   glow padding and terrain bending) spans at most that limit less one pixel,
-  and a glow radius stays within every frame. Ground objects reject the offset, `z`,
+  a glow radius stays within every frame, and a pivot lies at most 16,384 px
+  from its frame's corner. Top-down ground and objects with faces take no pivot.
+  Ground objects reject the offset, `z`,
   scale, rotation and glow they cannot apply, isometric ground covers one
   tile, and no ground footprint covers a tile the height field marks as having
   none.
