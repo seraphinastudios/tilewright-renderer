@@ -66,6 +66,7 @@ pub(crate) fn south(height: f32) -> ObjectFace {
         alpha: 1.0,
         light_tile: [0, 0],
         wall_top: false,
+        corner_light: false,
         tint: [1.0; 3],
         limit: 2.0,
         side: None,
@@ -534,7 +535,7 @@ fn what_faces_do_not_do_is_refused() {
         vec![south(1.0); MAXIMUM_OBJECT_FACES + 1],
     ));
 
-    let changes: [fn(&mut ObjectFace); 23] = [
+    let changes: [fn(&mut ObjectFace); 24] = [
         |face| face.texture.id = ResourceId(0),
         |face| {
             face.rect = Some(TextureRect {
@@ -565,6 +566,7 @@ fn what_faces_do_not_do_is_refused() {
         |face| face.side = Some(Side::North),
         |face| face.side = Some(Side::West),
         |face| (face.side, face.wall_top) = (Some(Side::South), true),
+        |face| face.corner_light = true,
     ];
     for change in changes {
         let mut bad = wall();

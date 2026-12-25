@@ -1812,7 +1812,7 @@ struct Inputs {
     topped: Vec<(i16, f32)>,
     /// The tiles whose light those show.
     tops: Arc<Shown>,
-    /// The tiles with rough ones.
+    /// The tiles with rough ones, but for those at the edge of a field that is cut.
     rough: Vec<(i16, [i64; 2])>,
     storeys: Vec<(i16, f64)>,
     lights: BTreeMap<u32, Light>,
@@ -1862,7 +1862,7 @@ pub(crate) enum Part {
     Faced,
     /// That on the tops of walls.
     Tops,
-    /// The same for tops with a bent surface, see [`Plane::round`]. They name
+    /// The same for tops with light from their corners, see [`Plane::round`]. They name
     /// the tiles around their own as well.
     Rough,
 }
@@ -1877,8 +1877,7 @@ pub(crate) const fn level_name(index: usize) -> u16 {
 /// high its storeys are. A top of a wall above that of its storey is as any face.
 fn level_of(light: &QuadLight, storeys: &[(i16, f64)], tall: &[f32]) -> (i16, Part) {
     let index = usize::from(light.level / 4);
-    // Rock is rounded to 1/64 of an art pixel, and its flat tops may round up.
-    let within = |at: &[f32; 3]| at[2] <= tall[index] * (1.0 + 5.0e-4);
+    let within = |at: &[f32; 3]| at[2] <= tall[index] * (1.0 + 1.0e-5);
     let part = match light.level % 4 {
         1 => Part::Faced,
         2 if tall[index] > 0.0 && light.at.iter().all(within) => Part::Tops,
@@ -2136,7 +2135,13 @@ pub(crate) fn light_quads(
         if part == Part::Rough {
             let tile = [0, 1]
                 .map(|axis| camera_tile[axis] + i64::from(light.tiles[axis]) + 1 - TILE_OFFSET);
-            if rough.last() != Some(&(number, tile)) {
+            // At the edge of a field that is cut they stay as other tops: what
+            // light the tiles past it have, nobody worked out.
+            let inside = (0..2).all(|axis| {
+                let at = tile[axis] - first[axis];
+                at > 0 && at < span[axis] - 1
+            });
+            if inside && rough.last() != Some(&(number, tile)) {
                 rough.push((number, tile));
             }
         }
@@ -2920,19 +2925,22 @@ impl<'a> Plane<'a> {
     fn round(&self, level: i16, square: [i64; 2], sums: &mut Sums) {
         let steps = self.inputs.lighting.steps as usize;
         let samples = || (0..steps).flat_map(|y| (0..steps).map(move |x| [x, y]));
+        // The square's first tile in the field, where `sum` starts as well.
+        let from = self.span(square)[0];
         // Tiles go by their x first.
         let of = |x: i64| (level, [square[0] * FIELD_STEP + x, i64::MIN]);
         let rough = &self.inputs.rough;
-        let [from, to] = [0, FIELD_STEP].map(|x| rough.partition_point(|tile| *tile < of(x)));
+        let [start, end] = [0, FIELD_STEP].map(|x| rough.partition_point(|tile| *tile < of(x)));
         if self.sky.is_none() {
             sums.touched.fill(false);
         }
         let mut lamps = Vec::new();
-        for (_, tile) in &rough[from..to] {
+        for (_, tile) in &rough[start..end] {
             if tile[1].div_euclid(FIELD_STEP) != square[1] {
                 continue;
             }
-            let [column, row] = tile.map(|side| side.rem_euclid(FIELD_STEP) as usize);
+            let [column, row] =
+                [0, 1].map(|axis| (tile[axis] - self.inputs.origin[axis] - from[axis]) as usize);
             // The tiles around it, row by row.
             let around = AROUND.map(|[x, y]| [tile[0] + x, tile[1] + y]);
             let open = around.map(|tile| !solid(self.wall(tile)));

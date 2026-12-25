@@ -553,6 +553,7 @@ struct Under {
 }
 
 /// How a surface is drawn, all over.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy)]
 struct Look {
     art: ShapeArt,
@@ -567,6 +568,7 @@ struct Look {
     /// It stands on the ground where its floor is at height 0.
     standing: bool,
     wall_top: bool,
+    corner_light: bool,
 }
 
 impl Look {
@@ -583,6 +585,7 @@ impl Look {
             alpha: 1.0,
             standing: false,
             wall_top: false,
+            corner_light: false,
         }
     }
 
@@ -793,6 +796,7 @@ impl Builder {
                 alpha: look.alpha,
                 light_tile: look.light,
                 wall_top: look.wall_top,
+                corner_light: look.corner_light,
                 tint: look.dye,
                 limit: look.limit,
                 side: look.side,

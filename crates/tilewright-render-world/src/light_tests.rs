@@ -1157,6 +1157,7 @@ fn side(axis: usize) -> ObjectFace {
         alpha: 1.0,
         light_tile: if axis == 1 { [0, 1] } else { [1, 0] },
         wall_top: false,
+        corner_light: false,
         tint: [1.0; 3],
         limit: 2.0,
         side: None,
@@ -3289,6 +3290,87 @@ fn tops_of_natural_rock_agree_where_they_meet() {
             }
             assert!(worst < 1.0e-5, "{worst}");
             assert!(met > 40 && lit > 3, "{met} {lit}");
+        }
+    }
+}
+
+/// Flat parts are lit as bent ones are, and flat rock as all other, however deep.
+#[test]
+fn a_rock_lights_all_of_its_top_in_one_way() {
+    let mass: Vec<_> = (2..7).flat_map(|y| (2..10).map(move |x| [x, y])).collect();
+    for (roughness, front) in [0.0, 0.05, 0.1, 1.0]
+        .into_iter()
+        .flat_map(|roughness| [8.5, 0.5].map(|front| (roughness, front)))
+    {
+        let mut view = rocks(ISOMETRIC, &mass, [6.0, front], 5.0);
+        for (id, tile) in (5_000..).zip(&mass) {
+            stand(&mut view, *tile, crag(&mass, *tile, 20.0, roughness));
+            view.objects.last_mut().unwrap().semantic_id = SemanticId(id);
+        }
+        let lit = scene(&view);
+        assert_eq!(lit.light().unwrap().levels(), 2);
+        for object in view.objects.iter().filter(|o| !o.faces.is_empty()) {
+            let quads = lit.quads().iter();
+            let mut tops = quads
+                .filter(|quad| quad.semantic_id == object.semantic_id)
+                .filter(|quad| object.faces[usize::from(quad.part)].wall_top);
+            assert!(tops.all(|quad| quad.light.unwrap().level == 1));
+        }
+        let tops = rock_tops(&view);
+        assert_eq!(tops.len(), mass.len());
+        let mut all = BTreeMap::new();
+        let (mut met, mut most) = (0, 0.0_f32);
+        for (place, light) in tops.values().flat_map(|(_, points)| points) {
+            most = most.max(*light);
+            if let Some(other) = all.insert(place, light) {
+                assert!((light - other).abs() < 1.0e-5, "{roughness} {place:?}");
+                met += 1;
+            }
+        }
+        assert!(met > 60 && most > 0.2, "{met} {most}");
+    }
+}
+
+/// Such a field begins where the camera says, and nobody works out the light of
+/// the tiles past its edge.
+#[test]
+fn rock_in_a_field_too_wide_for_its_samples_keeps_its_light() {
+    for first in 0..4 {
+        let at = |[x, y]: [i64; 2]| [first + x, y];
+        let tiles = [[0, 5], [0, 6], [1, 5], [1, 8], [2, 8], [3, 5], [5, 5]].map(at);
+        let mut near = massif(&tiles, [first as f64 + 4.5, 6.5], 4.0);
+        let outside = Light::new([first as f64 - 0.7, 5.5], 3.0, [1.0; 3]);
+        near.lights.insert(2, outside);
+        near.lighting.as_mut().unwrap().steps = 2;
+        let mut wide = near.clone();
+        for (id, tile) in (6_000..).zip([[-600, 0], [0, -600], [900, 0], [0, 900]]) {
+            // Large, as the view is far away.
+            let art = texture(320, 160);
+            let far = WorldObject::new(SemanticId(id), tile, 1, Anchor::Ground, art);
+            wide.objects.push(far);
+        }
+        wide.objects.sort_by_key(|object| object.semantic_id);
+        (wide.camera.width, wide.camera.height) = (1_600, 1_600);
+        wide.camera.zoom = 0.05;
+        wide.camera.center = [first as f64 + 252.0; 2];
+        // The camera comes from where the first of the rocks have all in view.
+        let mut world = RetainedWorld::new(wide.camera, SceneLimits::default());
+        let mut update = changes(&wide);
+        update.walls.insert(0, Some(Arc::clone(&wide.walls[&0])));
+        let lights = wide.lights.iter();
+        update.lights = lights.map(|(id, light)| (*id, Some(*light))).collect();
+        world.frame(update, wide.camera, 0).unwrap();
+        wide.camera.center = [first as f64 + 256.0; 2];
+        let kept = world.frame(WorldUpdate::default(), wide.camera, 0).unwrap();
+        let fresh = scene(&wide);
+        assert_eq!(fresh.light().unwrap().size(), [512; 2]);
+        assert!(kept.light() == fresh.light(), "{first}");
+        let (near, wide) = (rock_tops(&near), rock_tops(&wide));
+        let start = near.keys().next().unwrap();
+        for tile in tiles.iter().filter(|tile| tile[0] > first) {
+            let own = [tile[0] as u16 - first as u16, tile[1] as u16 - first as u16];
+            let there = [start[0] + own[0], start[1] + tile[1] as u16 - 5];
+            assert_eq!(wide[&own].0, near[&there].0, "{first} {tile:?}");
         }
     }
 }

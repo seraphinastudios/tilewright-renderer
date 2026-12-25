@@ -71,9 +71,11 @@ pub struct ObjectFace {
     pub light_tile: [i8; 2],
     /// It is the top of a wall. The higher it lies in its storey, the less the
     /// walls of its own level shade it from the sky: at the storey's top, not at
-    /// all. Shapes mark the tops of their walls. If its normals differ, the
-    /// lamps' light fades over it from corner to corner of its tile.
+    /// all. Shapes mark the tops of their walls.
     pub wall_top: bool,
+    /// The lamps' light fades over it from corner to corner of its tile, so that
+    /// tops that meet agree there. Only for a `wall_top`; rock marks its tops.
+    pub corner_light: bool,
     /// Colour that multiplies the art as it is stored, each channel from 0 to
     /// [`MAXIMUM_SHADE`], on top of the object's own. White leaves it alone.
     pub tint: [f32; 3],
@@ -129,15 +131,11 @@ impl ObjectFace {
 
     /// Says which of its tile's light it shows, and where along an edge if it
     /// is on a side.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::float_cmp
-    )]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn show(&self, light: &mut QuadLight, facing: bool) {
         if self.wall_top {
             light.level += Part::Tops as u16;
-            if self.normals.iter().any(|normal| *normal != self.normals[0]) {
+            if self.corner_light {
                 light.level += Part::Rough as u16 - Part::Tops as u16;
                 // Rock moves points a little way into the tiles around it.
                 light.tiles[0] = light.tiles[0].saturating_sub(1);
@@ -200,6 +198,7 @@ impl ObjectFace {
                 None => true,
                 Some(side) => matches!(side, Side::South | Side::East) && !self.wall_top,
             }
+            && (self.wall_top || !self.corner_light)
             && self
                 .light_tile
                 .iter()

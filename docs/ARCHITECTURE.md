@@ -190,7 +190,9 @@ never depends on the order of earlier updates.
   ground's pictures itself, as two level triangles that name the side they lie
   at and so take the light in front. Level faces with a side move onto the
   pixel grid as the ground art of their tile does, so they cover it texel for
-  texel. Faces of its sides name their side, and its top is a wall top, so
+  texel. Seen from above, the strip to the west has no such side and can lie up
+  to a pixel off where `Stretch::pixels_per_unit` lifts the ground by part of an
+  art pixel. Faces of its sides name their side, and its top is a wall top, so
   light does not depend on bumps; see *Rough tops* below. A tile whose corner is
   cut all the way shows on all its sides the light at the corner it lost, on the
   open tile there: that sees what is in front of the slanting wall and nothing
@@ -278,17 +280,19 @@ never depends on the order of earlier updates.
     front. It looks two tiles far, enough for 3 × 3 solid ones; behind that
     nothing changes. The light of the sky and shares of ambient
     light do not follow this, as the sky lights such a top from above.
-  - *Rough tops.* A top of a wall whose normals differ, as rock's do, takes its
-    lamplight from the corners of its tile, evenly from one to the next. A
-    corner has that of the brightest open tile that touches it, and none if all
-    four are solid. So all tiles that meet at a corner agree there, light fades
-    over the wall from a lit room to the dark outside, and it goes one row deep
-    into a mass of rock. Such faces may also look at the tiles around their own,
-    as rock moves points a little way over the edge. Their light is a layer of
-    its own, that of the tops of walls; without a sky it is a copy of the
-    level's, in which only these tiles are worked out again. The light of
-    the sky and shares of ambient light are those of any solid tile. With more
-    than 42 levels under `facing` these tops are lit as other solid tiles are.
+  - *Rough tops.* A top of a wall that asks for it (`ObjectFace::corner_light`),
+    as all tops of rock do, flat ones too, takes its lamplight from the corners
+    of its tile, evenly from one to the next. A corner has that of the brightest
+    open tile that touches it, and none if all four are solid. So all tiles that
+    meet at a corner agree there, light fades over the wall from a lit room to
+    the dark outside, and it goes one row deep into a mass of rock. Such faces
+    may also look at the tiles around their own, as rock moves points a little
+    way over the edge. Their light is a layer of its own, that of the tops of
+    walls; without a sky it is a copy of the level's, in which only these tiles
+    are worked out again. The light of the sky and shares of ambient light are
+    those of any solid tile. With more than 42 levels under `facing` these tops
+    are lit as other solid tiles are, and so are those at the edge of a field
+    too wide for its samples.
   - *Tops of walls.* A face marked as the top of a wall (`ObjectFace::wall_top`,
     which wall shapes set on theirs) is not shaded by walls of its own level. It
     goes evenly from the light on the ground to the sky's light above the walls

@@ -889,6 +889,7 @@ impl Builder {
                 side: side
                     .filter(|side| slant.is_none() && matches!(side, Side::South | Side::East)),
                 wall_top: side.is_none(),
+                corner_light: side.is_none(),
                 ..Look::new(shape.art, light)
             };
             self.lay_seen(look, &points, shape.repeat, shape.margin)?;
