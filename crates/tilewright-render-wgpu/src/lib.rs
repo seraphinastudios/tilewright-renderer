@@ -696,8 +696,10 @@ impl WgpuRenderer {
         // WebGL2 reports errors while the frame is encoded and submitted.
         self.check_device()?;
         self.metrics.frames_submitted += 1;
-        self.metrics.resource_requests =
-            prepared.iter().map(|sprite| sprite.resource_requests).sum();
+        self.metrics.resource_requests = prepared
+            .iter()
+            .map(|sprite| u64::from(sprite.resource_requests))
+            .sum();
         self.metrics.uploaded_bytes = prepared
             .iter()
             .try_fold(
@@ -1132,7 +1134,10 @@ impl WgpuRenderer {
             .ok_or(Error::LimitExceeded)?;
         let pixel_count = u64::from(self.target.width) * u64::from(self.target.height);
         let work = FrameWork {
-            resource_requests: prepared.iter().map(|sprite| sprite.resource_requests).sum(),
+            resource_requests: prepared
+                .iter()
+                .map(|sprite| u64::from(sprite.resource_requests))
+                .sum(),
             uploaded_bytes,
             vertex_count: vertices.len() as u64,
             vertex_allocation_bytes: vertex_allocation_bytes
@@ -1318,7 +1323,7 @@ impl WgpuRenderer {
         let distinct = scene
             .quads()
             .iter()
-            .flat_map(Quad::textures)
+            .flat_map(|quad| scene.textures_of(quad))
             .collect::<HashSet<_>>();
         if distinct.len() > MAXIMUM_CACHED_TEXTURES {
             return Err(Error::LimitExceeded);
@@ -1335,18 +1340,19 @@ impl WgpuRenderer {
             ..Staging::default()
         };
         // Quads are taken in scene order, exactly as the reference renders
-        // them, and a quad's relief map right after its art: a texture is charged to the scene's working set and, if
-        // missing, loaded at its first quad, and each quad's frame is checked
-        // before the next quad touches anything, so every failure arises in
-        // the reference's order whatever the cache holds. Every missing
-        // texture is decoded before any is uploaded, so the scene's whole
-        // working set is known and bounded first.
+        // them, and a quad's relief map right after its art: a texture is
+        // charged to the scene's working set and, if missing, loaded at its
+        // first quad, and each quad's frame is checked before the next quad
+        // touches anything, so every failure arises in the reference's order
+        // whatever the cache holds. Every missing texture is decoded before
+        // any is uploaded, so the scene's whole working set is known and
+        // bounded first.
         let mut frames = Vec::with_capacity(scene.quads().len());
         for quad in scene.quads() {
             let key = quad.texture();
             let frame = self.checked_frame(key, quad.frame, resources, &distinct, &mut staging)?;
-            if let Some(relief) = quad.relief {
-                let part = Some(relief_part(&relief, frame));
+            if let Some(relief) = scene.relief_of(quad) {
+                let part = Some(relief_part(relief, frame));
                 self.checked_frame(relief.texture(), part, resources, &distinct, &mut staging)?;
             }
             frames.push(frame);
@@ -1476,25 +1482,26 @@ impl WgpuRenderer {
                 Sampling::Nearest => cached.nearest.clone(),
                 Sampling::Linear => cached.linear.clone(),
             };
-            let relief = match quad.relief {
+            // The first quad naming a newly loaded texture carries its upload.
+            let mut loaded = [uploads.remove(&key), None];
+            let relief = match scene.relief_of(quad) {
                 // The shader reads the map without a sampler, so either
                 // binding serves.
-                Some(relief) => Some((
-                    relief.texture(),
-                    self.cached(relief.texture())?.nearest.clone(),
-                )),
+                Some(relief) => {
+                    let key = relief.texture();
+                    loaded[1] = uploads.remove(&key);
+                    Some(Box::new(PreparedRelief {
+                        key,
+                        binding: self.cached(key)?.nearest.clone(),
+                    }))
+                }
                 None => None,
             };
-            // The first quad naming a newly loaded texture carries its upload.
-            let loaded = quad
-                .textures()
-                .filter_map(|key| uploads.remove(&key))
-                .collect::<Vec<_>>();
             prepared.push(PreparedSprite {
                 bind_group,
                 image: cached.image.clone(),
-                uploaded_bytes: loaded.iter().sum(),
-                resource_requests: loaded.len() as u64,
+                uploaded_bytes: loaded.iter().flatten().sum(),
+                resource_requests: loaded.map(|bytes| u8::from(bytes.is_some())).iter().sum(),
                 key,
                 relief,
                 sampling: quad.sampling,
@@ -2464,7 +2471,12 @@ impl SceneDraws<'_> {
             Some(_) => sprite.marks,
             None => (Marks::Keep, 0),
         };
-        let map_of = |sprite: &PreparedSprite| sprite.relief.as_ref().map(|(key, _)| *key);
+        let same_map =
+            |one: &PreparedSprite, other: &PreparedSprite| match (&one.relief, &other.relief) {
+                (None, None) => true,
+                (Some(one), Some(other)) => one.key == other.key,
+                _ => false,
+            };
         // Consecutive quads that sample the same texture and relief map the
         // same way share one draw call; order is unchanged.
         let mut current = None;
@@ -2479,7 +2491,7 @@ impl SceneDraws<'_> {
             let mut end = start + 1;
             while end < sprites.len()
                 && sprites[end].key == sprites[start].key
-                && map_of(&sprites[end]) == map_of(&sprites[start])
+                && same_map(&sprites[end], &sprites[start])
                 && sprites[end].sampling == sprites[start].sampling
                 && marks_of(&sprites[end]) == marks_of(&sprites[start])
             {
@@ -2506,7 +2518,7 @@ impl SceneDraws<'_> {
                 current = Some(state);
             }
             pass.set_bind_group(0, &sprites[start].bind_group, &[]);
-            if let Some((_, map)) = relief {
+            if let Some(map) = relief {
                 // Relief vertices lie at other places than the quads' own, so
                 // all three buffers are bound from this batch on.
                 let light = self
@@ -2521,7 +2533,7 @@ impl SceneDraws<'_> {
                     light.vertices.slice(bytes_before::<LightVertex>(start)..),
                 );
                 pass.set_vertex_buffer(2, ways.slice(bytes_before::<ReliefVertex>(bent)..));
-                pass.set_bind_group(2, map, &[]);
+                pass.set_bind_group(2, &map.binding, &[]);
                 pass.draw(0..vertex_index(end - start)?, 0..1);
                 bent += end - start;
                 whole = false;
@@ -2598,15 +2610,21 @@ impl Vertex {
     }
 }
 
+/// The relief map of a sprite.
+struct PreparedRelief {
+    key: TextureKey,
+    binding: wgpu::BindGroup,
+}
+
 struct PreparedSprite {
     bind_group: wgpu::BindGroup,
     image: Arc<Rgba8Image>,
     uploaded_bytes: u64,
     /// How many textures that were.
-    resource_requests: u64,
+    resource_requests: u8,
     key: TextureKey,
-    /// The relief map's identity and binding.
-    relief: Option<(TextureKey, wgpu::BindGroup)>,
+    /// Boxed, as scenes have many sprites and few with relief.
+    relief: Option<Box<PreparedRelief>>,
     sampling: Sampling,
     /// How it treats the marks, and the mark it leaves.
     marks: (Marks, u32),

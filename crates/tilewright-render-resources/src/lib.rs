@@ -18,8 +18,8 @@ pub use relief::{
 use sha2::{Digest, Sha256};
 use std::fmt;
 use tilewright_scene::{
-    Digest256, Glow, LIGHT_STEPS, Layer, LightField, Quad, QuadLight, ResourceId, Sampling,
-    TextureRect,
+    Digest256, Glow, LIGHT_STEPS, Layer, LightField, Quad, QuadLight, QuadRelief, ResourceId,
+    Sampling, TextureRect,
 };
 pub use vignette::{VignetteKernel, vignette_rgba8};
 pub use water::{water_surface, water_texel};
@@ -270,16 +270,28 @@ pub fn for_each_quad_pixel(
     height: u32,
     visit: impl FnMut(u32, u32, usize, f32, f32, Surface),
 ) {
+    for_each_relief_pixel(quad, None, width, height, visit);
+}
+
+/// [`for_each_quad_pixel`] with the relief of the quad, if it has one, for
+/// [`Surface::ways`].
+pub fn for_each_relief_pixel(
+    quad: &Quad,
+    relief: Option<&QuadRelief>,
+    width: u32,
+    height: u32,
+    visit: impl FnMut(u32, u32, usize, f32, f32, Surface),
+) {
     let target = PixelBounds {
         left: 0,
         top: 0,
         right: width,
         bottom: height,
     };
-    rasterize(quad, target, width, visit);
+    rasterize(quad, relief, target, width, visit);
 }
 
-/// [`for_each_quad_pixel`] for the pixels of `clip` alone.
+/// [`for_each_relief_pixel`] for the pixels of `clip` alone.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -289,6 +301,7 @@ pub fn for_each_quad_pixel(
 )]
 fn rasterize(
     quad: &Quad,
+    relief: Option<&QuadRelief>,
     clip: PixelBounds,
     width: u32,
     mut visit: impl FnMut(u32, u32, usize, f32, f32, Surface),
@@ -299,9 +312,7 @@ fn rasterize(
         .map(|shade| f32::from(packed_shade(shade)) / SHADE_STEPS);
     let lights = quad.light.map(|light| light.at);
     let waters = quad.water.map(|water| water.at);
-    let reliefs = quad
-        .relief
-        .map(|relief| relief.ways.map(|ways| ways.map(relief::stored_way)));
+    let reliefs = relief.map(|relief| relief.ways.map(|ways| ways.map(relief::stored_way)));
     let even = shades.iter().all(|shade| *shade == shades[0]);
     if let Some(rect) = quad.aligned_rect() {
         let rect_width = rect.right - rect.left;
@@ -448,8 +459,7 @@ pub struct Surface {
     pub light: [f32; 3],
     /// Where the pixel lies in the pattern of the quad's water.
     pub water: [f32; 2],
-    /// The blend of [`tilewright_scene::QuadRelief::ways`]; zeros for a quad
-    /// without relief.
+    /// The blend of [`QuadRelief::ways`]; zeros without a relief.
     pub ways: [[f32; 4]; 3],
 }
 
@@ -535,7 +545,7 @@ pub fn quad_coverage_at<T: Texels>(
     // A self-crossing quad can cover a pixel twice.
     let mut points = [None; 2];
     // Neither shade, light, water nor relief changes coverage.
-    rasterize(quad, clip, 0, |_, _, _, u, v, _| {
+    rasterize(quad, None, clip, 0, |_, _, _, u, v, _| {
         points[usize::from(points[0].is_some())] = Some((u, v));
     });
     if points[0].is_none() {

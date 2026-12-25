@@ -22,8 +22,8 @@ How far a point faces the viewer is not stored. It follows from the other two:
 
 ## Drawing with one
 
-A quad draws with a map when its `relief` names one, see the
-[scene contract](SCENE.md#relief). The world compiler and the browser package do
+A quad draws with a map when its `relief` names an entry of the scene's list
+that has one, see the [scene contract](SCENE.md#relief). The world compiler and the browser package do
 not set it yet.
 
 ## Making one

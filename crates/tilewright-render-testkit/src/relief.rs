@@ -12,7 +12,7 @@ use tilewright_render_resources::{
 };
 use tilewright_scene::{
     Digest256, Layer, LightField, Quad, QuadLight, QuadRelief, ResourceId, Reveal, Sampling,
-    SceneBundle, SceneLimits, SemanticId, Sprite, TextureRect, Viewport,
+    SceneBundle, SceneLimits, SceneTables, SemanticId, Sprite, TextureRect, Viewport,
 };
 
 /// Resource identity of the art: a frame of blocks and one of a round knob.
@@ -120,18 +120,15 @@ pub fn relief_provider() -> Result<Arc<FakeResourceProvider>, ResourceError> {
 /// Returns a scene validation error, which this never gets.
 pub fn leveled(scene: &SceneBundle) -> Result<SceneBundle, tilewright_scene::Error> {
     let resource_digest = digest_of(&level_map());
-    with_quads(scene, |quad| Quad {
-        relief: quad.relief.map(|relief| QuadRelief {
-            resource_id: LEVEL_MAP_ID,
-            resource_digest,
-            ..relief
-        }),
-        ..quad
+    with_reliefs(scene, |relief| QuadRelief {
+        resource_id: LEVEL_MAP_ID,
+        resource_digest,
+        ..relief
     })
 }
 
-/// The scene with every quad changed. It keeps its light but no bloom,
-/// vignette or grade.
+/// The scene with every quad changed. It keeps its light and reliefs but no
+/// bloom, vignette or grade.
 ///
 /// # Errors
 /// Returns a scene validation error for a quad that is not valid.
@@ -139,13 +136,35 @@ pub fn with_quads(
     scene: &SceneBundle,
     change: impl FnMut(Quad) -> Quad,
 ) -> Result<SceneBundle, tilewright_scene::Error> {
-    SceneBundle::from_lit_quads(
+    rebuilt(scene, change, |relief| relief)
+}
+
+/// The scene with every relief changed, as [`with_quads`] changes quads.
+///
+/// # Errors
+/// Returns a scene validation error for a relief that is not valid.
+pub fn with_reliefs(
+    scene: &SceneBundle,
+    change: impl FnMut(QuadRelief) -> QuadRelief,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    rebuilt(scene, |quad| quad, change)
+}
+
+fn rebuilt(
+    scene: &SceneBundle,
+    quad: impl FnMut(Quad) -> Quad,
+    relief: impl FnMut(QuadRelief) -> QuadRelief,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    SceneBundle::from_tables(
         scene.revision(),
         scene.clock_millis(),
         scene.viewport(),
         scene.clear_color(),
-        scene.light().cloned(),
-        scene.quads().iter().copied().map(change),
+        SceneTables {
+            light: scene.light().cloned(),
+            reliefs: scene.reliefs().iter().copied().map(relief).collect(),
+        },
+        scene.quads().iter().copied().map(quad),
         SceneLimits::default(),
     )
 }
@@ -173,39 +192,43 @@ pub fn relief_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_s
     }
     let art = digest_of(&relief_art());
     let map = digest_of(&relief_map().map_err(|_| tilewright_scene::Error::InvalidValue)?);
-    let quad = |semantic: u32, frame: u32, [x, y, side]: [f32; 3], lamp: [f32; 3], share: f32| {
-        let quad = Quad::from(Sprite {
-            semantic_id: SemanticId(semantic),
-            resource_id: RELIEF_ART_ID,
-            resource_revision: 1,
-            resource_digest: art,
-            frame: Some(TextureRect {
-                x: frame * FRAME,
-                y: 0,
-                width: FRAME,
-                height: FRAME,
-            }),
-            x,
-            y,
-            width: side,
-            height: side,
-            depth: 0,
-            painter_order: semantic,
-            color: [1.0; 4],
-            sampling: Sampling::Nearest,
-            layer: Layer::World,
-        });
-        Quad {
-            relief: Some(QuadRelief {
+    // Each quad's relief goes into the list; two quads share one.
+    let mut reliefs = Vec::new();
+    let mut quad =
+        |semantic: u32, frame: u32, [x, y, side]: [f32; 3], lamp: [f32; 3], share: f32| {
+            let quad = Quad::from(Sprite {
+                semantic_id: SemanticId(semantic),
+                resource_id: RELIEF_ART_ID,
+                resource_revision: 1,
+                resource_digest: art,
+                frame: Some(TextureRect {
+                    x: frame * FRAME,
+                    y: 0,
+                    width: FRAME,
+                    height: FRAME,
+                }),
+                x,
+                y,
+                width: side,
+                height: side,
+                depth: 0,
+                painter_order: semantic,
+                color: [1.0; 4],
+                sampling: Sampling::Nearest,
+                layer: Layer::World,
+            });
+            reliefs.push(QuadRelief {
                 resource_id: RELIEF_MAP_ID,
                 resource_revision: 1,
                 resource_digest: map,
                 origin: [BORDER[0] + frame * FRAME, BORDER[1]],
                 ways: ways(quad.positions, lamp, share),
-            }),
-            ..quad
-        }
-    };
+            });
+            Quad {
+                relief: Some(semantic - 1),
+                ..quad
+            }
+        };
     let light = |tiles: f32| {
         Some(QuadLight {
             level: 0,
@@ -219,13 +242,6 @@ pub fn relief_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_s
         let [first, second, third, fourth] = quad.uvs;
         Quad {
             uvs: [second, first, fourth, third],
-            relief: quad.relief.map(|relief| QuadRelief {
-                // The art's right is the picture's left.
-                ways: relief
-                    .ways
-                    .map(|ways| ways.map(|[right, up, out, share]| [-right, up, out, share])),
-                ..relief
-            }),
             ..quad
         }
     };
@@ -249,24 +265,16 @@ pub fn relief_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_s
     // Red from the left, green from the right and blue from above.
     let colored = {
         let quad = quad(5, 1, [48.0, 48.0, 32.0], [0.0; 3], 1.0);
-        let ways = [
-            [-1.0, 0.0, 0.25, 1.0],
-            [1.0, 0.0, 0.25, 1.0],
-            [0.0, 1.0, 0.25, 0.5],
-        ];
         Quad {
             light: light(2.0),
             color: [1.0, 0.75, 0.5, 1.0],
             grayscale: 0.25,
             shade: [1.0, 0.5, 0.5, 1.0],
-            relief: quad.relief.map(|relief| QuadRelief {
-                ways: [ways; 4],
-                ..relief
-            }),
             ..quad
         }
     };
-    // Lit without relief and relief without light, side by side.
+    // Lit without relief and relief without light, side by side. The list
+    // keeps an entry that no quad names.
     let plain = Quad {
         light: light(1.0),
         relief: None,
@@ -286,12 +294,21 @@ pub fn relief_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_s
         pickable: false,
         ..hidden
     };
+    // The art's right is the picture's left.
+    for [right, ..] in reliefs[1].ways.iter_mut().flatten() {
+        *right = -*right;
+    }
+    reliefs[4].ways = [[
+        [-1.0, 0.0, 0.25, 1.0],
+        [1.0, 0.0, 0.25, 1.0],
+        [0.0, 1.0, 0.25, 0.5],
+    ]; 4];
     let steps = [32_767, 16_384, 8_192, 24_576];
     let samples = (0..16).map(|index: usize| {
         let step = |shift: usize| steps[(index + shift) % 4];
         [step(0), step(1), step(2), 0]
     });
-    SceneBundle::from_lit_quads(
+    SceneBundle::from_tables(
         1,
         375,
         Viewport {
@@ -300,7 +317,10 @@ pub fn relief_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_s
             scale_milli: 1_000,
         },
         [0.05, 0.06, 0.08, 1.0],
-        Some(Arc::new(LightField::new(2, 1, 1, 2, samples.collect())?)),
+        SceneTables {
+            light: Some(Arc::new(LightField::new(2, 1, 1, 2, samples.collect())?)),
+            reliefs,
+        },
         [
             near, mirrored, magnified, slanted, colored, plain, unlit, hidden, cover, copy,
         ],
@@ -335,11 +355,15 @@ mod tests {
             .iter()
             .filter(|quad| quad.semantic_id.0 == id)
             .copied();
-        SceneBundle::from_quads(
+        SceneBundle::from_tables(
             1,
             0,
             scene.viewport(),
             [0.0; 4],
+            SceneTables {
+                light: None,
+                reliefs: scene.reliefs().to_vec(),
+            },
             quads,
             SceneLimits::default(),
         )
@@ -368,13 +392,13 @@ mod tests {
     fn a_mirrored_wall_lit_from_the_left_is_a_plain_one_lit_from_the_right() {
         let way = |right: f32| [[[right, 0.25, 0.5, 1.0]; 3]; 4];
         let with = |uvs: Option<[[f32; 2]; 4]>, right| {
-            with_quads(&alone(1), |quad| Quad {
+            let scene = with_quads(&alone(1), |quad| Quad {
                 uvs: uvs.unwrap_or(quad.uvs),
-                relief: quad.relief.map(|relief| QuadRelief {
-                    ways: way(right),
-                    ..relief
-                }),
                 ..quad
+            });
+            with_reliefs(&scene.unwrap(), |relief| QuadRelief {
+                ways: way(right),
+                ..relief
             })
             .map(|scene| picture(&scene).rgba8)
             .unwrap()
@@ -418,10 +442,7 @@ mod tests {
         without.insert(RELIEF_ART_ID, 1, relief_art()).unwrap();
         assert!(matches!(render(&scene, without), Err(Error::Resource(_))));
         let outside = |origin| {
-            let scene = with_quads(&alone(1), |quad| Quad {
-                relief: quad.relief.map(|relief| QuadRelief { origin, ..relief }),
-                ..quad
-            });
+            let scene = with_reliefs(&alone(1), |relief| QuadRelief { origin, ..relief });
             render(&scene.unwrap(), relief_provider().unwrap())
         };
         assert!(outside([32, 8]).is_ok());

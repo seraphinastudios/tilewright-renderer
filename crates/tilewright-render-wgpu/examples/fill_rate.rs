@@ -24,8 +24,8 @@ use tilewright_render_testkit::{
 };
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::{
-    Glow, Layer, Quad, QuadRelief, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
-    TextureRect, Viewport,
+    Glow, Layer, Quad, QuadRelief, ResourceId, Sampling, SceneBundle, SceneLimits, SceneTables,
+    SemanticId, TextureRect, Viewport,
 };
 
 const SIDE: u32 = 1_024;
@@ -43,10 +43,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .strip_prefix("relief-")
         .map_or((false, base), |base| (true, base));
     let provider = synthetic_provider()?;
-    let relief = if bent {
-        Some(add_relief(&provider)?)
-    } else {
-        None
+    let tables = SceneTables {
+        light: None,
+        reliefs: if bent {
+            vec![add_relief(&provider)?]
+        } else {
+            Vec::new()
+        },
     };
     let (layers, sampling, glow) = match base {
         "empty" => (0, Sampling::Nearest, false),
@@ -84,14 +87,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         light: None,
         spot: false,
         water: None,
-        relief,
+        relief: bent.then_some(0),
         reveal: tilewright_scene::Reveal::None,
         // Picking planes are CPU work; leave them out of a fill benchmark.
         pickable: false,
         sampling,
         layer: Layer::World,
     });
-    let scene = SceneBundle::from_quads(
+    let scene = SceneBundle::from_tables(
         1,
         0,
         Viewport {
@@ -100,6 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             scale_milli: 1_000,
         },
         [0.0, 0.0, 0.0, 1.0],
+        tables,
         quads,
         SceneLimits::default(),
     )?;

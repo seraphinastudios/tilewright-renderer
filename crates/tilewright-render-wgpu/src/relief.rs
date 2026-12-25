@@ -28,7 +28,7 @@ pub fn light_of(scene: &SceneBundle) -> Option<&Arc<LightField>> {
 }
 
 pub fn has_relief(scene: &SceneBundle) -> bool {
-    scene.quads().iter().any(|quad| quad.relief.is_some())
+    !scene.reliefs().is_empty() && scene.quads().iter().any(|quad| quad.relief.is_some())
 }
 
 /// What the vertices of quads with a relief map carry besides [`Vertex`] and
@@ -99,7 +99,7 @@ pub fn layouts() -> [wgpu::VertexBufferLayout<'static>; 3] {
 
 pub fn vertices(scene: &SceneBundle) -> Vec<ReliefVertex> {
     let bent = |quad: &Quad| {
-        let relief = quad.relief?;
+        let relief = scene.relief_of(quad)?;
         // A map's part lies inside a texture, whose sides fit 16 bits.
         let origin = relief.origin.map(|at| u16::try_from(at).unwrap_or(0));
         Some([0, 1, 2, 0, 2, 3].map(|corner| ReliefVertex {
@@ -121,9 +121,12 @@ mod tests {
     use tilewright_render_testkit::{
         FakeResourceProvider, LEVEL_MAP_ID, RELIEF_ART_ID, RELIEF_MAP_ID, ReferenceRenderer,
         digest_of, level_map, leveled, lit_show_through_world_scene, offscreen_target, relief_art,
-        relief_map, relief_provider, relief_scene, sky_world_scene, with_quads, world_provider,
+        relief_map, relief_provider, relief_scene, sky_world_scene, with_quads, with_reliefs,
+        world_provider,
     };
-    use tilewright_scene::{Bloom, Quad, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle};
+    use tilewright_scene::{
+        Bloom, Quad, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle, SceneTables,
+    };
 
     fn reference_error(scene: &SceneBundle, resources: &Arc<FakeResourceProvider>) -> Error {
         let viewport = scene.viewport();
@@ -166,11 +169,15 @@ mod tests {
     #[test]
     fn scenes_without_a_light_field_have_relief_too() {
         let scene = scene();
-        let unlit = SceneBundle::from_quads(
+        let unlit = SceneBundle::from_tables(
             1,
             0,
             scene.viewport(),
             [0.0, 0.0, 0.0, 1.0],
+            SceneTables {
+                light: None,
+                reliefs: scene.reliefs().to_vec(),
+            },
             scene.quads().iter().map(|quad| Quad {
                 light: None,
                 ..*quad
@@ -288,14 +295,25 @@ mod tests {
             sky_world_scene(256, 192).unwrap(),
         ] {
             let mut count = 0;
-            let scene = with_quads(&world, |quad| {
-                let plain = quad.glow.is_none() && !quad.spot && quad.water.is_none();
-                count += u32::from(plain);
-                Quad {
-                    relief: plain.then_some(relief),
-                    ..quad
-                }
-            });
+            let scene = SceneBundle::from_tables(
+                world.revision(),
+                world.clock_millis(),
+                world.viewport(),
+                world.clear_color(),
+                SceneTables {
+                    light: world.light().cloned(),
+                    reliefs: vec![relief],
+                },
+                world.quads().iter().map(|quad| {
+                    let plain = quad.glow.is_none() && !quad.spot && quad.water.is_none();
+                    count += u32::from(plain);
+                    Quad {
+                        relief: plain.then_some(0),
+                        ..*quad
+                    }
+                }),
+                tilewright_scene::SceneLimits::default(),
+            );
             assert!(count > 10);
             assert_matches_reference(&scene.unwrap(), &resources);
         }
@@ -310,13 +328,8 @@ mod tests {
             eprintln!("skipping GPU comparison: no supported adapter");
             return;
         };
-        let origin = |origin| {
-            with_quads(&scene, |quad| Quad {
-                relief: quad.relief.map(|relief| QuadRelief { origin, ..relief }),
-                ..quad
-            })
-            .unwrap()
-        };
+        let origin =
+            |origin| with_reliefs(&scene, |relief| QuadRelief { origin, ..relief }).unwrap();
         let provider = |ids: &[ResourceId]| {
             let provider = Arc::new(FakeResourceProvider::default());
             for id in ids {

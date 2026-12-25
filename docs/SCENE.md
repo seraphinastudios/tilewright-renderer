@@ -104,10 +104,17 @@ they hold too few digits for that.
 
 ## Relief
 
-A quad's `QuadRelief` names a [relief map](MATERIALS.md) and says where the
-quad's light comes from. Points of the art that face the light are brighter,
+A `QuadRelief` names a [relief map](MATERIALS.md) and says where a quad's
+light comes from. Points of the art that face the light are brighter,
 and points that face away are darker.
 
+- The scene keeps them in a list, `SceneTables::reliefs`, given to
+  `SceneBundle::from_tables`, and a quad's `relief` is the place of its entry in
+  that list. Several quads may share an entry. Entries that no quad names are
+  allowed, and checked as the others are. A place outside the list is refused,
+  and so are more entries than `maximum_quads`. Whoever joins the quads of two
+  scenes joins their lists too, and raises the places of the second ones by the
+  length of the first list.
 - The map is a texture with an identity of its own. `origin` is its texel that
   belongs to the first one of the quad's frame; the part from there, as large
   as the frame, must lie inside the map. So a map can be shared, and it need

@@ -26,7 +26,7 @@ pub use crowd::{
 };
 pub use relief::{
     LEVEL_MAP_ID, RELIEF_ART_ID, RELIEF_MAP_ID, digest_of, level_map, leveled, relief_art,
-    relief_map, relief_provider, relief_scene, with_quads,
+    relief_map, relief_provider, relief_scene, with_quads, with_reliefs,
 };
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
 pub use world::{
@@ -50,13 +50,13 @@ use tilewright_render_api::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_SCENE_TEXTURES, ResourceBlob,
     ResourceProvider, ResourceRequest, Rgba8Image, add_working_set_bytes, bloom_rgba8,
-    for_each_quad_pixel, frame_in_image, glow_rgba8, grade_rgba8, light_quad_rgba8, quad_frame,
+    for_each_relief_pixel, frame_in_image, glow_rgba8, grade_rgba8, light_quad_rgba8, quad_frame,
     quad_texel, relief_bend, relief_lean, relief_part, sample_light, shade_quad_rgba8,
     vignette_rgba8,
 };
 use tilewright_scene::{
-    Digest256, Layer, LightField, Quad, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits,
-    SemanticId, Sprite, TextureIdentity, TextureRect, Viewport,
+    Digest256, Layer, LightField, Quad, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle,
+    SceneLimits, SemanticId, Sprite, TextureIdentity, TextureRect, Viewport,
 };
 
 /// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
@@ -221,7 +221,7 @@ impl Renderer for ReferenceRenderer {
             .scene
             .quads()
             .iter()
-            .flat_map(Quad::textures)
+            .flat_map(|quad| request.scene.textures_of(quad))
             .collect::<std::collections::HashSet<_>>();
         if distinct.len() > MAXIMUM_SCENE_TEXTURES {
             return Err(RenderError::LimitExceeded);
@@ -262,22 +262,22 @@ impl Renderer for ReferenceRenderer {
             let image = load(quad.texture())?;
             let frame = quad_frame(quad, &image).map_err(resource_error)?;
             // A quad's map is loaded and checked right after its art.
-            let map = match quad.relief {
-                Some(relief) => {
-                    let map = load(relief.texture())?;
-                    let part = Some(relief_part(&relief, frame));
-                    let part =
-                        frame_in_image(part, map.width(), map.height()).map_err(resource_error)?;
-                    Some((map, part))
-                }
-                None => None,
-            };
+            let relief = request.scene.relief_of(quad).map(|relief| {
+                let map = load(relief.texture())?;
+                let part = Some(relief_part(relief, frame));
+                let part =
+                    frame_in_image(part, map.width(), map.height()).map_err(resource_error)?;
+                Ok::<_, RenderError>((relief, map, part))
+            });
+            let relief = relief.transpose()?;
             raster_quad(
                 &mut output,
                 &mut marks,
                 quad,
                 (&image, frame),
-                map.as_ref().map(|(map, part)| (map.as_ref(), *part)),
+                relief
+                    .as_ref()
+                    .map(|(relief, map, part)| (*relief, map.as_ref(), *part)),
                 request.scene.light().map(Arc::as_ref),
                 request.scene.clock_millis(),
             );
@@ -349,12 +349,13 @@ fn raster_quad(
     marks: &mut [bool],
     quad: &Quad,
     (image, frame): (&Rgba8Image, TextureRect),
-    map: Option<(&Rgba8Image, TextureRect)>,
+    relief: Option<(&QuadRelief, &Rgba8Image, TextureRect)>,
     field: Option<&LightField>,
     clock_millis: u64,
 ) {
-    for_each_quad_pixel(
+    for_each_relief_pixel(
         quad,
+        relief.map(|(relief, ..)| relief),
         output.width,
         output.height,
         |_x, _y, index, u, v, surface| {
@@ -366,7 +367,7 @@ fn raster_quad(
                     .light
                     .zip(field)
                     .map(|(light, field)| sample_light(field, &light, surface.light));
-                if let Some((map, part)) = map {
+                if let Some((_, map, part)) = relief {
                     let point = relief_lean(map, part, u, v, quad.sampling);
                     let bend = relief_bend(point, surface.ways);
                     let light = light.get_or_insert([1.0, 1.0, 1.0, 0.0]);

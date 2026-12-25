@@ -24,7 +24,9 @@ pub use light::{
     LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE,
     QuadLight,
 };
-pub use relief::{MAXIMUM_RELIEF_PLACE, MAXIMUM_RELIEF_SHARE, QuadRelief, TextureIdentity};
+pub use relief::{
+    MAXIMUM_RELIEF_PLACE, MAXIMUM_RELIEF_SHARE, QuadRelief, SceneTables, TextureIdentity,
+};
 pub use reveal::Reveal;
 use std::{collections::HashSet, fmt, sync::Arc};
 pub use vignette::{MAXIMUM_VIGNETTE_CENTER, MAXIMUM_VIGNETTE_RADIUS, Vignette};
@@ -267,8 +269,12 @@ pub struct Quad {
     /// apply. Water cannot glow or be a spot.
     pub water: Option<QuadWater>,
     /// Bends the light over the texture by a relief map, after `light` and
-    /// before greyscale. Glow quads, spots and water have none.
-    pub relief: Option<QuadRelief>,
+    /// before greyscale: the place of a [`QuadRelief`] in the scene's
+    /// [`SceneTables::reliefs`]. It means nothing without that list, so quads
+    /// joined from two scenes need their lists joined too, and the second
+    /// ones' numbers raised by the length of the first list. Glow quads,
+    /// spots and water have none.
+    pub relief: Option<u32>,
     /// Whether it shows through what is drawn over it. Only quads below
     /// [`Layer::Interface`] can, and neither glows nor spots.
     pub reveal: Reveal,
@@ -394,6 +400,7 @@ pub struct SceneBundle {
     viewport: Viewport,
     clear_color: [f32; 4],
     light: Option<Arc<LightField>>,
+    reliefs: Vec<QuadRelief>,
     bloom: Option<Bloom>,
     grade: Option<Grade>,
     vignette: Option<Vignette>,
@@ -473,6 +480,38 @@ impl SceneBundle {
         quads: impl IntoIterator<Item = Quad>,
         limits: SceneLimits,
     ) -> Result<Self, Error> {
+        let tables = SceneTables {
+            light,
+            ..SceneTables::default()
+        };
+        Self::from_tables(
+            revision,
+            clock_millis,
+            viewport,
+            clear_color,
+            tables,
+            quads,
+            limits,
+        )
+    }
+
+    /// [`SceneBundle::from_quads`] with all its quads may use.
+    ///
+    /// # Errors
+    /// As [`SceneBundle::from_lit_quads`], [`Error::InvalidValue`] for a
+    /// relief that is not valid, used or not, or a quad that names one the
+    /// list does not have, and [`Error::LimitExceeded`] for more reliefs than
+    /// [`SceneLimits::maximum_quads`].
+    pub fn from_tables(
+        revision: u64,
+        clock_millis: u64,
+        viewport: Viewport,
+        clear_color: [f32; 4],
+        tables: SceneTables,
+        quads: impl IntoIterator<Item = Quad>,
+        limits: SceneLimits,
+    ) -> Result<Self, Error> {
+        let SceneTables { light, reliefs } = tables;
         if revision == 0
             || viewport.width == 0
             || viewport.height == 0
@@ -485,6 +524,15 @@ impl SceneBundle {
         {
             return Err(Error::InvalidValue);
         }
+        if reliefs.len() > limits.maximum_quads {
+            return Err(Error::LimitExceeded);
+        }
+        if !reliefs
+            .iter()
+            .all(|relief| relief.valid(limits.maximum_dimension))
+        {
+            return Err(Error::InvalidValue);
+        }
         let mut samples = 0_u64;
         // Distinct textures are counted as quads arrive, so an oversized
         // input stops at the first identity past the bound.
@@ -493,9 +541,14 @@ impl SceneBundle {
             if index >= limits.maximum_quads {
                 return Err(Error::LimitExceeded);
             }
+            let bent = relief::entry(&reliefs, quad);
+            if quad.relief.is_some() && bent.is_none() {
+                return Err(Error::InvalidValue);
+            }
             validate_quad(quad, light.as_deref(), limits.maximum_dimension)?;
             samples = samples.saturating_add(raster_samples(quad, viewport));
-            textures.extend(quad.textures());
+            textures.insert(quad.texture());
+            textures.extend(bent.map(QuadRelief::texture));
             if samples > limits.maximum_raster_samples || textures.len() > MAXIMUM_SCENE_TEXTURES {
                 return Err(Error::LimitExceeded);
             }
@@ -541,6 +594,7 @@ impl SceneBundle {
             viewport,
             clear_color,
             light,
+            reliefs,
             bloom: None,
             grade: None,
             vignette: None,
@@ -720,12 +774,7 @@ fn validate_quad(
         || quad
             .water
             .is_some_and(|water| quad.spot || quad.glow.is_some() || !water.valid())
-        || quad.relief.is_some_and(|relief| {
-            quad.glow.is_some()
-                || quad.spot
-                || quad.water.is_some()
-                || !relief.valid(maximum_dimension)
-        })
+        || (quad.relief.is_some() && (quad.glow.is_some() || quad.spot || quad.water.is_some()))
         || !reveal_ok(quad)
         || !light_ok
         || !frame_ok
