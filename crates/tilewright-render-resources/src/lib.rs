@@ -6,12 +6,16 @@
 mod bloom;
 mod grade;
 mod particles;
+mod relief;
 mod vignette;
 mod water;
 
 pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
 pub use grade::{GradeMatrix, grade_rgba8};
 pub use particles::{check_particle_frames, draw_particle_rgba8, particle_rgba8};
+pub use relief::{
+    HeightRelief, NormalRelief, RELIEF_LEVEL, relief_from_heights, relief_from_normals,
+};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use tilewright_scene::{
@@ -152,6 +156,17 @@ impl Rgba8Image {
             return Err(Error::InvalidFormat);
         }
         Ok((width, height))
+    }
+
+    /// The `ATX1` envelope [`Rgba8Image::decode`] reads.
+    #[must_use]
+    pub fn envelope(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(12 + self.pixels.len());
+        bytes.extend_from_slice(b"ATX1");
+        bytes.extend_from_slice(&self.width.to_le_bytes());
+        bytes.extend_from_slice(&self.height.to_le_bytes());
+        bytes.extend_from_slice(&self.pixels);
+        bytes
     }
 
     #[must_use]
