@@ -85,8 +85,11 @@ between frames instead: each `frame` applies a `WorldUpdate` (objects put or
 removed by semantic ID, heights, settings) and returns exactly the scene
 `compile` gives for the resulting view. An update applies whole or not at all.
 Draw order is kept while only the camera centre, sampling, clear colour,
-cutaway, fog, light and clock change. Objects count as listed in ascending semantic ID, so a scene
-never depends on the order of earlier updates.
+cutaway, fog, light and clock change. What an object cut into pieces counts
+towards the limits is kept until it or the floors that cut it change, or the
+heights, levels, surfaces, stretch, slope light, ground ranks, projection, zoom
+or viewport size, or light begins or ends. Objects count as listed in ascending
+semantic ID, so a scene never depends on the order of earlier updates.
 
 - **Projection.** Isometric tiles step by half the tile size along each axis;
   top-down tiles step by the tile size. Switching projection changes only the
@@ -436,7 +439,10 @@ never depends on the order of earlier updates.
   ground in front: a table of 96 × 60 pixels 3 times, one of 96 × 30 5 times.
   Turned art costs up to 7 times, and all of it more below a zoom of 1. That
   house counts as 44 quads and art on 2 × 2 tiles as 20, below a zoom of 1 as up
-  to 68 and 33, and twice that if drawn twice. With the default limits a world
+  to 68 and 33, and twice that if drawn twice. Unevenly shaded faces, and in light
+  art that is turned but not by quarters, count for two triangles in each strip:
+  a picture of 48 × 144 pixels on 1 × 3 tiles counts as 14 quads upright, 24 at 90
+  degrees and 46 at 45, at a zoom of 1. With the default limits a world
   of 100 × 100 tiles holds some 2,400 such houses at zoom 1 and 570 at zoom 2.
 
   Flat ground therefore no longer cuts standing art where its foot meets the
@@ -520,17 +526,16 @@ never depends on the order of earlier updates.
   same level, art under it that is wider than its tile shows a thin line on that
   ground, on both sides of the overhead tile.
 
-  Pieces count against the scene's quads, as many as the art may take in view
-  and some to spare: a wall picture under a floor draws about 6 and counts 13.
-  The spare ones are there so that moving the camera alone does not make a world
-  that was accepted fail; only one very close to a limit still may, with
-  unevenly shaded, turned or very wide art. How much is counted differs a little
-  with the place of the camera in the first frame, and below a zoom of 1 up to
-  about a third more is counted for the same objects, and up to about three
-  quarters more for large art, so a world close to the limit can fail when
-  zoomed out. With the default limits, a town of evenly shaded houses of 9 × 7
-  tiles, with tiles of 48 × 24 and only what a screen shows of it, fits as far
-  as this:
+  Pieces count against the scene's quads, as many as the art may take in view and
+  some to spare: a wall picture under a floor draws about 6 and counts 13, and an
+  unevenly shaded wall face, which is cut as two triangles, counts 22. The
+  spare ones are there so that moving the camera alone does not make a world that
+  was accepted fail. How much is counted does not depend on where the camera is.
+  Below a zoom of 1 more is counted for the same objects: up to about a third for
+  a whole town with its ground, and up to twice as much for single art. A world
+  close to the limit can thus fail when zoomed out. With the default limits, a
+  town of evenly shaded houses of 9 × 7 tiles, with tiles of 48 × 24 and only what
+  a screen shows of it, fits as far as this:
 
   | Screen | Zoom | Fits | Refused |
   |---|---|---|---|
@@ -682,8 +687,7 @@ never depends on the order of earlier updates.
   object's costliest frame as if it were in view (its box widened a pixel and
   capped at the viewport, doubled when skewed). Every object and every
   animation frame is validated before culling or frame selection, so a view's
-  validity never depends on the camera or clock, but for the spare pieces that
-  `cut_at_floors` counts (see above): semantic IDs are nonzero and
+  validity never depends on the camera's place or the clock: semantic IDs are nonzero and
   unique, frames carry full resource identities within the scene's dimension
   limit, frame rectangles are nonempty and inside their texture, frame
   durations sum to at most 2³² − 1 ms with no 0 ms frame in a multi-frame

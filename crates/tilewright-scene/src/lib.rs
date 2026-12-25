@@ -491,17 +491,23 @@ impl SceneBundle {
         // Distinct textures are counted as quads arrive, so an oversized
         // input stops at the first identity past the bound.
         let mut textures = HashSet::new();
+        // Quads often share the texture of the one before.
+        let mut last = None;
         let mut check = |index: usize, quad: &Quad| {
             if index >= limits.maximum_quads {
                 return Err(Error::LimitExceeded);
             }
             validate_quad(quad, light.as_deref(), limits.maximum_dimension)?;
             samples = samples.saturating_add(raster_samples(quad, viewport));
-            textures.insert((
+            let texture = (
                 quad.resource_id,
                 quad.resource_revision,
                 quad.resource_digest,
-            ));
+            );
+            if last != Some(texture) {
+                textures.insert(texture);
+                last = Some(texture);
+            }
             if samples > limits.maximum_raster_samples || textures.len() > MAXIMUM_SCENE_TEXTURES {
                 return Err(Error::LimitExceeded);
             }
@@ -1030,6 +1036,16 @@ mod tests {
         assert!(SceneBundle::from_quads(1, 0, viewport(), [0.0; 4], named(count), limits).is_ok());
         assert_eq!(
             SceneBundle::from_quads(1, 0, viewport(), [0.0; 4], named(count + 1), limits),
+            Err(super::Error::LimitExceeded)
+        );
+        // Revisions of one resource are textures of their own.
+        let revisions = named(count + 1).map(|quad| Quad {
+            resource_id: ResourceId(1),
+            resource_revision: quad.resource_id.0,
+            ..quad
+        });
+        assert_eq!(
+            SceneBundle::from_quads(1, 0, viewport(), [0.0; 4], revisions, limits),
             Err(super::Error::LimitExceeded)
         );
         // Collection stops at the first identity past the bound, even for an

@@ -15,6 +15,7 @@ use super::{
     face_tests::south,
     tests::{field, texture},
 };
+use crate::storeys::Charges;
 use std::sync::Arc;
 use tilewright_scene::{Quad, Sampling, SceneLimits, SemanticId};
 
@@ -620,6 +621,50 @@ fn cut_art_is_charged_alike_wherever_it_lies_and_not_much_more() {
                 moved.center = [3.0 + step * 0.0371, 3.0 - step * 0.0573];
                 let frame = world.frame(WorldUpdate::default(), moved, 0);
                 assert!(frame.is_ok(), "{index} at {zoom}, step {step}");
+            }
+        }
+    }
+}
+
+#[test]
+fn art_far_out_of_sight_is_refused_as_that_in_view_is() {
+    let large = WorldObject {
+        semantic_id: SemanticId(7),
+        footprint: [2, 2],
+        ..art(110, 90)
+    };
+    for art in [art(48, 72), large] {
+        let view = view(vec![art.clone(), floor(1, [2, 2])]);
+        let fits = SceneLimits {
+            maximum_quads: least_quads(&view),
+            maximum_raster_samples: charge(&view),
+            ..SceneLimits::default()
+        };
+        let fewer = [
+            SceneLimits {
+                maximum_quads: fits.maximum_quads - 1,
+                ..fits
+            },
+            SceneLimits {
+                maximum_raster_samples: fits.maximum_raster_samples - 1,
+                ..fits
+            },
+        ];
+        for center in [[3.0, 3.0], [60.0, 3.0], [-900.0, 70_000.0]] {
+            let mut view = view.clone();
+            view.camera.center = center;
+            assert!(compile(&view, fits).is_ok(), "{center:?}");
+            for limits in fewer {
+                assert!(compile(&view, limits).is_err(), "{center:?}");
+                // Nor does a kept world take in what it never showed.
+                let mut world = RetainedWorld::new(view.camera, limits);
+                let mut whole = update(&view);
+                whole.remove(art.semantic_id);
+                world.frame(whole, view.camera, 0).unwrap();
+                let mut arrives = WorldUpdate::default();
+                arrives.put(art.clone());
+                let refused = world.frame(arrives, view.camera, 0);
+                assert!(refused.is_err(), "{center:?}");
             }
         }
     }
@@ -1412,6 +1457,382 @@ fn a_contact_shadow_on_a_slope_ends_at_a_low_deck() {
     let [before, after] = around_floor(&quads(&view));
     assert!(!before.is_empty());
     assert!(highest(&after, 34) > 0.9, "{}", highest(&after, 34));
+}
+
+/// Any object of a small town: a floor, a wall, a window or somebody.
+fn anything(numbers: &mut Numbers, id: u32) -> WorldObject {
+    let tile = [0; 2].map(|_| i64::from(numbers.below(5)));
+    let level = i16::try_from(numbers.below(3)).unwrap();
+    let mut object = match numbers.below(8) {
+        0..3 => WorldObject {
+            level: level.max(1),
+            ..floor(id, tile)
+        },
+        3 => deck(id, tile),
+        // A window: its bars lie over its panes, and floors reach only some.
+        4 => WorldObject {
+            faces: (0..=numbers.below(4))
+                .map(|_| south(10.0 + numbers.below(50) as f32))
+                .collect(),
+            ..art(48, 48)
+        },
+        5 => WorldObject {
+            faces: vec![super::ObjectFace {
+                corners: [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]
+                    .map(|[x, y]| [x, y, 50.0]),
+                ..south(0.0)
+            }],
+            footprint: [2, 2],
+            overhead: true,
+            ..art(1, 1)
+        },
+        _ => {
+            let mut art = art(20 + numbers.below(90), 40 + numbers.below(90));
+            art.footprint = [0; 2].map(|_| 1 + u16::from(numbers.one_in(3)));
+            art.offset_px = [0; 2].map(|_| numbers.below(40) as f32 - 20.0);
+            if numbers.one_in(3) {
+                let other = texture(3, 30, 60 + numbers.below(60));
+                art.animation.frames.push(AnimationFrame::whole(other, 100));
+                art.animation.frames[0].millis = 100;
+            }
+            art.show_through = if numbers.one_in(4) { 0.5 } else { 0.0 };
+            art.underfoot = numbers.one_in(8);
+            art
+        }
+    };
+    object.semantic_id = SemanticId(id);
+    if object.anchor == Anchor::Standing {
+        object.surface = u16::from(level == 0 && numbers.one_in(3));
+        (object.tile, object.level) = (tile, level);
+    }
+    if numbers.one_in(6) {
+        object.alpha = [0.3, 0.7][numbers.below(2) as usize];
+    }
+    object
+}
+
+/// What a kept world counts for its objects in pieces is what a fresh one does.
+fn assert_charged_afresh(world: &RetainedWorld, what: &str) {
+    // After a refused frame, nothing is counted until something changes.
+    if *world.charges() == Charges::default() {
+        return;
+    }
+    let mut fresh = RetainedWorld::new(world.view().camera, SceneLimits::default());
+    let view = world.view();
+    let mut whole = update(&view);
+    whole.lighting = Some(view.lighting);
+    whole.stretch = Some(view.stretch);
+    whole.heights = Some(view.heights.clone());
+    whole.surfaces = view
+        .surfaces
+        .iter()
+        .map(|(at, field)| (*at, Some(field.clone())))
+        .collect();
+    whole.fog = view
+        .fog
+        .iter()
+        .map(|(level, fog)| (*level, Some(fog.clone())))
+        .collect();
+    whole.cutaway = Some(view.cutaway);
+    // Seen from elsewhere, and at another time.
+    let mut camera = view.camera;
+    camera.center = camera.center.map(|at| at * 0.7 + 1.3);
+    fresh.frame(whole, camera, 12_345).unwrap();
+    assert_eq!(world.charges(), fresh.charges(), "{what}");
+}
+
+#[test]
+fn what_fits_at_one_place_fits_wherever_the_camera_is() {
+    let mut numbers = Numbers(77);
+    for world in 0..200 {
+        let mut view = random_view(&mut numbers);
+        let limits = SceneLimits {
+            maximum_quads: least_quads(&view),
+            maximum_raster_samples: charge(&view),
+            ..SceneLimits::default()
+        };
+        for _ in 0..12 {
+            view.camera.center = [0; 2].map(|_| f64::from(numbers.below(6_000)) / 1_000.0);
+            let place = view.camera.center;
+            assert!(compile(&view, limits).is_ok(), "{world}, {place:?}");
+        }
+    }
+}
+
+#[test]
+fn art_in_two_triangles_fits_wherever_the_camera_is() {
+    // Its edges lie on those of tiles, where moving it takes one strip more.
+    let wall = WorldObject {
+        faces: vec![super::ObjectFace {
+            shade: [1.0, 1.0, 1.0, 0.5],
+            ..south(48.0)
+        }],
+        ..art(1, 1)
+    };
+    let uneven = WorldObject {
+        footprint: [1, 2],
+        faces: vec![super::ObjectFace {
+            corners: [[0.0, 70.0], [2.0, 70.0], [2.0, 0.0], [0.0, 0.0]].map(|[x, z]| [x, 1.0, z]),
+            shade: [1.0, 1.0, 1.0, 0.5],
+            ..south(0.0)
+        }],
+        ..art(1, 1)
+    };
+    // One flat picture here and two triangles there, as its light bends.
+    let turned = WorldObject {
+        footprint: [4, 1],
+        rotation_degrees: 105.0,
+        scale: [0.77, 2.0],
+        offset_px: [22.58, 9.36],
+        z: -11,
+        ..art(59, 196)
+    };
+    let mut numbers = Numbers(5);
+    let kinds = [vec![wall, floor(1, [2, 2])], vec![uneven], vec![turned]];
+    for (index, objects) in kinds.into_iter().enumerate() {
+        for (zoom, tile_width, tile_height) in
+            [(0.9, 48, 24), (1.37, 48, 24), (1.85, 48, 24), (1.85, 10, 6)]
+        {
+            let mut view = view(objects.clone());
+            view.lighting = Some(Lighting::default());
+            view.camera = Camera {
+                projection: Projection::Isometric {
+                    tile_width,
+                    tile_height,
+                },
+                zoom,
+                width: 1_500,
+                height: 1_200,
+                ..view.camera
+            };
+            let limits = SceneLimits {
+                maximum_quads: least_quads(&view),
+                maximum_raster_samples: charge(&view),
+                ..SceneLimits::default()
+            };
+            for _ in 0..100 {
+                view.camera.center = [0; 2].map(|_| f64::from(numbers.below(6_000)) / 1_000.0);
+                let place = view.camera.center;
+                assert!(compile(&view, limits).is_ok(), "{index}, {zoom}, {place:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn turned_art_in_light_counts_little_more_than_it_draws() {
+    let pillar = |turn: f32, [width, height]: [u32; 2]| {
+        let mut view = view(vec![WorldObject {
+            footprint: [1, 3],
+            rotation_degrees: turn,
+            ..art(width, height)
+        }]);
+        view.lighting = Some(Lighting::default());
+        view
+    };
+    // Turned by quarters it is one flat picture wherever it lies, as upright
+    // art of that shape is, though none of it is upright rectangles.
+    let [tall, wide] = [[48, 144], [144, 48]].map(|size| least_quads(&pillar(0.0, size)));
+    for (turn, upright) in [(90.0, wide), (180.0, tall), (270.0, wide), (-90.0, wide)] {
+        let counted = least_quads(&pillar(turn, [48, 144]));
+        assert!(2 * counted < 3 * upright, "{turn}: {counted}, {upright}");
+    }
+    // Otherwise it counts as a picture or as two triangles, not as both.
+    let mut view = pillar(45.0, [48, 144]);
+    let counted = least_quads(&view);
+    let mut numbers = Numbers(9);
+    let drawn = (0..100).map(|_| {
+        view.camera.center = [0; 2].map(|_| 2.0 + f64::from(numbers.below(2_000)) / 1_000.0);
+        quads(&view).len()
+    });
+    let most = drawn.max().unwrap();
+    assert!((most..=2 * most).contains(&counted), "{counted}, {most}");
+}
+
+#[test]
+fn nothing_is_missing_at_the_edges_of_the_view() {
+    // What lies beside a small view is in the middle of a larger one.
+    const MORE: u32 = 100;
+    let mut numbers = Numbers(21);
+    for case in 0..400 {
+        let mut small = random_view(&mut numbers);
+        small.camera.center = [0; 2].map(|_| f64::from(numbers.below(9_000)) / 1_000.0 - 2.0);
+        let mut large = small.clone();
+        large.camera.width += 2 * MORE;
+        large.camera.height += 2 * MORE;
+        let size = [small.camera.width, small.camera.height].map(|size| size as f32);
+        let mut wanted = quads(&large);
+        for quad in &mut wanted {
+            quad.positions = quad.positions.map(|at| at.map(|at| at - MORE as f32));
+        }
+        // Not what only touches it, nor pieces too thin for any pixel.
+        let inside = |quad: &Quad| {
+            [0, 1].into_iter().all(|axis| {
+                let at = quad.positions.map(|at| at[axis]);
+                let low = at.into_iter().fold(f32::MAX, f32::min);
+                let high = at.into_iter().fold(f32::MIN, f32::max);
+                high > 0.01 && low < size[axis] - 0.01 && high - low > 0.01
+            })
+        };
+        let of = |quads: Vec<Quad>| -> Vec<_> {
+            let quads = quads.into_iter().filter(inside);
+            quads
+                .map(|quad| (quad.semantic_id, quad.positions))
+                .collect()
+        };
+        let [found, wanted] = [quads(&small), wanted].map(of);
+        assert_eq!(found.len(), wanted.len(), "{case}: {:?}", small.camera);
+        for (found, wanted) in found.iter().zip(&wanted) {
+            let corners = found.1.iter().flatten().zip(wanted.1.iter().flatten());
+            let near = corners.into_iter().all(|(a, b)| (a - b).abs() < 0.001);
+            assert!(near && found.0 == wanted.0, "{case}: {found:?} {wanted:?}");
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_kept_town_is_a_fresh_one_whatever_changes() {
+    let mut numbers = Numbers(11);
+    let mut cut = 0;
+    for town in 0..12 {
+        let mut start = view((1..90).map(|id| anything(&mut numbers, id)).collect());
+        let second = Level {
+            elevation: 2 * STOREY,
+            heights: HeightField::empty(),
+        };
+        start.levels.insert(2, Arc::new(second));
+        let mut camera = start.camera;
+        camera.zoom = [1.0, 1.5, 2.0][town % 3];
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        let surfaces = start.surfaces.iter();
+        let first = WorldUpdate {
+            surfaces: surfaces
+                .map(|(at, field)| (*at, Some(field.clone())))
+                .collect(),
+            ..update(&start)
+        };
+        world.frame(first, camera, 0).unwrap();
+        let mut clock = 0;
+        for frame in 0..160 {
+            let mut update = WorldUpdate::default();
+            for _ in 0..numbers.below(4) {
+                let id = 1 + numbers.below(100);
+                let next = anything(&mut numbers, id);
+                match world.object(SemanticId(id)) {
+                    // Most only move.
+                    Some(known) if !numbers.one_in(4) => update.put(WorldObject {
+                        tile: next.tile,
+                        offset_px: if known.anchor == Anchor::Ground {
+                            [0.0; 2]
+                        } else {
+                            [numbers.below(9) as f32, 0.0]
+                        },
+                        ..known.clone()
+                    }),
+                    Some(_) if numbers.one_in(3) => update.remove(SemanticId(id)),
+                    _ => update.put(next),
+                }
+            }
+            if numbers.one_in(6) {
+                let open = Cutaway {
+                    tile: [numbers.below(6), numbers.below(6)].map(i64::from),
+                    level: 0,
+                    opacity: [0.0, 0.6][numbers.below(2) as usize],
+                };
+                update.cutaway = Some(numbers.one_in(2).then_some(open));
+            }
+            if numbers.one_in(6) {
+                let seen = [
+                    Visibility::Visible,
+                    Visibility::Remembered,
+                    Visibility::Unseen,
+                ];
+                let fog = FogField {
+                    origin: [0, 0],
+                    width: 6,
+                    height: 6,
+                    tiles: (0..36).map(|_| seen[numbers.below(3) as usize]).collect(),
+                };
+                let level = 1 + i16::try_from(numbers.below(2)).unwrap();
+                update
+                    .fog
+                    .insert(level, (!numbers.one_in(3)).then(|| Arc::new(fog)));
+            }
+            if numbers.one_in(12) {
+                let heights: Vec<_> = (0..36)
+                    .map(|_| Some(i32::try_from(numbers.below(3)).unwrap() * 6))
+                    .collect();
+                let heights = field([0, 0], 6, 6, &heights);
+                if numbers.one_in(2) {
+                    update.heights = Some(heights);
+                } else {
+                    let level = Level {
+                        elevation: STOREY,
+                        heights,
+                    };
+                    update.levels.insert(1, Some(Arc::new(level)));
+                }
+            }
+            if numbers.one_in(20) {
+                update.lighting = Some(numbers.one_in(2).then(|| Lighting {
+                    ambient: [0.5; 3],
+                    fade_height: 48.0 + numbers.below(2) as f32,
+                    ..Lighting::default()
+                }));
+            }
+            if numbers.one_in(40) {
+                camera.width = [60, 240, 280][numbers.below(3) as usize];
+            }
+            if numbers.one_in(40) {
+                camera.projection = Projection::Isometric {
+                    tile_width: 48,
+                    tile_height: [24, 32][numbers.below(2) as usize],
+                };
+            }
+            if numbers.one_in(40) {
+                update.stretch = Some(crate::Stretch {
+                    pixels_per_unit: [1.0, 0.9][numbers.below(2) as usize],
+                    linked_corners: numbers.one_in(2),
+                    ..view(Vec::new()).stretch
+                });
+            }
+            if numbers.one_in(40) {
+                let heights: Vec<_> = (0..36)
+                    .map(|_| Some(i32::try_from(numbers.below(3)).unwrap() * 6))
+                    .collect();
+                let heights = field([0, 0], 6, 6, &heights);
+                update.surfaces.insert((0, 1), Some(Arc::new(heights)));
+            }
+            if numbers.one_in(30) {
+                camera.zoom = [1.0, 1.5, 2.0, 0.8][numbers.below(4) as usize];
+            }
+            if numbers.one_in(30) {
+                update.cut_at_floors = Some(!numbers.one_in(4));
+            }
+            if numbers.one_in(15) {
+                // One that is refused leaves nothing behind.
+                let mut refused = update.clone();
+                refused.put(floor(1, [0, 0]));
+                refused.clear_color = Some([f32::NAN; 4]);
+                assert!(world.frame(refused, camera, clock).is_err());
+            }
+            camera.center = [0; 2].map(|_| f64::from(numbers.below(6_000)) / 1_000.0);
+            clock += u64::from(numbers.below(90));
+            let what = format!("{town}, {frame}");
+            let scene = world.frame(update, camera, clock).unwrap();
+            let view = world.view();
+            let fresh = compile(&view, SceneLimits::default()).unwrap();
+            assert!(scene == fresh, "{what}");
+            if view.cut_at_floors {
+                cut += usize::from(scene.quads() != uncut(&view));
+            }
+            if frame % 8 == 0 {
+                assert_charged_afresh(&world, &what);
+            }
+        }
+    }
+    assert!(cut > 1_000, "{cut}");
 }
 
 /// The bars of a window lie over its panes, which reach higher.

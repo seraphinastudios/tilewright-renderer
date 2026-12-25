@@ -4,8 +4,8 @@
 //! A world kept between frames, so a frame costs only what changed.
 
 use crate::{
-    AmbientField, Anchor, Camera, Cutaway, Error, FogField, FogStyle, HeightField, Level, Light,
-    LightCache, Lighting, Order, Projector, RoundFog, Sky, SlopeLight, Stretch, WallField,
+    AmbientField, Anchor, Camera, Charges, Cutaway, Error, FogField, FogStyle, HeightField, Level,
+    Light, LightCache, Lighting, Order, Projector, RoundFog, Sky, SlopeLight, Stretch, WallField,
     WorldObject, WorldView, camera_ok, cut_away, draw_order, emit_scene, light_ok, object_ok,
     sight_ok,
 };
@@ -117,6 +117,8 @@ pub struct RetainedWorld {
     order: Option<Arc<Order>>,
     /// The objects the last frame's cutaway cut.
     cut: Vec<bool>,
+    /// What cut and large art counts towards the limits.
+    charges: Charges,
     /// Light worked out for earlier frames.
     light: LightCache,
     limits: SceneLimits,
@@ -155,9 +157,15 @@ impl RetainedWorld {
             objects: Vec::new(),
             order: None,
             cut: Vec::new(),
+            charges: Charges::default(),
             light: LightCache::default(),
             limits,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn charges(&self) -> &Charges {
+        &self.charges
     }
 
     /// The number of objects held.
@@ -238,7 +246,15 @@ impl RetainedWorld {
                 return Err(UpdateError::Object(*id));
             }
         }
-        let keeps_order = self.keeps_order(&update, camera);
+        let keeps_settings = self.keeps_settings(&update, camera);
+        let keeps_order = keeps_settings && !update.clear && update.objects.is_empty();
+        // They come back only from a frame that is not refused.
+        let mut charges = std::mem::take(&mut self.charges);
+        if !keeps_settings {
+            charges = Charges::default();
+        } else if !update.objects.is_empty() {
+            charges.forget(|id| update.objects.contains_key(&id));
+        }
         let changes_fog = !update.fog.is_empty();
         let objects = (update.clear || !update.objects.is_empty())
             .then(|| merged(&self.objects, update.clear, update.objects));
@@ -294,6 +310,7 @@ impl RetainedWorld {
                 &settings,
                 &list,
                 [keeps_order, keeps_cut, keeps_cost],
+                &mut charges,
                 &mut light,
             )
         };
@@ -301,6 +318,7 @@ impl RetainedWorld {
         match result {
             Ok((scene, order, cut)) => {
                 self.settings = settings;
+                self.charges = charges;
                 if let Some(objects) = objects {
                     self.objects = objects;
                 }
@@ -331,6 +349,7 @@ impl RetainedWorld {
         view: &WorldView,
         objects: &[&WorldObject],
         [keeps_order, keeps_cut, keeps_cost]: [bool; 3],
+        charges: &mut Charges,
         light: &mut LightCache,
     ) -> Result<(SceneBundle, Option<Arc<Order>>, Option<Vec<bool>>), Error> {
         let kept = self.order.as_ref().filter(|_| keeps_order);
@@ -353,12 +372,13 @@ impl RetainedWorld {
         };
         let empty = Arc::default();
         let current = order.as_ref().or(kept).unwrap_or(&empty);
+        let check = order.is_some() || !(keeps_cost || current.cuts.is_empty());
         let scene = emit_scene(
             view,
             objects,
             current,
             cut.as_deref().unwrap_or(&self.cut),
-            order.is_some() || !(keeps_cost || current.cuts.is_empty()),
+            check.then_some(charges),
             light,
             self.limits,
         )?;
@@ -366,14 +386,16 @@ impl RetainedWorld {
     }
 
     /// Whether the kept draw order, and the checks made with it, still hold
-    /// after `update` as `camera` sees it: only the camera centre, the
-    /// sampling, the clear colour, the clock, the cutaway, the fog and the
-    /// light may differ, but light may not begin or end.
-    fn keeps_order(&self, update: &WorldUpdate, camera: Camera) -> bool {
+    /// after `update` as `camera` sees it, but for the objects that change: only
+    /// the camera centre, the sampling, the clear colour, the clock, the
+    /// cutaway, the fog and the light may differ, but light may not begin or
+    /// end.
+    ///
+    /// [`Charges`] follow the same comparison. They need less: the slope light,
+    /// the ground ranks and `cut_at_floors` itself are here only for the order.
+    fn keeps_settings(&self, update: &WorldUpdate, camera: Camera) -> bool {
         let last = self.settings.camera;
-        !update.clear
-            && update.objects.is_empty()
-            && update.heights.is_none()
+        update.heights.is_none()
             && update.levels.is_empty()
             && update.surfaces.is_empty()
             && update.stretch.is_none()

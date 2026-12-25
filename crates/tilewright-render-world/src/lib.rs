@@ -57,7 +57,7 @@ use std::{
     fmt,
     sync::Arc,
 };
-use storeys::{Cuts, Cutter};
+use storeys::{Charges, Cuts, Cutter};
 use surfaces::{SurfaceKey, Terrain};
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
@@ -1037,8 +1037,7 @@ impl std::error::Error for Error {}
 ///
 /// Every object is validated, including objects the camera culls and
 /// animation frames the clock does not select, so whether a view compiles
-/// never depends on what is in view, but for a few spare pieces of art that
-/// [`WorldView::cut_at_floors`] cuts. Every quad an object produces must span
+/// never depends on what is in view. Every quad an object produces must span
 /// at most [`SceneLimits::maximum_dimension`] less one pixel on each axis,
 /// measured from its own geometry before culling.
 ///
@@ -1053,9 +1052,10 @@ impl std::error::Error for Error {}
 /// [`WorldObject::show_through`], and on top of that the most pieces that
 /// isometric standing art over several tiles takes, about 20 for 2 × 2 tiles,
 /// or art under a floor with [`WorldView::cut_at_floors`]: 12 for a wall
-/// picture), must fit [`SceneLimits::maximum_quads`]. An animation lists at
-/// most [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most
-/// twice [`SceneLimits::maximum_quads`] together, faces included, naming at
+/// picture, 21 for an unevenly shaded wall face), must fit
+/// [`SceneLimits::maximum_quads`]. An animation lists at most
+/// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
+/// [`SceneLimits::maximum_quads`] together, faces included, naming at
 /// most [`MAXIMUM_SCENE_TEXTURES`] distinct textures across every frame and
 /// face; frames that are rectangles of one texture name it once. A frame
 /// rectangle that is empty or leaves its texture, frame durations summing past
@@ -1071,7 +1071,9 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
     let order = draw_order(view, &objects, false, limits)?;
     let cut = cut_away(view, &objects)?;
     let mut light = LightCache::default();
-    emit_scene(view, &objects, &order, &cut, true, &mut light, limits)
+    let mut charges = Charges::default();
+    let check = Some(&mut charges);
+    emit_scene(view, &objects, &order, &cut, check, &mut light, limits)
 }
 
 /// One draw of an object, by its index in the view's object list.
@@ -1127,11 +1129,13 @@ fn draw_order(
         .collect();
     check_emission(view, objects, &projector, limits)?;
     let places = projector.ground_after(view, objects, &strips);
+    let cut_at = large::places(objects.len(), &cuts, |cut| cut.object);
+    let strips_at = large::places(objects.len(), &strips, |(object, _)| *object);
     let mut entries: Vec<(OrderKey, Option<OrderKey>, Draw)> = Vec::with_capacity(draws);
     for (index, object) in objects.iter().enumerate() {
         let sequence = u32::try_from(index).map_err(|_| Error::InvalidValue)?;
         let after = places.get(index).copied().flatten();
-        let strips = large::find(&strips, sequence);
+        let strips = large::find(&strips, &strips_at, index).map(|(_, strips)| *strips);
         for part in large::parts(strips) {
             let place = large::place(object, part, strips);
             for repeat in [false, true] {
@@ -1157,7 +1161,7 @@ fn draw_order(
         if entries.len() > limits.maximum_quads.saturating_mul(2) {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
-        let Some(cut) = storeys::find(&cuts, sequence) else {
+        let Some(cut) = large::find(&cuts, &cut_at, index) else {
             continue;
         };
         for (side, slot, floor) in cut.floors() {
@@ -1197,16 +1201,17 @@ type Pieces = (Vec<Part>, Vec<Quad>);
 /// Projects a view's draws into a scene.
 ///
 /// With `check`, every frame of every animation is checked and charged as if
-/// it were in view, as [`compile`] promises. A retained world passes `false`
-/// when only the camera centre or the clock has moved since a checked frame:
-/// neither changes what those checks see.
+/// it were in view, as [`compile`] promises, with what is kept there of the
+/// charges for cut art. A retained world passes `None` when only the camera
+/// centre or the clock has moved since a checked frame: neither changes what
+/// those checks see.
 #[allow(clippy::too_many_lines)]
 fn emit_scene(
     view: &WorldView,
     objects: &[&WorldObject],
     order: &Order,
     cut: &[bool],
-    check: bool,
+    check: Option<&mut Charges>,
     light: &mut LightCache,
     limits: SceneLimits,
 ) -> Result<SceneBundle, Error> {
@@ -1221,17 +1226,24 @@ fn emit_scene(
     // costliest frame, so panning or the clock cannot push a view over the
     // scene's sample budget.
     let mut raster_samples = 0_u64;
-    // So are the pieces of cut art, on top of every whole quad.
-    let mut most_quads = if check {
-        whole_quads(view, objects, &projector)
-    } else {
-        0
-    };
     let Order {
         draws,
         cuts,
         strips,
     } = order;
+    let edges = Projector::edges(view, objects, cut, cuts);
+    let checks = check.is_some();
+    if let Some(kept) = check {
+        // So are the pieces of cut art, on top of every whole quad.
+        let charge = projector.charges(view, objects, cuts, &edges, strips, kept)?;
+        let quads = whole_quads(view, objects, &projector).saturating_add(charge.quads);
+        raster_samples = charge.samples;
+        if raster_samples > limits.maximum_raster_samples || quads > limits.maximum_quads {
+            return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+        }
+    }
+    let cut_at = large::places(objects.len(), cuts, |cut| cut.object);
+    let strips_at = large::places(objects.len(), strips, |(object, _)| *object);
     // Per object in strips, the quads of all of them and of their repeats.
     let mut worked: Vec<[Option<Pieces>; 2]> = vec![[None, None]; strips.len()];
     for (order, draw) in draws.iter().enumerate() {
@@ -1242,9 +1254,11 @@ fn emit_scene(
         let painter_order = u32::try_from(order).map_err(|_| Error::InvalidValue)?;
         let sight = Sight::of(view, object, cut.get(draw.object as usize) == Some(&true));
         let last_pixels = matches!(draw.part, Part::LastPixels(..));
-        let found = storeys::find(cuts, draw.object);
-        let place = strips.binary_search_by_key(&draw.object, |(index, _)| *index);
-        let place = place.ok();
+        let index = draw.object as usize;
+        let sides = cut_at.get(index).copied().flatten();
+        let sides = sides.map(|place| edges.of(place as usize, &cuts[place as usize]));
+        let place = strips_at.get(index).copied().flatten();
+        let place = place.map(|place| place as usize);
         let strips = place.map(|place| strips[place].1);
         let split = place.filter(|_| !last_pixels);
         // Strips of one object are parts of the same quads: its first draw
@@ -1256,8 +1270,8 @@ fn emit_scene(
             animation.ends_into(&mut ends);
             let shown = animation.frames[animation.locate(&ends, view.clock_millis).0];
             let part = draw.part;
-            let mut cutter = (found.is_some() || strips.is_some())
-                .then(|| projector.cutter(view, objects, cut, object, found, strips, part, check))
+            let mut cutter = (sides.is_some() || strips.is_some())
+                .then(|| projector.cutter(view, object, sides, strips, part))
                 .flatten();
             if cutter.is_none() && last_pixels {
                 continue;
@@ -1293,18 +1307,14 @@ fn emit_scene(
                 let parts = std::mem::take(&mut cutter.parts);
                 worked[place][repeat] = Some((parts, made));
             }
-            if check && !draw.repeat {
-                let mut pieces = cutter.as_ref().map_or(0, |cutter| cutter.pieces);
+            // What is in pieces is charged already.
+            if checks && !draw.repeat && cutter.is_none() {
                 // Frames of other kinds give other quads at another clock, so
                 // check those quads too, without drawing them.
                 if animation.frames.len() > 1 {
-                    let mut kinds =
-                        HashSet::from([projector.kind(object, shown, cutter.is_some())]);
+                    let mut kinds = HashSet::from([projector.kind(object, shown, false)]);
                     for frame in &animation.frames {
-                        if kinds.insert(projector.kind(object, *frame, cutter.is_some())) {
-                            if let Some(cutter) = &mut cutter {
-                                cutter.restart();
-                            }
+                        if kinds.insert(projector.kind(object, *frame, false)) {
                             let samples = projector.emit(
                                 view,
                                 object,
@@ -1312,27 +1322,17 @@ fn emit_scene(
                                 painter_order,
                                 false,
                                 sight,
-                                cutter.as_mut(),
+                                None,
                                 None,
                             )?;
                             costliest = costliest.max(samples);
-                            pieces = pieces.max(cutter.as_ref().map_or(0, |cutter| cutter.pieces));
                         }
                     }
                 }
                 let draws = projector.draws(object) as u64;
                 raster_samples = raster_samples
                     .saturating_add(costliest.saturating_add(faces).saturating_mul(draws));
-                // Last pixels neither repeat nor show through.
-                let copies = if last_pixels {
-                    1
-                } else {
-                    projector.draws(object)
-                };
-                most_quads = most_quads.saturating_add(pieces * copies);
-                if raster_samples > limits.maximum_raster_samples
-                    || most_quads > limits.maximum_quads
-                {
+                if raster_samples > limits.maximum_raster_samples {
                     return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
                 }
             }
@@ -1653,6 +1653,7 @@ fn validate(
     }
 }
 
+#[derive(Clone)]
 struct Projector {
     projection: Projection,
     camera_world: [f64; 2],
@@ -2116,9 +2117,10 @@ impl Projector {
                 marks.hold(diagonal, columns.clone(), side, base, object.surface);
             }
         };
-        for (index, object) in (0_u32..).zip(objects) {
+        let strips_at = large::places(objects.len(), strips, |(object, _)| *object);
+        for (index, object) in objects.iter().enumerate() {
             let repeats = self.repeats(object);
-            let strips = large::find(strips, index);
+            let strips = large::find(strips, &strips_at, index).map(|(_, strips)| *strips);
             for part in large::parts(strips) {
                 if matches!(part, Part::Band(..)) {
                     continue;
@@ -2484,7 +2486,7 @@ impl Projector {
     #[allow(clippy::large_types_passed_by_value)]
     fn push_part(
         &self,
-        cutter: Option<&mut Cutter>,
+        cutter: Option<&mut Cutter<'_>>,
         quads: Option<&mut Vec<Quad>>,
         quad: Quad,
         corners: [[f64; 2]; 4],
@@ -2574,7 +2576,7 @@ impl Projector {
         painter_order: u32,
         repeat: bool,
         sight: Sight,
-        mut cutter: Option<&mut Cutter>,
+        mut cutter: Option<&mut Cutter<'_>>,
         mut quads: Option<&mut Vec<Quad>>,
     ) -> Result<u64, Error> {
         if !object.faces.is_empty() {
@@ -3342,12 +3344,20 @@ struct Sight {
 }
 
 impl Sight {
-    fn of(view: &WorldView, object: &WorldObject, cut: bool) -> Self {
-        let mut sight = Self {
-            cut,
+    /// That of what is drawn in full.
+    fn plain() -> Self {
+        Self {
+            cut: false,
             opacity: 1.0,
             tint: [1.0; 3],
             grayscale: 0.0,
+        }
+    }
+
+    fn of(view: &WorldView, object: &WorldObject, cut: bool) -> Self {
+        let mut sight = Self {
+            cut,
+            ..Self::plain()
         };
         if cut {
             sight.opacity = view.cutaway.map_or(1.0, |cutaway| cutaway.opacity);
