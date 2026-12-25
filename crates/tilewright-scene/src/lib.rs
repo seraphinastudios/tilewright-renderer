@@ -13,6 +13,7 @@
 mod bloom;
 mod grade;
 mod light;
+mod particles;
 mod reveal;
 mod vignette;
 mod water;
@@ -22,6 +23,11 @@ pub use grade::Grade;
 pub use light::{
     LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE,
     QuadLight,
+};
+use particles::Particles;
+pub use particles::{
+    MAXIMUM_PARTICLE_HALF, MAXIMUM_SCENE_PARTICLES, PARTICLE_STEPS, PARTICLE_TURN_ONE, Particle,
+    ParticleRun, ParticleShape, ParticleTexture,
 };
 pub use reveal::Reveal;
 use std::{collections::HashSet, fmt, sync::Arc};
@@ -34,9 +40,9 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// sprite sheet, with its texture coordinates relative to that rectangle.
 /// Version 4 added an optional [`LightField`] that quads can take light from.
 /// Version 5 added spots, version 6 an optional [`Bloom`], version 7 water,
-/// version 8 an optional [`Grade`], version 9 [`Reveal`], and version 10 an
-/// optional [`Vignette`].
-pub const SCENE_BUNDLE_VERSION: u32 = 10;
+/// version 8 an optional [`Grade`], version 9 [`Reveal`], version 10 an
+/// optional [`Vignette`], and version 11 [`Particle`]s.
+pub const SCENE_BUNDLE_VERSION: u32 = 11;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -391,6 +397,9 @@ pub struct SceneBundle {
     grade: Option<Grade>,
     vignette: Option<Vignette>,
     quads: Vec<Quad>,
+    /// What the quads take of [`SceneLimits::maximum_raster_samples`].
+    raster_samples: u64,
+    particles: Particles,
 }
 
 impl SceneBundle {
@@ -542,6 +551,8 @@ impl SceneBundle {
             grade: None,
             vignette: None,
             quads: values,
+            raster_samples: samples,
+            particles: Particles::default(),
         })
     }
 
@@ -842,7 +853,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 10);
+        assert_eq!(scene.version(), 11);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }
