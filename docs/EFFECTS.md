@@ -67,7 +67,7 @@ start. Emitters are drawn in the order of the list.
 | `out` | speed along the ground, away from the middle; below 0 inwards | -64 to 64 tiles a second | 0 |
 | `aim` | `{ "toward": [x, y], "spread": part of a full turn }`: `out` goes there instead | not both 0; spread 0 to 1 | all around |
 | `rise` | speed upwards | -4,096 to 4,096 px a second | 0 |
-| `pull` | falling | 0 to 4,096 px a second squared | 0 |
+| `pull` | falling | 0 to 4,096 px a second squared; below 0.000000001 it counts as 0 | 0 |
 | `drag` | slowing down | 0 to 64 | 0 |
 | `sway` | `{ "tiles": how far, "per_second": how often }` | 16 tiles, 16 a second | none |
 | `spin` | turns a second around the middle | -16 to 16 | 0 |

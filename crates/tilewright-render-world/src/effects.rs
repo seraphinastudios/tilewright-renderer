@@ -46,11 +46,16 @@ pub const MAXIMUM_PARTICLE_FRAMES: u16 = 1_024;
 /// Entries in the tables of size, colour and shine.
 const STEPS: usize = 64;
 
+/// Weakest [`EmitterSpec::pull`] that is one. The squares of far weaker ones
+/// would be too small for a number.
+const LEAST_PULL: f64 = 1e-9;
+
 /// How far ahead a streak looks to see where it is going, in milliseconds.
 const AHEAD_MILLIS: u32 = 16;
 
 /// Most steps towards the moment at which a particle reaches the ground, and
-/// the length in seconds of a step that is the last. Three are usual.
+/// the length in seconds of a step that is the last. Weak drag needs about
+/// three, the strongest up to 15.
 const LANDING_STEPS: u32 = 40;
 const LAST_LANDING_STEP: f64 = 1e-7;
 
@@ -83,7 +88,7 @@ pub struct EmitterSpec {
     pub aim: Option<Aim>,
     /// Speed upwards, in pixels a second.
     pub rise: [f64; 2],
-    /// Falling, in pixels a second squared.
+    /// Falling, in pixels a second squared. Below a billionth it counts as 0.
     pub pull: f64,
     /// Slowing down: the way after `t` seconds is `speed * t / (1 + drag * t)`.
     pub drag: f64,
@@ -752,6 +757,11 @@ impl Emitter {
                 size: Vec::new(),
                 color: Vec::new(),
                 shine: Vec::new(),
+                pull: if spec.pull < LEAST_PULL {
+                    0.0
+                } else {
+                    spec.pull
+                },
                 ..spec.clone()
             },
         })

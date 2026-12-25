@@ -884,8 +884,10 @@ fn a_long_life_changes_without_steps() {
 /// A streak looks a little ahead, also past the end of its life.
 #[test]
 fn a_streak_points_at_its_landing_to_the_end() {
-    // 32 pixels up, it falls through the ground at 400 ms.
-    let toward = |ground, life, clock| {
+    // 32 pixels up, it falls through the ground at 400 ms, and with drag where
+    // 200 t² - 16 t - 32 is 0, at 442 ms.
+    let slow = (16.0 + 25_856.0_f64.sqrt()) / 400.0;
+    let toward = |drag, ground, life, clock| {
         let effect = effect(vec![EmitterSpec {
             height: 29.0,
             out: [2.0, 2.0],
@@ -894,6 +896,7 @@ fn a_streak_points_at_its_landing_to_the_end() {
                 spread: 0.0,
             }),
             pull: 400.0,
+            drag,
             ground,
             shape: EmitterShape::Streak { long: 6.0 },
             ..EmitterSpec::new(burst(1), [life, life], 8.0)
@@ -907,11 +910,49 @@ fn a_streak_points_at_its_landing_to_the_end() {
         toward
     };
     for ground in [Landing::End, Landing::Stay] {
-        for (life, clock) in [(1_000, 395), (396, 395), (390, 389)] {
-            let toward = toward(ground, life, clock);
+        for (drag, life, clock, way) in [
+            (0.0, 1_000, 395, 0.8),
+            (0.0, 396, 395, 0.8),
+            (0.0, 390, 389, 0.8),
+            (1.0, 1_000, 437, 2.0 * slow / (1.0 + slow)),
+            (1.0, 438, 437, 2.0 * slow / (1.0 + slow)),
+            (1.0, 432, 431, 2.0 * slow / (1.0 + slow)),
+        ] {
+            let toward = toward(drag, ground, life, clock);
             close(toward.height, 0.0, 0.0);
-            close(toward.tile[0], HERE.tile[0] + 0.8, 1e-3);
+            close(toward.tile[0], HERE.tile[0] + way, 1e-6);
         }
+    }
+}
+
+#[test]
+fn a_pull_too_weak_to_reckon_with_is_none() {
+    let way = |height, pull, clock| {
+        let effect = effect(vec![EmitterSpec {
+            height,
+            out: [1.0, 1.0],
+            aim: Some(Aim {
+                toward: [1.0, 0.0],
+                spread: 0.0,
+            }),
+            pull,
+            ground: Landing::Bounce(0.0),
+            ..EmitterSpec::new(burst(1), [20_000, 20_000], 4.0)
+        }]);
+        let ground = EffectPoint {
+            tile: [0.0, 0.0],
+            height: 0.0,
+        };
+        let mut way = None;
+        effect.particles(&at(clock), |_| ground, |one| way = Some(one.place.tile[0]));
+        way.unwrap()
+    };
+    for (clock, seconds) in [(5_000, 5.0), (19_000, 19.0)] {
+        // They never land.
+        close(way(1e-170, 1e-170, clock), seconds, 1e-9);
+        close(way(1e-9, 0.99e-9, clock), seconds, 1e-9);
+        // The weakest that counts takes the root of 2 seconds.
+        close(way(1e-9, 1e-9, clock), 2.0_f64.sqrt(), 1e-9);
     }
 }
 
