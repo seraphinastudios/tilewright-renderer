@@ -4,11 +4,20 @@
 #![forbid(unsafe_code)]
 
 mod bloom;
+mod figure;
+#[cfg(test)]
+mod figure_art;
+#[cfg(test)]
+mod figure_tests;
 mod grade;
 mod vignette;
 mod water;
 
 pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
+pub use figure::{
+    ComposedFigure, DYE_AREAS, Dye, DyeMaterial, FEET_DEPTH, Figure, FigureError, FigureLayer,
+    FigurePart, MAXIMUM_FIGURE_LAYERS, MAXIMUM_LAYER_LIFT, NO_LAYER, OUTLINE_LAYER, compose_figure,
+};
 pub use grade::{GradeMatrix, grade_rgba8};
 use sha2::{Digest, Sha256};
 use std::fmt;
