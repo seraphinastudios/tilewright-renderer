@@ -255,34 +255,101 @@ fn overhead_art_is_a_floor_and_other_standing_art_is_not() {
 
 #[test]
 fn a_roof_over_several_tiles_of_art_cuts_each_part_once() {
-    let wall = WorldObject {
-        tile: [1, 2],
-        footprint: [2, 1],
+    for (tile, footprint) in [([1, 2], [2, 1]), ([1, 1], [2, 2])] {
+        let wall = WorldObject {
+            tile,
+            footprint,
+            ..art(96, 120)
+        };
+        let roof = WorldObject {
+            overhead: true,
+            level: 1,
+            footprint: [3, 3],
+            ..WorldObject::new(
+                SemanticId(1),
+                [0, 0],
+                3,
+                Anchor::Standing,
+                texture(1, 144, 72),
+            )
+        };
+        let cut = quads(&view(vec![wall, roof]));
+        let mut parts: Vec<_> = cut
+            .iter()
+            .filter(|quad| quad.semantic_id.0 == ART)
+            .map(|quad| quad.part)
+            .collect();
+        let all = parts.len();
+        assert!(all > 4, "{all}");
+        parts.sort_unstable();
+        parts.dedup();
+        assert_eq!(parts.len(), all, "{footprint:?}");
+    }
+}
+
+/// The last pixels of an object, by their places in the picture's order.
+fn last_pixels(quads: &[Quad], id: u32) -> Vec<usize> {
+    let own = |quad: &Quad| quad.semantic_id.0 == id && quad.part >= 0x8000;
+    (0..quads.len()).filter(|at| own(&quads[*at])).collect()
+}
+
+#[test]
+fn last_pixels_follow_each_other_as_the_parts_of_large_art_do() {
+    // Somebody before the rear of large art, under the floor over them both.
+    let large = WorldObject {
+        tile: [1, 1],
+        footprint: [2, 2],
         ..art(96, 120)
     };
-    let roof = WorldObject {
-        overhead: true,
-        level: 1,
-        footprint: [3, 3],
-        ..WorldObject::new(
-            SemanticId(1),
-            [0, 0],
-            3,
-            Anchor::Standing,
-            texture(1, 144, 72),
-        )
+    let person = WorldObject {
+        semantic_id: SemanticId(5),
+        tile: [2, 1],
+        layer_rank: 4,
+        ..art(26, 90)
     };
-    let cut = quads(&view(vec![wall, roof]));
-    let mut parts: Vec<_> = cut
-        .iter()
-        .filter(|quad| quad.semantic_id.0 == ART)
-        .map(|quad| quad.part)
-        .collect();
-    let all = parts.len();
-    assert!(all > 4, "{all}");
-    parts.sort_unstable();
-    parts.dedup();
-    assert_eq!(parts.len(), all);
+    let view = view(vec![large, person, floor(1, [2, 1])]);
+    let quads = quads(&view);
+    let [large, person] = [ART, 5].map(|id| last_pixels(&quads, id));
+    assert!(!large.is_empty() && !person.is_empty());
+    assert!(large.last() < person.first(), "{large:?} {person:?}");
+}
+
+#[test]
+fn a_large_floor_cuts_as_one_of_single_tiles() {
+    let tiles = [[1, 2], [2, 2]];
+    let person = WorldObject {
+        z: 10,
+        ..art(48, 120)
+    };
+    let behind = WorldObject {
+        semantic_id: SemanticId(5),
+        tile: [2, 1],
+        ..art(48, 40)
+    };
+    let mut large = deck(1, tiles[0]);
+    large.footprint = [2, 1];
+    // Level, rising, and with only the art's own tile above its foot.
+    for heights in [[30, 30], [30, 42], [5, 30]] {
+        let heights = heights.map(Some);
+        let of = |floors: Vec<WorldObject>| {
+            let mut view = view(vec![person.clone(), behind.clone()]);
+            view.objects.extend(floors);
+            let field = field([1, 2], 2, 1, &heights);
+            view.surfaces = [((0, 1), Arc::new(field))].into();
+            let quads = quads(&view);
+            let last = last_pixels(&quads, ART);
+            let rear = quads.iter().rposition(|quad| quad.semantic_id.0 == 5);
+            let over = last.iter().all(|at| Some(*at) > rear);
+            let floor = quads.iter().rposition(|quad| quad.semantic_id.0 < 5);
+            let under = last.iter().all(|at| Some(*at) < floor);
+            let own = quads.iter().filter(|quad| quad.semantic_id.0 == ART);
+            assert!(!last.is_empty(), "{heights:?}");
+            (own.copied().collect::<Vec<_>>(), over, under)
+        };
+        let single = of(vec![deck(1, tiles[0]), deck(2, tiles[1])]);
+        assert_eq!(of(vec![large.clone()]), single, "{heights:?}");
+        assert!(single.1 && single.2, "{heights:?}");
+    }
 }
 
 #[test]
@@ -933,9 +1000,18 @@ fn moving_the_camera_never_refuses_a_kept_world() {
         footprint: [2, 2],
         ..art(49, 100)
     };
-    let mut view = view(vec![edge, floor(1, [2, 1])]);
-    view.surfaces.clear();
-    for center in [[3.001_37, 2.999_29], [3.0, 3.0]] {
+    // The narrow one stays whole wherever no floor reaches it.
+    let narrow = WorldObject {
+        animation: art(48, 100).animation,
+        ..edge.clone()
+    };
+    let places = [[3.001_37, 2.999_29], [3.0, 3.0]];
+    for (art, center) in [&edge, &narrow]
+        .into_iter()
+        .flat_map(|art| places.map(|center| (art, center)))
+    {
+        let mut view = view(vec![art.clone(), floor(1, [2, 1])]);
+        view.surfaces.clear();
         view.camera.center = center;
         let limits = SceneLimits {
             maximum_quads: least_quads(&view),

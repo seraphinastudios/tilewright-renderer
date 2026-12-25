@@ -370,3 +370,39 @@ fn every_piece_of_large_ground_has_its_own_number() {
         "{most:?}"
     );
 }
+
+#[test]
+fn double_drawn_large_art_draws_all_of_it_again() {
+    let mut view = view(vec![thing(1, [1, 1], [2, 2], [96, 90])]);
+    let once = quads(&view);
+    assert!(once.len() > 1);
+    view.objects[0].double_draw = true;
+    let twice = quads(&view);
+    assert_eq!(twice.len(), 2 * once.len());
+    let mut parts: Vec<_> = twice.iter().map(|quad| quad.part).collect();
+    parts.sort_unstable();
+    parts.dedup();
+    assert_eq!(parts.len(), twice.len());
+}
+
+#[test]
+fn bent_large_ground_stays_within_its_picture() {
+    let ground = WorldObject {
+        anchor: Anchor::Ground,
+        layer_rank: 1,
+        ..thing(1, [1, 1], [2, 2], [96, 48])
+    };
+    let mut view = view(vec![ground]);
+    let heights: Vec<_> = (0..16).map(|index| Some(index % 3 * 4)).collect();
+    view.heights = field([0, 0], 4, 4, &heights);
+    let all = quads(&view);
+    assert!(all.len() > 16, "{}", all.len());
+    for quad in all {
+        let inside = |uv: f32| (-0.000_1..=1.000_1).contains(&uv);
+        assert!(
+            quad.uvs.iter().flatten().all(|uv| inside(*uv)),
+            "{:?}",
+            quad.uvs
+        );
+    }
+}
