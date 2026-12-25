@@ -14,8 +14,8 @@ use tilewright_render_resources::{
 use tilewright_render_testkit::FakeResourceProvider;
 use tilewright_render_world::{
     Anchor, Animation, AnimationError, AnimationFrame, AnimationMode, Camera, CornerRule,
-    GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES, Projection, Stretch, TextureRef,
-    WorldObject, WorldView,
+    GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES, MAXIMUM_PIVOT, Projection, Stretch,
+    TextureRef, WorldObject, WorldView,
 };
 use tilewright_scene::{Digest256, ResourceId, Sampling, SceneLimits, SemanticId, TextureRect};
 
@@ -807,6 +807,7 @@ pub(crate) fn load_within(
                 "sub_layer",
                 "anchor",
                 "texture",
+                "pivot",
                 "animation",
                 "offset",
                 "z",
@@ -826,7 +827,17 @@ pub(crate) fn load_within(
                 "{context}: give either \"texture\" or \"animation\", not both"
             ));
         }
+        let pivot = |object: &Map<String, Value>, context: &str| {
+            optional(object, "pivot")
+                .map(|value| floats::<2>(value, context))
+                .transpose()
+        };
         let animation = if let Some(value) = optional(object, "animation") {
+            if optional(object, "pivot").is_some() {
+                return Err(format!(
+                    "{context}: \"pivot\" goes with \"texture\"; an animation's frames have their own"
+                ));
+            }
             let animation_object = as_object(value, &context)?;
             reject_unknown(
                 animation_object,
@@ -860,7 +871,11 @@ pub(crate) fn load_within(
                     ));
                 }
                 let frame_object = as_object(value, &context)?;
-                reject_unknown(frame_object, &["texture", "rect", "millis"], &context)?;
+                reject_unknown(
+                    frame_object,
+                    &["texture", "rect", "millis", "pivot"],
+                    &context,
+                )?;
                 let rect = optional(frame_object, "rect")
                     .map(|value| -> Result<TextureRect> {
                         let [x, y, width, height] = integers::<4>(value, &context)?;
@@ -881,6 +896,7 @@ pub(crate) fn load_within(
                     rect,
                     millis: optional(frame_object, "millis")
                         .map_or(Ok(frame_millis), |value| bounded(value, &context))?,
+                    pivot: pivot(frame_object, &context)?,
                 })
             };
             let mode = match optional(animation_object, "mode").map(Value::as_str) {
@@ -904,10 +920,12 @@ pub(crate) fn load_within(
                     .map_or(Ok(0), |value| bounded(value, &context))?,
             }
         } else {
-            Animation::still(texture(
+            let mut still = Animation::still(texture(
                 field(object, "texture", &context)?,
                 &format!("{context}.texture"),
-            )?)
+            )?);
+            still.frames[0].pivot = pivot(object, &context)?;
+            still
         };
         // Frame rectangles and timing fail here, naming the frame (or the
         // still's texture), rather than as an invalid view when it compiles.
@@ -942,6 +960,10 @@ pub(crate) fn load_within(
                         ),
                     )
                 }
+                AnimationError::InvalidPivot { frame } => (
+                    Some(frame),
+                    format!("pivot is not two numbers from -{MAXIMUM_PIVOT} to {MAXIMUM_PIVOT}"),
+                ),
                 other => (None, other.to_string()),
             };
             match frame {
@@ -961,6 +983,14 @@ pub(crate) fn load_within(
                 ));
             }
         };
+        if anchor == Anchor::Ground
+            && matches!(camera.projection, Projection::TopDown { .. })
+            && animation.frames.iter().any(|frame| frame.pivot.is_some())
+        {
+            return Err(format!(
+                "{context}: top-down ground is stretched over its footprint and takes no pivot"
+            ));
+        }
         let footprint = optional(object, "footprint")
             .map_or(Ok([1, 1]), |value| integers::<2>(value, &context))?;
         let glow = optional(object, "glow")

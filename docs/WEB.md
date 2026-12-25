@@ -286,6 +286,37 @@ renderer.render();
   `size` count changes not yet submitted. Changes to one object between two
   frames are sent once. `WorldObjectInput` documents every field. Do not
   change an input's arrays afterwards: a later `update` reads them again.
+- Standing art has the middle of its bottom edge on the front corner of its
+  footprint (from above, on the middle of its front edge). A `pivot` names
+  another point of the picture to lie there, in the picture's own pixels from
+  its top left: `{ texture: hero, pivot: [24, 48] }`. Each frame of an animation
+  has its own, so a figure whose frames differ in width does not slide, and
+  trimmed frames keep their place:
+
+  ```ts
+  const frames = [
+    { texture: sheet, frame: { x: 0, y: 0, width: 33, height: 48 }, millis: 120, pivot: [24, 48] },
+    { texture: sheet, frame: { x: 33, y: 0, width: 29, height: 47 }, millis: 120, pivot: [24, 47] },
+  ];
+  ```
+
+  A pivot moves the picture, its glow and what is picked. Shadows and the order
+  stay with the object, while `offset` moves the shadows too. The picture takes
+  the light where it then lies, as with `offset`. A pivot scales with the
+  object, and `rotation` turns the placed picture about its own centre, not about
+  the pivot. `update(id, { pivot: undefined })` takes it away.
+
+  Pictures that must stay together, such as the layers of a figure or its
+  standing and walking animations, should all name a pivot or none. Where a texel
+  is not a whole number of pixels wide, one with a pivot and one without shift
+  against each other by a pixel as the camera moves, even if the pivot is the
+  middle of the bottom edge. At a zoom with many decimals, as in a pinch, frames
+  of other sizes may also differ in one row or column of pixels, since each edge
+  is rounded to 1/256 px.
+- A pivot also places ground art that is narrower than its tile, in an
+  isometric world, flat or bent. Without one, such art lies in the middle.
+  Ground seen from above is stretched over its footprint, so a pivot there is
+  refused, as is one on an object with `shapes` or `faces`.
 - Ground art covers its tile, so a ground object with an `offset`, `z`,
   `scale`, `rotation` or `glow` is refused, and so is one of several tiles in
   an isometric world.
@@ -527,14 +558,14 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 168-byte head followed by 68 bytes per animation frame, 220 bytes per
-face and the object's shapes. Rust code can
+each a 168-byte head followed by 68 bytes per animation frame, 8 bytes per
+animation frame if any has a pivot, 220 bytes per face and the object's shapes. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -564,6 +595,9 @@ the cliff art.
 | 4–7 | texture rectangle x, y, width, height (`u32`; all zero for the whole texture) |
 | 8 | milliseconds shown (`u32`) |
 | bytes 36–67 | the texture's SHA-256 digest |
+
+With bit 12, two `f32` for each of the animation's frames come next: its pivot x
+and y, or twice NaN for a frame without one.
 
 The faces come next. An object with faces or shapes still has one frame, which
 is not drawn; `World` gives it the art of the first shape or face.
@@ -708,7 +742,14 @@ world.put({ id: 1900, tile: [12, 9], anchor: 'standing', rank: 6, pickable: fals
 
 It is `edge` pixels larger than the picture on each side. Standing art hangs from
 its bottom centre, so add `edge` to the picture's own vertical `offset`, times its
-`scale`. `minimumAlpha`, 128 by default, is what counts as part of the picture.
+`scale`.
+
+For a picture with a [`pivot`](#worlds) `[px, py]`, give the outline the pivot
+`[px + line.edge, py + line.edge]` and the same `offset` as the picture. That goes
+for flat ground too, and keeps the two together at every `scale` and at zooms such
+as 1.25, where without pivots they can lie a pixel apart.
+
+`minimumAlpha`, 128 by default, is what counts as part of the picture.
 
 ### Checking a PNG
 
@@ -794,7 +835,9 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   and checks them the same way, changes one and compares it with a world built
   afresh, and checks that a refused change leaves the world and scene as they
   were. In bent terrain a pixel may match a neighbouring pixel of the
-  reference instead;
+  reference instead. In the world with pivots two pixels may match none, where
+  narrow ground or a contact shadow changes the neighbours in the reference;
+  on flat ground that world has to match in every pixel;
 - draws a small world with the [page helpers](#page-helpers), and lets
   `createRenderer` fall back from this backend to the other.
 

@@ -25,6 +25,7 @@ import {
   addFaces,
   addShapes,
   addLevels,
+  addPivots,
   addWater,
   changeIsoWorld,
   isoWorld,
@@ -200,8 +201,37 @@ async function run() {
   stacked.setLevel(1, null);
   const orphaned = await codeOf(() => renderer.submitWorld(stacked));
 
-  // Light, then without its lights, then none.
+  // Pictures placed by pivots, then with one of them taken away again.
   renderer.resize(256, 192);
+  const placed = isoWorld(renderer, textures);
+  addPivots(placed, textures);
+  renderer.submitWorld(placed, { clockMillis: 250 });
+  const pivots = await comparison(renderer);
+  pivots.picks = picks(renderer);
+  // Without bent ground, every pixel matches.
+  placed.setStretch({ enabled: false });
+  renderer.submitWorld(placed, { clockMillis: 250 });
+  const flatPivots = await comparison(renderer);
+  renderer.render();
+  flatPivots.presentedDifference = colourDifference(
+    canvasPixels(canvas),
+    renderer.renderReference().rgba,
+  );
+  placed.setStretch({});
+  placed.update(37, { pivot: undefined });
+  renderer.submitWorld(placed, { clockMillis: 250 });
+  pivots.takenAway = await planeDigests(renderer.renderReference());
+  const anew = isoWorld(renderer, textures);
+  addPivots(anew, textures);
+  const { pivot: _, ...unplaced } = anew.get(37);
+  anew.put(unplaced);
+  renderer.submitWorld(anew, { clockMillis: 250 });
+  pivots.anew = await planeDigests(renderer.renderReference());
+  // Ground that had one does not take it into a world seen from above.
+  placed.setProjection({ kind: 'top-down', tileSize: 24 });
+  const stretchedPivot = await codeOf(() => renderer.submitWorld(placed));
+
+  // Light, then without its lights, then none.
   const garden = litWorld(renderer, textures);
   renderer.submitWorld(garden, { clockMillis: 700 });
   const lit = await comparison(renderer);
@@ -403,6 +433,9 @@ async function run() {
     sky,
     skyless,
     contact,
+    pivots,
+    flatPivots,
+    stretchedPivot,
     water,
     lake,
     bloom,

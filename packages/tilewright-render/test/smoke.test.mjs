@@ -148,6 +148,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { bloom, dull, covered, badBloom } = result;
     const { grade, warm, badGrade, mood, fogged, fogless, badFog } = result;
     const { through, litThrough, groundThrough } = result;
+    const { pivots, flatPivots, stretchedPivot } = result;
     const { faced, groundFaces, shaped, facing, badShape } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
     // renders them to the manifest's exact digests.
@@ -167,6 +168,26 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual(sky.digests, corpusCase('world-light-sky').digests);
     assert.notDeepEqual(skyless.digests.rgba8, sky.digests.rgba8);
     assert.deepEqual(contact.digests, corpusCase('world-contact').digests);
+    assert.deepEqual(pivots.digests, corpusCase('world-pivot').digests);
+    // Two shifted pixels match none near them: at (115, 49) narrow ground hides
+    // the texel in the reference, and at (194, 82) a contact shadow shades the
+    // texel by another amount. The same world on flat ground matches in every
+    // pixel.
+    context.diagnostic(
+      `pivots: ${pivots.shifted} pixels take a neighbouring texel, ${pivots.unmatched} match none near them`,
+    );
+    assert.ok(pivots.unmatched <= 2, `${pivots.unmatched} pixels match nothing near them`);
+    assert.ok(pivots.semanticEqual && pivots.depthEqual && pivots.coverageEqual);
+    assert.ok(pivots.shifted < 256 * 192 * 0.03, `${pivots.shifted} pixels shift`);
+    assert.ok(flatPivots.rgbaDifference <= 1, `RGBA differs by ${flatPivots.rgbaDifference}`);
+    assert.ok(
+      flatPivots.presentedDifference <= 1,
+      `canvas differs by ${flatPivots.presentedDifference}`,
+    );
+    assert.equal(pivots.picks.wrong, 0);
+    assert.notDeepEqual(pivots.takenAway, pivots.digests);
+    assert.deepEqual(pivots.takenAway, pivots.anew);
+    assert.equal(stretchedPivot, 'invalid-world');
     assert.deepEqual(water.digests, corpusCase('world-water').digests);
     assert.notDeepEqual(lake.digests.rgba8, dull.digests.rgba8);
     assert.ok(lake.rgbaDifference <= 1, `RGBA differs by ${lake.rgbaDifference}`);
@@ -243,6 +264,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       shaped,
       relit,
       unlit,
+      flatPivots,
     })) {
       const { shifted, unmatched } = frame;
       context.diagnostic(`${name}: ${shifted} pixels take a neighbouring texel`);
@@ -324,6 +346,8 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(ghost.pixel[0] > 100 && ghost.pixel[0] < 200 && ghost.pixel[2] > 100, `ghost ${ghost.pixel}`);
     assert.deepEqual(ghost.picked, { object: 6, ground });
     assert.deepEqual([gone.pixel, gone.picked], [[0, 0, 255, 255], { object: 6, ground }]);
+    // An outline with the picture's pivot and its own edge lies right around it.
+    assert.deepEqual(result.outlines, { apart: [], wrong: 36 });
     assert.deepEqual(result.fading, [true, false]);
     assert.deepEqual([result.fadeCodes, result.ghostGone], [new Array(7).fill('none'), true]);
     if (process.env.TILEWRIGHT_REQUIRE_WEBGPU !== '0') {

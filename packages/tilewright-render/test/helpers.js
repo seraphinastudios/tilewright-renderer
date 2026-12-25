@@ -29,6 +29,70 @@ async function png(color, side) {
   return canvas.convertToBlob({ type: 'image/png' });
 }
 
+/**
+ * Draws a picture with a pivot and its outline in one world, and in another the
+ * two as one picture. Names the views where the frames differ, and how many
+ * differ where the outline has the picture's own pivot, which is wrong.
+ */
+async function outlined(renderer) {
+  const rows = ['..###....', '.#####...', '.##.##...', '.########', '..###..##', '..#.#....', '.##.##...'];
+  const [width, height] = [rows[0].length, rows.length];
+  const rgba = new Uint8Array(width * height * 4);
+  rows.join('').split('').forEach((dot, at) => {
+    // Each pixel has its own colour, so that a shift shows inside it too.
+    rgba.set(dot === '#' ? [255 - at, 40 + 3 * at, 20 * (at % 9), 255] : [0, 0, 0, 0], at * 4);
+  });
+  const { edge, ...line } = outline({ width, height, rgba }, {
+    lines: [{ color: [1, 1, 1, 1] }, { color: [0, 0, 1, 1] }],
+  });
+  const both = line.rgba.slice();
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const pixel = rgba.subarray((y * width + x) * 4, (y * width + x + 1) * 4);
+      if (pixel[3] > 0) {
+        both.set(pixel, ((y + edge) * line.width + x + edge) * 4);
+      }
+    }
+  }
+  const picture = renderer.uploadTexture({ id: 10, width, height, rgba });
+  const around = renderer.uploadTexture({ id: 11, ...line });
+  const whole = renderer.uploadTexture({ id: 12, ...line, rgba: both });
+  const pivot = [3, 6.5];
+  const wide = pivot.map((value) => value + edge);
+  const apart = [];
+  let wrong = 0;
+  for (const anchor of ['standing', 'ground']) {
+    for (const zoom of [1, 1.25, 2]) {
+      for (let step = 0; step < 6; step += 1) {
+        const center = [0.5 + step * 0.031, 0.5 - step * 0.017];
+        const drawn = async (...pictures) => {
+          const world = renderer.world({
+            projection: { kind: 'isometric', tileWidth: 32, tileHeight: 16 },
+            camera: { center, zoom },
+          });
+          pictures.forEach(([texture, at], index) => {
+            const placed = anchor === 'standing' ? { offset: [2, -3] } : {};
+            world.put({ id: index + 1, tile: [0, 0], anchor, rank: index, texture, pivot: at, ...placed });
+          });
+          renderer.submitWorld(world);
+          return [(await renderer.readFrame()).rgba, renderer.renderReference().rgba];
+        };
+        const one = await drawn([whole, wide]);
+        const two = await drawn([picture, pivot], [around, wide]);
+        const shifted = await drawn([picture, pivot], [around, pivot]);
+        if (!one[1].some((value, at) => at % 4 === 0 && value > 100)) {
+          apart.push(`${anchor} at ${zoom} shows nothing`);
+        }
+        if (one.some((frame, at) => maximumDifference(frame, two[at]) > 0)) {
+          apart.push(`${anchor} at ${zoom}, step ${step}`);
+        }
+        wrong += maximumDifference(one[1], shifted[1]) > 0 ? 1 : 0;
+      }
+    }
+  }
+  return { apart, wrong };
+}
+
 /** Tries `backend` on a canvas that something else has begun with, then the other. */
 async function fallBack(backend) {
   const canvases = [];
@@ -142,8 +206,11 @@ async function run() {
   tiles.forget();
   fadeCodes.push(await submitted());
 
+  const outlines = await outlined(renderer);
+
   renderer.destroy();
   return {
+    outlines,
     fadeCodes,
     ghostGone,
     backend: renderer.backend,

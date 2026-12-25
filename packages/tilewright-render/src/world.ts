@@ -71,6 +71,8 @@ export interface FrameInput {
   readonly frame?: TextureRect;
   /** How long the frame shows, in milliseconds. */
   readonly millis?: number;
+  /** As the `pivot` of an object, for this frame. */
+  readonly pivot?: Point | undefined;
 }
 
 export interface AnimationInput {
@@ -91,6 +93,25 @@ export interface WorldObjectInput {
   readonly texture?: TextureIdentity;
   /** The part of `texture` shown; all of it when absent. */
   readonly frame?: TextureRect;
+  /**
+   * The point of the picture that lies where standing art is anchored, on the
+   * front corner of the object's footprint (in a top-down world, the middle of
+   * its front edge): in the picture's own pixels to the right of and down from
+   * its top left, up to 16,384 away and also outside it. The middle of its
+   * bottom edge when absent or `undefined`. It scales with the object and moves
+   * the picture, its glow and what is picked, but not the shadows or the order.
+   * The picture takes the light where it then lies, as with `offset`.
+   * `rotation` still turns the placed picture about its centre.
+   *
+   * Pictures that must stay together, such as the layers of a figure or its
+   * standing and walking animations, all name a pivot or none: where a texel is
+   * not a whole number of pixels wide, one with a pivot and one without shift
+   * against each other by a pixel as the camera moves.
+   *
+   * Goes with `texture`; the frames of an `animation` have their own. Ground
+   * takes one in an isometric world only, and `shapes` and `faces` take none.
+   */
+  readonly pivot?: Point | undefined;
   readonly animation?: AnimationInput;
   /** Layer order within a tile, 0 (the default) to 65,535; higher draws later. */
   readonly rank?: number;
@@ -187,9 +208,9 @@ export interface WorldObjectInput {
   /**
    * Draws these flat faces, in this order, for things with a shape such as
    * walls and roofs; at most 1,024. Only for `standing` objects, and without
-   * `scale`, `rotation`, `glow`, `contact`, `showThrough` or `doubleDraw`. The
-   * object draws at one place in the order, so a long wall is best one object a
-   * tile.
+   * `pivot`, `scale`, `rotation`, `glow`, `contact`, `showThrough` or
+   * `doubleDraw`. The object draws at one place in the order, so a long wall is
+   * best one object a tile.
    */
   readonly faces?: readonly FaceInput[];
   /**
@@ -199,6 +220,13 @@ export interface WorldObjectInput {
    */
   readonly shapes?: readonly ShapeInput[];
 }
+
+/** Changes to an object; a field given as `undefined` goes back to its default. */
+export type WorldObjectChanges = Partial<Pick<WorldObjectInput, 'tile' | 'anchor'>> & {
+  readonly [Field in Exclude<keyof WorldObjectInput, 'id' | 'tile' | 'anchor'>]?:
+    | WorldObjectInput[Field]
+    | undefined;
+};
 
 /** Tile x, tile y and up. */
 export type Point3 = readonly [number, number, number];
@@ -419,6 +447,9 @@ const FLAG_EMISSIVE = 1 << 8;
 const FLAG_SHADOW = 1 << 9;
 const FLAG_CONTACT = 1 << 10;
 const FLAG_WATER = 1 << 11;
+const FLAG_PIVOTS = 1 << 12;
+const PIVOT_WORDS = 2;
+const MAXIMUM_PIVOT = 16_384;
 const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
@@ -500,6 +531,21 @@ function choice<T extends object>(table: T, value: string, name: string): T[keyo
   return table[value as keyof T];
 }
 
+/** Writes a pivot, or twice NaN where a frame has none. */
+function writePivot(floats: Float32Array, base: number, pivot: Point | undefined): void {
+  if (pivot === undefined) {
+    floats.fill(Number.NaN, base, base + PIVOT_WORDS);
+    return;
+  }
+  writeNumbers(floats, base, pivot, PIVOT_WORDS, 'pivot');
+  if (!(Math.abs(floats[base]) <= MAXIMUM_PIVOT && Math.abs(floats[base + 1]) <= MAXIMUM_PIVOT)) {
+    throw new TilewrightError(
+      'invalid-argument',
+      `pivot must be two numbers from -${MAXIMUM_PIVOT} to ${MAXIMUM_PIVOT}`,
+    );
+  }
+}
+
 /** Packs one object; `docs/WEB.md` documents the record. */
 function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   const { animation, glow, faces = [], shapes = [] } = object;
@@ -513,21 +559,42 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   if (object.texture === undefined && object.frame !== undefined) {
     throw new TilewrightError('invalid-argument', 'only a texture takes a frame here');
   }
+  if (object.texture === undefined && object.pivot !== undefined) {
+    throw new TilewrightError(
+      'invalid-argument',
+      'only a texture takes a pivot here; the frames of an animation have their own',
+    );
+  }
   const frames: readonly FrameInput[] =
     animation?.frames ??
-    [{ texture: texture as TextureIdentity, ...(object.frame && { frame: object.frame }) }];
+    [
+      {
+        texture: texture as TextureIdentity,
+        ...(object.frame && { frame: object.frame }),
+        pivot: object.pivot,
+      },
+    ];
   if (frames.length > MAXIMUM_FRAMES) {
     throw new TilewrightError('limit-exceeded', `an animation holds at most ${MAXIMUM_FRAMES} frames`);
   }
   if (object.anchor !== 'ground' && object.anchor !== 'standing') {
     throw new TilewrightError('invalid-argument', `unknown anchor ${String(object.anchor)}`);
   }
+  const pivots = frames.some((frame) => frame.pivot !== undefined) ? frames : [];
+  if (pivots.length > 0 && object.anchor === 'ground' && projection.kind === 'top-down') {
+    throw new TilewrightError(
+      'invalid-argument',
+      'top-down ground is stretched over its footprint and takes no pivot',
+    );
+  }
   const records: readonly FrameInput[] = object.cliff ? [...frames, object.cliff] : frames;
   if (faces.length > MAXIMUM_FACES) {
     throw new TilewrightError('limit-exceeded', `an object holds at most ${MAXIMUM_FACES} faces`);
   }
   const packed = packShapes(shapes, projection);
-  const end = HEAD_WORDS + records.length * FRAME_WORDS + faces.length * FACE_WORDS;
+  const pivotBase = HEAD_WORDS + records.length * FRAME_WORDS;
+  const faceBase = pivotBase + pivots.length * PIVOT_WORDS;
+  const end = faceBase + faces.length * FACE_WORDS;
   const words = new Uint32Array(end + packed.length);
   words.set(packed, end);
   const floats = new Float32Array(words.buffer);
@@ -544,6 +611,7 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     (object.shadow ? FLAG_SHADOW : 0) |
     (object.contact ? FLAG_CONTACT : 0) |
     (object.water ? FLAG_WATER : 0) |
+    (pivots.length > 0 ? FLAG_PIVOTS : 0) |
     choice(MODES, animation?.mode ?? 'loop', 'animation mode');
   const subLayer = integer(object.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
   words[2] = integer(object.rank ?? 0, 'rank', 0, 0xffff) | (subLayer << 16);
@@ -589,8 +657,9 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   words[40] = faces.length;
   words[41] = shapes.length;
   records.forEach((frame, index) => writeFrame(words, HEAD_WORDS + index * FRAME_WORDS, frame));
+  pivots.forEach((frame, index) => writePivot(floats, pivotBase + index * PIVOT_WORDS, frame.pivot));
   faces.forEach((face, index) => {
-    const base = HEAD_WORDS + records.length * FRAME_WORDS + index * FACE_WORDS;
+    const base = faceBase + index * FACE_WORDS;
     if (face.normal && face.normals) {
       throw new TilewrightError('invalid-argument', 'a face takes a normal or normals, not both');
     }
@@ -713,8 +782,13 @@ export class World {
     return this;
   }
 
-  /** Changes some fields of an object, such as its `tile` or `offset`. */
-  update(id: number, changes: Partial<Omit<WorldObjectInput, 'id'>>): this {
+  /**
+   * Changes some fields of an object, such as its `tile` or `offset`. A field
+   * given as `undefined` goes back to its default, so `{ pivot: undefined }`
+   * takes the pivot away; only `tile` and `anchor` have none. A new `texture` keeps the old `frame` and `pivot`
+   * unless they are given too.
+   */
+  update(id: number, changes: WorldObjectChanges): this {
     const object = this.get(id);
     if (object === undefined) {
       throw new TilewrightError('invalid-argument', `the world has no object ${id}`);
