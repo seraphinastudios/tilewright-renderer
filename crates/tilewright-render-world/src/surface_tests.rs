@@ -6,10 +6,10 @@
 #![allow(clippy::float_cmp)]
 
 use super::{
-    Anchor, Camera, CliffArt, ContactShadow, CornerRule, Cutaway, Error, FogField, HeightField,
-    Level, MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_SURFACES, Projection, Projector, RetainedWorld,
-    SlopeLight, Stretch, TextureRef, UpdateError, Visibility, WorldObject, WorldUpdate, WorldView,
-    compile,
+    Anchor, Animation, AnimationFrame, Camera, CliffArt, ContactShadow, CornerRule, Cutaway, Error,
+    FogField, HeightField, Level, MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_SURFACES, Projection,
+    Projector, RetainedWorld, SlopeLight, Stretch, TextureRef, UpdateError, Visibility,
+    WorldObject, WorldUpdate, WorldView, compile, face_tests::south,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{Digest256, Quad, ResourceId, Sampling, SceneLimits, SemanticId};
@@ -313,6 +313,109 @@ fn feet_are_as_high_as_the_front_corner_of_their_tile() {
     assert_eq!(feet(&view), [4.0, 12.0, 16.0, 12.0, 4.0, 0.0]);
     view.stretch.linked_corners = false;
     assert_eq!(feet(&view), [0.0, 8.0, 16.0, 16.0, 8.0, 0.0]);
+
+    // Art of several tiles stands at the front of the last one, here behind a
+    // cliff and past one; what has faces or is seen from above at its tile's
+    // own height; and all of it on the elevation of its level.
+    let mut view = bridge(highest());
+    let level = Level {
+        elevation: 100,
+        heights: HeightField::empty(),
+    };
+    view.levels.insert(1, Arc::new(level));
+    let rows = [0, 8, 16, 60, 68].map(Some);
+    let field = HeightField {
+        origin: [2, 0],
+        width: 1,
+        height: 5,
+        heights: rows.to_vec(),
+    };
+    view.surfaces.insert((1, u16::MAX), Arc::new(field));
+    let long = |rows: u16| WorldObject {
+        level: 1,
+        footprint: [1, rows],
+        ..person(1, [2, 0], u16::MAX)
+    };
+    let height = |view: &WorldView, object| {
+        Projector::new(view, SceneLimits::default()).standing_height(view, &object)
+    };
+    assert_eq!(
+        [1, 2, 3, 4].map(|rows| height(&view, long(rows))),
+        [108.0, 116.0, 116.0, 168.0]
+    );
+    let faced = WorldObject {
+        faces: vec![south(9.0)],
+        ..long(2)
+    };
+    assert_eq!(height(&view, faced), 100.0);
+    view.camera.projection = TOP_DOWN;
+    assert_eq!(height(&view, long(2)), 100.0);
+}
+
+#[test]
+fn a_figure_with_pivots_walks_up_a_ramp() {
+    // Frames of other sizes, each naming the point between its feet.
+    let frames = [
+        (33, 48, [24.0, 48.0]),
+        (29, 47, [24.0, 47.0]),
+        (36, 40, [9.0, 30.0]),
+    ];
+    let mut figure = person(2_000, [2, 0], 1);
+    figure.animation.frames = (10..)
+        .zip(frames)
+        .map(|(id, (width, height, pivot))| AnimationFrame {
+            pivot: Some(pivot),
+            ..AnimationFrame::whole(texture(id, width, height), 100)
+        })
+        .collect();
+    for tile in [[2, 0], [2, 3], [2, 6], [2, 11], [2, 14]] {
+        let mut view = bridge(highest());
+        view.objects.push(WorldObject {
+            tile,
+            ..figure.clone()
+        });
+        let projector = Projector::new(&view, SceneLimits::default());
+        let own = projector.ground_corners(&view, &ground(1, tile, 1));
+        #[allow(clippy::cast_precision_loss)]
+        let corner = tile.map(|value| (value + 1) as f64);
+        let [x, y] = projector.screen(projector.world(corner[0], corner[1], own[2]));
+        let mut shadows = Vec::new();
+        for (clock, (.., [right, down])) in [0, 100, 200].into_iter().zip(frames) {
+            view.clock_millis = clock;
+            let (shadow, art): (Vec<_>, Vec<_>) = quads(&view)
+                .into_iter()
+                .filter(|quad| quad.semantic_id.0 == 2_000)
+                .partition(|quad| quad.spot);
+            let [left, top] = art[0].positions[0].map(f64::from);
+            let foot = [left + f64::from(right), top + f64::from(down)];
+            assert!(
+                (foot[0] - x).abs() <= 0.5 && (foot[1] - y).abs() <= 1.0,
+                "{tile:?} {clock}: {foot:?}, not {x} {y}"
+            );
+            shadows.push(shadow[0].positions);
+        }
+        assert!(shadows.iter().all(|shadow| *shadow == shadows[0]));
+    }
+}
+
+#[test]
+fn the_shadow_of_a_large_piece_lies_where_it_stands() {
+    let parts = |heights: HeightField| {
+        let mut view = bridge(highest());
+        view.surfaces.insert((0, 1), Arc::new(heights));
+        view.objects = vec![WorldObject {
+            footprint: [2, 2],
+            ..person(2_000, [2, 0], 1)
+        }];
+        quads(&view)
+    };
+    let flat = HeightField {
+        heights: vec![Some(16); 72],
+        ..road()
+    };
+    let (slope, flat) = (parts(road()), parts(flat));
+    assert_eq!(slope.len(), 2);
+    assert_eq!(slope, flat);
 }
 
 #[test]
@@ -334,7 +437,8 @@ fn ground_hides_only_who_stands_lower() {
 
     // A bank of the lower surface that rises in front of the road hides who is
     // on it, and nobody else's floor changes.
-    let hill = |x: i64, y: i64| Some(if x == 5 && y == 8 { 90 } else { 0 });
+    let hills = [(5, 8), (0, 10)];
+    let hill = |x: i64, y: i64| Some(if hills.contains(&(x, y)) { 90 } else { 0 });
     view.heights = HeightField {
         origin: [0, 0],
         width: 6,
@@ -346,15 +450,132 @@ fn ground_hides_only_who_stands_lower() {
     view.objects.push(person(2_003, [4, 8], 1));
     view.objects.push(person(2_004, [4, 8], 0));
     let (hill, floor) = (water_id([5, 8]), road_id([4, 9]));
-    // It hides them both, so it comes after the higher one.
-    assert_eq!(
-        self::order(&view, &[2_003, hill, floor]),
-        [floor, 2_003, hill]
-    );
-    assert_eq!(
-        self::order(&view, &[2_004, 2_003, hill]),
-        [2_004, 2_003, hill]
-    );
+    // It hides them both, so it comes after the higher one, however wide their
+    // art is and whoever is listed first.
+    let count = view.objects.len();
+    for widths in [[30, 30], [1_000, 30], [30, 1_000], [1_000, 1_000]] {
+        for _ in 0..2 {
+            for object in &mut view.objects[count - 2..] {
+                let width = widths[usize::from(object.surface)];
+                object.animation = Animation::still(texture(3, width, 46));
+            }
+            assert_eq!(
+                self::order(&view, &[2_004, 2_003, hill, floor]),
+                [2_004, floor, 2_003, hill],
+                "{widths:?}"
+            );
+            view.objects.swap(count - 2, count - 1);
+        }
+    }
+
+    // Another hides somebody on the road as soon as somebody below it.
+    view.objects.truncate(count - 2);
+    let mut hidden = [0; 2];
+    for width in (30..300).step_by(10) {
+        let seen = [0, 1].map(|surface| {
+            view.objects.push(WorldObject {
+                contact: None,
+                animation: Animation::still(texture(3, width, 46)),
+                ..person(2_006, [1, 8], surface)
+            });
+            let hill = water_id([0, 10]);
+            let last = self::order(&view, &[2_006, hill])[1];
+            view.objects.pop();
+            last == hill
+        });
+        assert_eq!(seen[0], seen[1], "{width}");
+        hidden[usize::from(seen[0])] += 1;
+    }
+    assert!(hidden[0] > 0 && hidden[1] > 0, "{hidden:?}");
+
+    // Three tiles wide, somebody still has the next row for a floor. Without
+    // linked corners, whatever rises there is in front, as on any level.
+    view.objects.push(WorldObject {
+        footprint: [3, 1],
+        ..person(2_005, [1, 1], 1)
+    });
+    let next = road_id([3, 2]);
+    assert_eq!(self::order(&view, &[2_005, next]), [next, 2_005]);
+    view.stretch.linked_corners = false;
+    assert_eq!(self::order(&view, &[2_005, next]), [2_005, next]);
+}
+
+#[test]
+fn nobody_holds_back_what_lies_under_level_ground() {
+    // Water that its neighbour bends up on the side of somebody's feet, under
+    // a deck as high as they are.
+    for (tile, hill) in [([5, 6], [4, 6]), ([2, 9], [2, 8])] {
+        let mut view = bridge(highest());
+        view.heights = HeightField {
+            origin: hill,
+            width: 1,
+            height: 1,
+            heights: vec![Some(8)],
+        };
+        let deck = HeightField {
+            origin: tile,
+            width: 1,
+            height: 1,
+            heights: vec![Some(0)],
+        };
+        view.surfaces.insert((0, 1), Arc::new(deck));
+        view.objects.retain(|object| object.surface == 0);
+        view.objects.push(ground(3_000, tile, 1));
+        view.objects.push(WorldObject {
+            contact: None,
+            animation: Animation::still(texture(3, 300, 46)),
+            ..person(2_000, [3, 7], 0)
+        });
+        let ids = [2_000, 3_000, water_id(tile)];
+        assert_eq!(order(&view, &ids), [ids[2], ids[1], ids[0]]);
+        // Without the deck they do.
+        view.objects.retain(|object| object.semantic_id.0 != 3_000);
+        assert_eq!(order(&view, &ids), [ids[0], ids[2]]);
+    }
+}
+
+#[test]
+fn only_the_next_tile_with_linked_corners_counts_by_one_corner() {
+    // Ground that is flat for a tile past the feet and then rises.
+    let mut view = bridge(highest());
+    view.surfaces.clear();
+    view.objects.retain(|object| object.surface == 0);
+    view.heights = HeightField {
+        origin: [0, 0],
+        width: 6,
+        height: 18,
+        heights: (0..108)
+            .map(|at| Some(if at < 60 { 0 } else { 8 }))
+            .collect(),
+    };
+    view.objects.push(WorldObject {
+        double_draw: true,
+        contact: None,
+        ..person(2_000, [2, 8], 0)
+    });
+    // Whether the second copy of the art comes after ground.
+    let covers = |view: &WorldView, tile| {
+        let quads = quads(view);
+        let last = |id| quads.iter().rposition(|quad| quad.semantic_id.0 == id);
+        last(2_000) > last(water_id(tile))
+    };
+    assert_eq!(order(&view, &[2_000, water_id([2, 9])])[1], 2_000);
+    assert!(!covers(&view, [3, 9]));
+    view.stretch.linked_corners = false;
+    assert_eq!(order(&view, &[2_000, water_id([2, 9])])[0], 2_000);
+}
+
+#[test]
+fn higher_ground_draws_after_lower_ground_whatever_its_rank() {
+    for projection in [camera().projection, TOP_DOWN] {
+        let mut view = bridge(highest());
+        view.camera.projection = projection;
+        for object in &mut view.objects {
+            object.layer_rank = 1 - object.surface;
+        }
+        let ids = [water_id([2, 8]), road_id([2, 8])];
+        assert_eq!(order(&view, &ids), ids);
+    }
 }
 
 #[test]
@@ -378,6 +599,52 @@ fn from_above_a_deck_covers_who_is_under_it_and_nobody_else() {
         ..ground(deck, [1, 0], 1)
     });
     assert_eq!(order(&view, &ids), expected);
+}
+
+#[test]
+fn from_above_only_what_lies_above_somebody_covers_them() {
+    // A ledge right behind somebody, and a road over the road.
+    let mut view = bridge(mean());
+    view.camera.projection = TOP_DOWN;
+    let ledge = HeightField {
+        heights: vec![Some(8); 4],
+        height: 1,
+        origin: [1, 7],
+        ..road()
+    };
+    let lower = view.surfaces.insert((0, 1), Arc::new(ledge)).unwrap();
+    view.surfaces.insert((0, 2), lower);
+    view.objects.retain(|object| object.surface == 0);
+    let (ledge, deck) = (3_000, 3_001);
+    view.objects.push(ground(ledge, [2, 7], 1));
+    view.objects.push(ground(deck, [2, 8], 2));
+    let mut seen = |object: WorldObject| {
+        view.objects.push(object);
+        let order = order(&view, &[2_000, ledge, deck]);
+        view.objects.pop();
+        order
+    };
+    let under = person(2_000, [2, 8], 0);
+    assert_eq!(seen(under.clone()), [ledge, 2_000, deck]);
+    // Lifted over it, or with only the first of two tiles under it.
+    let lifted = WorldObject {
+        z: 49,
+        ..under.clone()
+    };
+    assert_eq!(seen(lifted), [ledge, deck, 2_000]);
+    let wide = |tile| WorldObject {
+        tile,
+        footprint: [2, 1],
+        ..under.clone()
+    };
+    assert_eq!(seen(wide([4, 8])), [ledge, deck, 2_000]);
+    assert_eq!(seen(wide([0, 8])), [ledge, 2_000, deck]);
+    // Nobody is under the ground they stand on.
+    let sunk = WorldObject {
+        z: -10,
+        ..person(2_000, [2, 8], 2)
+    };
+    assert_eq!(seen(sunk), [ledge, deck, 2_000]);
 }
 
 #[test]
@@ -456,6 +723,18 @@ fn art_repeats_only_with_no_surface_above_it() {
         quads.iter().filter(|quad| quad.semantic_id.0 == id).count()
     };
     assert_eq!((count(&view, 1), count(&view, 2)), (1, 2));
+    // The second copy comes after ground that hides only who stands lower.
+    let mut hill = view.clone();
+    hill.heights = HeightField {
+        origin: [0, 12],
+        width: 1,
+        height: 1,
+        heights: vec![Some(30)],
+    };
+    hill.objects.push(ground(3, [0, 12], 0));
+    hill.objects.push(person(4, [0, 11], 0));
+    assert_eq!(order(&hill, &[3, 4]), [4, 3]);
+    assert_eq!(quads(&hill).last().unwrap().semantic_id.0, 2);
     // One that lies nowhere, or on another level, is no cover.
     let road = view.surfaces.remove(&(0, 1)).unwrap();
     view.surfaces.insert((0, 1), Arc::new(HeightField::empty()));
@@ -606,6 +885,13 @@ fn surfaces_are_checked_and_counted() {
     // A surface of a level that is not there waits for it.
     let waiting = compiled(&|view| drop(view.surfaces.insert((1, 1), empty())));
     assert_eq!(waiting, Ok(()));
+
+    // The last number is one like any other.
+    let last = compiled(&|view| {
+        view.surfaces.insert((0, u16::MAX), Arc::new(road()));
+        view.objects.push(ground(9_000, [2, 8], u16::MAX));
+    });
+    assert_eq!(last, Ok(()));
 
     let malformed = compiled(&|view| {
         let mut heights = road();

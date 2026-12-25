@@ -109,7 +109,7 @@ pub(crate) fn surfaces_world_view(width: u32, height: u32) -> WorldView {
 #[cfg(test)]
 mod tests {
     use super::surfaces_world_view;
-    use crate::world::{GRASS, MEADOW};
+    use crate::world::{GRASS, MEADOW, SAND};
     use crate::{
         FakeResourceProvider, ReferenceRenderer, offscreen_target, texture_envelope,
         world_provider, world_texture,
@@ -187,6 +187,23 @@ mod tests {
         bridge: bool,
         stretch: Stretch,
         from_above: bool,
+        /// The point of the picture between the feet, if not the default one.
+        pivot: Option<[f32; 2]>,
+    }
+
+    /// A 26 × 46 person's picture beside the world's.
+    fn person_picture() -> (TextureRef, Arc<FakeResourceProvider>) {
+        let (bytes, digest) = texture_envelope(26, 46, &[[230, 60, 60, 255]; 26 * 46]);
+        let resources = world_provider().unwrap();
+        resources.insert(ResourceId(900), 1, bytes).unwrap();
+        let picture = TextureRef {
+            id: ResourceId(900),
+            revision: 1,
+            digest,
+            width: 26,
+            height: 46,
+        };
+        (picture, resources)
     }
 
     impl Walk {
@@ -195,16 +212,7 @@ mod tests {
         #[allow(clippy::too_many_lines)]
         fn seen(&self, row: i64, on_road: bool, moved: f32, z: i32) -> usize {
             const PERSON: u32 = 5_000;
-            let (bytes, digest) = texture_envelope(26, 46, &[[230, 60, 60, 255]; 26 * 46]);
-            let resources = world_provider().unwrap();
-            resources.insert(ResourceId(900), 1, bytes).unwrap();
-            let picture = TextureRef {
-                id: ResourceId(900),
-                revision: 1,
-                digest,
-                width: 26,
-                height: 46,
-            };
+            let (picture, resources) = person_picture();
             let turned = |[across, along]: [i64; 2]| {
                 if self.along_x {
                     [along, across]
@@ -288,7 +296,7 @@ mod tests {
                 (true, true) => [16.0, 0.0],
                 (true, false) => [0.0, 16.0],
             };
-            view.objects.push(WorldObject {
+            let mut person = WorldObject {
                 surface: if on_road { further } else { 0 },
                 offset_px: step.map(|value: f32| value * moved),
                 z,
@@ -299,7 +307,9 @@ mod tests {
                     Anchor::Standing,
                     picture,
                 )
-            });
+            };
+            person.animation.frames[0].pivot = self.pivot;
+            view.objects.push(person);
             let frame = render_with(&view, resources);
             shown(&frame, |id| id == PERSON)
         }
@@ -324,6 +334,7 @@ mod tests {
                         ..Stretch::default()
                     },
                     from_above,
+                    pivot: None,
                 };
                 check(&walk(&ROAD), &walk(&[0; 18]));
             }
@@ -338,6 +349,18 @@ mod tests {
                 for row in 0..18 {
                     let seen = road.seen(row, true, 0.0, 0);
                     assert_eq!(seen, 26 * 46, "{context:?} {row}");
+                }
+                // So do they with their feet to one side of the picture.
+                let pivoted = |walk: &Walk, row| {
+                    let walk = Walk {
+                        rows: walk.rows.clone(),
+                        pivot: Some([9.0, 46.0]),
+                        ..*walk
+                    };
+                    walk.seen(row, true, 0.0, 0)
+                };
+                for row in [1, 3, 8, 13, 16] {
+                    assert_eq!(pivoted(road, row), 26 * 46, "{context:?} {row}");
                 }
                 // Halfway to the next row, as high as the ground is there.
                 let feet = |row: i64| {
@@ -387,6 +410,89 @@ mod tests {
         }
     }
 
+    /// A level bridge between two banks, over water 8 lower, with ground 8
+    /// higher along one side of it.
+    fn beside_a_bank(stretch: Stretch) -> WorldView {
+        let camera = Camera {
+            projection: Projection::Isometric {
+                tile_width: 48,
+                tile_height: 24,
+            },
+            center: [6.0, 6.0],
+            zoom: 1.0,
+            width: 420,
+            height: 260,
+            sampling: Sampling::Nearest,
+        };
+        let mut view = RetainedWorld::new(camera, SceneLimits::default()).view();
+        view.revision = 1;
+        view.ground_layer_ranks = 2;
+        view.stretch = stretch;
+        let tiles = || (0..12_i64).flat_map(|y| (0..12_i64).map(move |x| [x, y]));
+        let field = |height: &dyn Fn([i64; 2]) -> Option<i32>| HeightField {
+            origin: [0, 0],
+            width: 12,
+            height: 12,
+            heights: tiles().map(height).collect(),
+        };
+        let deck = |[x, y]: [i64; 2]| ((5..7).contains(&x) && (3..9).contains(&y)).then_some(0);
+        view.heights = field(&|[x, y]| {
+            let bank = if (4..8).contains(&y) { -8 } else { 0 };
+            Some(if x >= 7 { 8 } else { bank })
+        });
+        view.surfaces.insert((0, 1), Arc::new(field(&deck)));
+        for (id, tile) in (1..).zip(tiles()) {
+            for (id, art, surface) in [(id, GRASS, 0), (id + DECK, SAND, 1)] {
+                if surface == 0 || deck(tile).is_some() {
+                    let texture = world_texture(art);
+                    view.objects.push(WorldObject {
+                        surface,
+                        ..WorldObject::new(SemanticId(id), tile, 1, Anchor::Ground, texture)
+                    });
+                }
+            }
+        }
+        view
+    }
+
+    const DECK: u32 = 1_000;
+
+    #[test]
+    fn nobody_makes_ground_show_through_a_bridge() {
+        let (picture, resources) = person_picture();
+        for (linked_corners, rule) in [
+            (true, CornerRule::Max),
+            (true, CornerRule::Mean),
+            (false, CornerRule::Max),
+            (false, CornerRule::Mean),
+        ] {
+            let mut view = beside_a_bank(Stretch {
+                rule,
+                cliff_threshold: Some(8),
+                linked_corners,
+                ..Stretch::default()
+            });
+            let empty = render_with(&view, resources.clone());
+            // On every tile near the bridge, and on each of its own.
+            let below = (2..11).flat_map(|y| (3..10).map(move |x| ([x, y], 0)));
+            let on_it = (3..9).flat_map(|y| (5..7).map(move |x| ([x, y], 1)));
+            for (tile, surface) in below.chain(on_it) {
+                let person = SemanticId(5_000);
+                view.objects.push(WorldObject {
+                    surface,
+                    ..WorldObject::new(person, tile, 3, Anchor::Standing, picture)
+                });
+                let frame = render_with(&view, resources.clone());
+                view.objects.pop();
+                let pairs = empty.semantic_ids.iter().zip(&frame.semantic_ids);
+                let lost = pairs
+                    .filter(|(was, is)| **was > DECK && **is < DECK)
+                    .count();
+                assert_eq!(lost, 0, "{tile:?} on {surface}, {linked_corners} {rule:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_cliff_in_front_hides_feet_as_without_linked_corners() {
         for (along_x, bridge) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -401,6 +507,7 @@ mod tests {
                         ..Stretch::default()
                     },
                     from_above: false,
+                    pivot: None,
                 };
                 walk.seen(3, true, 0.0, 0)
             });

@@ -332,8 +332,9 @@ never depends on the order of earlier updates.
   shows a stronger line there. A neighbour without a height of its own, such as one
   outside the field, gets no face.
 - **Standing art** sits with its bottom centre on the front of its footprint,
-  raised by the tile height and the object's `z`. Multi-tile footprints order
-  by their front tile.
+  raised by the tile height and the object's `z`. With `linked_corners`,
+  isometric art without faces is raised by the drawn ground there instead (see
+  Draw order). Multi-tile footprints order by their front tile.
 - **Draw order.** Top-down scenes draw ground ranks first, then order by
   row. Isometric scenes walk the diagonals (x + y of an object's front tile)
   in slots. Slot k draws, each part by layer rank, sub-layer and column:
@@ -389,12 +390,16 @@ never depends on the order of earlier updates.
   The surfaces of a level share its part of the slot. What stands there draws
   surface by surface, and ground of any surface goes first unless it rises above
   the base of somebody it can reach, as within one surface; it then draws right
-  after the art of the highest surface it does so for. A deck therefore covers
-  whoever stands under it, but nobody on a bank as high as its start, and a hill
-  that rises in front of a deck covers who is on it. As with storeys, the part
-  of somebody's art that is taller than the gap to the deck right above them
-  shows over it. Double-drawn isometric art draws once if a higher surface of
-  its level lies anywhere.
+  after the art of the highest surface it does so for. On one tile, what lies
+  under ground that draws first draws first too, so nobody makes what a deck
+  covers show over it. A deck therefore covers whoever stands under it, but
+  nobody on a bank as high as its start, and a hill that rises in front of a
+  deck covers who is on it. With the `mean` or `min` rule, a bank within the
+  threshold of the water beside it bends down there, and the deck covers a
+  little of who stands on that corner; bridges want `max`, which keeps banks
+  level. As with storeys, the part of somebody's art that is taller than the gap
+  to the deck right above them shows over it. Double-drawn isometric art draws
+  once if a higher surface of its level lies anywhere.
 
   With `linked_corners`, isometric standing art without faces stands on the
   drawn ground at the front corner of its footprint, not at its tile's own
@@ -402,11 +407,13 @@ never depends on the order of earlier updates.
   counts as rising above it by the corner nearest to its feet instead of by its
   highest. The next tile of a slope is floor, which never cuts who stands
   before it, and the next tile past a cliff's edge still hides their feet. A
-  `z` below 0 lowers the picture but not that comparison.
+  `z` below 0 lowers the picture but not that comparison. The contact shadow of
+  a footprint above 1×1 lies level at the height the art stands at.
 
-  Seen from above, the ground of a surface draws whole, then what stands on it
-  under a higher surface, then the next surface; everything else on the level
-  follows row by row. Ground there never covers anybody on it.
+  Seen from above, whatever lies under a higher surface draws right before the
+  ground of the lowest one above it, and each surface's ground draws whole;
+  everything else on the level follows row by row. A surface that only passes
+  beside somebody never covers them, nor does ground anybody on it.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches

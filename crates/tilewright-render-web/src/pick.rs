@@ -257,6 +257,28 @@ mod tests {
         let picked = pick(&scene, Some(&world), &textures, [80, 60 - 24]).unwrap();
         let ground = picked.ground.unwrap().1;
         assert_eq!((ground.tile, ground.surface), ([1, 3], 1));
+
+        // Art with its foot to one side, on the way up: it is found where it
+        // shows, and the ground behind it as before.
+        let mut pillar = WorldObject {
+            surface: 1,
+            ..object(1_000, [1, 2], Anchor::Standing, PILLAR)
+        };
+        pillar.animation.frames[0].pivot = Some([4.0, 20.0]);
+        let mut update = WorldUpdate::default();
+        update.put(pillar);
+        let bare = scene;
+        let scene = world.frame(update, camera, 0).unwrap();
+        let plane = reference(&scene);
+        let mut found = 0;
+        for pixel in pixels(160, 120) {
+            let picked = pick(&scene, Some(&world), &textures, pixel).unwrap();
+            assert_eq!(picked.object, id(&plane, pixel), "{pixel:?}");
+            found += usize::from(picked.object == Some(SemanticId(1_000)));
+            let before = pick(&bare, Some(&world), &textures, pixel).unwrap();
+            assert_eq!(picked.ground, before.ground, "{pixel:?}");
+        }
+        assert!(found > 20, "{found}");
     }
 
     #[test]

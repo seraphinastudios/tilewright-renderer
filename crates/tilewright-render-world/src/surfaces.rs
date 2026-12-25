@@ -82,21 +82,20 @@ pub(crate) fn laid(view: &WorldView) -> Vec<SurfaceKey> {
         .collect()
 }
 
-/// Whether a higher surface of its level lies over an object's front tile.
-pub(crate) fn covered(view: &WorldView, object: &WorldObject) -> bool {
+/// The lowest surface of its level that lies above an object on its front tile.
+pub(crate) fn cover(view: &WorldView, object: &WorldObject) -> Option<u16> {
     let from = (object.level, object.surface);
     let above = (Excluded(from), Included((object.level, u16::MAX)));
     let mut above = view.surfaces.range(above).peekable();
-    if above.peek().is_none() {
-        return false;
-    }
+    above.peek()?;
     let [x, y] = [0, 1].map(|axis| object.tile[axis] + i64::from(object.footprint[axis]) - 1);
     let terrain = Terrain::of(view, object);
     let own = i64::from(terrain.heights.get(x, y).unwrap_or(0)) + i64::from(object.z);
-    above.any(|(_, heights)| {
+    let over = above.find(|(_, heights)| {
         let height = heights.get(x, y);
         height.is_some_and(|height| i64::from(height) > own)
-    })
+    });
+    over.map(|(key, _)| key.1)
 }
 
 impl Projector {
