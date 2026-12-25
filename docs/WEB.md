@@ -280,14 +280,15 @@ const redCape = renderer.composeTexture({
 const walk = renderer.composeTexture({
   id: 101,
   frame: [56, 64],
-  outline: 0x100c14,
+  outline: { shade: 165 }, // or one colour, such as 0x100c14
   layers: [
     { texture: body, guide: bodyGuide, parts: bodyParts },
     {
       texture: mail,
       guide: mailGuide,
       lift: 1,
-      dyes: [{ color: 0x263e96, material: 'metal' }],
+      // The mail is drawn dark: plainly lit parts have a lightness of 90.
+      dyes: [{ color: 0x263e96, material: 'metal', level: 90 }],
       parts: mailParts, // one { source, size, at } or null a frame
     },
   ],
@@ -299,11 +300,18 @@ const frames = SpriteSheet.covering(walk, 56, 64);
   values, by leaving them out of the PNG. `createImageBitmap` alone is not
   enough: WebKit applies them even with `colorSpaceConversion: 'none'`, which
   changes areas and so loses dyes without an error.
+- `outline` is one colour or a shade: the line then takes the mean colour of what
+  it touches times `shade` / 256, from 1 to 255. 165 gives a faint line. Without
+  `outline` there is none.
+- `level` says how light the art of a dyed area is where it is plainly lit, 1 to
+  255 and 128 by default. Art as light as that becomes the dye itself.
 - `decodeGuide` refuses a cut off or damaged PNG with `invalid-figure`, by the
-  file's own checksums. A badly written file whose checksums are right can still
-  come out blank in WebKit, which reports no error for it.
+  checksums of all its chunks, also of those it leaves out. A badly written file
+  whose checksums are right can still come out blank in WebKit, which reports no
+  error for it.
 - `uploadImage` reads an image through a canvas, which drops the colour of clear
-  texels, so an edge drawn smoothly can darken there. `uploadTexture` keeps it.
+  texels. `composeTexture` gives the clear pixels around a figure the colour of
+  what they touch, so its edge does not darken when it is drawn smoothly.
 - The result is stored as `uploadTexture` stores pixels: the same figure again
   under the same `id` and `revision` is accepted, another one is refused.
   Remove looks that are no longer drawn with `removeTexture`.
@@ -312,10 +320,11 @@ const frames = SpriteSheet.covering(walk, 56, 64);
 - It fails with `invalid-figure` for a part outside its sheet or frame, layers
   with different numbers of frames, sheets of different sizes, or a guide that
   marks an area above 4, which is what a colour-corrected guide often does.
-- It runs on the calling thread. Eight frames of ten layers took 0.6 ms at
-  40 × 50 pixels a frame, 0.7 ms at 64 × 72 and 1.5 ms at 80 × 100, SHA-256
-  and storing included (medians in Chrome 159 on a busy Ryzen 9 9950X3D). Make
-  many looks over several frames.
+- It runs on the calling thread, and its time grows with the area of the parts.
+  Eight frames of ten layers that all fill the frame took 1.6 ms at 40 × 50
+  pixels a frame, 3.5 ms at 64 × 72 and 5.7 ms at 80 × 100, SHA-256 and storing
+  included (medians in Chrome 159 on a busy Ryzen 9 9950X3D). So cut the parts to
+  what they show, and make many looks over several frames.
 
 A figure crosses into WebAssembly as one buffer of little-endian words: the
 frame's width and height, the number of frames and of layers, and the
@@ -328,9 +337,11 @@ outline; then each layer, followed by its parts.
 | 34 | 1 with a guide sheet, else 0 |
 | 35 | lift (`i32`) |
 | 36–39 | dyes of areas 1 to 4: `0xMMRRGGBB` with material 1 cloth, 2 leather or 3 metal; 0 for none |
+| 40 | levels of areas 1 to 4, one byte each, that of area 1 lowest; 0 exactly where there is no dye |
 
 A part is six words: its place in the sheet, its size and its place in the
-frame. A size of zero shows nothing. The outline is `0x01RRGGBB`, or 0 for none.
+frame. A size of zero shows nothing. The outline is `0x01RRGGBB`, `0x020000SS`
+for a shade of `SS`, or 0 for none.
 
 ## Worlds
 

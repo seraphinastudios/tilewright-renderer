@@ -11,13 +11,20 @@ import type { TextureHandle } from './renderer.js';
 import { type Point, U32_MAX, integer } from './scene.js';
 import { writeFrame } from './shapes.js';
 
-const MAXIMUM_LAYERS = 24;
+const MAXIMUM_LAYERS = 32;
 const DYE_AREAS = 4;
 const HEAD_WORDS = 5;
 const SHEET_WORDS = 17;
-const LAYER_WORDS = SHEET_WORDS * 2 + 2 + DYE_AREAS;
+const LAYER_WORDS = SHEET_WORDS * 2 + 3 + DYE_AREAS;
 const PART_WORDS = 6;
+const PLAIN_LEVEL = 128;
 const MATERIALS = { cloth: 1, leather: 2, metal: 3 } as const;
+
+/**
+ * `0xRRGGBB`, or a shade of what the line touches in 256ths, 1 to 255:
+ * `{ shade: 165 }` is a faint line, `{ shade: 115 }` a clear one.
+ */
+export type OutlineInput = number | { readonly shade: number };
 
 /** The colour one dye area takes. */
 export interface DyeInput {
@@ -25,6 +32,11 @@ export interface DyeInput {
   readonly color: number;
   /** What the area is made of: how strong its shadows and lights are; `cloth` by default. */
   readonly material?: keyof typeof MATERIALS;
+  /**
+   * How light the art of the area is where it is plainly lit, 1 to 255; 128 by
+   * default. Art as light as that becomes the dye itself.
+   */
+  readonly level?: number;
 }
 
 /** Where one layer's art for one frame lies in its sheet, and where it goes. */
@@ -64,13 +76,22 @@ export interface FigureInput {
   readonly revision?: number;
   /** Width and height of every frame; by default those of the first layer's sheet. */
   readonly frame?: Point;
-  /** At most 24. Of layers equally near at a pixel, the last listed shows. */
+  /** At most 32. Of layers equally near at a pixel, the last listed shows. */
   readonly layers: readonly FigureLayerInput[];
-  /** `0xRRGGBB` of a line, one pixel wide, around the whole figure. */
-  readonly outline?: number;
+  /** A line, one pixel wide, around the whole figure; none by default. */
+  readonly outline?: OutlineInput;
 }
 
 const rgb = (value: number, name: string): number => integer(value, name, 0, 0xff_ffff);
+
+function outlineWord(outline: OutlineInput | undefined): number {
+  if (outline === undefined) {
+    return 0;
+  }
+  return typeof outline === 'number'
+    ? 0x100_0000 + rgb(outline, 'outline')
+    : 0x200_0000 + integer(outline.shade, 'outline shade', 1, 255);
+}
 
 function dyeWord(dye: DyeInput): number {
   const material = dye.material ?? 'cloth';
@@ -101,7 +122,7 @@ export function packFigure(figure: FigureInput): { width: number; height: number
   }
   const words = new Uint32Array(HEAD_WORDS + layers.length * (LAYER_WORDS + frames * PART_WORDS));
   words.set([frameWidth, height, frames, layers.length]);
-  words[4] = figure.outline === undefined ? 0 : 0x100_0000 + rgb(figure.outline, 'outline');
+  words[4] = outlineWord(figure.outline);
   let base = HEAD_WORDS;
   for (const { texture, guide, lift, dyes, parts } of layers) {
     writeFrame(words, base, { texture });
@@ -114,7 +135,11 @@ export function packFigure(figure: FigureInput): { width: number; height: number
       throw new TilewrightError('invalid-argument', `a layer has at most ${DYE_AREAS} dyes`);
     }
     dyes?.forEach((dye, area) => {
-      words[base + SHEET_WORDS * 2 + 2 + area] = dye ? dyeWord(dye) : 0;
+      if (dye) {
+        words[base + SHEET_WORDS * 2 + 2 + area] = dyeWord(dye);
+        words[base + LAYER_WORDS - 1] |=
+          integer(dye.level ?? PLAIN_LEVEL, 'dye level', 1, 255) << (area * 8);
+      }
     });
     base += LAYER_WORDS;
     const whole: FigurePartInput = { source: [0, 0], size: [texture.width, texture.height] };

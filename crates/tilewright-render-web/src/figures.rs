@@ -11,14 +11,14 @@ use crate::{
 };
 use tilewright_render_resources::{
     DYE_AREAS, Dye, DyeMaterial, Figure, FigureError, FigureLayer, FigurePart,
-    MAXIMUM_FIGURE_LAYERS, Texels, compose_figure,
+    MAXIMUM_FIGURE_LAYERS, Outline, Texels, compose_figure,
 };
 use tilewright_scene::{Digest256, ResourceId};
 
 /// Bytes before the first layer.
 pub const FIGURE_HEAD_BYTES: usize = 5 * 4;
 /// Bytes of a layer before its parts.
-pub const FIGURE_LAYER_BYTES: usize = OBJECT_FRAME_BYTES * 2 + (2 + DYE_AREAS) * 4;
+pub const FIGURE_LAYER_BYTES: usize = OBJECT_FRAME_BYTES * 2 + (3 + DYE_AREAS) * 4;
 /// Bytes of a layer's part in one frame.
 pub const FIGURE_PART_BYTES: usize = 6 * 4;
 
@@ -78,7 +78,7 @@ pub fn compose_texture(
         frame: [width, height],
         frames,
         layers: &layers,
-        outline: color(outline)?.map(|[red, green, blue]| [red, green, blue, 255]),
+        outline: decode_outline(outline)?,
     })?;
     Ok(textures.insert(
         id,
@@ -99,26 +99,33 @@ fn split(bytes: &[u8], at: usize) -> Result<(&[u8], &[u8]), CodedError> {
         .ok_or_else(|| malformed("the figure ends early"))
 }
 
-/// 0 for none, else `0x01RRGGBB`.
-fn color(word: u32) -> Result<Option<[u8; 3]>, CodedError> {
+/// 0 for none, `0x01RRGGBB` for one colour or `0x020000SS` for a shade of 1 to 255.
+fn decode_outline(word: u32) -> Result<Option<Outline>, CodedError> {
     match word.to_be_bytes() {
         [0, 0, 0, 0] => Ok(None),
-        [1, red, green, blue] => Ok(Some([red, green, blue])),
-        _ => Err(malformed("a colour holds unknown values")),
+        [1, red, green, blue] => Ok(Some(Outline::Color([red, green, blue, 255]))),
+        [2, 0, 0, share @ 1..=255] => Ok(Some(Outline::Shade(share))),
+        _ => Err(malformed("the outline holds unknown values")),
     }
 }
 
 /// 0 for none, else `0xMMRRGGBB` with material 1 cloth, 2 leather or 3 metal.
-fn dye(word: u32) -> Result<Option<Dye>, CodedError> {
+/// The level is 0 exactly where there is no dye.
+fn dye(word: u32, level: u8) -> Result<Option<Dye>, CodedError> {
     let [material, color @ ..] = word.to_be_bytes();
     let material = match material {
-        0 if word == 0 => return Ok(None),
+        0 if word == 0 && level == 0 => return Ok(None),
+        _ if level == 0 => return Err(malformed("a dye has no level")),
         1 => DyeMaterial::Cloth,
         2 => DyeMaterial::Leather,
         3 => DyeMaterial::Metal,
         _ => return Err(malformed("a dye holds unknown values")),
     };
-    Ok(Some(Dye { color, material }))
+    Ok(Some(Dye {
+        color,
+        material,
+        level,
+    }))
 }
 
 fn decode_layer(layer: &[u8], parts: &[u8], textures: &WebTextures) -> Result<Layer, CodedError> {
@@ -141,8 +148,9 @@ fn decode_layer(layer: &[u8], parts: &[u8], textures: &WebTextures) -> Result<La
         _ => return Err(malformed("a layer holds unknown values")),
     };
     let mut dyes = [None; DYE_AREAS];
-    for (area, slot) in dyes.iter_mut().enumerate() {
-        *slot = dye(words.word(2 + area))?;
+    let levels = words.word(2 + DYE_AREAS).to_le_bytes();
+    for (area, (slot, level)) in dyes.iter_mut().zip(levels).enumerate() {
+        *slot = dye(words.word(2 + area), level)?;
     }
     Ok(Layer {
         color: sheet(color)?,
@@ -199,7 +207,7 @@ mod tests {
         let mut words = vec![2, 1, 1, 1, 0];
         words.extend(sheet(1, color));
         words.extend(sheet(2, guide));
-        words.extend([1, 0, 0x01c8_1020, 0, 0, 0]);
+        words.extend([1, 0, 0x01c8_1020, 0, 0, 0, 128]);
         words.extend([0, 0, 2, 1, 0, 0]);
         words
     }
@@ -221,7 +229,14 @@ mod tests {
         let mut words = figure(digests);
         assert_eq!(compose(&textures, 3, &words), Ok(digest));
         words[41] = 0;
+        words[45] = 0;
         assert_eq!(compose(&textures, 3, &words), Err("invalid-texture"));
+        // At level 64 the same grey is twice as light, so the dye turns white.
+        words = figure(digests);
+        words[45] = 64;
+        let light = compose(&textures, 5, &words).unwrap();
+        words[45] = 1;
+        assert_eq!(compose(&textures, 5, &words), Ok(light));
     }
 
     #[test]
@@ -237,8 +252,10 @@ mod tests {
             (2, 2, "invalid-figure"),
             (3, 0, "invalid-figure"),
             (3, 2, "invalid-figure"),
-            (3, 25, "limit-exceeded"),
+            (3, 33, "limit-exceeded"),
             (4, 0x0200_0000, "invalid-figure"),
+            (4, 0x0200_0101, "invalid-figure"),
+            (4, 0x0300_0001, "invalid-figure"),
             (4, 0x0000_0001, "invalid-figure"),
             (5, 9, "unknown-texture"),
             (9, 1, "invalid-figure"),
@@ -250,7 +267,9 @@ mod tests {
             (40, 70_000, "invalid-figure"),
             (41, 0x0400_0000, "invalid-figure"),
             (41, 1, "invalid-figure"),
-            (45, 1, "invalid-figure"),
+            (45, 0, "invalid-figure"),
+            (45, 128 << 8 | 128, "invalid-figure"),
+            (46, 1, "invalid-figure"),
         ] {
             let mut bad = good.clone();
             bad[index] = value;

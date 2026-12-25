@@ -39,10 +39,10 @@ test('one layer dyes a whole picture', () => {
   assert.deepEqual(made, { id: 5, revision: 1, width: 4, height: 2, digest: 'cd'.repeat(32) });
   assert.ok(Object.isFrozen(made));
   assert.deepEqual(calls.at(-1).slice(0, 2), [5, 1]);
-  assert.equal(calls.at(-1)[2].byteLength, 51 * 4);
+  assert.equal(calls.at(-1)[2].byteLength, 52 * 4);
   assert.deepEqual(sent(0, 7), [4, 2, 1, 1, 0, 1, 0]);
   assert.deepEqual(sent(22, 24), [2, 0]);
-  assert.deepEqual(sent(39), [1, 0, 0x01aa_2024, 0, 0, 0, 0, 0, 4, 2, 0, 0]);
+  assert.deepEqual(sent(39), [1, 0, 0x01aa_2024, 0, 0, 0, 128, 0, 0, 4, 2, 0, 0]);
 });
 
 test('layers send their lift, dyes and parts', () => {
@@ -57,17 +57,34 @@ test('layers send their lift, dyes and parts', () => {
       {
         texture: texture(2),
         lift: -2,
-        dyes: [null, { color: 1, material: 'leather' }, undefined, { color: 2, material: 'metal' }],
+        dyes: [
+          null,
+          { color: 1, material: 'leather', level: 62 },
+          undefined,
+          { color: 2, material: 'metal', level: 255 },
+        ],
         parts: [null, { source: [0, 0], size: [1, 1] }],
       },
     ],
   });
   assert.deepEqual([made.revision, made.width, made.height], [3, 12, 5]);
   assert.deepEqual(sent(0, 5), [6, 5, 2, 2, 0x0100_0000]);
-  assert.deepEqual(sent(39, 57), [0, 0, 0, 0, 0, 0, 1, 0, 2, 2, 3, 1, 0, 0, 0, 0, 0, 0]);
-  assert.deepEqual(sent(91), [
-    0, 0xffff_fffe, 0, 0x0200_0001, 0, 0x0300_0002, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0,
+  assert.deepEqual(sent(39, 58), [0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 2, 3, 1, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(sent(92), [
+    0, 0xffff_fffe, 0, 0x0200_0001, 0, 0x0300_0002, 0xff00_3e00, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0,
   ]);
+});
+
+test('an outline is one colour or a shade', () => {
+  const figure = { id: 5, layers: [{ texture: texture(1) }] };
+  for (const [outline, word] of [
+    [undefined, 0],
+    [0x100c14, 0x0110_0c14],
+    [{ shade: 165 }, 0x0200_00a5],
+  ]) {
+    renderer.composeTexture({ ...figure, outline });
+    assert.deepEqual(sent(4, 5), [word]);
+  }
 });
 
 test('invalid figures are refused before they are sent', () => {
@@ -77,12 +94,18 @@ test('invalid figures are refused before they are sent', () => {
     ['invalid-texture', { id: 0 }],
     ['invalid-texture', { revision: 0.5 }],
     ['invalid-figure', { layers: [] }],
-    ['limit-exceeded', { layers: Array(25).fill(layer) }],
+    ['limit-exceeded', { layers: Array(33).fill(layer) }],
     ['invalid-argument', { frame: [0, 1] }],
     ['limit-exceeded', { frame: [65, 1] }],
     ['invalid-figure', { layers: [{ ...layer, parts: [] }] }],
     ['invalid-figure', { layers: [layer, { ...layer, parts: [null, null] }] }],
     ['invalid-argument', { outline: 0x0100_0000 }],
+    ['invalid-argument', { outline: 'shade' }],
+    ['invalid-argument', { outline: { shade: 0 } }],
+    ['invalid-argument', { outline: { shade: 256 } }],
+    ['invalid-argument', { outline: { shade: 0.5 } }],
+    ['invalid-argument', { layers: [{ ...layer, dyes: [{ color: 1, level: 0 }] }] }],
+    ['invalid-argument', { layers: [{ ...layer, dyes: [{ color: 1, level: 256 }] }] }],
     ['invalid-argument', { layers: [{ ...layer, lift: 256 }] }],
     ['invalid-argument', { layers: [{ ...layer, dyes: [{ color: -1 }] }] }],
     ['invalid-argument', { layers: [{ ...layer, dyes: [{ color: 1, material: 'toString' }] }] }],
@@ -134,18 +157,21 @@ test('a guide sheet is decoded from what its pixels need', async (context) => {
   await refused([71, 73, 70, 56, 57, 97, 0, 0, 0, 0]);
   await refused(start);
   await refused([...start, ...colors]);
-  // One wrong bit in anything that is kept, but not in what is left out.
+  // One wrong bit anywhere, also in what is left out.
   const damaged = (type, offset) => {
     const bytes = Buffer.from(png);
     bytes[bytes.indexOf(type) + offset] ^= 1;
     return bytes;
   };
-  for (const type of ['PLTE', 'tRNS', 'IDAT']) {
+  for (const type of ['iCCP', 'PLTE', 'tRNS', 'IDAT']) {
     await refused(damaged(type, 4));
     await refused(damaged(type, -1));
   }
   await refused(damaged('IEND', 7));
-  assert.equal(await decodeGuide(damaged('iCCP', 4)), 'image');
+  // A name turned into that of an optional chunk, which would be left out.
+  const renamed = Buffer.from(png);
+  renamed[renamed.indexOf('IDAT')] ^= 32;
+  await refused(renamed);
   await refused([...start, 255, 255, 255, 255, ...Buffer.from('IDAT'), 0, 0, 0, 0]);
   globalThis.createImageBitmap = async () => {
     throw new Error('broken');
@@ -172,10 +198,14 @@ for (const backend of ['webgl2', 'webgpu']) {
       }
       assert.equal(result.error, undefined, `${result.error}\n${result.stack}`);
       assert.equal(result.backend, backend);
-      // The digest that `every_machine_makes_the_same_bytes` pins natively.
-      const digest = '53e36dc07740a2caf7297aba7816bfdc532afc90e56c0c2241c98d421ad2a1b9';
+      // The digests that `every_machine_makes_the_same_bytes` pins natively.
+      const digest = '9de23986ddf67b016fdefef7756558088312bc7136a0ef13ef956b6d3f1b02db';
       assert.deepEqual(result.composed, { id: 30, revision: 1, width: 40, height: 18, digest });
       assert.equal(result.again, digest);
+      const shaded = '9cfdc550a1f052f31dc3edbbb89e3514e8d3c5baa833e43755e9d62732a597fc';
+      assert.equal(result.shaded, shaded);
+      const unlined = '54db2cec9870752946236cfbed1b1968e2727fd5250f2e844638ee04179a1c0c';
+      assert.equal(result.unlined, unlined);
       assert.ok(result.rgbaDifference <= 1, `differs by ${result.rgbaDifference}`);
       assert.ok(result.semanticEqual && result.picked);
       // An ordinary decode has to change the values, or this shows nothing.

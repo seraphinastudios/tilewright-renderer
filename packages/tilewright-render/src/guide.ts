@@ -31,7 +31,7 @@ function crc32(bytes: Uint8Array): number {
 /**
  * A PNG with only the chunks its pixels need. What it leaves out includes every
  * chunk that asks for colour correction: iCCP, gAMA, cHRM, cICP and sRGB. Checks
- * the checksums, because WebKit decodes damaged pixel data to a blank picture.
+ * every checksum, because WebKit decodes damaged pixel data to a blank picture.
  */
 function plainPng(bytes: Uint8Array): Blob {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -44,11 +44,12 @@ function plainPng(bytes: Uint8Array): Blob {
       throw new TilewrightError('invalid-figure', 'the PNG of a sheet is cut off');
     }
     type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+    // Also for what is left out: damage may have changed the type.
+    if (crc32(bytes.subarray(at + 4, end - 4)) !== view.getUint32(end - 4)) {
+      throw new TilewrightError('invalid-figure', 'the PNG of a sheet is damaged');
+    }
     // A capital first letter marks a chunk that a decoder cannot do without.
     if (/^[A-Z]/.test(type) || type === 'tRNS') {
-      if (crc32(bytes.subarray(at + 4, end - 4)) !== view.getUint32(end - 4)) {
-        throw new TilewrightError('invalid-figure', `the ${type} chunk of a sheet is damaged`);
-      }
       kept.push(bytes.slice(at, end));
     }
     at = end;

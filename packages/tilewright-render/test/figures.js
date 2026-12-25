@@ -38,6 +38,7 @@ function noiseFigure(renderer) {
           : {
               color: ((area * 80) << 16) | ((index * 60) << 8) | 200,
               material: ['cloth', 'leather', 'metal'][(area + index) % 3],
+              level: [undefined, 62, 111, 230][area ^ index],
             },
       ),
       parts: [
@@ -213,6 +214,8 @@ async function run() {
     backend: renderer.backend,
     composed,
     again: again.digest,
+    unlined: renderer.composeTexture({ ...figure, id: 33, outline: undefined }).digest,
+    shaded: renderer.composeTexture({ ...figure, id: 32, outline: { shade: 165 } }).digest,
     rgbaDifference: maximumDifference(frame.rgba, reference.rgba),
     semanticEqual: equal(frame.semanticIds, reference.semanticIds),
     picked: frame.semanticIds.includes(7),
