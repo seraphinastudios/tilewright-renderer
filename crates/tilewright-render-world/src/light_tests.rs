@@ -2820,16 +2820,52 @@ fn a_block_of_rock_is_lit_from_its_front_to_its_back() {
         }
         assert!(whole(&lit, [5, 5]).iter().any(|light| light[0] > 0.2));
         let lit = scene(&rocks(from_above, &tiles, lamp, radius));
-        for tile in &tiles {
-            assert_eq!(whole(&lit, *tile), whole(&lit, [tile[0], 7]), "{tile:?}");
+        // From above its left and right show the light beside them.
+        for y in 5..=7 {
+            assert_eq!(whole(&lit, [6, y]), whole(&lit, [6, 7]), "{y}");
         }
-        assert!(whole(&lit, [7, 5]).iter().any(|light| light[0] > 0.2));
+        assert!(whole(&lit, [6, 5]).iter().any(|light| light[0] > 0.02));
     }
     // Farther back than that it stays dark.
     let deep: Vec<_> = (3..=7).flat_map(|y| (3..=7).map(move |x| [x, y])).collect();
     let lit = scene(&rocks(ISOMETRIC, &deep, [8.5, 8.5], 9.0));
     assert!(whole(&lit, [5, 5])[0][0] > 0.2);
     assert!(whole(&lit, [4, 4]).iter().all(|light| light[0] == 0.0));
+}
+
+#[test]
+fn the_back_of_deep_rock_is_lit_as_far_as_a_lamp_behind_it_reaches() {
+    let from_above = Projection::TopDown { tile_size: 16 };
+    let tiles: Vec<_> = (0..12).flat_map(|y| (6..12).map(move |x| [x, y])).collect();
+    let turned: Vec<_> = tiles.iter().map(|[x, y]| [*y, *x]).collect();
+    for radius in [2.0_f32, 3.0, 4.0] {
+        for quarters in 1..f64::from(radius * 4.0) as u8 {
+            let away = f64::from(quarters) / 4.0;
+            let lit = scene(&rocks(ISOMETRIC, &tiles, [6.0 - away, 6.5], radius));
+            assert!(
+                whole(&lit, [6, 6]).iter().all(|light| light[0] > 0.0),
+                "{away}"
+            );
+            let lit = scene(&rocks(from_above, &turned, [6.5, 6.0 - away], radius));
+            assert!(
+                whole(&lit, [6, 6]).iter().all(|light| light[0] > 0.0),
+                "{away}"
+            );
+        }
+    }
+}
+
+#[test]
+fn from_above_the_side_walls_of_a_room_show_only_its_own_light() {
+    let from_above = Projection::TopDown { tile_size: 16 };
+    let inside = scene(&rocks(from_above, &fort(), [6.5, 6.5], 4.0));
+    let street = scene(&rocks(from_above, &fort(), [6.5, 9.5], 4.0));
+    for x in [4, 8] {
+        for y in 5..=7 {
+            assert!(whole(&inside, [x, y]).iter().any(|light| light[0] > 0.3));
+            assert!(whole(&street, [x, y]).iter().all(|light| light[0] == 0.0));
+        }
+    }
 }
 
 #[test]

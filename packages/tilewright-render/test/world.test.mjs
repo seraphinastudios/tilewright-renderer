@@ -364,6 +364,7 @@ test('shapes are packed last, with what they leave out filled in', () => {
     { ...wall, east: { ...opening, span: [0] } },
     { ...wall, east: { ...opening, frame: { material, width: Number.NaN } } },
     { ...wall, material: { ...material, dye: [1, 1] } },
+    { ...wall, material: { ...material, dye: new Array(3) } },
     { ...wall, material: { ...material, brightness: 1 } },
     { ...wall, material: { ...material, limit: Number.NaN } },
     { ...wall, cap: { material } },

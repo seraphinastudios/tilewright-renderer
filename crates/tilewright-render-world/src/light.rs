@@ -146,9 +146,9 @@ pub struct Flicker {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Wall {
     /// The whole tile. A tile of 255 is solid: it shows the light that falls
-    /// on its sides towards the viewer. If those are solid as well, it shows the
-    /// lamplight of the next tile towards the viewer, at most two away, that is
-    /// open or has such a side open.
+    /// on its sides towards the viewer. If all tiles beside it are solid but
+    /// those behind it, it shows the lamplight of the next tile towards the
+    /// viewer, at most two away, that is open or not blocked like this itself.
     pub body: u8,
     /// Thin walls along its sides: towards lower y, higher x, higher y and
     /// lower x. The neighbour's wall on the same line counts too.
@@ -528,16 +528,23 @@ pub(crate) fn lookups(
 /// for all of 3 × 3 solid ones.
 const MOST_BLOCKED: usize = 2;
 
-/// For a solid tile whose sides towards the viewer are blocked, the tile in front
-/// of it whose lamplight it shows, and whether that is open: of an open one it
-/// shows the nearest corner, as its neighbours do there.
+/// Tiles around a light's reach whose walls count: those ahead of its last ones,
+/// and those beside them.
+const BEYOND: i64 = MOST_BLOCKED as i64 + 1;
+
+/// For a solid tile that is blocked, the tile in front of it whose lamplight it
+/// shows, and whether that is open: of an open one it shows the nearest corner,
+/// as its neighbours do there. A tile is blocked if all beside it are solid but
+/// those behind it, so from above the sides of a room keep the room's light.
 fn ahead(
     wall: impl Fn([i64; 2]) -> Wall,
     front: &[usize],
     tile: [i64; 2],
 ) -> Option<([i64; 2], bool)> {
-    let blocked =
-        |tile| solid(wall(tile)) && front.iter().all(|side| solid(wall(beside(tile, *side))));
+    let blocked = |tile| {
+        let mut sides = (0..4).filter(|side| !front.contains(&((side + 2) % 4)));
+        solid(wall(tile)) && sides.all(|side| solid(wall(beside(tile, side))))
+    };
     let next = |tile: &[i64; 2]| Some(front.iter().fold(*tile, |tile, side| beside(tile, *side)));
     let mut tiles = std::iter::successors(Some(tile), next).take(MOST_BLOCKED + 1);
     tiles.next().filter(|tile| blocked(*tile))?;
@@ -556,8 +563,8 @@ struct Mask {
     front: &'static [usize],
     reach: Reach,
     stack: Stack,
-    /// Per storey, the walls around it when it was worked out, a tile more on
-    /// each side; empty if there are none.
+    /// Per storey, the walls around it when it was worked out, [`BEYOND`] tiles
+    /// more on each side; empty if there are none.
     walls: Vec<Vec<Wall>>,
     /// The parts of its source, once it was worked out.
     source: Source,
@@ -633,8 +640,9 @@ impl Mask {
         let Reach { origin, size } = reach;
         let [across, down] = size.map(|side| i64::try_from(side).unwrap_or(0));
         let mut any = false;
-        let walls = (-1..=down)
-            .flat_map(|y| (-1..=across).map(move |x| [origin[0] + x, origin[1] + y]))
+        let walls = (-BEYOND..down + BEYOND)
+            .flat_map(|y| (-BEYOND..across + BEYOND).map(move |x| [x, y]))
+            .map(|[x, y]| [origin[0] + x, origin[1] + y])
             .map(|tile| {
                 let wall = field.get(tile);
                 any |= wall != Wall::default();
@@ -787,7 +795,6 @@ impl Mask {
             let most = [*first, *last];
             let maze = maze.unwrap_or_else(|| Maze::new(self, None));
             // A solid tile looks at those beside it, or beside one ahead.
-            let last = maze.size.map(|side| side - 1);
             let mut area = [[usize::MAX; 2], [0; 2]];
             for (_, missing) in &missing {
                 for index in (0..missing.len()).filter(|index| missing[*index]) {
@@ -795,7 +802,7 @@ impl Mask {
                     for axis in 0..2 {
                         let at = place[axis] + Maze::MARGIN;
                         area[0][axis] = area[0][axis].min(at - 1);
-                        area[1][axis] = area[1][axis].max((at + 1 + MOST_BLOCKED).min(last[axis]));
+                        area[1][axis] = area[1][axis].max(at + 1 + MOST_BLOCKED);
                     }
                 }
             }
@@ -848,13 +855,10 @@ impl Mask {
             let tile = [index % across, index / across].map(|side| side as i64);
             // A solid tile shows the light beside it, so its neighbours count.
             let near = SIDES.map(|[x, y]| [tile[0] + x, tile[1] + y]);
-            let far = MOST_BLOCKED as i64 + 1;
             let mut ahead =
-                (0..=far).flat_map(|y| (0..=far).map(move |x| [tile[0] + x, tile[1] + y]));
-            let end = self.reach.size.map(|side| side as i64 + 1);
+                (0..=BEYOND).flat_map(|y| (-1..=BEYOND).map(move |x| [tile[0] + x, tile[1] + y]));
             if lit.done[index]
-                && (solid(self.wall(storey, tile))
-                    && ahead.any(|[x, y]| stale[maze.place([x.min(end[0]), y.min(end[1])])])
+                && (solid(self.wall(storey, tile)) && ahead.any(|tile| stale[maze.place(tile)])
                     || stale[maze.place(tile)]
                     || near.iter().any(|tile| stale[maze.place(*tile)]))
             {
@@ -882,8 +886,8 @@ impl Mask {
 
     /// The wall of a storey's tile counted from the reach's first.
     fn wall(&self, storey: usize, tile: [i64; 2]) -> Wall {
-        let [across, down] = self.reach.size.map(|side| side as i64 + 2);
-        let [x, y] = tile.map(|value| value + 1);
+        let [across, down] = self.reach.size.map(|side| side as i64 + 2 * BEYOND);
+        let [x, y] = tile.map(|value| value + BEYOND);
         let walls = &self.walls[storey];
         if walls.is_empty() || x < 0 || y < 0 || x >= across || y >= down {
             return Wall::default();
@@ -1496,14 +1500,15 @@ type Cells = [[usize; 2]; 2];
 
 /// The walls around a light, for finding ways through them.
 struct Maze {
-    /// Per storey, [`Self::MARGIN`] tiles more on each side than the reach:
-    /// the source lies less than 2 tiles from the light.
+    /// Per storey, [`Self::MARGIN`] tiles more on each side than the reach: a
+    /// wall also stands on the edge of the tile beside its own. The source lies
+    /// less than 2 tiles from the light.
     cells: Vec<Vec<Cell>>,
     size: [usize; 2],
 }
 
 impl Maze {
-    const MARGIN: usize = 2;
+    const MARGIN: usize = MOST_BLOCKED + 2;
 
     /// The walls around a light, and which differ from these `old` ones.
     fn new(mask: &Mask, old: Option<&[Vec<Wall>]>) -> Self {
@@ -1513,7 +1518,9 @@ impl Maze {
             size,
         };
         let [across, down] = mask.reach.size.map(|side| side as i64);
-        let tiles = || (-1..=down).flat_map(|y| (-1..=across).map(move |x| [x, y]));
+        let tiles = || {
+            (-BEYOND..down + BEYOND).flat_map(|y| (-BEYOND..across + BEYOND).map(move |x| [x, y]))
+        };
         for storey in 0..mask.walls.len() {
             let walls = &mask.walls[storey];
             for (tile, wall) in tiles().zip(walls) {
@@ -3267,7 +3274,9 @@ mod tests {
                 ..Lighting::default()
             };
             let stack = Stack::of(light, &lighting, levels);
-            let count = Reach::of(light).size.map(|side| side + 2);
+            let count = Reach::of(light)
+                .size
+                .map(|side| side + 2 * (MOST_BLOCKED + 1));
             let mut storey = |_: &Storey| (0..count[0] * count[1]).map(|_| self.wall()).collect();
             let walls = stack.storeys.iter().map(&mut storey).collect();
             Mask::new(light, 4, FRONT, Reach::of(light), stack, walls)

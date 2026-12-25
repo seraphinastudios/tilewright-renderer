@@ -667,6 +667,17 @@ mod tests {
         assert!(pack(room).is_ok());
         let error = pack(room + 1).unwrap_err().message();
         assert!(error.contains("too many faces"), "{error}");
+
+        // What is wrong with a shape comes with its object's ID.
+        writer.0[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
+        let mut bytes = encode_object(&object(Vec::new()));
+        bytes[OBJECT_HEAD_BYTES - 4..OBJECT_HEAD_BYTES].copy_from_slice(&1_u32.to_le_bytes());
+        bytes.extend_from_slice(&writer.0);
+        let error = decode_objects(&bytes, &textures, SceneLimits::default()).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "invalid-world: object 1: a shape holds a value out of range"
+        );
     }
 
     /// A small record can build many faces, so one change is bounded as a whole.

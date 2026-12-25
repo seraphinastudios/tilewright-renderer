@@ -165,11 +165,12 @@ never depends on the order of earlier updates.
   A material's `dye`, `brightness` for each side and `limit` become the tint,
   shade and limit of its faces; `turn` swaps the two texture coordinates, so
   whatever derives directions from them sees the art as it lies. Art that a page
-  mirrors itself instead needs the red of a relief map inverted too. A `Cap` is the
+  mirrors itself instead needs a relief map made from the mirrored heights. A `Cap` is the
   top part of a wall or level block, not on top of it, so heights and storeys
   stay as they are. Its edges name their `side` and its top is a wall top, so
-  what sticks out past its tile keeps the light of the wall below. What a
-  cap covers is cut where its shade ends.
+  what sticks out past its tile keeps the light of the wall below. The side
+  goes on behind a cap, because the end of what sticks out is open beside
+  something higher.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least
@@ -245,9 +246,11 @@ never depends on the order of earlier updates.
     the viewer. Where those are solid too, as at the back corner of a fort,
     it shows the lamplight of the next tile towards the viewer, diagonally in
     isometric views and straight ahead from above: of an open one the nearest
-    corner, which its neighbours show there as well, and of a solid one with an
-    open side what that shows. It looks two tiles far, enough for 3 × 3 solid
-    ones; behind that nothing changes. The light of the sky and shares of ambient
+    corner, which its neighbours show there as well, and of a solid one that is
+    not blocked itself what that shows. From above its left and right must be
+    solid as well, or the side walls of a room would show the light outside its
+    front. It looks two tiles far, enough for 3 × 3 solid ones; behind that
+    nothing changes. The light of the sky and shares of ambient
     light do not follow this, as the sky lights such a top from above.
   - *Tops of walls.* A face marked as the top of a wall (`ObjectFace::wall_top`,
     which wall shapes set on theirs) is not shaded by walls of its own level. It

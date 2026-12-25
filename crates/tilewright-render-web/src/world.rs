@@ -187,7 +187,11 @@ pub fn decode_objects(
             frame.pivot = (!pivot.iter().all(|value| value.is_nan())).then_some(pivot);
         }
         let object = decode_object(&head, frames)?;
-        let (mut faces, rest) = decode_shapes(rest, head.word(41) as usize, object.tile, textures)?;
+        let (mut faces, rest) = decode_shapes(rest, head.word(41) as usize, object.tile, textures)
+            .map_err(|error| CodedError {
+                detail: format!("object {}: {}", head.word(0), error.detail),
+                ..error
+            })?;
         records = rest;
         built += faces.len();
         if built > limits.maximum_quads.saturating_mul(SHAPE_FACES_PER_OBJECT) {

@@ -294,12 +294,13 @@ class Words {
     }
     const start = this.#room(count);
     const floats = new Float32Array(this.#words.buffer, start * 4, count);
-    values.forEach((value, index) => {
+    // Unlike `forEach`, this does not skip holes.
+    for (const [index, value] of values.entries()) {
       if (typeof value !== 'number' || !Number.isFinite(value)) {
         throw new TilewrightError('invalid-argument', `${name} must be finite`);
       }
       floats[index] = value;
-    });
+    }
   }
 
   art({ texture, frame }: ShapeArtInput): void {

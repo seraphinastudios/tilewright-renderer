@@ -855,24 +855,47 @@ fn a_cap_shows_its_edge_in_front_and_shades_what_is_under_it() {
         let start = if side == Side::South { -0.125 } else { 0.625 };
         assert_eq!(long, [start, 1.125]);
     }
-    // Below its shade nothing changes; right under it the wall has 3/4.
+    // Below its shade nothing changes; right under it and behind it the wall has 3/4.
     for side in [SOUTH, EAST] {
         let own = with(&faces, side);
         let light = |up: f32| 0.5 + up / 96.0;
-        assert_eq!(own.len(), 2);
+        assert_eq!(own.len(), 3);
         let start = if side == SOUTH { 5.0 } else { -3.0 };
         pattern(&own, |[x, y, up]| {
             let along = if side == SOUTH { x } else { -y };
             [(start + along) / 4.0, -up / 64.0]
         });
-        for (own, heights) in own.iter().zip([[0.0, 35.0], [35.0, 44.0]]) {
+        for (own, heights) in own.iter().zip([[0.0, 35.0], [35.0, 43.0], [43.0, 48.0]]) {
             for (corner, shade) in own.corners.iter().zip(own.shade) {
                 let up = corner[2].max(0.0);
                 assert!(heights.contains(&up));
-                let under = 1.0 - 0.25 * ((up - 35.0) / 8.0).max(0.0);
+                let under = 1.0 - 0.25 * ((up - 35.0) / 8.0).clamp(0.0, 1.0);
                 assert!((shade - light(up) * under).abs() < 0.02, "{up} {shade}");
             }
         }
+    }
+}
+
+#[test]
+fn a_cap_leaves_the_sides_it_covers_as_they_are() {
+    // Beside a higher block the end of what sticks out is open, and one higher
+    // than its block reaches down to the foot.
+    for (height, high) in [(48.0, 5.0), (4.0, 6.0)] {
+        let shape = |cap| {
+            let shape = BlockShape {
+                south: [64.0; 2],
+                cap,
+                ..block([height; 4])
+            };
+            let faces = build([5, 3], Shape::Block(shape));
+            area(&with(&faces, EAST), [1, 2])
+        };
+        let capped = shape(Some(Cap {
+            height: high,
+            over: 0.0,
+            ..cap([false; 2])
+        }));
+        assert!(close(capped, shape(None)), "{capped}");
     }
 }
 

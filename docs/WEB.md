@@ -395,8 +395,9 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
 - `setWalls` takes how much each tile stops, 0 to 255: `bodies` for whole tiles
   and `sides` for thin walls, four a tile, towards lower y, higher x, higher y
   and lower x. A tile whose body is 255 shows the light on its front;
-  where that is blocked too, as at the back corner of a fort, it shows the
-  lamplight of the next tile towards the viewer, at most two away.
+  where that is blocked too, and from above its left and right as well, as at
+  the back corner of a fort, it shows the lamplight of the next tile towards the
+  viewer, at most two away.
 - `tileHeight` in `setLighting` lets lights reach other levels, up and down. It
   is how many art pixels are as high as a tile is wide, about 0.6 of
   `tileWidth` in isometric views. Each light then has a `height` in art pixels
@@ -561,6 +562,7 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   past it takes the light a flat one there would once `side` says whether it
   belongs to the `south` or the `east` side; a level one with a `side`, for ground
   that shows below a wall that stands back, takes that of the ground in front.
+  A face with `wallTop` takes no `side`.
   `tint` multiplies its art, up to 2 a channel, and `limit` is the brightest that
   `shade` and the slope light make it before that. The object is hidden while its own front tile is unseen, so mark a
   wall's tile as seen when either side of it is. Faces do not block light
@@ -621,7 +623,7 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   block sticks out in front where the height given for its neighbour is lower,
   a wall over both its sides and past an `open` end; whether they also do at the
   far ends is for `ends` to say. A cap costs a face for its top and one for each
-  edge that shows, its shade one more for each side, and what sticks out past a
+  edge that shows, its shade two more for each side, and what sticks out past a
   repeat of its art more again.
   An opening belongs to one tile: at the tile's edge the wall still shows its
   thickness, so openings of two tiles do not join into one. One submit builds at

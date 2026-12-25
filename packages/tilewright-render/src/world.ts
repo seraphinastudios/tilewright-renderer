@@ -293,7 +293,8 @@ export interface FaceInput {
    * The side of its object it belongs to, whatever its normals and wherever it
    * lies: rough, set back or sticking out. It then shows the light at the near
    * edge of its `lightTile`, with `facing` only that in front of that side,
-   * unless its normals point straight up. By default its geometry tells it.
+   * unless its normals point straight up. By default its geometry tells it. Not
+   * together with `wallTop`.
    */
   readonly side?: 'south' | 'east';
 }

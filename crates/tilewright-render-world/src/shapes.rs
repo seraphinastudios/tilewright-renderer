@@ -382,7 +382,6 @@ impl Cap {
             edge: f64::from(top) - f64::from(self.height),
             reach: f64::from(self.reach),
             shade: f64::from(self.shade),
-            hidden: f64::from(self.height).min(1.0),
         })
     }
 }
@@ -541,8 +540,6 @@ struct Under {
     edge: f64,
     reach: f64,
     shade: f64,
-    /// Art pixels that what it covers goes on behind it, to leave no gap.
-    hidden: f64,
 }
 
 /// How a surface is drawn, all over.
@@ -831,11 +828,18 @@ impl Builder {
         let low = under.edge - under.reach;
         self.lay(look, &clip(&points, 1, line(low), 1.0))?;
         let near = clip(&points, 1, line(low), -1.0);
-        let mut near = clip(&near, 1, line(under.edge + under.hidden), 1.0);
+        let mut near = clip(&near, 1, line(under.edge), 1.0);
         for point in &mut near {
             point.shade *= 1.0 - under.shade * (point.at[2] - low) / under.reach;
         }
-        self.lay(look, &near)
+        self.lay(look, &near)?;
+        // It goes on behind the cap: beside something higher the end of what
+        // sticks out is open, and a cap may reach down to the foot.
+        let mut behind = clip(&points, 1, line(under.edge), -1.0);
+        for point in &mut behind {
+            point.shade *= 1.0 - under.shade;
+        }
+        self.lay(look, &behind)
     }
 
     /// A level piece, from its first corner to the opposite one.

@@ -85,7 +85,7 @@ pub struct ObjectFace {
     /// `light_tile`, and under [`crate::Lighting::facing`] only that in front of
     /// that side, unless it is level: ground that shows below a wall that stands
     /// back is lit as that in front of it. `None` tells it from the geometry, as
-    /// there.
+    /// there. Not together with `wall_top`.
     pub side: Option<Side>,
 }
 
