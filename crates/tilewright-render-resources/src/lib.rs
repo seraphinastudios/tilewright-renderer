@@ -4,6 +4,11 @@
 #![forbid(unsafe_code)]
 
 mod bloom;
+mod figure;
+#[cfg(test)]
+mod figure_art;
+#[cfg(test)]
+mod figure_tests;
 mod grade;
 mod particles;
 mod relief;
@@ -11,6 +16,11 @@ mod vignette;
 mod water;
 
 pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
+pub use figure::{
+    ComposedFigure, DYE_AREAS, Dye, DyeMaterial, FEET_DEPTH, Figure, FigureError, FigureLayer,
+    FigurePart, MAXIMUM_FIGURE_LAYERS, MAXIMUM_LAYER_LIFT, NO_LAYER, OUTLINE_LAYER, Outline,
+    compose_figure,
+};
 pub use grade::{GradeMatrix, grade_rgba8};
 pub use particles::{check_particle_frames, draw_particle_rgba8, particle_rgba8};
 pub use relief::{

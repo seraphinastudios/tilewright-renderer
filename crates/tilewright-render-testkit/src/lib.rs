@@ -7,6 +7,8 @@ mod atlas;
 mod corpus;
 mod crowd;
 #[cfg(test)]
+mod figure_worlds;
+#[cfg(test)]
 mod ground_first;
 mod large_art;
 mod large_seams;

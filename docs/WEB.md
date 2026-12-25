@@ -23,17 +23,18 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,620 KB | 460 KB |
-| `full` | WebGPU and WebGL2 | 5,059 KB | 1,392 KB |
+| `webgpu` | WebGPU | 1,649 KB | 472 KB |
+| `full` | WebGPU and WebGL2 | 5,090 KB | 1,403 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
 world compiler takes about 150 KB gzipped of each, 17 of them for `shapes`. The
-sizes are for the `web` Cargo profile (size-optimised except the world
-compiler, link-time optimisation, one codegen unit) without a separate
-`wasm-opt` pass; `tools/build-web.sh` prints them for every build.
+sizes are for the `web` Cargo profile (size-optimised except the world compiler
+and the crate that puts figures together, link-time optimisation, one codegen
+unit) without a separate `wasm-opt` pass; `tools/build-web.sh` prints them for
+every build.
 
 ## Build
 
@@ -188,6 +189,8 @@ requestAnimationFrame(frame);
   without a texture before removing it: the current scene may still draw it
   from the renderer's cache, or fail with `resource`, and `renderReference`
   fails.
+- `composeTexture({ id, revision, frame, layers, outline })` puts a new texture
+  together from uploaded ones; see [figures and dyes](#figures-and-dyes).
 - Quads name a texture by its full identity, the handle's ID, revision and
   digest, so a stale handle is refused (`unknown-texture`) rather than
   drawing other pixels. Reuse handles: digests are parsed once per handle.
@@ -250,12 +253,213 @@ requestAnimationFrame(frame);
   `create` is in progress is best effort: that promise may never settle.
 
 Errors are `TilewrightError`s with a stable `code` (see `src/errors.ts`),
-such as `invalid-scene`, `unknown-texture`, `resource` (including a frame
+such as `invalid-scene`, `invalid-figure`, `unknown-texture`, `resource` (including a frame
 outside its texture), `limit-exceeded`, `backend-unavailable`,
 `surface-lost`, `device-lost` (recreate the renderer; after a lost WebGL2
 context, on a new canvas), `busy` and
 `destroyed`. Arguments are checked before they reach WebAssembly, so a
 fractional or out-of-range size never wraps.
+
+## Figures and dyes
+
+`composeTexture` dyes a picture, or puts a figure together from layers, into an
+ordinary texture that quads and world objects draw like any other.
+[Figures](FIGURES.md) describes the sheets, which layer shows, and the dyes.
+
+```ts
+// Colour and guide sheets alike: decodeSheet takes the bytes of a PNG.
+const sheet = async (id, address) => {
+  const png = await (await fetch(address)).arrayBuffer();
+  return renderer.uploadTexture({ id, ...(await decodeSheet(png)) });
+};
+const cape = await sheet(10, 'cape.png');
+const capeGuide = await sheet(11, 'cape.guide.png');
+
+// An ordinary picture, with its first dye area red.
+const redCape = renderer.composeTexture({
+  id: 100,
+  layers: [{ texture: cape, guide: capeGuide, dyes: [{ color: 0xaa2024 }] }],
+});
+
+// Eight frames of a walk, side by side in one texture.
+const walk = renderer.composeTexture({
+  id: 101,
+  frame: [56, 64],
+  outline: { shade: 165 }, // or one colour, such as 0x100c14
+  layers: [
+    { texture: body, guide: bodyGuide, parts: bodyParts },
+    {
+      texture: mail,
+      guide: mailGuide,
+      lift: 1,
+      // The mail is drawn dark: plainly lit parts have a lightness of 90.
+      dyes: [{ color: 0x263e96, material: 'metal', level: 90 }],
+      parts: mailParts, // one { source, size, at } or null a frame
+    },
+  ],
+});
+const frames = SpriteSheet.covering(walk, 56, 64);
+```
+
+- Read colour and guide sheets with `decodeSheet`. It decodes the PNG itself, so
+  every browser gets exactly the numbers in the file. The ways around it do not:
+  `uploadImage` reads an image through a canvas, which loses colour where a soft
+  edge is faint, and WebKit applies a colour profile or gamma value even with
+  `colorSpaceConversion: 'none'`, which changes areas and so loses dyes without
+  an error. `decodeSheet` ignores both.
+- `decodeSheet` takes PNG files with 8 bits a channel, or a palette or grey of 1
+  to 8 bits, not interlaced. It refuses any other, and a cut off or damaged one,
+  with `invalid-figure`, and one too large for a texture with `limit-exceeded`.
+- `outline` is one colour or a shade: the line then takes the mean colour of what
+  it touches times `shade` / 256, from 1 to 255. 165 gives a faint line. Without
+  `outline` there is none.
+- `level` says how light the art of a dyed area is where it is plainly lit, 1 to
+  255 and 128 by default. Art as light as that becomes the dye itself.
+- Layers may have [soft edges](FIGURES.md#soft-edges). `composeTexture` gives the
+  clear pixels around a figure the colour of what they touch, so its edge does
+  not darken when it is drawn smoothly.
+- The result is stored as `uploadTexture` stores pixels: the same figure again
+  under the same `id` and `revision` is accepted, another one is refused.
+  Remove looks that are no longer drawn with `removeTexture`.
+- Sheets are read from the texture store, not the GPU. They count towards its
+  256 MiB, and must stay uploaded only until `composeTexture` returns.
+- It fails with `invalid-figure` for a part outside its sheet or frame, layers
+  with different numbers of frames, sheets of different sizes, or a guide that
+  marks an area above 4, which is what a colour-corrected guide often does.
+- It runs on the calling thread, and its time grows with the area of the parts.
+  Eight frames of ten layers with soft edges and a line, all filling the frame,
+  took 0.9 ms at 40 × 50 pixels a frame, 1.7 ms at 64 × 72 and 2.7 ms at 80 × 100,
+  SHA-256 and storing included. These are the best of 24 runs in Chrome 159 on a
+  very busy Ryzen 9 9950X3D; the medians were up to four fifths higher. So cut the
+  parts to what they show, and make many looks over several frames.
+
+### Figure library
+
+A page that draws people from a [figure file](FIGURES.md#figure-files) leaves
+the composing to a `FigureLibrary`:
+
+```ts
+const address = new URL('figures/people.json', location.href);
+const library = new FigureLibrary(renderer, await (await fetch(address)).json(), {
+  base: address, // sheets lie beside the file
+  firstId: 1_000_000, // the library counts texture IDs up from here
+  outline: { shade: 165 }, // or one colour; none if left out
+});
+await library.loadSheets(); // behind the loading screen
+
+// When a look arrives or changes; undefined if the file lacks the body.
+person.figure = library.figure(
+  {
+    body: 'human_male',
+    dyes: [0x7a4a2a],
+    parts: [{ place: 'weapon', shape: 'sword_long', dyes: [null, 0x263e96] }],
+  },
+  person.figure, // shown until the new look is ready; of the same library
+);
+
+// Every frame:
+library.work(); // aims at no more than 2 ms
+for (const person of people) {
+  const strip = person.figure?.strip(person.action, person.facing);
+  if (strip === person.strip) {
+    continue;
+  }
+  if (strip) {
+    // Also puts a newcomer into the world.
+    world.put({
+      id: person.id,
+      tile: person.tile,
+      anchor: 'standing',
+      animation: strip.animation,
+      scale: strip.scale, // half size for art of two pixels a side
+    });
+  } else {
+    world.remove(person.id); // the file has no such body
+  }
+  person.strip = strip;
+}
+renderer.submitWorld(world, { clockMillis });
+```
+
+- **Time.** `workMillis` is the limit for a frame, 2 ms by default, which the
+  page may change at any time. `work` makes one picture if any can be made, even
+  for a limit of 0; otherwise a slow machine would never show anybody. It starts no other that
+  would probably outlast its limit. The limit is a target: a picture under way
+  is not stopped if it takes longer than expected
+  ([measurements](FRAME-TIME.md#a-crowd-of-figures)). A new picture's upload to
+  the GPU happens when it is first drawn, outside this limit.
+- **Who comes first.** People wait, not pictures. Each figure has one wish, the
+  picture it asked for last. Those who show nothing yet come first, then the
+  others, each by how long they have waited; turning again does not lose the
+  place. Who did not ask since the last `work` does not wait.
+- **Until a picture is ready**, `strip` returns the one the figure showed last,
+  and `undefined` for a newcomer: leave them out or fade them in.
+- **Ask every frame**, after `work` and before `submitWorld`, for everybody who
+  is in the world, seen or not. A picture that nobody asked for may be removed,
+  and a world object that still shows it fails the frame.
+- **Memory.** Pictures take at most `maximumBytes`, 64 MiB by default, which the
+  page may change at any time. A picture may go when nobody shows it, the least
+  recently shown first, or when everybody who shows it is to get the picture made
+  in its place. So a full crowd can still turn, but newcomers wait.
+  `state().waitingForRoom` says how many figures wait for room: raise the limit
+  then. 64 MiB hold 549 strips of 8 frames of 46 × 83. The renderer holds a
+  second copy of what it draws, and the GPU a third.
+- **Size.** A strip is cut to what shows in any of its frames, so an empty part
+  of the file's box costs nothing. One clear pixel stays on each side for smooth
+  sampling, and one more for an outline. Each frame has its pivot at the feet, so
+  a cut strip looks like an uncut one, but for the rounding of any two pictures
+  of other sizes: single pixels at zooms with many decimals, and 2 of 255 steps of
+  colour with linear sampling.
+- **When the texture store is full**, the library makes do with what it holds
+  and tries for more after ten seconds. A sheet that does not fit clears
+  pictures that nobody shows and is offered again at once. If it still does not
+  fit, it is tried again like any that fails.
+- **Sheets** stay in the texture store, where they and the pictures share its
+  256 MiB. Those not loaded by `loadSheets` load when first needed. All must be
+  PNG files, which `decodeSheet` reads, so soft edges keep their colour. A sheet
+  that fails is tried again after five seconds if it is still needed. Until then
+  the figure is drawn without the shape whose sheet it is; only the body's own
+  sheet keeps a figure away.
+- **Many people.** Walls and floors in the same detail need a part of the store as
+  well. Then there is room for about 200 people in sight at double detail. Above
+  that, change to a second set of art at half the size, with a library of its own,
+  and lower `maximumBytes` of the first before the change. Make each new figure
+  without the one before, which is of another library and would be refused with
+  `invalid-argument`. Keep asking the old figure and drawing its strip until the
+  new one gives a strip.
+- **Errors.** `onError` is told once for each cause, not for each picture or try.
+- **Actions.** For an action the body does not have, `strip` gives the file's
+  `rest`; `strip.action` tells.
+- **The end.** `library.destroy()` removes all its pictures and sheets and stops
+  loading. Take the people out of the world first. A second library on the same
+  renderer steps over IDs that are taken, also for equal sheets, so a page may
+  load the same file anew and then destroy the old library.
+- **Points.** `strip.points` has the file's points for each frame, and whether
+  each is in front of the body: the body's own by name, such as `hand`, and those
+  of what it wears by place and name, such as `weapon.tip`. They count from the
+  feet, right and down in pixels of the world, so a point is the `offset` of an
+  effect on the same tile: `offset: [tip.x, tip.y]`. The feet themselves are the
+  `pivot` of every frame of `strip.animation`.
+- Equal looks share their pictures, whoever wears them.
+
+### Packed figures
+
+A figure crosses into WebAssembly as one buffer of little-endian words: the
+frame's width and height, the number of frames and of layers, and the
+outline; then each layer, followed by its parts.
+
+| Word of a layer | Field |
+| --- | --- |
+| 0–16 | the colour sheet, as an object's frame without rectangle and time |
+| 17–33 | the guide sheet, likewise; ignored without the flag |
+| 34 | 1 with a guide sheet, else 0 |
+| 35 | lift (`i32`) |
+| 36–39 | dyes of areas 1 to 4: `0xMMRRGGBB` with material 1 cloth, 2 leather or 3 metal; 0 for none |
+| 40 | levels of areas 1 to 4, one byte each, that of area 1 lowest; 0 exactly where there is no dye |
+
+A part is six words: its place in the sheet, its size and its place in the
+frame. A size of zero shows nothing. The outline is `0x01RRGGBB`, `0x020000SS`
+for a shade of `SS`, or 0 for none.
 
 ## Worlds
 
@@ -930,6 +1134,10 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   `createRenderer` fall back from this backend to the other;
 - submits a scene and a world that need exactly `maximumRasterSamples`, and ones
   that need more.
+
+`test/figures.test.mjs` composes, on both backends, the figure that a Rust test
+pins and expects the same digest, draws it, and checks that sheets with a
+gamma value, a colour profile or soft edges decode unchanged.
 
 Another test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;
