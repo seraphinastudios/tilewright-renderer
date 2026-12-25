@@ -1262,8 +1262,8 @@ fn emit_scene(
             let draws = projector.draws(object) as u64;
             raster_samples = raster_samples
                 .saturating_add(costliest.saturating_add(faces).saturating_mul(draws));
-            let copied = object.show_through > 0.0 && draw.last_pixels.is_none();
-            most_quads = most_quads.saturating_add(pieces * (1 + usize::from(copied)));
+            let shows_through = object.show_through > 0.0 && draw.last_pixels.is_none();
+            most_quads = most_quads.saturating_add(pieces * (1 + usize::from(shows_through)));
             if raster_samples > limits.maximum_raster_samples || most_quads > limits.maximum_quads {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }

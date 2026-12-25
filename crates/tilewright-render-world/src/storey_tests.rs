@@ -831,7 +831,7 @@ fn a_kept_world_is_a_fresh_one_wherever_the_camera_goes() {
         }
         let mut world = RetainedWorld::new(view.camera, limits(fitting));
         let start = WorldUpdate {
-            lighting: Some(view.lighting.clone()),
+            lighting: Some(view.lighting),
             ..update(&view)
         };
         world.frame(start, view.camera, 0).unwrap();

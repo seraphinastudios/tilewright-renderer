@@ -8,6 +8,7 @@ mod corpus;
 mod crowd;
 #[cfg(test)]
 mod ground_first;
+mod particles;
 #[cfg(test)]
 mod pivots;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub use crowd::{
     CROWD_ATLAS_ID, CROWD_FRAME, CROWD_LAYER_IDS, CROWD_SHEET, CROWD_TILE, CROWD_TILES_ID, Crowd,
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
 };
+pub use particles::{art_and_quad_scenes, particles_scene};
 pub use storey_cut::storey_cut_world_scene;
 pub use surfaces::surfaces_world_scene;
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
@@ -66,6 +68,53 @@ pub const VERTEX_BYTES: u64 = 112;
 
 /// Bytes of light the shared WGPU vertex layout adds in scenes with light.
 pub const LIGHT_VERTEX_BYTES: u64 = 24;
+
+/// The decoded textures of one scene, loaded when first asked for.
+pub(crate) struct Images<'a> {
+    resources: &'a dyn ResourceProvider,
+    loaded: HashMap<(ResourceId, u64, Digest256), Arc<Rgba8Image>>,
+    bytes: u64,
+}
+
+impl<'a> Images<'a> {
+    fn new(resources: &'a dyn ResourceProvider) -> Self {
+        Self {
+            resources,
+            loaded: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    pub(crate) fn get(
+        &mut self,
+        key: (ResourceId, u64, Digest256),
+    ) -> Result<Arc<Rgba8Image>, RenderError> {
+        if let Some(image) = self.loaded.get(&key) {
+            return Ok(image.clone());
+        }
+        let blob = self
+            .resources
+            .load(ResourceRequest {
+                id: key.0,
+                revision: key.1,
+                digest: key.2,
+                maximum_bytes: DEFAULT_MAXIMUM_RESOURCE_BYTES,
+            })
+            .map_err(|error| RenderError::Resource(error.to_string()))?;
+        charge_before_decoding(self.bytes, &blob)?;
+        let image = Arc::new(
+            Rgba8Image::decode(&blob, 8_192, 16_777_216)
+                .map_err(|error| RenderError::Resource(error.to_string()))?,
+        );
+        self.bytes = add_working_set_bytes(self.bytes, image.pixels().len() as u64)
+            .map_err(|_| RenderError::LimitExceeded)?;
+        self.loaded.insert(key, image.clone());
+        Ok(image)
+    }
+}
+
+/// Bytes the shared WGPU backend sends for each particle.
+pub const PARTICLE_BYTES: u64 = 32;
 
 #[derive(Default)]
 pub struct FakeResourceProvider {
@@ -223,18 +272,20 @@ impl Renderer for ReferenceRenderer {
                     quad.resource_digest,
                 )
             })
+            .chain(particles::run_textures(request.scene))
             .collect::<std::collections::HashSet<_>>();
         if distinct.len() > MAXIMUM_SCENE_TEXTURES {
             return Err(RenderError::LimitExceeded);
         }
-        let mut uploaded_bytes = 0_u64;
-        let mut resource_requests = 0_u64;
-        let mut images: HashMap<(ResourceId, u64, Digest256), Arc<Rgba8Image>> =
-            HashMap::with_capacity(distinct.len());
+        let mut images = Images::new(request.resources.as_ref());
+        // The textures of particles are loaded and checked before any quad's.
+        let runs = particles::prepare(request.scene, &mut images)?;
+        let mut runs = runs.iter().peekable();
         let world = request.scene.world_quads();
         // Where art that may show through what covers it is in sight.
         let mut marks = vec![false; pixel_count];
         for (index, quad) in request.scene.quads().iter().enumerate() {
+            particles::draw_before(index, &mut runs, &mut output);
             if index == world {
                 finish(&mut output, request.scene);
             }
@@ -243,29 +294,7 @@ impl Renderer for ReferenceRenderer {
                 quad.resource_revision,
                 quad.resource_digest,
             );
-            let image = if let Some(image) = images.get(&key) {
-                image.clone()
-            } else {
-                let blob = request
-                    .resources
-                    .load(ResourceRequest {
-                        id: quad.resource_id,
-                        revision: quad.resource_revision,
-                        digest: quad.resource_digest,
-                        maximum_bytes: DEFAULT_MAXIMUM_RESOURCE_BYTES,
-                    })
-                    .map_err(|error| RenderError::Resource(error.to_string()))?;
-                charge_before_decoding(uploaded_bytes, &blob)?;
-                let image = Arc::new(
-                    Rgba8Image::decode(&blob, 8_192, 16_777_216)
-                        .map_err(|error| RenderError::Resource(error.to_string()))?,
-                );
-                uploaded_bytes = add_working_set_bytes(uploaded_bytes, image.pixels().len() as u64)
-                    .map_err(|_| RenderError::LimitExceeded)?;
-                resource_requests += 1;
-                images.insert(key, image.clone());
-                image
-            };
+            let image = images.get(key)?;
             let frame = quad_frame(quad, &image)
                 .map_err(|error| RenderError::Resource(error.to_string()))?;
             raster_quad(
@@ -278,16 +307,18 @@ impl Renderer for ReferenceRenderer {
                 request.scene.clock_millis(),
             );
         }
+        particles::draw_before(request.scene.quads().len(), &mut runs, &mut output);
         if world == request.scene.quads().len() {
             finish(&mut output, request.scene);
         }
         output.metrics.frames_submitted = 1;
-        output.metrics.resource_requests = resource_requests;
-        output.metrics.uploaded_bytes = uploaded_bytes;
+        output.metrics.resource_requests = images.loaded.len() as u64;
+        output.metrics.uploaded_bytes = images.bytes;
         output.metrics.vertex_count = (request.scene.quads().len() as u64) * 6;
         let light_bytes = request.scene.light().map_or(0, |_| LIGHT_VERTEX_BYTES);
-        output.metrics.vertex_allocation_bytes =
-            output.metrics.vertex_count * (VERTEX_BYTES + light_bytes);
+        output.metrics.vertex_allocation_bytes = output.metrics.vertex_count
+            * (VERTEX_BYTES + light_bytes)
+            + request.scene.particles().len() as u64 * PARTICLE_BYTES;
         output.metrics.target_allocation_bytes = (pixel_count as u64) * 11;
         output.validate()?;
         Ok(output)

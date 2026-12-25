@@ -54,6 +54,9 @@ struct Floor {
     ends: [f64; 2],
 }
 
+/// A floor by its index, and the heights of the ends of its edge over one tile.
+type Edge = (u32, [f64; 2]);
+
 /// An object that some floor of the view may cut.
 #[derive(Debug)]
 pub(crate) struct Cut {
@@ -604,7 +607,7 @@ pub(crate) struct Cutter {
     front: [i64; 2],
     /// Per side and tile, the floor that cuts there and the heights of the ends
     /// of its edge.
-    ends: [Vec<Option<(u32, [f64; 2])>>; 2],
+    ends: [Vec<Option<Edge>>; 2],
     /// See [`Projector::last_pixel`].
     last: f64,
     pass: CutPass,
