@@ -52,8 +52,7 @@ jq -e --slurpfile font crates/tilewright-render-ui/assets/manifest.json '
     .width > 0 and .height > 0
     and (.clock_millis | type == "number" and . >= 0 and . == floor)
     and .maximum_rgba_channel_difference ==
-      (if .name == "structural-fog-ui" or .name == "shared-ui-dpi-125" then 2
-       elif .name == "particles" then 0 else 1 end)
+      (if .name == "structural-fog-ui" or .name == "shared-ui-dpi-125" then 2 else 1 end)
     and .performance.maximum_cpu_micros > 0
     and .performance.quad_count > 0
     and .performance.resource_requests > 0
