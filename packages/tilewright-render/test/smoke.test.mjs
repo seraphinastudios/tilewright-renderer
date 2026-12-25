@@ -231,6 +231,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       atFirst: false,
       option: true,
       invalid: 'invalid-argument',
+      invalidOption: 'invalid-argument',
       on: true,
       stays: true,
       changed: true,

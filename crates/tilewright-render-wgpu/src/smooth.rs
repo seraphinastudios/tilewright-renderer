@@ -206,20 +206,21 @@ fn create_target(
 
 #[cfg(test)]
 mod tests {
-    use super::can_smooth;
+    use super::{can_smooth, target_extent};
     use crate::WgpuRenderer;
     use std::sync::Arc;
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
         FakeResourceProvider, ReferenceRenderer, atlas_provider, atlas_scene, contact_world_scene,
         facing_world_scene, fog_world_scene, graded_bloom_world_scene, levels_world_scene,
-        lit_show_through_world_scene, lit_water_world_scene, offscreen_target, relief_provider,
-        relief_scene, shared_ui_provider, shared_ui_scene, smooth_world_scene, storeys_world_scene,
-        synthetic_provider, synthetic_scene, terrain_world_scene, texture_envelope, with_quads,
-        world_provider,
+        lit_show_through_world_scene, lit_water_world_scene, offscreen_target, particles_scene,
+        relief_provider, relief_scene, shared_ui_provider, shared_ui_scene, smooth_world_scene,
+        storeys_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
+        texture_envelope, with_quads, world_provider,
     };
     use tilewright_scene::{
-        Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, TextureRect,
+        Bloom, Layer, Particle, ParticleRun, ParticleShape, Quad, ResourceId, Sampling,
+        SceneBundle, SceneLimits, TextureRect,
     };
 
     type Resources = Arc<FakeResourceProvider>;
@@ -256,6 +257,11 @@ mod tests {
             sampling: Sampling::Linear,
             ..quad
         });
+        let slanted = slanted.unwrap().with_particles(
+            scene.particles().to_vec(),
+            scene.particle_runs().to_vec(),
+            SceneLimits::default(),
+        );
         let shapes = name.starts_with("shapes");
         for (scene, allowance, exceptions, most) in
             [(scene, 1, 3, 2), (&slanted.unwrap(), 2, 1, 24)]
@@ -288,6 +294,33 @@ mod tests {
         }
     }
 
+    /// The world of shapes with particles before, between and after its quads.
+    fn sparkling(width: u32, height: u32, zoom: f32) -> SceneBundle {
+        let scene = smooth_world_scene(width, height, zoom, true).unwrap();
+        let world = scene.world_quads();
+        let runs = [0, world / 3, world * 2 / 3, world].map(|quads| ParticleRun {
+            quads,
+            count: 60,
+            texture: None,
+        });
+        let particles = (0..240_i32).map(|index| Particle {
+            center: [index * 977 % 2_048, index * 613 % 1_536],
+            half: [40, 60],
+            turn: Particle::turn_toward([3.0, 1.0]),
+            color: [255, 200, 90, 220],
+            shine: 160,
+            shape: match index % 4 {
+                0 => ParticleShape::Spot,
+                1 => ParticleShape::Ring,
+                2 => ParticleShape::Streak,
+                _ => ParticleShape::Flake,
+            },
+        });
+        let limits = SceneLimits::default();
+        let drawn = scene.with_particles(particles.collect(), runs.to_vec(), limits);
+        drawn.unwrap()
+    }
+
     #[test]
     fn worlds_match_the_reference() {
         let world = world_provider().unwrap();
@@ -309,6 +342,18 @@ mod tests {
             compare(name, &scene.unwrap(), &world);
         }
         compare(
+            "particles",
+            &particles_scene(200, 120).unwrap(),
+            &atlas_provider().unwrap(),
+        );
+        compare("shapes with particles", &sparkling(256, 192, 1.5), &world);
+        let bloomed = sparkling(256, 192, 1.0).with_bloom(Some(Bloom {
+            radius: 9.0,
+            threshold: 0.4,
+            strength: 0.7,
+        }));
+        compare("shapes with particles and bloom", &bloomed.unwrap(), &world);
+        compare(
             "sheet",
             &atlas_scene(112, 64).unwrap(),
             &atlas_provider().unwrap(),
@@ -328,6 +373,92 @@ mod tests {
             &shared_ui_scene(400, 240).unwrap(),
             &shared_ui_provider().unwrap(),
         );
+    }
+
+    /// Presents a scene into a texture of `format` and reads it back.
+    fn present(
+        renderer: &mut WgpuRenderer,
+        scene: &SceneBundle,
+        from: &Resources,
+        format: wgpu::TextureFormat,
+    ) -> Vec<u8> {
+        let size = target_extent(renderer.target());
+        let resources = from.clone();
+        let acquire = |renderer: &mut WgpuRenderer| {
+            let texture = renderer.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            Ok((texture, view))
+        };
+        let (mut encoder, texture, _) = renderer
+            .encode_presented(&RenderRequest { scene, resources }, format, acquire)
+            .unwrap();
+        let row = (size.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * size.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(row),
+            rows_per_image: None,
+        };
+        let to = wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout,
+        };
+        encoder.copy_texture_to_buffer(texture.as_image_copy(), to, size);
+        renderer.submit(encoder);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let wait = wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        };
+        renderer.device.poll(wait).unwrap();
+        renderer.check_device().unwrap();
+        let mapped = buffer.slice(..).get_mapped_range().unwrap();
+        let line = size.width as usize * 4;
+        let rows = mapped.chunks(row as usize);
+        rows.flat_map(|row| row[..line].to_vec()).collect()
+    }
+
+    /// Frames of a surface, in turn with frames read back, which have another
+    /// format, show the same colours.
+    #[test]
+    fn presented_frames_match_those_read_back() {
+        let resources = world_provider().unwrap();
+        let shapes = smooth_world_scene(192, 128, 1.5, true).unwrap();
+        let Some(mut renderer) = renderer(&shapes) else {
+            return;
+        };
+        assert!(renderer.set_smooth_edges(true));
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        for scene in [
+            shapes,
+            sparkling(192, 128, 1.5),
+            graded_bloom_world_scene(192, 128).unwrap(),
+            lit_show_through_world_scene(192, 128).unwrap(),
+        ] {
+            let read = draw(&mut renderer, &scene, &resources).rgba8;
+            for _ in 0..2 {
+                let shown = present(&mut renderer, &scene, &resources, format);
+                for (shown, read) in shown.chunks_exact(4).zip(read.chunks_exact(4)) {
+                    assert_eq!([shown[2], shown[1], shown[0]], read[..3]);
+                    assert_eq!(shown[3], 255);
+                }
+                assert_eq!(draw(&mut renderer, &scene, &resources).rgba8, read);
+            }
+        }
     }
 
     #[test]

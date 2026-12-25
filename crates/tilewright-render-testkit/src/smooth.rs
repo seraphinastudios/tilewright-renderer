@@ -110,16 +110,17 @@ pub fn smooth_world_scene(
 #[cfg(test)]
 mod tests {
     use crate::{
-        FakeResourceProvider, ReferenceRenderer, offscreen_target, world_provider, world_texture,
+        FakeResourceProvider, GroundArt, ReferenceRenderer, offscreen_target, world_provider,
+        world_texture,
     };
     use std::sync::Arc;
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_resources::SMOOTH_SAMPLES;
     use tilewright_render_world::{
-        Anchor, Camera, Material, Projection, RetainedWorld, Shape, ShapeArt, ShapePlace,
-        WallShape, WallSide, WorldObject, WorldView, compile, shape_faces,
+        Anchor, BlockShape, Camera, HeightField, Material, Projection, RetainedWorld, Shape,
+        ShapeArt, ShapePlace, WallShape, WallSide, WorldObject, WorldView, compile, shape_faces,
     };
-    use tilewright_scene::{Sampling, SceneBundle, SceneLimits, SemanticId};
+    use tilewright_scene::{Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect};
 
     const ISO: Projection = Projection::Isometric {
         tile_width: 48,
@@ -244,6 +245,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn straight_top_down_walls_stay_sharp() {
+        for zoom in [1.0, 2.0, 3.0] {
+            let tiles = [([2, 2], [true, true], 0.25), ([3, 3], [true, false], 0.5)];
+            let mut view = walls(&tiles, zoom, [3.0, 3.0]);
+            view.camera.projection = Projection::TopDown { tile_size: 32 };
+            let hard = covered(&mut view, &[]);
+            view.smooth_edges = true;
+            assert!(hard.contains(&255));
+            assert_eq!(hard, covered(&mut view, &SMOOTH_SAMPLES), "zoom {zoom}");
+        }
+    }
+
     /// Where walls meet nothing behind them shows, but for tips of real gaps,
     /// which even 256 samples a pixel see a little of.
     #[test]
@@ -281,6 +295,116 @@ mod tests {
         }
         assert!(inner > 100_000);
         assert!(doubtful <= 1, "{doubtful} of {inner}");
+    }
+
+    /// Below zoom 1 the foot that hides where a side meets the ground is thin.
+    #[test]
+    fn the_quarter_pixel_opens_no_seam_at_the_foot() {
+        for (tile_width, tile_height, zoom) in
+            [(48, 24, 0.5), (48, 24, 0.75), (64, 32, 0.5), (64, 32, 0.75)]
+        {
+            let projection = Projection::Isometric {
+                tile_width,
+                tile_height,
+            };
+            let [mut plain, mut raised] = [0, 0];
+            for step in 0..8_u8 {
+                let across = f64::from(step) / 97.0;
+                let camera = Camera {
+                    projection,
+                    center: [1.0 + across, 1.02 - across / 3.0],
+                    zoom,
+                    width: 200,
+                    height: 160,
+                    sampling: Sampling::Nearest,
+                };
+                let mut view = crate::ground_grid_view(camera, GroundArt::Diamond).unwrap();
+                view.clear_color = [0.0; 4];
+                // Four blocks of one height, and no ground under them.
+                let inside = |tile: [i64; 2]| tile.iter().all(|at| (0..2).contains(at));
+                view.objects.retain(|object| !inside(object.tile));
+                let texture = view.objects[0].animation.frames[0].texture;
+                let art = ShapeArt {
+                    texture,
+                    rect: Some(TextureRect {
+                        x: tile_width / 2,
+                        y: tile_height / 2,
+                        width: 1,
+                        height: 1,
+                    }),
+                };
+                for (id, tile) in (9_001..).zip([[0, 0], [1, 0], [0, 1], [1, 1]]) {
+                    let side = |axis: usize| [if tile[axis] == 0 { 16.0 } else { 0.0 }; 2];
+                    let block = Shape::Block(BlockShape {
+                        heights: [16.0; 4],
+                        south: side(1),
+                        east: side(0),
+                        base: 0.0,
+                        material: Material {
+                            south: art,
+                            east: art,
+                            top: art,
+                            tiles: [1.0, 1.0],
+                            rise: 16.0,
+                        },
+                        sides: None,
+                        shades: [1.0; 4],
+                    });
+                    let place = ShapePlace { tile, projection };
+                    view.objects.push(WorldObject {
+                        faces: shape_faces(&place, &[block]).unwrap(),
+                        ..WorldObject::new(SemanticId(id), tile, 3, Anchor::Standing, texture)
+                    });
+                }
+                for (count, smooth_edges) in [(&mut plain, false), (&mut raised, true)] {
+                    view.smooth_edges = smooth_edges;
+                    let scene = compile(&view, SceneLimits::default()).unwrap();
+                    let resources =
+                        crate::ground_grid_provider(projection, GroundArt::Diamond).unwrap();
+                    let drawn = draw_from(resources, &scene, &SMOOTH_SAMPLES).rgba8;
+                    *count += drawn.chunks_exact(4).filter(|pixel| pixel[3] < 255).count();
+                }
+            }
+            println!("{tile_width} at zoom {zoom}: {plain} and {raised}");
+            assert!(raised <= plain, "{raised} pixels, not {plain}, at {zoom}");
+        }
+    }
+
+    /// Art of tiles that follow the ground is read at pixel centres, but their
+    /// edges cut between them.
+    #[test]
+    fn bent_ground_has_no_holes_far_out() {
+        let resources = crate::ground_grid_provider(ISO, GroundArt::Diamond).unwrap();
+        for (zoom, highest) in [(0.5, 12), (0.3, 30), (0.6, 30), (1.0, 12)] {
+            let camera = Camera {
+                projection: ISO,
+                center: [0.3, 0.7],
+                zoom,
+                width: 160,
+                height: 120,
+                sampling: Sampling::Nearest,
+            };
+            let mut view = crate::ground_grid_view(camera, GroundArt::Diamond).unwrap();
+            view.clear_color = [0.0; 4];
+            let mut state = 5_u32;
+            let heights = (0..160 * 160).map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                Some(i32::try_from((state >> 16) % highest).unwrap())
+            });
+            view.heights = HeightField {
+                origin: [-80, -80],
+                width: 160,
+                height: 160,
+                heights: heights.collect(),
+            };
+            view.smooth_edges = true;
+            let scene = compile(&view, SceneLimits::default()).unwrap();
+            let clear = |samples| {
+                let drawn = draw_from(resources.clone(), &scene, samples).rgba8;
+                drawn.chunks_exact(4).filter(|pixel| pixel[3] < 255).count()
+            };
+            assert_eq!([clear(&[]), clear(&SMOOTH_SAMPLES)], [0, 0], "at {zoom}");
+        }
     }
 
     #[test]

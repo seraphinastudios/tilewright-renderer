@@ -161,6 +161,18 @@ impl SlopeLight {
 }
 
 impl Projector {
+    /// How far up a corner at height `z` moves for smooth edges. Level edges of
+    /// top-down views lie between pixels as they are, and below zoom 1 the foot
+    /// is too thin to give any of it up.
+    fn smooth_rise(&self, z: f64) -> f64 {
+        let isometric = matches!(self.projection, Projection::Isometric { .. });
+        if !self.smooth_edges || !isometric || (z < 0.0 && self.zoom < 1.0) {
+            0.0
+        } else {
+            SMOOTH_RISE_PX
+        }
+    }
+
     /// Emits an object's faces in the order it lists them. As
     /// [`Self::emit`] otherwise.
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
@@ -186,11 +198,6 @@ impl Projector {
             };
             snapped - FACE_TIE_OFFSET_PX[axis]
         });
-        let rise = if self.smooth_edges {
-            SMOOTH_RISE_PX
-        } else {
-            0.0
-        };
         let offset = object.offset_px.map(|value| f64::from(value) * self.zoom);
         let head = object.tile.map(|value| value as f64);
         // Light follows the object's offset and rise, as it does for sprites.
@@ -211,7 +218,7 @@ impl Projector {
                 let [across, down] = self.screen([across, down - z]);
                 [
                     across + shift[0] + offset[0],
-                    down + shift[1] + offset[1] - rise,
+                    down + shift[1] + offset[1] - self.smooth_rise(z),
                 ]
             });
             // From their own geometry, so that it does not depend on the place.

@@ -86,8 +86,13 @@ stay as they are drawn.
 
 A shape's edge that falls one pixel in two often lies exactly on two of the
 four samples in every pixel, and would still look stepped. So a world compiled
-with `WorldView::smooth_edges` has the quads of faces, and so of shapes, a
-quarter pixel higher. The flag belongs to the view, not the scene: set it to
+with `WorldView::smooth_edges` in an isometric view has the quads of faces, and
+so of shapes, a quarter pixel higher. Below zoom 1 the thin foot that hides
+where a side meets the ground stays in place. The quarter pixel sits right at
+whole zooms, where faces are on the pixel grid; at other zooms an edge can
+change between smooth and stepped while the view glides. Below zoom 1, ground
+that follows its corners also overlaps its neighbours by a whole pixel of the
+screen, so that no sample between two tiles goes without. The flag belongs to the view, not the scene: set it to
 what `WgpuRenderer::smooth_edges` returns each frame, and leave it off for
 scenes that no smooth renderer draws.
 
@@ -96,8 +101,9 @@ With smooth edges on:
 | Part | What happens |
 | --- | --- |
 | Semantic, depth and coverage planes, picking | One sample at the pixel's centre, as ever. The quads carry the quarter pixel, so a click finds what is seen there; a pixel an edge crosses belongs to what covers its centre. |
-| Art | Read once a pixel, at its centre. Where the centre lies outside the quad, art whose coordinates stay within 0 to 1 is held at its edge, so neither a clear pixel nor the next frame of a sheet shows. |
-| Light, relief, contact shadows, water | Worked out once a pixel too, for the samples the quad covers. |
+| Art | Read once a pixel, at its centre. Where the centre lies outside the quad, art whose coordinates stay within 0 to 1 is held at its edge, so neither a clear pixel nor the next frame of a sheet shows. Where a wall's edge crosses the edge of a ground picture, a pixel can show a little of the tile behind. |
+| Shade, light, relief, contact shadows, water | Worked out once a pixel too, for the samples the quad covers. The shade of slanted quads stays between those of its corners. |
+| Particles | Worked out at the pixel's centre and drawn into all of its samples, so a particle keeps its own soft edge. |
 | Glow, spots | Fade out within their quads, whose edges are clear. |
 | Showing through, cutaways, fog | The marks that say what covers a thing are kept for every sample, so its outline is smooth where a wall cuts it. |
 | Bloom, vignettes, grading | Work on the mean, once a pixel. |
@@ -105,8 +111,9 @@ With smooth edges on:
 
 The CPU reference draws the same with
 `ReferenceRenderer::set_smooth_edges`, at the sample places that Vulkan, Metal,
-Direct3D and WebGPU share. WebGL2 and OpenGL do not promise those places, so a
-device there may shade an edge a little differently. The visual corpus holds no
+Direct3D and WebGPU share. WebGL2 and OpenGL do not promise those places, and
+software renderers work out less closely what lies beyond an edge, so there a
+few pixels at edges may differ more. The visual corpus holds no
 smooth case, and the command line has no switch for it.
 
 An adapter needs colour targets of four samples that it can resolve, and depth
@@ -118,11 +125,13 @@ frame.
 The samples take 32 bytes a pixel: four of colour, and four of depth with its
 marks. Cards that keep marks apart from depth take up to 48. That is 66 MB at
 1920 × 1080, 118 MB at 2560 × 1440 and 265 MB at 3840 × 2160, or up to 400 MB
-there; at that size an RTX 3090 used 269 MB more. A resize or turning
-the option off frees them. A trial of this design on that card drew a frame in 0.25 ms rather than
-0.22 at 1920 × 1080 and 0.23 rather than 0.21 at 3840 × 2160, or 0.43 rather
-than 0.30 with bloom and grading. A software renderer takes 1.3 to 2.2 times as
-long, so leave it off there. No laptop or phone has been measured.
+there. A resize or turning the option off frees them.
+
+Measured on a trial of this design: 269 MB more at 3840 × 2160 on an RTX 3090,
+where a frame took 0.25 ms rather than 0.22 at 1920 × 1080 and 0.23 rather than
+0.21 at 3840 × 2160, or 0.43 rather than 0.30 with bloom and grading; and 1.3 to
+2.2 times as long on lavapipe, so leave it off without a GPU. No laptop or phone
+has been measured.
 
 ## World compiler
 

@@ -31,8 +31,9 @@ use tilewright_render_api::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES,
     MAXIMUM_SCENE_TEXTURES, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
-    add_working_set_bytes, check_particle_frames, for_each_quad_pixel, frame_in_image, holds_uvs,
-    packed_shade, relief_part, sample_quad_rgba8, shade_quad_rgba8, subpixel_position,
+    SHADE_STEPS, add_working_set_bytes, check_particle_frames, for_each_quad_pixel, frame_in_image,
+    holds_uvs, packed_shade, relief_part, sample_quad_rgba8, shade_bounds, shade_quad_rgba8,
+    subpixel_position,
 };
 use tilewright_scene::{Layer, LightField, Quad, Reveal, Sampling, SceneBundle, TextureRect};
 
@@ -655,6 +656,38 @@ impl WgpuRenderer {
         request: &RenderRequest<'_>,
         started: Stopwatch,
     ) -> Result<PresentationDescription, Error> {
+        let acquire = |renderer: &mut Self| {
+            let (frame, reconfigured, suboptimal) =
+                renderer.acquire_surface_frame(surface, configuration)?;
+            let view = frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            Ok(((frame, reconfigured, suboptimal), view))
+        };
+        let (encoder, (frame, reconfigured, suboptimal), work) =
+            self.encode_presented(request, configuration.format, acquire)?;
+        self.submit(encoder);
+        self.queue.present(frame);
+        // WebGL2 reports errors while the frame is encoded and submitted.
+        self.check_device()?;
+        self.record(work, started);
+        Ok(PresentationDescription {
+            width: self.target.width,
+            height: self.target.height,
+            format: format!("{:?}", configuration.format),
+            reconfigured,
+            suboptimal,
+        })
+    }
+
+    /// Encodes a frame that ends in the view `acquire` gives, whose texture has
+    /// `format`.
+    fn encode_presented<Frame>(
+        &mut self,
+        request: &RenderRequest<'_>,
+        format: wgpu::TextureFormat,
+        acquire: impl FnOnce(&mut Self) -> Result<(Frame, wgpu::TextureView), Error>,
+    ) -> Result<(wgpu::CommandEncoder, Frame, FrameWork), Error> {
         // The device must be able to hold the vertex stream before any
         // resource is loaded or the cache changes. The scene is prepared
         // before a frame is acquired, so a scene that fails presents nothing:
@@ -662,39 +695,19 @@ impl WgpuRenderer {
         self.check_vertex_stream(request.scene)?;
         let (prepared, run_uploads) =
             self.prepare_sprites(request.scene, request.resources.as_ref())?;
-        self.smooth.check(configuration.format);
+        self.smooth.check(format);
         let vertices = vertices(request.scene, &prepared, self.smooth.on())?;
-        let pipelines = self.scene_pipelines(
-            request.scene,
-            configuration.format,
-            wgpu::ColorWrites::COLOR,
-            1,
-        );
-        let (smooth, smooth_allocated) = self.ensure_smooth(
-            request.scene,
-            configuration.format,
-            wgpu::ColorWrites::COLOR,
-        );
-        let (frame, reconfigured, suboptimal) =
-            self.acquire_surface_frame(surface, configuration)?;
+        let pipelines = self.scene_pipelines(request.scene, format, wgpu::ColorWrites::COLOR, 1);
+        let (smooth, smooth_allocated) =
+            self.ensure_smooth(request.scene, format, wgpu::ColorWrites::COLOR);
+        let (frame, view) = acquire(self)?;
         // Uploaded only for a frame that draws: a skipped frame submits
         // nothing, and wgpu frees staged writes only at the next submission.
         // The stream fits: `check_vertex_stream` applied the same bound.
         let (vertex_buffer, vertex_allocation_bytes) = self.ensure_vertex_buffer(&vertices)?;
         let light = self.ensure_light(request.scene)?;
-        let finish = self.ensure_finish(
-            request.scene,
-            configuration.format,
-            wgpu::ColorWrites::COLOR,
-        );
-        let particles = self.ensure_particles(
-            request.scene,
-            configuration.format,
-            wgpu::ColorWrites::COLOR,
-        )?;
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let finish = self.ensure_finish(request.scene, format, wgpu::ColorWrites::COLOR);
+        let particles = self.ensure_particles(request.scene, format, wgpu::ColorWrites::COLOR)?;
         let (depth_view, depth_allocated) = self.ensure_surface_depth();
         let mut encoder = self
             .device
@@ -720,47 +733,37 @@ impl WgpuRenderer {
             finish.as_ref(),
             [red, green, blue, 1.0],
         )?;
-        self.submit(encoder);
-        self.queue.present(frame);
-        // WebGL2 reports errors while the frame is encoded and submitted.
-        self.check_device()?;
-        self.metrics.frames_submitted += 1;
-        self.metrics.resource_requests = prepared
-            .iter()
-            .map(|sprite| u64::from(sprite.resource_requests))
-            .sum::<u64>()
-            + run_uploads.len() as u64;
-        self.metrics.uploaded_bytes = prepared
-            .iter()
-            .map(|sprite| sprite.uploaded_bytes)
-            .chain(run_uploads)
-            .try_fold(
-                light.as_ref().map_or(0, |light| light.uploaded),
-                u64::checked_add,
-            )
-            .ok_or(Error::LimitExceeded)?;
-        self.metrics.vertex_count = vertices.len() as u64;
-        self.metrics.vertex_allocation_bytes = vertex_allocation_bytes
-            + light.as_ref().map_or(0, |light| light.allocated)
-            + particles.map_or(0, |particles| particles.allocated);
-        self.metrics.target_allocation_bytes = if depth_allocated {
-            u64::from(self.target.width)
-                .checked_mul(u64::from(self.target.height))
-                .and_then(|pixels| pixels.checked_mul(4))
-                .ok_or(Error::LimitExceeded)?
-        } else {
-            0
-        } + smooth_allocated
-            + finish.map_or(0, |finish| finish.frame.allocated);
-        self.metrics.readback_bytes = 0;
-        self.metrics.frame_cpu_micros = started.elapsed_micros();
-        Ok(PresentationDescription {
-            width: self.target.width,
-            height: self.target.height,
-            format: format!("{:?}", configuration.format),
-            reconfigured,
-            suboptimal,
-        })
+        let work = FrameWork {
+            resource_requests: prepared
+                .iter()
+                .map(|sprite| u64::from(sprite.resource_requests))
+                .sum::<u64>()
+                + run_uploads.len() as u64,
+            uploaded_bytes: prepared
+                .iter()
+                .map(|sprite| sprite.uploaded_bytes)
+                .chain(run_uploads)
+                .try_fold(
+                    light.as_ref().map_or(0, |light| light.uploaded),
+                    u64::checked_add,
+                )
+                .ok_or(Error::LimitExceeded)?,
+            vertex_count: vertices.len() as u64,
+            vertex_allocation_bytes: vertex_allocation_bytes
+                + light.as_ref().map_or(0, |light| light.allocated)
+                + particles.map_or(0, |particles| particles.allocated),
+            target_allocation_bytes: if depth_allocated {
+                u64::from(self.target.width)
+                    .checked_mul(u64::from(self.target.height))
+                    .and_then(|pixels| pixels.checked_mul(4))
+                    .ok_or(Error::LimitExceeded)?
+            } else {
+                0
+            } + smooth_allocated
+                + finish.map_or(0, |finish| finish.frame.allocated),
+            readback_bytes: 0,
+        };
+        Ok((encoder, frame, work))
     }
 
     fn surface_configuration(
@@ -2828,20 +2831,26 @@ fn vertices(
             positions: quad.positions.map(|point| point.map(subpixel_position)),
             ..*quad
         };
-        let (screen_rect, uv_rect) = snapped.aligned_rect().map_or(([0.0; 4], [0.0; 4]), |rect| {
-            flags |= FLAG_ALIGNED;
-            (
-                [rect.left, rect.top, rect.right, rect.bottom],
-                [
-                    rect.uv_min[0],
-                    rect.uv_min[1],
-                    rect.uv_max[0],
-                    rect.uv_max[1],
-                ],
-            )
-        });
+        let (mut screen_rect, uv_rect) =
+            snapped.aligned_rect().map_or(([0.0; 4], [0.0; 4]), |rect| {
+                flags |= FLAG_ALIGNED;
+                (
+                    [rect.left, rect.top, rect.right, rect.bottom],
+                    [
+                        rect.uv_min[0],
+                        rect.uv_min[1],
+                        rect.uv_max[0],
+                        rect.uv_max[1],
+                    ],
+                )
+            });
         if smooth && quad.layer != Layer::Interface && holds_uvs(quad) {
             flags |= FLAG_HELD;
+            if flags & FLAG_ALIGNED == 0 {
+                let shades = quad.shade.map(|shade| f32::from(packed_shade(shade)));
+                let [low, high] = shade_bounds(shades).map(|shade| shade / SHADE_STEPS);
+                screen_rect = [low, high, 0.0, 0.0];
+            }
         }
         if quad.spot {
             flags |= FLAG_SPOT;

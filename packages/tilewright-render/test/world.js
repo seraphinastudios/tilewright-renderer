@@ -47,6 +47,10 @@ async function smoothEdges(renderer, canvas, textures, backend) {
   result.option = eager.smoothEdges;
   eager.destroy();
   result.invalid = await codeOf(() => renderer.setSmoothEdges(1));
+  const wrong = { backend, smoothEdges: 'no' };
+  result.invalidOption = await codeOf(() =>
+    TilewrightRenderer.create(new OffscreenCanvas(8, 8), wrong),
+  );
   renderer.resize(256, 192);
   const built = litWorld(renderer, textures);
   addShapes(built, textures);

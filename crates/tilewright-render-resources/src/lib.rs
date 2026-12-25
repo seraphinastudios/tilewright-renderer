@@ -20,7 +20,7 @@ pub use relief::{
 };
 use sha2::{Digest, Sha256};
 pub use smooth::{
-    CoveredSamples, MAXIMUM_SAMPLES, SMOOTH_SAMPLES, for_each_smooth_pixel, holds_uvs,
+    CoveredSamples, MAXIMUM_SAMPLES, SMOOTH_SAMPLES, for_each_smooth_pixel, holds_uvs, shade_bounds,
 };
 use std::fmt;
 use tilewright_scene::{

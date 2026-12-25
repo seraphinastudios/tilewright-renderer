@@ -13,7 +13,8 @@ struct VertexOutput {
     @location(6) @interpolate(flat) flags: u32,
     // The frame's origin and size in texels.
     @location(7) @interpolate(flat) frame: vec4<f32>,
-    // Original snapped physical bounds, before conversion to NDC.
+    // Original snapped physical bounds, before conversion to NDC. A held quad
+    // that is not aligned has none, and its lowest and highest shade here.
     @location(8) @interpolate(flat) screen_rect: vec4<f32>,
     @location(9) @interpolate(flat) uv_rect: vec4<f32>,
     // The corner's shade, and where it lies in the pattern of its water.
@@ -222,7 +223,11 @@ fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
         output = output * input.color;
     }
     if ((input.flags & FLAG_SHADED) != 0u) {
-        output = vec4<f32>(output.rgb * input.shade.x, output.a);
+        var shade = input.shade.x;
+        if ((input.flags & (FLAG_HELD | FLAG_ALIGNED)) == FLAG_HELD) {
+            shade = clamp(shade, input.screen_rect.x, input.screen_rect.y);
+        }
+        output = vec4<f32>(output.rgb * shade, output.a);
     }
     output = vec4<f32>(output.rgb * light.rgb, output.a);
     let grayscale = max(input.grayscale, light.a);

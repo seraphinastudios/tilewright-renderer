@@ -970,10 +970,11 @@ pub struct WorldView {
     /// Fog around a clearing, over the finished view with its bloom, before
     /// its grade.
     pub round_fog: Option<RoundFog>,
-    /// Draws [`WorldObject::faces`] a quarter pixel higher, for a renderer
-    /// whose option for smooth edges is on. Its four samples a pixel lie in
-    /// pairs along edges that fall one pixel for every two to the right, and
-    /// from whole pixels such an edge would never cover a quarter of one.
+    /// Draws [`WorldObject::faces`] in isometric views a quarter pixel higher,
+    /// and below zoom 1 bent ground a little larger, for a renderer whose
+    /// option for smooth edges is on. Its four samples a pixel lie in pairs
+    /// along edges that fall one pixel for every two to the right, and from
+    /// whole pixels such an edge would never cover a quarter of one.
     pub smooth_edges: bool,
     /// The lights, by an identity of their own.
     pub lights: BTreeMap<u32, Light>,
@@ -1797,6 +1798,25 @@ impl Projector {
         }
     }
 
+    /// Art pixels by which the art of bent ground reaches past its tile. With
+    /// smooth edges, a sample between two tiles whose centres lie in neither's
+    /// art would show what is behind them, so it is a pixel of the screen at
+    /// least, but at most half the tile.
+    fn seam_bleed(&self) -> f64 {
+        let Projection::Isometric {
+            tile_width,
+            tile_height,
+        } = self.projection
+        else {
+            return SEAM_BLEED_PX;
+        };
+        if !self.smooth_edges {
+            return SEAM_BLEED_PX;
+        }
+        let most = (f64::from(tile_width) / 4.0).min(f64::from(tile_height) / 2.0);
+        (SEAM_BLEED_PX / self.zoom).min(most).max(SEAM_BLEED_PX)
+    }
+
     /// The surface whose standing art each object draws right after if it is
     /// isometric ground, or `None` if it draws first; empty in top-down.
     ///
@@ -1845,7 +1865,7 @@ impl Projector {
         let ppu = f64::from(self.stretch.pixels_per_unit);
         // Bent ground maps its art onto a diamond one art pixel larger than
         // its cell, so it can reach this much further than flat ground.
-        let bent = half / (half - SEAM_BLEED_PX);
+        let bent = half / (half - self.seam_bleed());
         let ground_reach = objects
             .iter()
             .filter(|object| object.anchor == Anchor::Ground)
@@ -2352,8 +2372,9 @@ impl Projector {
                     // Bent tiles map their art onto a diamond one art pixel larger than the
                     // lattice cell, so neighbouring meshes overlap instead of leaving
                     // hairline gaps where the art's stepped edges no longer interlock.
-                    let half_w = f64::from(tile_width) / 2.0 - SEAM_BLEED_PX;
-                    let half_h = f64::from(diamond_height) / 2.0 - SEAM_BLEED_PX / 2.0;
+                    let bleed = self.seam_bleed();
+                    let half_w = f64::from(tile_width) / 2.0 - bleed;
+                    let half_h = f64::from(diamond_height) / 2.0 - bleed / 2.0;
                     let place = |image: [f64; 2], [half_w, half_h]: [f64; 2]| {
                         let across = (image[0] - center_x) / half_w;
                         let down = (image[1] - center_y) / half_h + 1.0;
