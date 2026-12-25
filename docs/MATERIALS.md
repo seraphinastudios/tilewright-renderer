@@ -42,8 +42,9 @@ The same heights give the same bytes on every machine, and so the same digest.
 `relief_from_normals` takes the RGBA8 pixels of a normal map from another tool.
 It expects one with three channels, as most tools write them: right, up and
 towards the viewer, where a byte of 0 is −1 and 255 is 1. Each normal is brought
-to a length of 1. Clear pixels become level, and so do points that face away
-from the viewer, such as a black background.
+to a length of 1. Clear pixels become level. So do points that face away from the
+viewer, such as a black background, and grey points without a direction, where
+red, green and blue are each 127 or 128.
 
 - `flip` is for maps in which green points down.
 - `shine` is for pictures that are relief maps already, with shine in blue. Their

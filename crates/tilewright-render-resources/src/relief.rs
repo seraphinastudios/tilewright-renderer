@@ -100,7 +100,8 @@ pub struct NormalRelief {
 ///
 /// Clear pixels become level: what they hold is not meant to be seen, but
 /// blends into their neighbours. So do normals that face away from the viewer,
-/// such as a black background.
+/// such as a black background, and those without a direction, where red, green
+/// and blue are each 127 or 128, such as a grey one.
 ///
 /// # Errors
 /// Returns [`Error::InvalidFormat`] for an empty side or bytes that are not
@@ -119,11 +120,15 @@ pub fn relief_from_normals(
     let mut pixels = Vec::with_capacity(normals.len());
     for normal in normals.chunks_exact(4) {
         let [red, green, blue, alpha] = [normal[0], normal[1], normal[2], normal[3]];
-        // No byte is exactly 0, so 127 and 128 are as far from it, no normal is
-        // without a length, and turning one around loses nothing.
+        // No byte is exactly 0: 127 and 128 are as far from it, so turning a
+        // normal around loses nothing. One of only these has no length but by
+        // rounding, and no direction.
+        let gray = [red, green, blue]
+            .iter()
+            .all(|byte| matches!(byte, 127 | 128));
         let [right, up, out] =
             [red, green, blue].map(|byte| (f64::from(byte) * 2.0 - 255.0) / 255.0);
-        let [right, up, shine] = if alpha == 0 || (out < 0.0 && !options.shine) {
+        let [right, up, shine] = if alpha == 0 || (!options.shine && (gray || out < 0.0)) {
             [RELIEF_LEVEL, RELIEF_LEVEL, 0]
         } else if options.shine {
             // 0 would lean a little further than 1 to a side.
@@ -337,6 +342,21 @@ mod tests {
         let turned = relief_from_normals(&turned.concat(), 9, 1, NormalRelief::default()).unwrap();
         assert_eq!(made(flip).concat(), turned.pixels());
         assert_eq!(made(flip)[4], [68, 63, 0, 255]);
+    }
+
+    #[test]
+    fn grey_points_are_level() {
+        for index in 0..8 {
+            let [red, green, blue] = [1, 2, 4].map(|bit| 127 + u8::from(index & bit != 0));
+            for flip in [false, true] {
+                let options = NormalRelief { flip, shine: false };
+                let map = relief_from_normals(&[red, green, blue, 255], 1, 1, options).unwrap();
+                assert_eq!(map.pixels(), [128, 128, 0, 255], "{red} {green} {blue}");
+            }
+        }
+        // The next step has a direction.
+        let map = relief_from_normals(&[129, 128, 128, 255], 1, 1, NormalRelief::default());
+        assert_eq!(map.unwrap().pixels(), [243, 166, 0, 255]);
     }
 
     #[test]
