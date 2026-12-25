@@ -361,12 +361,13 @@ impl RetainedWorld {
         };
         let empty = Arc::default();
         let current = order.as_ref().or(kept).unwrap_or(&empty);
+        let cuts = current.cuts.iter().any(|cut| cut.reaches);
         let scene = emit_scene(
             view,
             objects,
             current,
             cut.as_deref().unwrap_or(&self.cut),
-            order.is_some() || !(keeps_cost || current.cuts.is_empty()),
+            order.is_some() || (cuts && !keeps_cost),
             light,
             self.limits,
         )?;

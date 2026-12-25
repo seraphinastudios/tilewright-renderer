@@ -6,7 +6,7 @@
 #![allow(clippy::cast_precision_loss)]
 
 use super::{
-    Anchor, HeightField, Lighting, PlacedEffect, Projector, WorldObject, WorldView, compile,
+    Anchor, HeightField, Level, Lighting, PlacedEffect, Projector, WorldObject, WorldView, compile,
     draw_order,
     effects_placed_tests::{
         ISOMETRIC, Random, field, ground, person, placed, random_view, scene, spot, with,
@@ -284,9 +284,152 @@ fn who_stands_under_a_floor_changes_nothing_for_a_wide_glow_on_it() {
     for below in [tall.clone(), house.clone()] {
         assert_eq!(glow(vec![below]), alone);
     }
+    // Nor does who is too short to reach the floor.
+    for tile in [[4, 3], [4, 4], [5, 5]] {
+        for height in [20, 30, 46] {
+            let below = WorldObject {
+                tile,
+                ..art([1, 1], [30, height])
+            };
+            assert_eq!(glow(vec![below]), alone, "{tile:?} {height}");
+        }
+    }
     // Who stands on the floor covers it.
     let upstairs = WorldObject { surface: 1, ..tall };
     assert_ne!(glow(vec![upstairs]), alone);
+}
+
+/// A floor over the whole field, of a level of its own or a deck of this one.
+fn roofed(objects: impl IntoIterator<Item = WorldObject>, height: i32, level: bool) -> WorldView {
+    let mut view = among(objects);
+    if level {
+        let floor = Level {
+            elevation: height,
+            heights: HeightField::empty(),
+        };
+        view.levels.insert(1, Arc::new(floor));
+    } else {
+        let deck = HeightField {
+            origin: [0, 0],
+            width: 9,
+            height: 9,
+            heights: vec![Some(height); 81],
+        };
+        view.surfaces.insert((0, 1), Arc::new(deck));
+    }
+    view.cut_at_floors = true;
+    let tiles = (0..9).flat_map(|y| (0..9).map(move |x| [x, y]));
+    let floors = (500..).zip(tiles).map(|(id, tile)| WorldObject {
+        level: i16::from(level),
+        surface: u16::from(!level),
+        ..ground(id, tile)
+    });
+    view.objects.extend(floors);
+    view
+}
+
+#[test]
+fn who_is_downstairs_changes_nothing_for_a_glow_upstairs() {
+    for (level, height) in [(true, 64), (true, 96), (false, 48), (false, 64)] {
+        for size in [40.0, 60.0, 90.0, 120.0] {
+            let over = |below: Option<WorldObject>| {
+                let glow = PlacedEffect {
+                    level: i16::from(level),
+                    surface: u16::from(!level),
+                    ..placed(spot(size), [3.5, 3.5], 0.0)
+                };
+                let view = with(&roofed(below, height, level), [glow]);
+                let over = (500..581).filter(|id| around(&view, *id)[1] > 0);
+                over.count()
+            };
+            assert_eq!(over(None), 0);
+            for (tile, picture) in [
+                ([4, 3], [30, 20]),
+                ([4, 3], [30, 46]),
+                ([4, 4], [30, 46]),
+                ([4, 4], [40, 90]),
+                ([4, 3], [40, 200]),
+                ([5, 5], [30, 46]),
+            ] {
+                let below = WorldObject {
+                    tile,
+                    ..art([1, 1], picture)
+                };
+                let over = over(Some(below));
+                assert_eq!(over, 0, "{level} {height} {size} {tile:?} {picture:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fire_on_a_table_stays_under_the_floor_that_covers_it() {
+    let mut random = Random(11);
+    for height in [48_u32, 96] {
+        for footprint in [[1, 1], [2, 1], [1, 3], [2, 2], [3, 3]] {
+            let [across, down] = footprint.map(u32::from);
+            let table = WorldObject {
+                offset_px: [(down as f32 - across as f32) * 12.0, 0.0],
+                ..art(footprint, [(across + down) * 24, (across + down) * 12 + 20])
+            };
+            let view = roofed([table], i32::try_from(height).unwrap(), false);
+            for _ in 0..60 {
+                let part = |side: u16| f64::from(side) * f64::from(random.roll(1_000)) / 1_000.0;
+                let tile = footprint.map(part).map(|back| 4.999 - back);
+                let up = 20 + random.roll(height - 24);
+                // The way to the viewer goes up a tile's height each tile.
+                let ahead = f64::from(height - up) / 24.0;
+                let [x, y] = tile.map(|at| (at + ahead).floor());
+                if x > 8.0 || y > 8.0 {
+                    continue;
+                }
+                let fire = PlacedEffect {
+                    layer_rank: 4,
+                    ..placed(spot(8.0), tile, up.into())
+                };
+                let scene = scene(&with(&view, [fire]));
+                let mut quads = scene.quads().iter();
+                let floor = quads.position(|quad| {
+                    let id = f64::from(quad.semantic_id.0);
+                    (id - (500.0 + y * 9.0 + x)).abs() < 0.5
+                });
+                let run = scene.particle_runs()[0].quads;
+                assert!(
+                    run <= floor.unwrap(),
+                    "{height} {footprint:?} {tile:?} {up}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_small_fire_goes_past_no_strip_that_it_does_not_touch() {
+    for side in [0, 1] {
+        let mut footprint = [1, 1];
+        footprint[side] = 5;
+        let table = WorldObject {
+            offset_px: [if side == 0 { -48.0 } else { 48.0 }, 0.0],
+            ..art(footprint, [144, 80])
+        };
+        for back in 0..5 {
+            let mut tile = [4, 4];
+            tile[side] -= back;
+            let mut beside = tile;
+            beside[1 - side] += 1;
+            // In the half of its tile that is nearer to them.
+            let mut place = tile.map(|at| at as f64 + 0.5);
+            place[side] -= 0.2;
+            place[1 - side] += 0.2;
+            let fire = PlacedEffect {
+                layer_rank: 4,
+                ..placed(spot(4.0), place, 22.0)
+            };
+            let view = with(&among([table.clone(), person(901, beside)]), [fire]);
+            assert_eq!(around(&view, 901), [0, 1], "{side} {back}");
+            assert_eq!(around(&view, ART)[1], 0, "{side} {back}");
+        }
+    }
 }
 
 #[test]

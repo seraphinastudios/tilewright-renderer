@@ -65,10 +65,12 @@ struct Floor {
 /// A floor by its index, and the heights of the ends of its edge over one tile.
 type Edge = (u32, [f64; 2]);
 
-/// An object that some floor of the view may cut.
+/// An object under some floor of the view.
 #[derive(Debug)]
 pub(crate) struct Cut {
     object: u32,
+    /// Whether its art may reach a floor, which then cuts it.
+    pub reaches: bool,
     /// Per tile along the front of its footprint, to the left and to the right
     /// from its front corner, the floors above it, lowest first.
     sides: [Vec<Vec<Floor>>; 2],
@@ -124,12 +126,18 @@ impl Floor {
     }
 }
 
-/// The view's cuts, by ascending object; empty without the option, in
-/// top-down views and where nothing lies above anything. They depend on
-/// neither the camera's place nor the clock, the cutaway or the fog.
+/// What stands under the view's floors, by ascending object; empty without the
+/// option, in top-down views and where nothing lies above anything. It depends
+/// on neither the camera's place nor the clock, the cutaway or the fog.
 pub(crate) type Cuts = Vec<Cut>;
 
+/// The floors over an object, if any of them may cut it.
 pub(crate) fn find(cuts: &[Cut], object: u32) -> Option<&Cut> {
+    over(cuts, object).filter(|cut| cut.reaches)
+}
+
+/// The floors over an object, also if it is too short for them.
+pub(crate) fn over(cuts: &[Cut], object: u32) -> Option<&Cut> {
     let index = cuts.binary_search_by_key(&object, |cut| cut.object);
     index.ok().map(|index| &cuts[index])
 }
@@ -377,22 +385,23 @@ impl Projector {
                     let quads = reach.quads as f64;
                     sum + strips * quads
                 });
-            if strips == 0.0 {
-                continue;
-            }
+            let reaches = strips > 0.0;
             #[allow(clippy::cast_precision_loss)]
             let limit = (MAXIMUM_PIECES[0] / STRIP_PIECES) as f64;
             if strips > limit {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }
-            // Both sides begin with the front tile.
-            let floors = sides.iter().flatten().map(Vec::len).sum::<usize>();
-            last_draws = last_draws.saturating_add(floors - sides[1][0].len());
+            if reaches {
+                // Both sides begin with the front tile.
+                let floors = sides.iter().flatten().map(Vec::len).sum::<usize>();
+                last_draws = last_draws.saturating_add(floors - sides[1][0].len());
+            }
             if last_draws > maximum_draws {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }
             cuts.push(Cut {
                 object: index,
+                reaches,
                 sides,
             });
         }

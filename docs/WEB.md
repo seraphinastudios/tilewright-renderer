@@ -451,7 +451,8 @@ renderer.submitWorld(world, { clockMillis });
   of tile `[x, y]`, `offset: [0, -tileHeight / 2]`, on level ground:
 
   ```js
-  const aside = tip.x / tileWidth; // for top-down: position [x + 0.5 + tip.x / tileSize, y + 0.5]
+  // A little less, as a place right on a corner belongs to the tile in front.
+  const aside = tip.x / tileWidth * 0.9999; // for top-down: position [x + 0.5 + tip.x / tileSize, y + 0.5]
   world.setEffect(1, {
     effect: sparks,
     position: [x + 0.5 + aside, y + 0.5 - aside],

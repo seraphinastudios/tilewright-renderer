@@ -141,9 +141,10 @@ surface.
   is under it. What rises to a deck or a floor from below ends there, unless a
   cutaway opened it, and so does what comes from above it and sinks to it, such
   as snow. With `cut_at_floors`, a floor also covers what is close under it on the
-  tile of a lamp or a stove of lower rank, whose own art ends there. Without it,
-  such flames show over the floor, as that art does. What stands under a floor does
-  not get in the way of a wide glow on the floor.
+  tile of a lamp, a stove or a table of lower rank. Without it,
+  such flames show over the floor, as that art does. With `cut_at_floors`, what
+  stands under a floor also does not get in the way of a wide glow on the floor.
+  Without it, it does.
 - `flat` particles are under everything that stands on their tile, standing
   particles too.
 
@@ -196,6 +197,13 @@ Limits to know:
   aside; `flat` ones do so from about two and a half tiles on.
 - What a floor cuts draws its last art pixel right before the floor. A fire
   behind it that the floor itself does not cover may show over that one row.
+- With `cut_at_floors`, a floor goes before rank. Where a particle on a lamp or a
+  table touches the floor above with its upper edge, all of it is under the floor,
+  and so behind the lamp, or behind the strips of the table that draw after that
+  floor. These then cover the lower part of a wide glow or of a flame that rises.
+- Beside a table that is long along x, a fire wide enough to touch two of its strips
+  draws over somebody of the table's own rank right beside the fire's tile. Give
+  such tables a lower rank than people.
 - What large art has below the front edges of its footprint, such as a picture
   with a level lower edge, draws with its front strip, and so may cover the lower
   part of a fire beside it or on it. Art that follows those edges has nothing
