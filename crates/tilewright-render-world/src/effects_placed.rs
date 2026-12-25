@@ -175,15 +175,22 @@ struct Drawn {
 #[derive(Default)]
 pub(crate) struct Particles {
     drawn: Vec<Drawn>,
-    /// For each of them, how many of the world's draws come before it and its
-    /// effect's place from back to front, and then its place in the list.
-    order: Vec<([u32; 2], u32)>,
+    /// Where each of them goes, to be sorted: see [`order`].
+    order: Vec<u64>,
     pictures: Vec<ParticleTexture>,
     /// Those that take light: the particle, the probe that knows the light,
     /// and where in that tile it is.
     lit: Vec<(usize, usize, [f64; 3])>,
     /// Pictures added to the end of the quads to learn the light of a tile.
     probes: usize,
+}
+
+/// Where a particle goes, as one number that sorts fast: how many of the
+/// world's draws come before it, its effect's place from back to front, and its
+/// own place in the list. [`MAXIMUM_WORLD_EFFECTS`] and
+/// [`MAXIMUM_SCENE_PARTICLES`] fit in 16 bits each.
+fn order(draw: u32, effect: u16, index: u16) -> u64 {
+    u64::from(draw) << 32 | u64::from(effect) << 16 | u64::from(index)
 }
 
 /// An effect that shows, with what all of its particles share.
@@ -224,7 +231,11 @@ impl Particles {
                 .then(one.away.total_cmp(&other.away))
                 .then(one.id.cmp(&other.id))
         });
-        let mut found = Vec::new();
+        // Moving them to a larger place again and again takes long.
+        let most = active.iter().fold(0_usize, |most, active| {
+            most.saturating_add(active.placed.effect.most_particles() as usize)
+        });
+        let mut found = Vec::with_capacity(most.min(MAXIMUM_SCENE_PARTICLES));
         let mut pictures = Vec::new();
         let mut left = MAXIMUM_SCENE_PARTICLES;
         for (rank, active) in (0_u32..).zip(&mut active) {
@@ -279,7 +290,7 @@ impl Particles {
                 .then(one.id.cmp(&other.id))
         });
         let mut places = vec![0; active.len()];
-        for (place, (rank, _)) in (0_u32..).zip(from_back) {
+        for (place, (rank, _)) in (0_u16..).zip(from_back) {
             places[rank as usize] = place;
         }
 
@@ -320,9 +331,9 @@ impl Particles {
                 continue;
             };
             let index = self.drawn.len();
-            // There are at most `MAXIMUM_SCENE_PARTICLES`.
-            let number = u32::try_from(index).unwrap_or(u32::MAX);
-            self.order.push(([draw, places[one.rank as usize]], number));
+            let number = u16::try_from(index).unwrap_or(u16::MAX);
+            self.order
+                .push(order(draw, places[one.rank as usize], number));
             self.drawn.push(Drawn {
                 particle: one.particle,
                 picture: one.picture,
@@ -377,16 +388,17 @@ impl Particles {
         let mut runs: Vec<ParticleRun> = Vec::new();
         let mut particles = Vec::with_capacity(self.drawn.len());
         let mut last = None;
-        for ([draw, _], index) in &self.order {
-            let drawn = &self.drawn[*index as usize];
+        for place in &self.order {
+            let (draw, index) = (place >> 32, (place & 0xffff) as usize);
+            let drawn = &self.drawn[index];
             if !fits[drawn.rank as usize] {
                 continue;
             }
             let before = match last {
-                Some((same, before)) if same == *draw => before,
-                _ => quads.partition_point(|quad| quad.painter_order < *draw),
+                Some((same, before)) if same == draw => before,
+                _ => quads.partition_point(|quad| u64::from(quad.painter_order) < draw),
             };
-            last = Some((*draw, before));
+            last = Some((draw, before));
             let texture = drawn.picture.map(|index| self.pictures[index as usize]);
             particles.push(drawn.particle);
             match runs.last_mut() {
@@ -1216,20 +1228,20 @@ fn sample(field: &LightField, probe: &QuadLight, [x, y, lift]: [f64; 3]) -> [f64
             + tile_x * steps
             + column
     };
-    let lift = lift.clamp(0.0, 1.0);
-    std::array::from_fn(|channel| {
-        let sample = |at: usize| f64::from(field.samples()[at][channel]);
-        let mix = |from: f64, to: f64, part: f64| from + (to - from) * part;
-        let [ground, raised] = [0, 1].map(|plane| {
-            let at = first(plane);
-            mix(
-                mix(sample(at), sample(at + 1), right),
-                mix(sample(at + width), sample(at + width + 1), right),
-                below,
-            )
-        });
-        mix(ground, raised, lift) / f64::from(LIGHT_STEPS)
-    })
+    // All four channels at once.
+    let mix = |from: [f64; 4], to: [f64; 4], part: f64| -> [f64; 4] {
+        std::array::from_fn(|channel| from[channel] + (to[channel] - from[channel]) * part)
+    };
+    let row = |at: usize| {
+        let samples = &field.samples()[at..at + 2];
+        let [from, to] = [samples[0], samples[1]].map(|sample| sample.map(f64::from));
+        mix(from, to, right)
+    };
+    let [ground, raised] = [0, 1].map(|plane| {
+        let at = first(plane);
+        mix(row(at), row(at + width), below)
+    });
+    mix(ground, raised, lift.clamp(0.0, 1.0)).map(|light| light / f64::from(LIGHT_STEPS))
 }
 
 /// A colour in a light.
