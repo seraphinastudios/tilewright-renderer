@@ -1770,8 +1770,10 @@ fn a_floor_that_fades_leaves_a_wall_top_step_by_step() {
     }
 }
 
-/// The light at the storey's top is that on the ground as far as the floor stops
-/// light, or more, and never more than the brighter of the ground's and its own.
+/// With somebody on that floor, the light at the storey's top is that on the
+/// ground as far as the floor stops light, or more, and never more than the
+/// brighter of the ground's and its own. Somebody beside or below the floor can
+/// shade the ground alone, which leaves the top its light, as without a floor.
 #[test]
 fn somebody_on_the_floor_over_a_wall_top_shades_it_as_the_ground() {
     let people = [
