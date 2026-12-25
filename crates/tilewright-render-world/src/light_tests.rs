@@ -1823,6 +1823,39 @@ fn somebody_on_the_floor_over_a_wall_top_shades_it_as_the_ground() {
     }
 }
 
+/// It is the brighter of its own light and what it has from the ground, and only
+/// a floor right over it counts.
+#[test]
+fn a_wall_top_under_a_clear_floor_keeps_its_own_light() {
+    let faces = || vec![flat(48.0, true), flat(0.0, false)];
+    let clear: f32 = 1.0 - 90.0 / 255.0;
+    // The wall behind it shades the ground.
+    let lit = scene(&covered_walk(4, faces(), [0.0, -1.0, 1.0], 90));
+    assert_near(shown(&lit, 1), [0.0; 4], "ground in the shade");
+    assert_near(shown(&lit, 0), [clear.sqrt(); 4], "through the floor");
+    // The sun comes in below the floor.
+    let lit = scene(&covered_walk(6, faces(), [0.0, 1.0, 1.0], 90));
+    assert_near(shown(&lit, 1), [1.0; 4], "ground in the sun");
+    let both = clear + (1.0 - clear) * (1.0 - clear);
+    assert_near(shown(&lit, 0), [both.sqrt(); 4], "from both");
+    // A roof two storeys up, and no floor in between.
+    let mut view = covered_walk(5, faces(), [0.0, 1.0, 0.3], 0);
+    add_level(&mut view, 2, 96);
+    let solid = Wall {
+        body: OPAQUE,
+        ..Wall::default()
+    };
+    let roof = Wall {
+        floor: OPAQUE,
+        ..Wall::default()
+    };
+    view.walls.insert(1, rows(7..8, solid));
+    view.walls.insert(2, rows(4..6, roof));
+    let lit = scene(&view);
+    assert_near(shown(&lit, 1), [1.0; 4], "ground below a roof");
+    assert_near(shown(&lit, 0), [0.0; 4], "a roof farther up");
+}
+
 #[test]
 fn only_taller_objects_shade_the_top_of_a_wall() {
     // Off the diagonal, so that x and y cannot be mixed up.
