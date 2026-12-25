@@ -169,7 +169,12 @@ never depends on the order of earlier updates.
   walls all of that fades to nothing. Where ground of several heights or a block
   touches one line of points, the line has a point at each, so no face ends
   along the middle of another's edge. Rock draws back from its
-  edges and never reaches over the ground beside it. Light, sight and picking keep to tiles.
+  edges and never reaches over the ground beside it. Where it runs diagonally
+  over the tiles, the outward corner of each step is drawn back most of the way
+  to the line between the inward corners beside it. That corner and the points
+  near it touch no other rock, so its tile may decide it alone. A cut tile is
+  still a whole tile to everything else: it blocks the way and the sight, and
+  the ground that shows in front of it is its own, in its light. Light, sight and picking keep to tiles.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least

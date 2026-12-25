@@ -171,6 +171,7 @@ impl Map {
         for ((from, to), count) in edges {
             // Points move by up to a third of a tile, so look that far around.
             let beside = [from, to].map(|[x, y, _]| {
+                let own = self.at([x.div_euclid(UNIT), y.div_euclid(UNIT)]).floor;
                 let near = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(|[a, b]| {
                     let away = UNIT * 36 / 100;
                     let at = [
@@ -184,7 +185,9 @@ impl Map {
                         _ => tile.floor,
                     }
                 });
-                near.into_iter().fold(f32::MIN, f32::max)
+                let near = near.into_iter().fold(f32::MIN, f32::max);
+                // A cut corner stands on its own tile's ground.
+                if near == f32::MIN { own } else { near }
             });
             #[allow(clippy::cast_possible_truncation)]
             let stands = (beside[0].min(beside[1]) * 64.0) as i64;
@@ -529,10 +532,76 @@ fn rock_far_away_is_as_exact() {
     assert_eq!(left, edge([1, 1], 0.0));
 }
 
+/// Only corners of a staircase are cut: by all if both sides end after one tile,
+/// by half if one of them goes on.
+#[test]
+fn corners_of_staircases_are_cut() {
+    let cut = |rows: &[&str], at| {
+        let map = Map::drawn(rows);
+        let cut = Rock::new(&map.shape(at, 0.0), at, 1_881).cut;
+        cut.map(|cut| (cut.way, cut.strength))
+    };
+    let stairs = ["###", "##.", "#.."];
+    assert_eq!(cut(&stairs, [1, 1]), Some(([1, 1], CUT)));
+    assert_eq!(cut(&["###", ".##", "..#"], [1, 1]), Some(([-1, 1], CUT)));
+    assert_eq!(cut(&["#..", "##.", "###"], [1, 1]), Some(([1, -1], CUT)));
+    assert_eq!(cut(&["..#", ".##", "###"], [1, 1]), Some(([-1, -1], CUT)));
+    // One tile thick.
+    assert_eq!(cut(&["#..", "##.", ".##"], [1, 1]), Some(([1, -1], CUT)));
+    // Steps of two tiles.
+    assert_eq!(cut(&["###", "##.", "..."], [1, 1]), Some(([1, 1], CUT / 2)));
+    for whole in [
+        ["...", ".#.", "..."], // A pillar,
+        [".#.", ".#.", "..."], // the end of a wall,
+        ["##.", "##.", "..."], // a right-angled corner,
+        ["###", "##B", "#.."], // and masonry, other ground and a straight
+        ["###", "##2", "#.."], // wall beside it.
+        ["###", "###", "..."],
+    ] {
+        assert_eq!(cut(&whole, [1, 1]), None, "{whole:?}");
+    }
+    let map = Map::drawn(&stairs);
+    let foot = map
+        .surface([1, 1])
+        .into_iter()
+        .flatten()
+        .filter(|at| at[2] < 0);
+    let farthest = foot.map(|[x, y, _]| x + y - 2 * UNIT).max().unwrap();
+    // Both sides start at the line, one tile from the corner across.
+    assert!((UNIT..UNIT * 13 / 10).contains(&farthest), "{farthest}");
+}
+
+/// Along the view, a cut wall has far sides that turn towards the viewer.
+#[test]
+fn far_sides_are_built_only_where_they_are_seen() {
+    let far = |map: &Map| {
+        let faces = map.rocks().into_iter().flat_map(|at| map.faces(at));
+        faces.filter(|face| face.light_tile.contains(&-1)).count()
+    };
+    let slope = Map::new(
+        [12, 12],
+        |[x, y]| {
+            if x <= y { rock(0.0, HEIGHT) } else { open(0.0) }
+        },
+    );
+    let all = slope.rocks().into_iter().map(|at| {
+        let patches = Rock::new(&slope.shape(at, 0.0), at, 1_881).patches(&SIDES[..1]);
+        patches.iter().filter(|patch| patch.side.is_some()).count()
+    });
+    let (seen, all) = (far(&slope), all.sum::<usize>());
+    assert!(seen > 10 && seen < all, "{seen} of {all}");
+    assert_eq!(
+        far(&Map::drawn(&["......", ".####.", ".####.", "......"])),
+        0
+    );
+}
+
 /// Every machine must build the same bytes.
 #[test]
 fn the_same_rock_has_the_same_bytes_everywhere() {
-    let map = Map::drawn(&["##S#r", "#..2.", "#B.##", ".r.#4"]);
+    let map = Map::drawn(&[
+        "##S#r", "#..2.", "#B.##", ".r.#4", "...##", "#..##", "##..#",
+    ]);
     let mut sum = 0xcbf2_9ce4_8422_2325_u64;
     for at in map.rocks() {
         for face in map.faces(at) {
@@ -542,7 +611,7 @@ fn the_same_rock_has_the_same_bytes_everywhere() {
             }
         }
     }
-    assert_eq!(sum, 0x2ad9_aab5_7fb7_2ad0, "{sum:#x}");
+    assert_eq!(sum, 0xce7f_2ca8_29ad_5cb3, "{sum:#x}");
 }
 
 #[test]

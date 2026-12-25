@@ -594,9 +594,12 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   its own object's base. Neighbours meet exactly if they are told the same, and
   have the same `grain` and `roughness`. So when a tile changes, `update` the
   rocks on the nine tiles around it. Rock never reaches over the ground
-  beside it; it draws back, so put ground under it too. Give rocks on raised ground or in a higher
-  storey the height of their object as `base`. Its bumps are only drawn:
-  give its tile a full body in `setWalls`, as for a block.
+  beside it; it draws back, so put ground under it too. Where rock runs
+  diagonally over the tiles, corners are cut, up to nearly half a tile, and that
+  ground shows; the tile still blocks the way and the sight as a whole. Give
+  rocks on raised ground or in a higher storey the height of their object as
+  `base`. A rock's bumps and cuts are only drawn: give its tile a full body in
+  `setWalls`, as for a block.
   An opening belongs to one tile: at the tile's edge the wall still shows its
   thickness, so openings of two tiles do not join into one. One submit builds at
   most 1,048,576 faces from shapes (`limit-exceeded`). `setProjection` with other

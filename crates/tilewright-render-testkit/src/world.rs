@@ -1031,7 +1031,7 @@ pub fn facing_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
 /// block, `S` a thin wall and `.` nothing.
 const ROCKS: [&str; 7] = [
     "####S####",
-    "#........",
+    "##.......",
     ".........",
     ".........",
     "........#",
@@ -1039,7 +1039,7 @@ const ROCKS: [&str; 7] = [
     "##B......",
 ];
 
-/// [`lit_world_scene`] with natural rock: a cave's corner with a wall in it, rock
+/// [`lit_world_scene`] with natural rock: a cave's cut corner with a wall in it, rock
 /// beside a block, and a lone pillar.
 ///
 /// # Errors

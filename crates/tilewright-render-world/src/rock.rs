@@ -34,6 +34,12 @@ const FINE: i64 = 64;
 /// bumps have room.
 const BACK: i64 = 500;
 const SLOWS: i64 = 600;
+/// How far out the line of a cut corner lies, between its inward corners, which
+/// fill up by 635, and a straight wall.
+const CUT_ROUND: i64 = 300;
+/// How far a corner is cut towards that line, to 256: 0.85. On the line itself
+/// it would leave half a tile of ground that nobody can walk on.
+const CUT: i64 = 218;
 /// How far a foot reaches below its ground, as [`super::SEAM_BLEED_PX`].
 const BLEED: i64 = FINE;
 /// What surrounds a point is looked at in quarters of a tile, this many away.
@@ -83,7 +89,8 @@ pub struct RockTile {
 /// shows its top and its sides towards the viewer, each beside something lower.
 ///
 /// It draws back from the ground beside it, by up to a third of a tile, and never
-/// reaches over that ground. How far follows from its place in the world, so it
+/// reaches over that ground. Where rock runs diagonally over the tiles, it cuts
+/// their outward corners, so that they show a slanting wall and not a staircase. How far follows from its place in the world, so it
 /// repeats nowhere, and neighbours of the same grain and roughness make one surface.
 ///
 /// Only the tiles around a changed one change with it.
@@ -198,6 +205,8 @@ struct Spot {
     round: i64,
     /// How much it may move, to 4,096: nothing beside something flat.
     free: i64,
+    /// How far a cut corner moves it, in [`UNIT`]s.
+    cut: [i64; 2],
     /// Quarters to the nearest place that is not filled, up to [`REACH`].
     deep: i64,
     /// Height of the rock, before its lumps.
@@ -265,6 +274,68 @@ struct Rock {
     step: i64,
     /// To 256.
     rough: i64,
+    cut: Option<Cut>,
+}
+
+/// An outward corner of a staircase of rock, which stands for a slanting wall.
+/// It is drawn back towards the line between the inward corners beside it. All
+/// points that move are the tile's own, so no neighbour has to know.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    /// The way from the tile's middle to the corner: 1 or -1 along each axis.
+    way: [i64; 2],
+    /// How far towards the line, to 256.
+    strength: i64,
+}
+
+impl Cut {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 8.
+    fn new(kinds: &[RockTile; 9], floors: &[i64; 9]) -> Option<Self> {
+        let index = |[x, y]: [i64; 2]| (4 + x + 3 * y) as usize;
+        let rock = |at| kinds[index(at)].kind == RockKind::Rock;
+        // The ground of the tile shows then, so it has to go on beside it.
+        let open = |at| {
+            let kind = kinds[index(at)].kind;
+            kind != RockKind::Rock && kind != RockKind::Block && floors[index(at)] == floors[4]
+        };
+        [[-1, -1], [1, -1], [-1, 1], [1, 1]]
+            .into_iter()
+            .find(|[x, y]| {
+                [[*x, 0], [0, *y], [*x, *y]].into_iter().all(open) && rock([-x, 0]) && rock([0, -y])
+            })
+            .and_then(|[x, y]| {
+                // Sides that end in an inward corner after this one tile.
+                let ends = i64::from(rock([x, -y])) + i64::from(rock([-x, y]));
+                (ends > 0).then(|| Self {
+                    way: [x, y],
+                    strength: CUT * ends / 2,
+                })
+            })
+    }
+
+    /// Where a point lies from the two open sides, in quarters, unless it is
+    /// shared with another tile.
+    fn inside(&self, at: [i64; 2]) -> Option<[i64; 2]> {
+        let [a, b] = [0, 1].map(|axis| {
+            if self.way[axis] > 0 {
+                QUARTERS - at[axis]
+            } else {
+                at[axis]
+            }
+        });
+        (a < QUARTERS && b < QUARTERS).then_some([a, b])
+    }
+
+    /// How far a point moves along each axis, in [`UNIT`]s. The outline moves in
+    /// proportion to its way to the line, and the top behind it makes room.
+    fn moves(&self, [a, b]: [i64; 2]) -> i64 {
+        let quarters = if a == 0 || b == 0 {
+            4 * (QUARTERS - a - b).max(0)
+        } else {
+            (2 * QUARTERS - a - b) * (QUARTERS - a.max(b)).min(2)
+        };
+        quarters * self.strength * (UNIT / QUARTERS) / (8 * 256)
+    }
 }
 
 impl Rock {
@@ -277,10 +348,12 @@ impl Rock {
         } else {
             37
         };
+        let floors = shape.around.map(|tile| height(tile.floor));
         Self {
             tile,
+            cut: Cut::new(&shape.around, &floors),
             kinds: shape.around,
-            floors: shape.around.map(|tile| height(tile.floor)),
+            floors,
             tops: shape.around.map(|tile| height(tile.top)),
             tall,
             row: (tall * row / 64).max(1),
@@ -373,7 +446,19 @@ impl Rock {
                 }
             }
         }
-        let length = (way[0] * way[0] + way[1] * way[1]).isqrt();
+        let mut length = (way[0] * way[0] + way[1] * way[1]).isqrt();
+        let mut round = (2 * filled - WHOLE) * 1_270 / WHOLE;
+        let free = ease(flat * UNIT / REACH);
+        let mut moves = [0; 2];
+        if let Some((cut, inside)) = self.cut.and_then(|cut| Some((cut, cut.inside(at)?))) {
+            // On the line it would be a point of a straight wall.
+            round += (CUT_ROUND - round) * cut.strength / 256;
+            moves = cut.way.map(|way| -way * cut.moves(inside) * free / 4_096);
+            for (way, out) in way.iter_mut().zip(cut.way) {
+                *way += (out * length * 181 / 256 - *way) * cut.strength / 256;
+            }
+            length = (way[0] * way[0] + way[1] * way[1]).isqrt();
+        }
         let touching = Self::touching(at);
         let around = touching.iter().filter_map(|index| self.surface(*index));
         let foot = around.clone().min();
@@ -389,8 +474,9 @@ impl Rock {
             way,
             // As good as none where rocks touch only at a corner.
             length: if length < 5_184 { 0 } else { length },
-            round: (2 * filled - WHOLE) * 1_270 / WHOLE,
-            free: ease(flat * UNIT / REACH),
+            round,
+            free,
+            cut: moves,
             deep,
             top: self.height(at),
             foot: foot.unwrap_or(self.floors[4]),
@@ -457,7 +543,7 @@ impl Rock {
             if spot.length == 0 {
                 at
             } else {
-                at + spot.way[axis] * out / spot.length
+                at + spot.cut[axis] + spot.way[axis] * out / spot.length
             }
         })
     }
@@ -707,7 +793,13 @@ impl Builder {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
         let base = f64::from(shape.base);
-        for patch in rock.patches(&[Side::East, Side::South]) {
+        // Where a cut corner lies along the view, bumps turn some of a far side
+        // towards the viewer. Those come first, as everything else covers them.
+        let mut patches = rock.patches(&[Side::North, Side::West, Side::East, Side::South]);
+        let far = |patch: &Patch| matches!(patch.side, Some(Side::North | Side::West));
+        patches.retain(|patch| !far(patch) || self.faces_viewer(patch));
+        patches.sort_by_key(|patch| !far(patch));
+        for patch in patches {
             let own = look(&patch.corners, rock.tall as f64);
             let points = patch.corners.map(|corner| {
                 let [x, y] = [0, 1].map(|axis| corner.at[axis] as f64 / UNIT as f64);
@@ -735,6 +827,19 @@ impl Builder {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether some of a patch is seen from outside.
+    #[allow(clippy::cast_precision_loss)] // Far below 2^52.
+    fn faces_viewer(&self, patch: &Patch) -> bool {
+        let [a, b, c, d] = patch.corners.map(|corner| {
+            let [x, y] = [0, 1].map(|axis| corner.at[axis] as f64 / UNIT as f64);
+            self.seen([1.0; 2], [x, y], corner.at[2] as f64 / FINE as f64)
+        });
+        let turns = |[a, b, c]: [[f64; 2]; 3]| {
+            (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > SLACK
+        };
+        turns([a, b, c]) || turns([a, c, d])
     }
 
     /// Where art that lies flat on the screen is at a point, in repeats.

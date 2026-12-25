@@ -266,7 +266,7 @@ export function addShapes(world, textures) {
   }
 }
 
-const ROCKS = ['####S####', '#........', '.........', '.........', '........#', '#........', '##B......'];
+const ROCKS = ['####S####', '##.......', '.........', '.........', '........#', '#........', '##B......'];
 
 /** Turns `litWorld` into testkit's `rock_world_scene`. */
 export function addRock(world, textures) {
