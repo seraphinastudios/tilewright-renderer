@@ -54,7 +54,7 @@ use large::{AllStrips, Part, TILE_QUADS, TilePiece};
 use levels::{cut_away, levels_ok, sight_ok};
 use light::{LightCache, TILE_OFFSET, level_name, light_ok, light_quads};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     sync::Arc,
 };
@@ -1252,6 +1252,7 @@ fn emit_scene(
         cuts,
         strips,
     } = order;
+    let mut worked: HashMap<(u32, bool), Vec<(Part, Quad)>> = HashMap::new();
     for (order, draw) in draws.iter().enumerate() {
         let object = objects
             .get(draw.object as usize)
@@ -1265,35 +1266,94 @@ fn emit_scene(
         let last_pixels = matches!(draw.part, Part::LastPixels(..));
         let found = storeys::find(cuts, draw.object);
         let strips = large::find(strips, draw.object);
-        let mut cutter = (found.is_some() || strips.is_some())
-            .then(|| projector.cutter(view, objects, cut, object, found, strips, draw.part, check))
-            .flatten();
-        if cutter.is_none() && last_pixels {
-            continue;
-        }
-        // A faded object draws once: its repeat would composite over it.
-        let visible = sight.opacity >= 1.0 || (sight.opacity > 0.0 && !draw.repeat);
-        // Faces do not change with the frame.
-        let faces = projector.emit_faces(
-            view,
-            object,
-            painter_order,
-            draw.repeat,
-            sight,
-            visible.then_some(&mut quads),
-        )?;
+        let split = strips.is_some() && !last_pixels;
+        // Strips of one object are parts of the same quads: its first draw
+        // works out all of them.
+        let key = (draw.object, draw.repeat);
         let first = quads.len();
-        let mut costliest = projector.emit(
-            view,
-            object,
-            shown,
-            draw.part,
-            painter_order,
-            draw.repeat,
-            sight,
-            cutter.as_mut(),
-            visible.then_some(&mut quads),
-        )?;
+        if !split || !worked.contains_key(&key) {
+            let part = if split { Part::Whole } else { draw.part };
+            let mut cutter = (found.is_some() || strips.is_some())
+                .then(|| projector.cutter(view, objects, cut, object, found, strips, part, check))
+                .flatten();
+            if cutter.is_none() && last_pixels {
+                continue;
+            }
+            // A faded object draws once: its repeat would composite over it.
+            let visible = sight.opacity >= 1.0 || (sight.opacity > 0.0 && !draw.repeat);
+            // Faces do not change with the frame.
+            let faces = projector.emit_faces(
+                view,
+                object,
+                painter_order,
+                draw.repeat,
+                sight,
+                visible.then_some(&mut quads),
+            )?;
+            let mut made = Vec::new();
+            let target = if split { &mut made } else { &mut quads };
+            let mut costliest = projector.emit(
+                view,
+                object,
+                shown,
+                part,
+                painter_order,
+                draw.repeat,
+                sight,
+                cutter.as_mut(),
+                visible.then_some(target),
+            )?;
+            if let Some(cutter) = cutter.as_mut().filter(|_| split) {
+                let parts = std::mem::take(&mut cutter.parts);
+                worked.insert(key, parts.into_iter().zip(made).collect());
+            }
+            if check && !draw.repeat {
+                let mut pieces = cutter.as_ref().map_or(0, |cutter| cutter.pieces);
+                // Frames of other kinds give other quads at another clock, so
+                // check those quads too, without drawing them.
+                if animation.frames.len() > 1 {
+                    let mut kinds =
+                        HashSet::from([projector.kind(object, shown, cutter.is_some())]);
+                    for frame in &animation.frames {
+                        if kinds.insert(projector.kind(object, *frame, cutter.is_some())) {
+                            if let Some(cutter) = &mut cutter {
+                                cutter.restart();
+                            }
+                            let samples = projector.emit(
+                                view,
+                                object,
+                                *frame,
+                                part,
+                                painter_order,
+                                false,
+                                sight,
+                                cutter.as_mut(),
+                                None,
+                            )?;
+                            costliest = costliest.max(samples);
+                            pieces = pieces.max(cutter.as_ref().map_or(0, |cutter| cutter.pieces));
+                        }
+                    }
+                }
+                let draws = projector.draws(object) as u64;
+                raster_samples = raster_samples
+                    .saturating_add(costliest.saturating_add(faces).saturating_mul(draws));
+                let shows_through = object.show_through > 0.0 && !last_pixels;
+                most_quads = most_quads.saturating_add(pieces * (1 + usize::from(shows_through)));
+                if raster_samples > limits.maximum_raster_samples
+                    || most_quads > limits.maximum_quads
+                {
+                    return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+                }
+            }
+        }
+        if let Some(made) = worked.get(&key).filter(|_| split) {
+            let own = made.iter().filter(|(part, _)| *part == draw.part);
+            quads.extend(own.map(|(_, quad)| Quad {
+                painter_order,
+                ..*quad
+            }));
+        }
         // Art the cutaway opens is itself in the way.
         if object.show_through > 0.0 && !draw.repeat && !last_pixels && !sight.cut {
             copies.extend(
@@ -1302,42 +1362,6 @@ fn emit_scene(
                     .filter(|quad| quad.reveal == Reveal::Seen)
                     .map(|quad| shown_through(quad, object.show_through, draws.len())),
             );
-        }
-        if check && !draw.repeat {
-            let mut pieces = cutter.as_ref().map_or(0, |cutter| cutter.pieces);
-            // Frames of other kinds give other quads at another clock, so
-            // check those quads too, without drawing them.
-            if animation.frames.len() > 1 {
-                let mut kinds = HashSet::from([projector.kind(object, shown, cutter.is_some())]);
-                for frame in &animation.frames {
-                    if kinds.insert(projector.kind(object, *frame, cutter.is_some())) {
-                        if let Some(cutter) = &mut cutter {
-                            cutter.restart();
-                        }
-                        let samples = projector.emit(
-                            view,
-                            object,
-                            *frame,
-                            draw.part,
-                            painter_order,
-                            false,
-                            sight,
-                            cutter.as_mut(),
-                            None,
-                        )?;
-                        costliest = costliest.max(samples);
-                        pieces = pieces.max(cutter.as_ref().map_or(0, |cutter| cutter.pieces));
-                    }
-                }
-            }
-            let draws = projector.draws(object) as u64;
-            raster_samples = raster_samples
-                .saturating_add(costliest.saturating_add(faces).saturating_mul(draws));
-            let shows_through = object.show_through > 0.0 && !last_pixels;
-            most_quads = most_quads.saturating_add(pieces * (1 + usize::from(shows_through)));
-            if raster_samples > limits.maximum_raster_samples || most_quads > limits.maximum_quads {
-                return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
-            }
         }
         if quads.len() + copies.len() > limits.maximum_quads {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));

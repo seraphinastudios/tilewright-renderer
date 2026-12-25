@@ -410,6 +410,7 @@ impl Projector {
             shown,
             check,
             pieces: 0,
+            parts: Vec::new(),
             next: 0,
         })
     }
@@ -478,7 +479,8 @@ impl Projector {
             })
         });
         let sorts = cutter.strips.map_or((0, 0), |strips| {
-            match index.min(usize::from(strips.counts[side]) - 1) {
+            let last = usize::from(strips.counts[side]) - 1;
+            match u16::try_from(index.min(last)).unwrap_or(u16::MAX) {
                 0 => (0, 0),
                 slot => (side, slot),
             }
@@ -609,7 +611,13 @@ impl Projector {
                     clip(&mut lower, |at| under(at) - CUT_TIE_OFFSET_PX);
                 }
                 for (index, shape) in [&shape, &band, &lower].into_iter().enumerate() {
-                    let sorts = |side, slot| strip.sorts == (side, usize::from(slot));
+                    let part = match index {
+                        0 => Part::Strip(strip.sorts.0, strip.sorts.1),
+                        1 => Part::Band(strip.sorts.0, strip.sorts.1),
+                        _ if cutter.strips.is_some_and(|strips| strips.underfoot) => Part::Low,
+                        // The front strip of other art lies as far in front.
+                        _ => Part::Strip(0, 0),
+                    };
                     let wanted = match cutter.shown {
                         Part::LastPixels(side, slot, floor) => {
                             index == 0
@@ -617,16 +625,7 @@ impl Projector {
                                 && strip.slot == usize::from(slot)
                                 && (slot == 0 || strip.side == side)
                         }
-                        Part::Strip(side, slot) if index == 0 => sorts(side, slot),
-                        Part::Band(side, slot) => index == 1 && sorts(side, slot),
-                        // The front strip of other art lies as far in front.
-                        Part::Strip(_, slot) => {
-                            index == 2
-                                && slot == 0
-                                && cutter.strips.is_some_and(|strips| !strips.underfoot)
-                        }
-                        Part::Low => index == 2,
-                        Part::Whole | Part::Tile(_) => true,
+                        _ => true,
                     };
                     if wanted {
                         cost = cost.saturating_add(self.piece_cost(shape, quad.glow));
@@ -638,11 +637,14 @@ impl Projector {
                     for start in (1..shape.len().saturating_sub(1)).step_by(2) {
                         let last = (start + 2).min(shape.len() - 1);
                         let points = [0, start, start + 1, last].map(|index| shape[index]);
-                        let part = cutter.next()?;
+                        let number = cutter.next()?;
                         if wanted {
                             let at = points.map(|point| point.at);
-                            let piece = piece(&quad, quad.part & REPEAT_PARTS | part, points);
+                            let piece = piece(&quad, quad.part & REPEAT_PARTS | number, points);
                             self.push(quads.as_deref_mut(), piece, at, span, true)?;
+                            if let Some(quads) = quads.as_deref().filter(|_| split) {
+                                cutter.parts.resize(quads.len(), part);
+                            }
                         }
                     }
                 }
@@ -692,6 +694,9 @@ pub(crate) struct Cutter {
     /// How many quads this draw takes at most, wherever the object lies. Known
     /// only with `check`.
     pub pieces: usize,
+    /// The part each quad belongs to, if the object draws in strips. All of
+    /// them are worked out at once.
+    pub parts: Vec<Part>,
     /// The number of the next piece in view. Both kinds of draws count all.
     next: u16,
 }
@@ -748,7 +753,7 @@ struct Strip {
     /// this strip, if it does not draw last.
     low: Option<[[f64; 2]; 2]>,
     /// The side and number of the strip it sorts with.
-    sorts: (usize, usize),
+    sorts: (usize, u16),
     /// Which side of the front corner it lies on.
     side: usize,
     floor: Option<u32>,
