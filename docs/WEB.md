@@ -410,8 +410,9 @@ renderer.submitWorld(world, { clockMillis });
   of other sizes: single pixels at zooms with many decimals, and 2 of 255 steps of
   colour with linear sampling.
 - **When the texture store is full**, the library makes do with what it holds
-  and tries for more after ten seconds. A sheet that does not fit clears pictures
-  that nobody shows, and is tried again like any that fails.
+  and tries for more after ten seconds. A sheet that does not fit clears
+  pictures that nobody shows and is offered again at once. If it still does not
+  fit, it is tried again like any that fails.
 - **Sheets** stay in the texture store, where they and the pictures share its
   256 MiB. Those not loaded by `loadSheets` load when first needed. All must be
   PNG files, which `decodeSheet` reads, so soft edges keep their colour. A sheet

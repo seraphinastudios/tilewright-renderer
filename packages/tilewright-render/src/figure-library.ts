@@ -216,8 +216,6 @@ export class FigureLibrary {
   #full = { bytes: Infinity, until: 0 };
   readonly #heldIds: Set<number>;
   #nextId: number;
-  /** Bytes of sheets that the store has refused since the last `work`. */
-  #wanted = 0;
   #bytes = 0;
   #sheetBytes = 0;
   #turn = 0;
@@ -502,18 +500,32 @@ export class FigureLibrary {
     return Math.min(full, this.#maximumBytes);
   }
 
-  /**
-   * Removes what nobody shows while there is more than there may be, or while a
-   * refused sheet, which is tried again later, needs the room.
-   */
+  /** Removes what nobody shows while there is more than there may be. */
   #trim(): void {
-    const limit = Math.min(this.#limit(), this.#bytes - this.#wanted);
-    this.#wanted = 0;
+    const limit = this.#limit();
     for (const picture of this.#pictures) {
       if (this.#bytes <= limit || picture.users > 0) {
         break;
       }
       this.#remove(picture);
+    }
+  }
+
+  /**
+   * Removes `bytes` of what nobody shows, if there is so much, for a sheet. That
+   * arrives between two calls of `work`, when a picture given out since the last
+   * one is not counted as shown yet.
+   */
+  #clearFor(bytes: number): void {
+    const limit = this.#bytes - bytes;
+    const given = new Set([...this.#asked].map(({ shown }) => shown));
+    for (const picture of this.#pictures) {
+      if (this.#bytes <= limit) {
+        break;
+      }
+      if (picture.users === 0 && !given.has(picture)) {
+        this.#remove(picture);
+      }
     }
   }
 
@@ -816,17 +828,27 @@ export class FigureLibrary {
       if (failed) {
         throw failed.reason;
       }
-      while (!this.#ended.signal.aborted && !this.#upload(sheet, kept)) {
+      let cleared = false;
+      while (!this.#ended.signal.aborted) {
+        try {
+          if (this.#upload(sheet, kept)) {
+            break;
+          }
+        } catch (error) {
+          if (cleared || TilewrightError.from(error).code !== 'limit-exceeded') {
+            throw error;
+          }
+          // Offered again at once: by the next `work`, pictures may take the room.
+          cleared = true;
+          this.#clearFor(size[0] * size[1] * 4 * kept.length);
+          continue;
+        }
         await new Promise((resolve) => setTimeout(resolve, BUSY_MILLIS));
       }
     } catch (error) {
       if (!this.#ended.signal.aborted) {
         sheet.retryAt = performance.now() + RETRY_MILLIS;
-        const failure = TilewrightError.from(error);
-        if (failure.code === 'limit-exceeded') {
-          this.#wanted += size[0] * size[1] * 4 * kept.length;
-        }
-        this.#tell(failure);
+        this.#tell(TilewrightError.from(error));
       }
     }
   }

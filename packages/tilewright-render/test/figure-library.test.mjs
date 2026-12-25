@@ -1255,6 +1255,53 @@ test('a sheet that does not fit keeps nobody else away', async (context) => {
   assert.ok(state.frame(crowd, 99).at(-6).points.has('left_ring.tip'));
 });
 
+test('a sheet takes the room of pictures that nobody shows, whoever turns', async (context) => {
+  const json = file();
+  json.sheets[1].guide = 'ring.guide.png';
+  const state = await subject(context, { load: false }, { json });
+  const people = state.people(5);
+  state.facing(people, 1);
+  state.facing(people, 1);
+  await settle();
+  for (const facing of [1, 2, 2, 3, 3, 4, 4, 5, 5]) {
+    state.facing(people, facing);
+  }
+  assert.equal(state.library.state().strips, 25);
+  // The store is full, and the ring's two sheets take as much as nine pictures.
+  state.sheetBytes = 4.5 * ONE;
+  state.store = 25 * ONE;
+  const wearer = state.library.figure({ body: 'man', parts: [{ shape: 'left_ring' }] });
+  const crowd = [wearer, ...people];
+  state.frame(crowd, 99, 5);
+  // The sheets arrive after everybody has turned back to the oldest pictures.
+  state.library.work(99);
+  wearer.strip('stand', 5);
+  const strips = people.map((figure) => figure.strip('stand', 1));
+  await settle();
+  assert.ok(strips.every((strip) => strip.facing === 1 && state.held.has(strip.texture.id)));
+  assert.deepEqual([state.library.state().strips, state.library.state().sheets], [16, 4]);
+  assert.deepEqual(state.errors, []);
+  state.frame(crowd, 99, 1);
+  assert.ok(state.frame(crowd, 99, 1)[0].points.has('left_ring.tip'));
+});
+
+test('a sheet that arrives between work and asking takes nothing that shows', async (context) => {
+  const state = await subject(context, { load: false });
+  const people = state.people(5);
+  state.facing(people, 4);
+  state.facing(people, 4);
+  await settle();
+  const strips = state.frame(people, 99);
+  state.sheetBytes = 2 * ONE;
+  state.store = 5 * ONE;
+  state.library.figure({ body: 'man', parts: [{ shape: 'left_ring' }] }).strip('stand', 4);
+  people.forEach((figure) => figure.strip('stand', 4));
+  state.library.work(99);
+  await settle();
+  assert.ok(strips.every((strip) => state.held.has(strip.texture.id)));
+  assert.deepEqual(state.errors, ['limit-exceeded']);
+});
+
 test('only those are counted as waiting for room who do now', async (context) => {
   const state = await subject(context, { maximumBytes: 5 * ONE });
   const people = state.people(20);
