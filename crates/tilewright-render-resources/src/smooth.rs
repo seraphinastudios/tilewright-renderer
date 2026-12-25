@@ -46,7 +46,6 @@ pub fn holds_uvs(quad: &Quad) -> bool {
 /// The lowest and the highest shade of a quad's corners. A pixel's centre can
 /// lie far outside a quad seen nearly edge-on, for the shade to run on to any
 /// value, so quads that hold their texture coordinates hold it between these.
-/// Upright rectangles do not: they are never that thin where shades differ.
 #[must_use]
 pub fn shade_bounds(shades: [f32; 4]) -> [f32; 2] {
     let [first, rest @ ..] = shades;
@@ -83,7 +82,9 @@ pub fn for_each_smooth_pixel(
     let lights = quad.light.map(|light| light.at);
     let waters = quad.water.map(|water| water.at);
     let reliefs = relief.map(|relief| relief.ways.map(|ways| ways.map(relief::stored_way)));
-    let rect = quad.aligned_rect();
+    let [low, high] = shade_bounds(shades);
+    // As GPUs draw it: there the bounds take the rectangle's place.
+    let rect = quad.aligned_rect().filter(|_| !held || low == high);
     for triangle in [[0_usize, 1, 2], [0, 2, 3]] {
         let mut order = triangle;
         let mut points = triangle.map(|corner| {
@@ -145,12 +146,7 @@ pub fn for_each_smooth_pixel(
                         shades[0]
                     } else {
                         let shade = blend(shades);
-                        if held && rect.is_none() {
-                            let [low, high] = shade_bounds(shades);
-                            shade.clamp(low, high)
-                        } else {
-                            shade
-                        }
+                        if held { shade.clamp(low, high) } else { shade }
                     },
                     light: lights.map_or([0.0; 3], |at| {
                         std::array::from_fn(|axis| blend(at.map(|at| at[axis])))
@@ -234,28 +230,31 @@ mod tests {
         }
     }
 
-    /// A sliver whose shade runs from 1 to 0.5 over a quarter of a pixel.
+    /// Slivers, slanted and upright, whose shade runs from 1 to 0.5 over a
+    /// quarter of a pixel.
     #[test]
     fn a_shade_stays_between_those_of_the_corners() {
-        let mut quad = quad([[0.0, 1.0], [12.0, 1.0], [12.0, 1.25], [0.0, 1.25]]);
-        quad.positions = quad.positions.map(|[x, y]| [x, x.mul_add(0.01, y)]);
-        quad.shade = [1.0, 1.0, 0.5, 0.5];
-        let mut shades = Vec::new();
-        for_each_smooth_pixel(
-            &quad,
-            None,
-            &SMOOTH_SAMPLES,
-            12,
-            4,
-            |_, _, _, _, surface| {
-                shades.push(surface.shade);
-            },
-        );
-        assert!(!shades.is_empty());
-        assert!(
-            shades.iter().all(|shade| (0.5..=1.0).contains(shade)),
-            "{shades:?}"
-        );
+        for slant in [0.01, 0.0] {
+            let mut quad = quad([[0.0, 1.0], [12.0, 1.0], [12.0, 1.25], [0.0, 1.25]]);
+            quad.positions = quad.positions.map(|[x, y]| [x, x.mul_add(slant, y)]);
+            quad.shade = [1.0, 1.0, 0.5, 0.5];
+            let mut shades = Vec::new();
+            for_each_smooth_pixel(
+                &quad,
+                None,
+                &SMOOTH_SAMPLES,
+                12,
+                4,
+                |_, _, _, _, surface| {
+                    shades.push(surface.shade);
+                },
+            );
+            assert!(!shades.is_empty());
+            assert!(
+                shades.iter().all(|shade| (0.5..=1.0).contains(shade)),
+                "{shades:?}"
+            );
+        }
     }
 
     /// A quad three eighths of a pixel into one: only the sample left of that

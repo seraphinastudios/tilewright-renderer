@@ -102,7 +102,7 @@ With smooth edges on:
 | --- | --- |
 | Semantic, depth and coverage planes, picking | One sample at the pixel's centre, as ever. The quads carry the quarter pixel, so a click finds what is seen there; a pixel an edge crosses belongs to what covers its centre. |
 | Art | Read once a pixel, at its centre. Where the centre lies outside the quad, art whose coordinates stay within 0 to 1 is held at its edge, so neither a clear pixel nor the next frame of a sheet shows. Where a wall's edge crosses the edge of a ground picture, a pixel can show a little of the tile behind. |
-| Shade, light, relief, contact shadows, water | Worked out once a pixel too, for the samples the quad covers. The shade of slanted quads stays between those of its corners. |
+| Shade, light, relief, contact shadows, water | Worked out once a pixel too, for the samples the quad covers. The shade stays between those of the quad's corners. |
 | Particles | Worked out at the pixel's centre and drawn into all of its samples, so a particle keeps its own soft edge. |
 | Glow, spots | Fade out within their quads, whose edges are clear. |
 | Showing through, cutaways, fog | The marks that say what covers a thing are kept for every sample, so its outline is smooth where a wall cuts it. |

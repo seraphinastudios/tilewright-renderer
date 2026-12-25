@@ -2794,7 +2794,7 @@ struct FrameWork {
     readback_bytes: u64,
 }
 
-#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss, clippy::float_cmp)]
 fn vertices(
     scene: &SceneBundle,
     prepared: &[PreparedSprite],
@@ -2831,31 +2831,30 @@ fn vertices(
             positions: quad.positions.map(|point| point.map(subpixel_position)),
             ..*quad
         };
-        let (mut screen_rect, uv_rect) =
-            snapped.aligned_rect().map_or(([0.0; 4], [0.0; 4]), |rect| {
-                flags |= FLAG_ALIGNED;
-                (
-                    [rect.left, rect.top, rect.right, rect.bottom],
-                    [
-                        rect.uv_min[0],
-                        rect.uv_min[1],
-                        rect.uv_max[0],
-                        rect.uv_max[1],
-                    ],
-                )
-            });
-        if smooth && quad.layer != Layer::Interface && holds_uvs(quad) {
+        let held = smooth && quad.layer != Layer::Interface && holds_uvs(quad);
+        let shades = quad.shade.map(packed_shade);
+        let [low, high] = shade_bounds(shades.map(f32::from)).map(|shade| shade / SHADE_STEPS);
+        // A held quad whose shade changes has its bounds in the rectangle's place.
+        let rect = snapped.aligned_rect().filter(|_| !held || low == high);
+        let (screen_rect, uv_rect) = rect.map_or(([low, high, 0.0, 0.0], [0.0; 4]), |rect| {
+            flags |= FLAG_ALIGNED;
+            (
+                [rect.left, rect.top, rect.right, rect.bottom],
+                [
+                    rect.uv_min[0],
+                    rect.uv_min[1],
+                    rect.uv_max[0],
+                    rect.uv_max[1],
+                ],
+            )
+        });
+        if held {
             flags |= FLAG_HELD;
-            if flags & FLAG_ALIGNED == 0 {
-                let shades = quad.shade.map(|shade| f32::from(packed_shade(shade)));
-                let [low, high] = shade_bounds(shades).map(|shade| shade / SHADE_STEPS);
-                screen_rect = [low, high, 0.0, 0.0];
-            }
         }
         if quad.spot {
             flags |= FLAG_SPOT;
         }
-        let shades = quad.shade.map(|shade| u32::from(packed_shade(shade)));
+        let shades = shades.map(u32::from);
         if shades
             .iter()
             .any(|shade| *shade != u32::from(packed_shade(1.0)))
