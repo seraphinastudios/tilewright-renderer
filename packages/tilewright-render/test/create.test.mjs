@@ -37,9 +37,9 @@ const lost = (message, code = 'device-lost') => new TilewrightError(code, messag
 
 test('the first backend that works is used', async (t) => {
   const { tried, canvas } = browser(t);
-  const made = await createRenderer(canvas, { width: 5, height: 6, wasm: { full: 'x' } });
+  const made = await createRenderer(canvas, { width: 5, height: 6, wasm: { full: 'x' }, maximumRasterSamples: 7 });
   assert.equal(made.renderer.backend, 'webgpu');
-  assert.deepEqual(made.renderer.options, { backend: 'webgpu', width: 5, height: 6, wasm: { full: 'x' } });
+  assert.deepEqual(made.renderer.options, { backend: 'webgpu', width: 5, height: 6, wasm: { full: 'x' }, maximumRasterSamples: 7 });
   assert.deepEqual([made.canvas.number, made.failures], [1, []]);
   assert.equal((await createRenderer(canvas, { backends: ['webgl2', 'webgpu'] })).renderer.backend, 'webgl2');
   assert.deepEqual(tried.map(([backend]) => backend), ['webgpu', 'webgl2']);
@@ -53,6 +53,16 @@ test('the next backend gets a new canvas, and the reason of the first is told', 
   assert.deepEqual(tried.map(([backend, { number }]) => [backend, number]), [['webgpu', 1], ['webgl2', 2]]);
   assert.equal(made.canvas, tried[1][1]);
   assert.deepEqual(made.failures, [{ backend: 'webgpu', error }]);
+});
+
+test('a limit that is not a whole number in range is refused before anything is loaded', async () => {
+  const canvas = { width: 1, height: 1 };
+  for (const maximumRasterSamples of [0, -1, 1.5, 2 ** 32 + 1, NaN, Infinity, '5', null, 5n]) {
+    await assert.rejects(TilewrightRenderer.create(canvas, { backend: 'webgl2', maximumRasterSamples }), {
+      code: 'invalid-argument',
+      message: /maximumRasterSamples/,
+    });
+  }
 });
 
 test('WebGPU without an adapter is passed over before anything is loaded', async (t) => {

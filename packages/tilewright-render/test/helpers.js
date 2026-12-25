@@ -163,6 +163,55 @@ async function windowed(renderer) {
   return { moves, different, unlinked: maximumDifference(linked, seen(whole, [0, 0])) };
 }
 
+/**
+ * What a renderer says to one picture more than fits the default limit on raster
+ * samples, all of them as large as the canvas: as a scene, and as a world where
+ * all but one lie out of view. Also when it is made again with other limits.
+ */
+async function limited(backend) {
+  const side = 256;
+  const count = 268_435_456 / side ** 2 + 1;
+  const need = count * side ** 2;
+  const submits = async (maximumRasterSamples, pictures = count) => {
+    const { renderer } = await createRenderer(() => document.createElement('canvas'), {
+      backends: [backend],
+      width: side,
+      height: side,
+      maximumRasterSamples,
+    });
+    try {
+      const texture = renderer.uploadTexture(plain(1, [255, 0, 0, 255], 64));
+      const scene = renderer.scene();
+      const world = renderer.world({ projection: { kind: 'top-down', tileSize: 16 }, camera: { center: [8, 8] } });
+      for (let id = 1; id <= pictures; id += 1) {
+        scene.sprite({ id, texture, x: 0, y: 0, width: side, height: side });
+        world.put({ id, tile: [id === 1 ? 7 : 1000, 16], anchor: 'standing', texture, scale: [8, 8] });
+      }
+      const codes = [await codeOf(() => renderer.submit(scene)), await codeOf(() => renderer.submitWorld(world))];
+      if (codes[1] !== 'none') {
+        return codes;
+      }
+      // The same world stays accepted wherever the camera goes.
+      world.setCamera({ center: [1000, 8] });
+      codes.push(await codeOf(() => renderer.submitWorld(world)));
+      world.setCamera({ center: [8, 8] });
+      renderer.submitWorld(world);
+      const { rgba } = await renderer.readFrame();
+      return [...codes, renderer.render(), rgba[(side / 2) * (side + 1) * 4]];
+    } finally {
+      renderer.destroy();
+    }
+  };
+  return {
+    without: await submits(undefined),
+    fits: await submits(undefined, count - 1),
+    raised: await submits(need),
+    short: await submits(need - 1),
+    lower: await submits(side ** 2, 2),
+    lowerFits: await submits(side ** 2, 1),
+  };
+}
+
 /** Tries `backend` on a canvas that something else has begun with, then the other. */
 async function fallBack(backend) {
   const canvases = [];
@@ -174,11 +223,15 @@ async function fallBack(backend) {
       }
       return made;
     },
-    { backends: [backend, backend === 'webgpu' ? 'webgl2' : 'webgpu'], width: 8, height: 8 },
+    { backends: [backend, backend === 'webgpu' ? 'webgl2' : 'webgpu'], width: 8, height: 8, maximumRasterSamples: 63 },
   );
   try {
-    renderer.submit(renderer.scene({ clearColor: [1, 1, 1, 1] }));
+    const texture = renderer.uploadTexture(plain(1, [255, 0, 0, 255], 8));
+    const scene = renderer.scene({ clearColor: [1, 1, 1, 1] });
+    renderer.submit(scene);
+    scene.sprite({ id: 1, texture, x: 0, y: 0, width: 8, height: 8 });
     return {
+      limited: await codeOf(() => renderer.submit(scene)),
       backend: renderer.backend,
       failed: failures.map((failure) => [failure.backend, typeof failure.error.code]),
       second: canvases.length === 2 && canvas === canvases[1],
@@ -296,6 +349,7 @@ async function run() {
     ghost,
     gone,
     fading: [more, over],
+    limits: await limited(backend),
     fallback: await fallBack(backend).catch(String),
     text: await codeOf(() => checkPng(new Blob(['not a picture, but long enough']))),
   };

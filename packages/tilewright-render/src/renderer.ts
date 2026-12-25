@@ -39,6 +39,12 @@ export interface RendererOptions {
   /** Drawing-buffer size; the canvas's current size by default. */
   readonly width?: number;
   readonly height?: number;
+  /**
+   * The most raster samples a scene or world may need, 1 to 4,294,967,296;
+   * 268,435,456 by default. It bounds overdraw, counted for every object of a
+   * world as if it were in view. More of them fail with `limit-exceeded`.
+   */
+  readonly maximumRasterSamples?: number;
 }
 
 export interface TextureUpload extends Partial<Pick<TextureIdentity, 'revision'>> {
@@ -341,6 +347,10 @@ export class TilewrightRenderer {
     const width = options.width ?? canvas.width;
     const height = options.height ?? canvas.height;
     checkTargetSize(width, height);
+    const samples = options.maximumRasterSamples;
+    if (samples !== undefined) {
+      integer(samples, 'maximumRasterSamples', 1, 2 ** 32);
+    }
     const trap = traps.get(bundle);
     if (trap !== undefined) {
       throw trap;
@@ -356,7 +366,7 @@ export class TilewrightRenderer {
     }
     return untilTrapped(
       bundle,
-      () => bindings.WebRenderer.create(canvas, width, height, backend),
+      () => bindings.WebRenderer.create(canvas, width, height, backend, samples),
       (inner) => new TilewrightRenderer(inner, bundle, width, height),
     );
   }
