@@ -7,8 +7,9 @@
  * See `docs/WEB.md`.
  */
 
-import { type BindingsModule, type Bundle, loadBindings } from './bindings.js';
+import { type BindingsModule, type Bundle, loadBindings, webgpuAdapterAvailable } from './bindings.js';
 import { TilewrightError } from './errors.js';
+import { checkTextureSize } from './limits.js';
 import {
   MAXIMUM_QUADS,
   QUAD_RECORD_BYTES,
@@ -83,6 +84,12 @@ export type {
   WallSideInput,
 } from './shapes.js';
 export type { Bundle } from './bindings.js';
+export { MAXIMUM_TEXTURE_BYTES, MAXIMUM_TEXTURE_SIDE } from './limits.js';
+export { createRenderer, type BackendFailure, type CreateOptions, type CreatedRenderer } from './create.js';
+export { Fades, type FadesOptions } from './fades.js';
+export { outline, type Outline, type OutlineLine, type OutlineOptions, type Pixels } from './outline.js';
+export { checkPng, type PngOptions } from './png.js';
+export { TileWindow, type TileArea, type TileWindowOptions, type WindowWalls } from './window.js';
 
 export type Backend = 'webgpu' | 'webgl2';
 
@@ -174,14 +181,6 @@ export interface Metrics {
   readonly frameCpuMicros: number;
 }
 
-/** Largest texture side the renderer accepts, in pixels. */
-export const MAXIMUM_TEXTURE_SIDE = 8_192;
-/**
- * Most bytes one texture may take: its RGBA8 pixels plus a 12-byte header
- * must fit one 16 MiB resource, about 4.2 megapixels.
- */
-export const MAXIMUM_TEXTURE_BYTES = 16 * 1024 * 1024;
-
 /** Rejects a drawing-buffer size that is not a positive 32-bit integer. */
 function checkTargetSize(width: number, height: number): void {
   for (const [name, side] of [
@@ -210,34 +209,6 @@ function intrinsicSize(image: CanvasImageSource): [number, number] {
   }
   const sized = image as { width: number; height: number };
   return [sized.width, sized.height];
-}
-
-/**
- * Rejects a texture size the renderer would refuse, before any pixels are
- * read or copied: `invalid-texture` for a side that is not a positive
- * integer, `limit-exceeded` above `MAXIMUM_TEXTURE_SIDE` or 16 MiB.
- */
-function checkTextureSize(width: number, height: number): void {
-  for (const [name, side] of [
-    ['width', width],
-    ['height', height],
-  ] as const) {
-    if (!Number.isInteger(side) || side < 1) {
-      throw new TilewrightError('invalid-texture', `texture ${name} must be a positive integer`);
-    }
-    if (side > MAXIMUM_TEXTURE_SIDE) {
-      throw new TilewrightError(
-        'limit-exceeded',
-        `texture ${name} ${side} exceeds ${MAXIMUM_TEXTURE_SIDE}`,
-      );
-    }
-  }
-  if (width * height * 4 + 12 > MAXIMUM_TEXTURE_BYTES) {
-    throw new TilewrightError(
-      'limit-exceeded',
-      `a ${width} × ${height} texture exceeds ${MAXIMUM_TEXTURE_BYTES} bytes`,
-    );
-  }
 }
 
 const TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype) as object;
@@ -271,19 +242,6 @@ function plainBytes(view: unknown, name: string, code: 'invalid-texture' | 'inva
 type WebRenderer = Awaited<ReturnType<BindingsModule['WebRenderer']['create']>>;
 type WebWorld = ReturnType<WebRenderer['createWorld']>;
 type WebFrame = ReturnType<WebRenderer['renderReference']>;
-
-async function webgpuAdapterAvailable(): Promise<boolean> {
-  const gpu = (globalThis.navigator as { gpu?: { requestAdapter(): Promise<unknown> } } | undefined)
-    ?.gpu;
-  if (gpu === undefined) {
-    return false;
-  }
-  try {
-    return (await gpu.requestAdapter()) != null;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Reads a binding object with `read`, then frees it. If reading throws, a

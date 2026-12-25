@@ -35,3 +35,17 @@ export function loadBindings(bundle: Bundle, wasm?: string | URL): Promise<Bindi
   }
   return promise;
 }
+
+/** Whether the browser offers a WebGPU adapter. */
+export async function webgpuAdapterAvailable(): Promise<boolean> {
+  const gpu = (globalThis.navigator as { gpu?: { requestAdapter(): Promise<unknown> } } | undefined)
+    ?.gpu;
+  if (gpu === undefined) {
+    return false;
+  }
+  try {
+    return (await gpu.requestAdapter()) != null;
+  } catch {
+    return false;
+  }
+}

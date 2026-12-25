@@ -39,7 +39,8 @@ RELEASE_VERSION = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)
 REPOSITORY = 'git+https://github.com/seraphinastudios/tilewright-renderer.git'
 
 # The TypeScript modules in src/; each ships as .js and .d.ts.
-MODULES = ('bindings', 'errors', 'index', 'scene', 'shapes', 'world')
+MODULES = ('bindings', 'create', 'errors', 'fades', 'index', 'limits', 'outline', 'png', 'scene', 'shapes',
+           'window', 'world')
 BUNDLES = ('full', 'webgpu')
 BUNDLE_FILES = ('tilewright_render_web.js', 'tilewright_render_web.d.ts',
                 'tilewright_render_web_bg.wasm', 'tilewright_render_web_bg.wasm.d.ts')

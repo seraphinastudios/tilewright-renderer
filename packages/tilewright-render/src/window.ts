@@ -1,0 +1,298 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+/**
+ * Sends a world the part of a large map around a point, and of that only what
+ * changed: every change of walls, heights or fog works out light again.
+ */
+
+import { TilewrightError } from './errors.js';
+import { type Point, integer } from './scene.js';
+import type { World } from './world.js';
+
+/** The most tiles of one rectangle that the renderer takes. */
+const MAXIMUM_TILES = 1 << 22;
+
+type Values = ArrayLike<number | null>;
+
+export interface TileWindowOptions {
+  /** Its size in tiles, each side at least 2. */
+  readonly width: number;
+  readonly height: number;
+  /**
+   * How far the followed point may be from the middle, along x or y, before the
+   * window moves, in tiles; at most half its shorter side. Its origin is always
+   * a multiple of this. The point is then never nearer to an edge than half a
+   * side less `step`, so make a side at least the tiles in view, with what
+   * reaches into view from outside it, and two steps more.
+   */
+  readonly step: number;
+  /** The point to begin around, in tiles. */
+  readonly center: Point;
+}
+
+/** A rectangle of tiles of the map. */
+export interface TileArea {
+  readonly origin: Point;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** What stops light, as in `WallsInput`: each list covers the whole window. */
+export interface WindowWalls {
+  /** One number a tile. */
+  readonly bodies?: ArrayLike<number>;
+  /** Four numbers a tile. */
+  readonly sides?: ArrayLike<number>;
+  /** One number a tile. */
+  readonly floors?: ArrayLike<number>;
+}
+
+const NOWHERE: TileArea = { origin: [0, 0], width: 0, height: 0 };
+
+interface List {
+  readonly name: string;
+  readonly values: Values | undefined;
+  /** How many numbers a tile has. */
+  readonly each: number;
+}
+
+interface Sent {
+  /** The rectangle, and an elevation. */
+  readonly place: readonly number[];
+  readonly lists: readonly (readonly (number | null)[] | undefined)[];
+}
+
+function finitePoint([x, y]: Point): Point {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    throw new TilewrightError('invalid-argument', 'center must be two finite numbers');
+  }
+  return [x, y];
+}
+
+/**
+ * A window over a map larger than the renderer should hold. It follows a point
+ * in steps, so most movement leaves it where it is.
+ *
+ * Its setters are those of `World`, for lists that cover the window row by row:
+ * `index` finds a tile's place in them. Each returns whether it sent anything,
+ * which it does only if the values, or where they belong, differ from what it
+ * sent last. It keeps copies, so lists can be filled again. An `area` sends only
+ * that part of the window, for levels that have few tiles; what lies outside is
+ * then as `World` describes it, for example visible for fog.
+ *
+ * Set these things through the window only. If a submit is refused, the world
+ * drops what it was sent: call `forget` and send everything again.
+ */
+export class TileWindow {
+  readonly width: number;
+  readonly height: number;
+  readonly #world: World;
+  readonly #step: number;
+  #left = 0;
+  #top = 0;
+  /** What was sent last, by name; null where it was taken away. */
+  readonly #sent = new Map<string, Sent | null>();
+
+  constructor(world: World, options: TileWindowOptions) {
+    this.#world = world;
+    this.width = integer(options.width, 'width', 2, MAXIMUM_TILES);
+    this.height = integer(options.height, 'height', 2, MAXIMUM_TILES);
+    if (this.size > MAXIMUM_TILES) {
+      throw new TilewrightError('limit-exceeded', `a window holds at most ${MAXIMUM_TILES} tiles`);
+    }
+    this.#step = integer(options.step, 'step', 1, Math.floor(Math.min(this.width, this.height) / 2));
+    this.#move(finitePoint(options.center));
+  }
+
+  /** Its first tile. */
+  get origin(): Point {
+    return [this.#left, this.#top];
+  }
+
+  /** How many tiles it has. */
+  get size(): number {
+    return this.width * this.height;
+  }
+
+  /**
+   * Follows a point; returns whether the window moved. Fill and send every list
+   * again then: places in them now belong to other tiles.
+   */
+  follow(center: Point): boolean {
+    const [x, y] = finitePoint(center);
+    const near = (from: number, side: number, at: number) => Math.abs(at - from - side / 2) <= this.#step;
+    if (near(this.#left, this.width, x) && near(this.#top, this.height, y)) {
+      return false;
+    }
+    this.#move([x, y]);
+    return true;
+  }
+
+  /** The place in row order of the tile at a point, or -1 outside the window. */
+  index(x: number, y: number): number {
+    const [column, row] = [Math.floor(x) - this.#left, Math.floor(y) - this.#top];
+    return column >= 0 && row >= 0 && column < this.width && row < this.height ? row * this.width + column : -1;
+  }
+
+  /** The heights of level 0; `null` where there is no ground. */
+  setHeights(values: ArrayLike<number | null>, area?: TileArea): boolean {
+    return this.#send('heights', area, 0, [{ name: 'values', values, each: 1 }], (place, [heights]) =>
+      this.#world.setHeights({ ...place, values: heights as Values }),
+    );
+  }
+
+  /** Another level: its elevation and, unless it is flat, its heights. `null` removes it. */
+  setLevel(
+    level: number,
+    input: { readonly elevation: number; readonly values?: ArrayLike<number | null> } | null,
+    area?: TileArea,
+  ): boolean {
+    const name = `level ${level}`;
+    if (input === null) {
+      return this.#remove(name, () => this.#world.setLevel(level, null));
+    }
+    const { elevation, values } = input;
+    return this.#send(name, area, elevation, [{ name: 'values', values, each: 1 }], (place, [heights]) =>
+      this.#world.setLevel(level, { elevation, ...(heights && { heights: { ...place, values: heights } }) }),
+    );
+  }
+
+  /** What the viewer knows of a level, as in `FogInput`; `null` makes all of it visible. */
+  setFog(level: number, tiles: ArrayLike<number> | null, area?: TileArea): boolean {
+    const name = `fog ${level}`;
+    if (tiles === null) {
+      return this.#remove(name, () => this.#world.setFog(level, null));
+    }
+    return this.#send(name, area, 0, [{ name: 'tiles', values: tiles, each: 1 }], (place, [fog]) =>
+      this.#world.setFog(level, { ...place, tiles: fog as ArrayLike<number> }),
+    );
+  }
+
+  /** What stops light on a level; `null` removes its walls. */
+  setWalls(level: number, walls: WindowWalls | null, area?: TileArea): boolean {
+    const name = `walls ${level}`;
+    if (walls === null) {
+      return this.#remove(name, () => this.#world.setWalls(level, null));
+    }
+    const lists = [
+      { name: 'bodies', values: walls.bodies, each: 1 },
+      { name: 'sides', values: walls.sides, each: 4 },
+      { name: 'floors', values: walls.floors, each: 1 },
+    ];
+    return this.#send(name, area, 0, lists, (place, [bodies, sides, floors]) =>
+      this.#world.setWalls(level, { ...place, bodies, sides, floors } as TileArea & WindowWalls),
+    );
+  }
+
+  /** How much ambient light reaches a level, as in `AmbientInput`; `null` for all of it everywhere. */
+  setAmbient(level: number, tiles: ArrayLike<number> | null, area?: TileArea): boolean {
+    const name = `ambient ${level}`;
+    if (tiles === null) {
+      return this.#remove(name, () => this.#world.setAmbient(level, null));
+    }
+    return this.#send(name, area, 0, [{ name: 'tiles', values: tiles, each: 3 }], (place, [shares]) =>
+      this.#world.setAmbient(level, { ...place, tiles: shares as ArrayLike<number> }),
+    );
+  }
+
+  /** Forgets what was sent, so that everything is sent again: after a refused submit, or for another map. */
+  forget(): void {
+    this.#sent.clear();
+  }
+
+  #move([x, y]: Point): void {
+    const snap = (at: number, side: number) => Math.round((at - side / 2) / this.#step) * this.#step + 0; // Never -0.
+    this.#left = snap(x, this.width);
+    this.#top = snap(y, this.height);
+  }
+
+  #remove(name: string, apply: () => unknown): boolean {
+    if (this.#sent.get(name) === null) {
+      return false;
+    }
+    apply();
+    this.#sent.set(name, null);
+    return true;
+  }
+
+  /** The part of an area inside the window. */
+  #inside(area: TileArea): TileArea {
+    const x = integer(area.origin[0], 'area x', -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+    const y = integer(area.origin[1], 'area y', -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+    const width = integer(area.width, 'area width', 0, Number.MAX_SAFE_INTEGER);
+    const height = integer(area.height, 'area height', 0, Number.MAX_SAFE_INTEGER);
+    const within = (at: number, from: number, side: number) => Math.max(from, Math.min(from + side, at));
+    const [left, right] = [x, x + width].map((at) => within(at, this.#left, this.width)) as [number, number];
+    const [top, bottom] = [y, y + height].map((at) => within(at, this.#top, this.height)) as [number, number];
+    return { origin: [left, top], width: right - left, height: bottom - top };
+  }
+
+  #send(
+    name: string,
+    area: TileArea | undefined,
+    elevation: number,
+    lists: readonly List[],
+    apply: (place: TileArea, lists: readonly (Values | undefined)[]) => unknown,
+  ): boolean {
+    for (const { name: list, values, each } of lists) {
+      if (values && values.length !== this.size * each) {
+        throw new TilewrightError('invalid-argument', `${list} must hold ${this.size * each} entries, for the whole window`);
+      }
+    }
+    // Without any values there is no place for them, and nothing to send when the window moves.
+    const inside = lists.every(({ values }) => !values)
+      ? NOWHERE
+      : this.#inside(area ?? { origin: this.origin, width: this.width, height: this.height });
+    const place = [...inside.origin, inside.width, inside.height, elevation];
+    const last = this.#sent.get(name);
+    if (
+      last?.place.every((value, at) => value === place[at]) &&
+      lists.every((list, at) => this.#same(list, inside, last.lists[at]))
+    ) {
+      return false;
+    }
+    const cut = lists.map((list) => this.#cut(list, inside));
+    apply(inside, cut);
+    // Only once the world has taken them.
+    this.#sent.set(name, { place, lists: cut });
+    return true;
+  }
+
+  /** Where row `y` of an area begins in a list of the window's tiles. */
+  #row(area: TileArea, y: number, each: number): number {
+    return ((area.origin[1] - this.#top + y) * this.width + area.origin[0] - this.#left) * each;
+  }
+
+  #same({ values, each }: List, area: TileArea, last: Values | undefined): boolean {
+    if (!values || !last) {
+      return !values && !last;
+    }
+    const length = area.width * each;
+    for (let y = 0; y < area.height; y += 1) {
+      const [from, to] = [this.#row(area, y, each), y * length];
+      for (let at = 0; at < length; at += 1) {
+        if (values[from + at] !== last[to + at]) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /** Copies an area's values as they are: the world checks them. */
+  #cut({ values, each }: List, area: TileArea): (number | null)[] | undefined {
+    if (!values) {
+      return undefined;
+    }
+    const length = area.width * each;
+    const out = new Array<number | null>(length * area.height);
+    for (let y = 0; y < area.height; y += 1) {
+      const [from, to] = [this.#row(area, y, each), y * length];
+      for (let at = 0; at < length; at += 1) {
+        out[to + at] = values[from + at] as number | null;
+      }
+    }
+    return out;
+  }
+}
