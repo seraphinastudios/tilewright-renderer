@@ -69,7 +69,7 @@ struct Floor {
 /// A floor by its index, and the heights of the ends of its edge over one tile.
 type Edge = (u32, [f64; 2]);
 
-/// An object that some floor of the view may cut.
+/// An object under some floor of the view.
 #[derive(Debug)]
 pub(crate) struct Cut {
     pub object: u32,
@@ -93,6 +93,38 @@ impl Cut {
             })
         });
         floors.collect()
+    }
+
+    /// Whether the floors drawn end all of its art on these tiles below what
+    /// stands on this level and surface.
+    pub fn ends_below(
+        &self,
+        view: &WorldView,
+        objects: &[&WorldObject],
+        cut: &[bool],
+        mut tiles: impl Iterator<Item = (usize, usize)>,
+        on: (i16, u16),
+    ) -> bool {
+        tiles.all(|(side, slot)| {
+            let floors = self.sides[side].get(slot);
+            let mut floors = floors.into_iter().flatten();
+            let lowest = floors.find(|floor| floor.covers(view, objects, cut));
+            lowest.is_some_and(|floor| {
+                let floor = objects[floor.object as usize];
+                (floor.level, floor.surface) <= on
+            })
+        })
+    }
+}
+
+impl Floor {
+    /// Whether it is drawn, and so cuts what is under it.
+    fn covers(&self, view: &WorldView, objects: &[&WorldObject], cut: &[bool]) -> bool {
+        let index = self.object as usize;
+        let opened = cut.get(index) == Some(&true);
+        let floor = objects[index];
+        let alpha = Sight::of(view, floor, opened).opacity * floor.alpha;
+        !opened && alpha >= COVERING_ALPHA
     }
 }
 
@@ -181,10 +213,16 @@ impl Charges {
     }
 }
 
-/// The view's cuts, by ascending object; empty without the option, in
+/// Objects under floors, by ascending object; empty without the option, in
 /// top-down views and where nothing lies above anything. They depend on
 /// neither the camera's place nor the clock, the cutaway or the fog.
 pub(crate) type Cuts = Vec<Cut>;
+
+/// The floors over an object, if it is in `cuts`.
+pub(crate) fn over(cuts: &[Cut], object: u32) -> Option<&Cut> {
+    let index = cuts.binary_search_by_key(&object, |cut| cut.object);
+    index.ok().map(|index| &cuts[index])
+}
 
 /// How far an object's art reaches, in art pixels from the front corner of its
 /// footprint at the height it stands at: to the left and right, and up.
@@ -328,7 +366,8 @@ fn lowest_face(object: &WorldObject) -> f64 {
 }
 
 impl Projector {
-    /// Finds what the view's floors may cut.
+    /// Finds what the view's floors may cut, and then what stands under one but
+    /// is too short to reach it.
     ///
     /// # Errors
     /// Returns a limit error if the floors, and the sides of what stands under
@@ -341,21 +380,21 @@ impl Projector {
         view: &WorldView,
         objects: &[&WorldObject],
         maximum_draws: usize,
-    ) -> Result<Cuts, Error> {
+    ) -> Result<[Cuts; 2], Error> {
         let Projection::Isometric { tile_width, .. } = self.projection else {
-            return Ok(Vec::new());
+            return Ok([Vec::new(), Vec::new()]);
         };
         if !view.cut_at_floors {
-            return Ok(Vec::new());
+            return Ok([Vec::new(), Vec::new()]);
         }
         let floors = Floors::new(objects)?;
         if floors.0.is_empty() {
-            return Ok(Vec::new());
+            return Ok([Vec::new(), Vec::new()]);
         }
         let ppu = f64::from(self.stretch.pixels_per_unit);
         // What the pixel grid may move, and the last pixel, in art pixels.
         let margin = self.last_pixel() / self.zoom + 2.0 / self.zoom;
-        let mut cuts = Vec::new();
+        let [mut cuts, mut short] = [Vec::new(), Vec::new()];
         let mut last_draws = 0_usize;
         for (index, object) in (0_u32..).zip(objects) {
             // Art that repeats has no floor above it but overhead art of a
@@ -429,26 +468,27 @@ impl Projector {
                     let quads = reach.quads as f64;
                     sum + strips * quads
                 });
-            if strips == 0.0 {
-                continue;
-            }
+            let reaches = strips > 0.0;
             #[allow(clippy::cast_precision_loss)]
             let limit = (MAXIMUM_PIECES / STRIP_PIECES) as f64;
             if strips > limit {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }
-            // Both sides begin with the front tile.
-            let floors = sides.iter().flatten().map(Vec::len).sum::<usize>();
-            last_draws = last_draws.saturating_add(floors - sides[1][0].len());
+            if reaches {
+                // Both sides begin with the front tile.
+                let floors = sides.iter().flatten().map(Vec::len).sum::<usize>();
+                last_draws = last_draws.saturating_add(floors - sides[1][0].len());
+            }
             if last_draws > maximum_draws {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }
-            cuts.push(Cut {
+            let list = if reaches { &mut cuts } else { &mut short };
+            list.push(Cut {
                 object: index,
                 sides,
             });
         }
-        Ok(cuts)
+        Ok([cuts, short])
     }
 
     /// The width of the part of cut art that draws before the floor, to either
@@ -466,16 +506,11 @@ impl Projector {
         cuts: &[Cut],
     ) -> Edges {
         let mut edges = Edges::default();
-        let drawn = |floor: &&Floor| {
-            let index = floor.object as usize;
-            let opened = cut.get(index) == Some(&true);
-            let floor = objects[index];
-            !opened && Sight::of(view, floor, opened).opacity * floor.alpha >= COVERING_ALPHA
-        };
         for found in cuts {
             edges.starts.push(edges.all.len());
             for floors in found.sides.iter().flatten() {
-                let floor = floors.iter().find(drawn);
+                let mut floors = floors.iter();
+                let floor = floors.find(|floor| floor.covers(view, objects, cut));
                 edges
                     .all
                     .push(floor.map(|floor| (floor.object, floor.ends)));

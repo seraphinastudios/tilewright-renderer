@@ -23,18 +23,18 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,617 KB | 477 KB |
-| `full` | WebGPU and WebGL2 | 5,066 KB | 1,410 KB |
+| `webgpu` | WebGPU | 1,268 KB | 477 KB |
+| `full` | WebGPU and WebGL2 | 3,484 KB | 1,254 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 150 KB gzipped of each, 17 of them for `shapes`. The
-sizes are for the `web` Cargo profile (size-optimised except the world compiler,
-the scene and wgpu crates and the crate that puts figures together, link-time
-optimisation, one codegen unit) without a separate `wasm-opt` pass;
-`tools/build-web.sh` prints them for every build.
+world compiler takes about 240 KB gzipped of each, 17 of them for `shapes` and 35
+for effects. The sizes are for the `web` Cargo profile (size-optimised except the
+world compiler, the scene and wgpu crates and the crate that puts figures
+together, link-time optimisation, one codegen unit) without a separate `wasm-opt`
+pass; `tools/build-web.sh` prints them for every build.
 
 ## Build
 
@@ -57,6 +57,13 @@ the trap tests' hooks; never ship that build. `tools/validate-web.sh` builds
 with the hooks for its tests and rebuilds without them on the way out, so
 the package directory never keeps the hook build. Without the hooks `npm
 test` skips the trap tests.
+
+The bundles hold no names of Rust functions, which would make them about a sixth
+larger to download. A stack trace shows `wasm-function[1034]:0x187c1b` instead;
+the message of a panic keeps its text, file and line. For debugging and
+profiling, `TILEWRIGHT_WEB_NAMES=1 tools/build-web.sh` keeps the names. It gives
+the same code, so built from the same tag it also tells which function a number
+in a report is. Packing for a release never keeps them.
 
 The build writes `packages/tilewright-render/wasm/{webgpu,full}/` and
 `packages/tilewright-render/dist/`; neither is committed. Bundlers that
@@ -437,9 +444,23 @@ renderer.submitWorld(world, { clockMillis });
 - **Points.** `strip.points` has the file's points for each frame, and whether
   each is in front of the body: the body's own by name, such as `hand`, and those
   of what it wears by place and name, such as `weapon.tip`. They count from the
-  feet, right and down in pixels of the world, so a point is the `offset` of an
-  effect on the same tile: `offset: [tip.x, tip.y]`. The feet themselves are the
-  `pivot` of every frame of `strip.animation`.
+  feet, right and down in pixels of the world, so a point is how much the
+  `offset` of an object there differs from the figure's. The feet themselves are
+  the `pivot` of every frame of `strip.animation`. A [particle
+  effect](#particle-effects) at a point of a figure whose feet are at the middle
+  of tile `[x, y]`, `offset: [0, -tileHeight / 2]`, on level ground:
+
+  ```js
+  // A little less, as a place right on a corner belongs to the tile in front.
+  const aside = tip.x / tileWidth * 0.9999; // for top-down: position [x + 0.5 + tip.x / tileSize, y + 0.5]
+  world.setEffect(1, {
+    effect: sparks,
+    position: [x + 0.5 + aside, y + 0.5 - aside],
+    height: Math.max(0, -tip.y),
+    rank, // the figure's
+    subLayer: tip.front ? subLayer + 1 : subLayer - 1,
+  });
+  ```
 - Equal looks share their pictures, whoever wears them.
 
 ### Packed figures
@@ -549,10 +570,10 @@ renderer.render();
   `renderer.world` survive a refused submit. When the error is `busy`, the
   changes are kept for the next `submitWorld` instead.
 - A world belongs to the renderer that made it. After `device-lost`, make a
-  new one with the new renderer and put the objects again. A texture must be
-  uploaded before an object using it is submitted, and stay until no object
-  uses it: a later frame that needs a removed texture fails with `resource`
-  when it draws.
+  new one with the new renderer and put the objects again. Make effects again
+  too: a world refuses those of another renderer. A texture must be uploaded
+  before an object using it is submitted, and stay until no object uses it: a
+  later frame that needs a removed texture fails with `resource` when it draws.
 - Pages may mix worlds and scenes, but a frame draws one or the other.
 - A world of 3,072 objects on 48 × 48 bent tiles at 1,280 × 720 takes about
   4.5 ms of CPU time a frame when the camera moves, 5 ms when 20 objects move
@@ -684,6 +705,72 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   is lighting: `setLighting` can then be refused for lights set before it. With
   `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
   within reach.
+
+### Particle effects
+
+Fire, sparks, smoke and the like come from effect files.
+[EFFECTS.md](EFFECTS.md) describes the file and how effects lie in a world; no
+page code moves a particle.
+
+```ts
+const fire = renderer.effect(await (await fetch('fire.json')).json());
+world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3 });
+
+// One that ends by itself starts now, and is taken away once it is over.
+// `lengthMillis` is undefined for an effect that goes on.
+world.setEffect(2, { effect: blast, position: [8.2, 3.1], startMillis: clock });
+if (blast.lengthMillis !== undefined && clock >= started + blast.lengthMillis) world.setEffect(2, null);
+
+// One that goes on is told to end, and burns out within its longest life.
+world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3, endMillis: clock });
+```
+
+- `renderer.effect(file, art)` checks a file and makes an `Effect` for any
+  number of places in this renderer's worlds. A file that breaks a rule is
+  refused with `invalid-argument` and the field: `emitters[1].life: the least is
+  more than the most`. So is one with a field that is not known. `art` has
+  the picture for each name in the file's `art` shapes: `{ leaf: { texture,
+  frames } }`. The texture must be uploaded or composed before, and stay as for
+  objects. The strips of a [figure library](#figure-library) go when nobody asks for
+  them, so an effect should not show one for longer than its figure does.
+- `setEffect(id, …)` puts an effect at a place, replaces it, or takes it away at
+  once with `null`. IDs are the page's own and have nothing to do with those of
+  objects. `clear` keeps effects. `clockMillis` of each submit moves them, so
+  nothing has to be sent while they burn. A world holds at most 1,024 effects.
+  Those that are over count until they are taken away, and one more refuses the
+  submit with `limit-exceeded`.
+- `height`, of either end, goes from 0 to 4,096 art pixels above the ground. Less
+  than one pixel below it counts as 0, so that a page's own rounding does no harm.
+  Anything else outside the limits is refused by `setEffect` with the field.
+- An effect that moves, such as a flying spark, is set again with each new
+  `position`. The renderer keeps no way it came along: all of its particles move
+  with it. For a blade, set `position` and `to` to its two ends, and let the
+  file's emitters start `"between"`.
+- `rank` and `subLayer` settle its order on its own tile, as for objects. The
+  `rank` of a person puts it on both sides of them. Large art and floors count
+  strip by strip: see [order](EFFECTS.md#in-a-world).
+- `seed` is the `id` when left out, so two fires with different IDs burn
+  differently.
+- Its `level`, and its `surface` if above 0, must exist when the changes are
+  submitted, or the submit is refused.
+- An effect's own light is not in the file yet: put a `setLight` beside it.
+
+`setEffectStyle` holds for all effects of a world, for a page's settings:
+
+```ts
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const style = () => world.setEffectStyle({ amount: 1, still: calm.matches });
+calm.addEventListener('change', style);
+style();
+```
+
+- `amount`, from 0 to 1, shows a part of the particles. Those that stay keep
+  their places, so a page can lower it at any time when frames take too long.
+- `still` shows each effect without motion, and is not set by itself: follow what
+  the system asks for, as above. Effects that end by themselves fade instead.
+  Flashes and weather are better left out then, by the page.
+
+`npm run bench:effects` measures what fires all over the view cost.
 
 ### Bridges and other surfaces
 
@@ -1095,6 +1182,8 @@ decoded quads then pass the full scene validation.
   create the renderer: the graphics card still draws only what is in view, but
   `readFrame` and `renderReference` go through all of that on the CPU and can
   block the page for seconds.
+- [Particle effects](#particle-effects) take what the objects in view leave of the
+  raster samples. An effect without room is left out, and the submit does not fail.
 - A texture is at most 8,192 pixels per side and 16 MiB as an envelope
   (about 4.2 megapixels, for example 2,047 × 2,048).
 - Each renderer has its own texture store, holding at most 256 MiB of
@@ -1133,7 +1222,7 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
 - draws a small world with the [page helpers](#page-helpers), and lets
   `createRenderer` fall back from this backend to the other;
 - submits a scene and a world that need exactly `maximumRasterSamples`, and ones
-  that need more.
+  that need more, and effects with and without room below it.
 
 `test/figures.test.mjs` composes, on both backends, the figure that a Rust test
 pins and expects the same digest, draws it, and checks that sheets with a

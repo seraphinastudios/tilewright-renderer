@@ -92,6 +92,8 @@ fn view(standing: Option<WorldObject>, heights: HeightField, ground: TextureRef)
         lights: std::collections::BTreeMap::new(),
         walls: std::collections::BTreeMap::new(),
         ambient: std::collections::BTreeMap::new(),
+        effects: std::collections::BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }

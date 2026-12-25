@@ -10,6 +10,7 @@
 //! object effects, and produces textured quads for any renderer backend.
 
 mod effects;
+mod effects_placed;
 mod faces;
 mod large;
 mod levels;
@@ -30,6 +31,8 @@ pub use effects::{
     MAXIMUM_PARTICLE_FRAMES, MAXIMUM_PARTICLE_SIZE, MAXIMUM_PARTICLE_SPEED, MAXIMUM_PARTICLE_TURNS,
     ParticleLook, Sway,
 };
+pub use effects_placed::{EffectArt, EffectStyle, MAXIMUM_WORLD_EFFECTS, PlacedEffect};
+use effects_placed::{Particles, effects_ok};
 pub use faces::{MAXIMUM_LIGHT_TILE_DISTANCE, MAXIMUM_OBJECT_FACES, ObjectFace};
 use faces::{faces_ok, faces_reach};
 pub use levels::{
@@ -1013,6 +1016,11 @@ pub struct WorldView {
     pub walls: BTreeMap<i16, Arc<WallField>>,
     /// Per level, how much ambient light reaches its tiles.
     pub ambient: BTreeMap<i16, Arc<AmbientField>>,
+    /// Particle effects, by an identity of their own: at most
+    /// [`MAXIMUM_WORLD_EFFECTS`]. They change neither the draw order nor what
+    /// is found under a pixel, and too many particles never make a view fail.
+    pub effects: BTreeMap<u32, Arc<PlacedEffect>>,
+    pub effect_style: EffectStyle,
     pub objects: Vec<WorldObject>,
 }
 
@@ -1084,12 +1092,18 @@ struct Draw {
     part: Part,
 }
 
+/// A draw with its key. Last pixels under one floor follow each other by the
+/// second one, that of the art right above them.
+type Entry = (OrderKey, Option<OrderKey>, Draw);
+
 /// A view's draws in painter order, what its floors may cut and which art
 /// draws in strips.
 #[derive(Debug, Default)]
 struct Order {
-    draws: Vec<Draw>,
+    entries: Vec<Entry>,
     cuts: Cuts,
+    /// What stands under floors that it is too short to reach.
+    short: Cuts,
     strips: AllStrips,
 }
 
@@ -1121,8 +1135,9 @@ fn draw_order(
         })
         .ok_or(Error::Scene(tilewright_scene::Error::LimitExceeded))?;
     validate(view, objects, known, limits)?;
+    effects_ok(view, limits)?;
     let projector = Projector::new(view, limits);
-    let cuts = projector.cuts(view, objects, limits.maximum_quads)?;
+    let [cuts, short] = projector.cuts(view, objects, limits.maximum_quads)?;
     let strips: AllStrips = (0_u32..)
         .zip(objects)
         .filter_map(|(index, object)| Some((index, projector.strips_of(view, object)?)))
@@ -1131,7 +1146,7 @@ fn draw_order(
     let places = projector.ground_after(view, objects, &strips);
     let cut_at = large::places(objects.len(), &cuts, |cut| cut.object);
     let strips_at = large::places(objects.len(), &strips, |(object, _)| *object);
-    let mut entries: Vec<(OrderKey, Option<OrderKey>, Draw)> = Vec::with_capacity(draws);
+    let mut entries: Vec<Entry> = Vec::with_capacity(draws);
     for (index, object) in objects.iter().enumerate() {
         let sequence = u32::try_from(index).map_err(|_| Error::InvalidValue)?;
         let after = places.get(index).copied().flatten();
@@ -1189,8 +1204,9 @@ fn draw_order(
     }
     entries.sort_by_key(|(key, own, draw)| (*key, *own, draw.object, draw.repeat));
     Ok(Order {
-        draws: entries.into_iter().map(|(.., draw)| draw).collect(),
+        entries,
         cuts,
+        short,
         strips,
     })
 }
@@ -1227,9 +1243,10 @@ fn emit_scene(
     // scene's sample budget.
     let mut raster_samples = 0_u64;
     let Order {
-        draws,
+        entries,
         cuts,
         strips,
+        ..
     } = order;
     let edges = Projector::edges(view, objects, cut, cuts);
     let checks = check.is_some();
@@ -1246,7 +1263,7 @@ fn emit_scene(
     let strips_at = large::places(objects.len(), strips, |(object, _)| *object);
     // Per object in strips, the quads of all of them and of their repeats.
     let mut worked: Vec<[Option<Pieces>; 2]> = vec![[None, None]; strips.len()];
-    for (order, draw) in draws.iter().enumerate() {
+    for (order, (.., draw)) in entries.iter().enumerate() {
         let object = objects
             .get(draw.object as usize)
             .copied()
@@ -1353,7 +1370,7 @@ fn emit_scene(
                 quads[first..]
                     .iter()
                     .filter(|quad| quad.reveal == Reveal::Seen)
-                    .map(|quad| shown_through(quad, object.show_through, draws.len())),
+                    .map(|quad| shown_through(quad, object.show_through, entries.len())),
             );
         }
         if quads.len() + copies.len() > limits.maximum_quads {
@@ -1361,7 +1378,9 @@ fn emit_scene(
         }
     }
     quads.append(&mut copies);
+    let mut particles = Particles::new(view, objects, &projector, order, cut, &mut quads);
     let light = light_quads(view, objects, projector.light_origin, &mut quads, light)?;
+    particles.light(&mut quads, light.as_deref());
     let scale_milli = (view.camera.zoom * 1000.0).round().clamp(1.0, 8000.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let viewport = Viewport {
@@ -1385,6 +1404,7 @@ fn emit_scene(
     .and_then(|scene| scene.with_bloom(bloom))
     .and_then(|scene| scene.with_grade(view.grade))
     .and_then(|scene| scene.with_vignette(view.round_fog.map(|fog| fog.vignette(&projector))))
+    .and_then(|scene| particles.add_to(scene, limits))
     .map_err(Error::Scene)
 }
 
@@ -2224,15 +2244,19 @@ impl Projector {
 
     /// The heights of a ground tile's four corners, from its surface alone.
     fn ground_corners(&self, view: &WorldView, object: &WorldObject) -> [f64; 4] {
-        let [x, y] = object.tile;
-        let terrain = Terrain::of(view, object);
+        self.surface_corners(Terrain::of(view, object), object.tile)
+    }
+
+    /// As [`Self::ground_corners`], for ground on a tile of any surface.
+    fn surface_corners(&self, terrain: Terrain<'_>, tile: [i64; 2]) -> [f64; 4] {
+        let [x, y] = tile;
         let own = terrain.heights.get(x, y).unwrap_or(0);
         // Most ground is level.
-        if terrain.heights.level_around(object.tile, own) {
+        if terrain.heights.level_around(tile, own) {
             return [f64::from(own) + terrain.elevation; 4];
         }
         [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]]
-            .map(|corner| self.corner_height(terrain, corner, object.tile, own) + terrain.elevation)
+            .map(|corner| self.corner_height(terrain, corner, tile, own) + terrain.elevation)
     }
 
     /// Quads one draw of an object emits before culling: a bent isometric
@@ -3566,6 +3590,10 @@ fn collapsed(quad: &Quad) -> bool {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod effects_parts_tests;
+#[cfg(test)]
+mod effects_placed_tests;
 #[cfg(test)]
 mod effects_tests;
 #[cfg(test)]

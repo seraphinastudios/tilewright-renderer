@@ -386,6 +386,8 @@ pub(crate) fn iso_world_view(width: u32, height: u32) -> WorldView {
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }
@@ -474,6 +476,8 @@ pub fn top_down_world_scene(
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
@@ -624,6 +628,8 @@ pub(crate) fn levels_world_view(width: u32, height: u32) -> WorldView {
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }
@@ -722,6 +728,8 @@ pub fn terrain_world_scene(
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: SlopeLight {
             strength: 0.75,
             ..SlopeLight::default()
@@ -1304,6 +1312,8 @@ pub(crate) fn lit_world_view(width: u32, height: u32) -> WorldView {
     };
     let (side, origin) = (9, 0);
     WorldView {
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         revision: 1,
         clock_millis: 700,
         camera: Camera {
@@ -1566,6 +1576,8 @@ pub fn ground_grid_view(
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })

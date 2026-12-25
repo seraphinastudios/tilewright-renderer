@@ -4,6 +4,7 @@
 /** The renderer that draws into a canvas: its creation, textures, frames and picking. */
 
 import { type BindingsModule, type Bundle, loadBindings, webgpuAdapterAvailable } from './bindings.js';
+import { type Effect, type EffectArtInput, type EffectInput, createEffect } from './effects.js';
 import { TilewrightError } from './errors.js';
 import { type FigureInput, packFigure } from './figures.js';
 import { checkTextureSize } from './limits.js';
@@ -333,6 +334,8 @@ export class TilewrightRenderer {
   #inner: WebRenderer | undefined;
   /** The bindings of the worlds this renderer made. */
   readonly #worlds = new WeakMap<World, WebWorld>();
+  /** By which its worlds and effects know each other, without keeping it. */
+  readonly #mark = {};
   #width: number;
   #height: number;
 
@@ -590,11 +593,21 @@ export class TilewrightRenderer {
   /** An empty tile world that draws this renderer's textures. */
   world(options: WorldOptions): World {
     const world = new World(options);
+    World.madeBy(world, this.#mark);
     this.#worlds.set(
       world,
       this.#call((inner) => inner.createWorld()),
     );
     return world;
+  }
+
+  /**
+   * A particle effect from its file, for `World.setEffect`. `art` has the
+   * picture for each name the file uses, already uploaded. One that breaks a
+   * rule is refused with `invalid-argument`, the emitter and the field.
+   */
+  effect(input: EffectInput, art: Readonly<Record<string, EffectArtInput>> = {}): Effect {
+    return this.#call((inner) => createEffect(inner, this.#mark, input, art));
   }
 
   /**

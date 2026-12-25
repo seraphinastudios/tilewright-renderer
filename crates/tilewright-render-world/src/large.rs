@@ -80,6 +80,12 @@ impl Strips {
 /// The strips of a view's objects, by ascending object.
 pub(crate) type AllStrips = Vec<(u32, Strips)>;
 
+/// The strips of one object.
+pub(crate) fn strips_of(strips: &AllStrips, object: u32) -> Option<Strips> {
+    let index = strips.binary_search_by_key(&object, |(index, _)| *index);
+    index.ok().map(|index| strips[index].1)
+}
+
 /// Per object of a view, where among the entries of `list`, by ascending
 /// object, its own is.
 pub(crate) fn places<T>(count: usize, list: &[T], of: impl Fn(&T) -> u32) -> Vec<Option<u32>> {
@@ -118,6 +124,29 @@ pub(crate) fn place(object: &WorldObject, part: Part, strips: Option<Strips>) ->
             (tile, i64::from(behind - slot) - later)
         }
         Part::Whole | Part::Low | Part::LastPixels(..) => (front, 0),
+    }
+}
+
+/// The half tiles that a part shows, from its object's front corner to the
+/// right, if the art falls into this many to either side. The outermost also
+/// show what reaches past them.
+pub(crate) fn halves(part: Part, counts: [u16; 2]) -> [f64; 2] {
+    let (Part::Strip(side, slot) | Part::Band(side, slot) | Part::LastPixels(side, slot, _)) = part
+    else {
+        return [f64::NEG_INFINITY, f64::INFINITY];
+    };
+    let far = |side: usize| {
+        if slot + 1 < counts[side] {
+            f64::from(slot) + 1.0
+        } else {
+            f64::INFINITY
+        }
+    };
+    match (slot, side) {
+        // The first shows both sides.
+        (0, _) => [-far(0), far(1)],
+        (_, 0) => [-far(0), -f64::from(slot)],
+        _ => [f64::from(slot), far(1)],
     }
 }
 

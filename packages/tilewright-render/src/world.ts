@@ -7,6 +7,7 @@
  * stretches terrain and orders everything. See `docs/WEB.md`.
  */
 
+import { type EffectStyleInput, type PlacedEffectInput, placeEffect, styleEffects } from './effects.js';
 import { TilewrightError } from './errors.js';
 import {
   type BloomInput,
@@ -459,6 +460,7 @@ export interface WorldOptions {
   readonly grade?: GradeInput;
   /** Ranks below this draw before every other object in top-down views. */
   readonly groundRanks?: number;
+  readonly effectStyle?: EffectStyleInput;
   /** See `World.setCutAtFloors`. */
   readonly cutAtFloors?: boolean;
 }
@@ -757,6 +759,9 @@ export class World {
   #initial: ReadonlyMap<string, (world: WebWorld) => void>;
   #sent: { camera: Required<CameraInput>; projection: Projection };
 
+  /** Stands for the renderer that made it. */
+  #maker: object | undefined;
+
   /** Use `TilewrightRenderer.world`; a world made here belongs to no renderer. */
   constructor(options: WorldOptions) {
     this.#projection = options.projection;
@@ -786,6 +791,9 @@ export class World {
     }
     if (options.groundRanks !== undefined) {
       this.setGroundRanks(options.groundRanks);
+    }
+    if (options.effectStyle !== undefined) {
+      this.setEffectStyle(options.effectStyle);
     }
     if (options.cutAtFloors !== undefined) {
       this.setCutAtFloors(options.cutAtFloors);
@@ -1104,6 +1112,24 @@ export class World {
     return this;
   }
 
+  /**
+   * Adds or replaces the particle effect with an ID of its own choosing, or
+   * removes it at once with `null`. A moving effect is set again in each new
+   * place; `endMillis` ends one softly.
+   */
+  setEffect(id: number, effect: PlacedEffectInput | null): this {
+    integer(id, 'effect id', 0, U32_MAX);
+    const send = effect === null ? (world: WebWorld) => world.removeEffect(id) : placeEffect(id, effect, this.#maker);
+    this.#settings.set(`effect ${id}`, send);
+    return this;
+  }
+
+  /** Sets how much of every effect shows, and whether effects move. */
+  setEffectStyle(style: EffectStyleInput): this {
+    this.#settings.set('effectStyle', styleEffects(style));
+    return this;
+  }
+
   /** Sets what stops light on a level; `null` removes its walls. */
   setWalls(level: number, walls: WallsInput | null): this {
     levelNumber(level);
@@ -1192,6 +1218,11 @@ export class World {
     const [red, green, blue, alpha] = colorChannels(color, 'clearColor');
     this.#settings.set('clearColor', (world) => world.setClearColor(red, green, blue, alpha));
     return this;
+  }
+
+  /** Not part of the public API: what stands for the renderer that made it. */
+  static madeBy(self: World, maker: object): void {
+    self.#maker = maker;
   }
 
   /**

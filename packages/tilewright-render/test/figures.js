@@ -381,6 +381,93 @@ async function fromFile(renderer) {
   return result;
 }
 
+/**
+ * A figure of the library with effects: a spark at its hand, before and behind
+ * it, and particles that show the picture the library made.
+ */
+async function withEffects(renderer) {
+  const side = 16;
+  const rgba = new Uint8Array(side * side * 4);
+  for (let at = 0; at < rgba.length; at += 4) {
+    rgba.set([20, 60, 160, 255], at);
+  }
+  const body = [[0, 0, 0, side, side, 4, 8]];
+  const library = new FigureLibrary(
+    renderer,
+    {
+      format: 'tilewright.figure/1',
+      frame: [24, 24],
+      feet: [12, 24],
+      sheets: [{ size: [side, side], color: 'body' }],
+      actions: { stand: { millis: [100] } },
+      rest: 'stand',
+      places: [],
+      bodies: {
+        man: {
+          build: 'man',
+          areas: [],
+          art: {
+            frames: { stand: Array(8).fill(body) },
+            points: { hand: { stand: Array(8).fill([[17.5, 13.5, 1]]) } },
+          },
+        },
+      },
+      shapes: {},
+    },
+    { firstId: 90_000, fetchSheet: () => pngOf(rgba, side) },
+  );
+  await library.loadSheets();
+  const figure = library.figure({ body: 'man', parts: [] });
+  figure.strip('stand', 1);
+  library.work(1e6);
+  const strip = figure.strip('stand', 1);
+  const [hand] = strip.points.get('hand');
+
+  const emitter = { births: { burst: 1 }, life: [9000, 9000] };
+  const spark = renderer.effect({
+    format: 'tilewright.effect/1',
+    still: 0,
+    emitters: [{ ...emitter, size: [[0, 6]], color: [[0, '#ffffffff']], shine: [[0, 1]] }],
+  });
+  const picture = renderer.effect(
+    {
+      format: 'tilewright.effect/1',
+      still: 0,
+      emitters: [
+        { ...emitter, shape: { art: 'made', frames: 1 }, size: [[0, 18]], color: [[0, '#ffffffff']] },
+      ],
+    },
+    { made: { texture: strip.texture, frames: [strip.animation.frames[0].frame] } },
+  );
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [0.5, 0.5] },
+    clearColor: [0, 0, 0, 1],
+  });
+  const { animation, scale } = strip;
+  // The feet are in the middle of the tile.
+  world.put({ id: 1, tile: [0, 0], rank: 3, anchor: 'standing', animation, scale, offset: [0, -12] });
+  const show = async () => {
+    renderer.submitWorld(world, { clockMillis: 50 });
+    const frame = await renderer.readFrame();
+    const difference = maximumDifference(frame.rgba, renderer.renderReference().rgba);
+    const pixel = (right, down) => {
+      const [x, y] = [frame.width / 2 + right, frame.height / 2 + down].map(Math.floor);
+      return Array.from(frame.rgba.subarray((y * frame.width + x) * 4, (y * frame.width + x) * 4 + 3));
+    };
+    return { hand: pixel(hand.x, hand.y), aside: pixel(20, -6), difference };
+  };
+  const result = { point: hand, plain: await show() };
+  const place = { position: [0.5 + hand.x / 48, 0.5 - hand.x / 48], height: -hand.y, rank: 3 };
+  world.setEffect(1, { effect: spark, ...place, subLayer: 1 });
+  world.setEffect(2, { effect: picture, position: [0.5 + 20 / 48, 0.5 - 20 / 48], height: 6 });
+  result.before = await show();
+  world.setEffect(1, { effect: spark, ...place, subLayer: -1 });
+  result.behind = await show();
+  library.destroy();
+  return result;
+}
+
 async function run() {
   const backend = new URLSearchParams(location.search).get('backend');
   const canvas = document.getElementById('target');
@@ -419,6 +506,7 @@ async function run() {
     sheets: await decodes(renderer),
     browsersOwn: await decodesTheBrowsersOwn(),
     file: await fromFile(renderer),
+    effects: await withEffects(renderer),
     codes: {
       damaged: await codeOf(async () => decodeSheet(await damagedSheet())),
       conflict: await code({ id: 30, outline: undefined }),
