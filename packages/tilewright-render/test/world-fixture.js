@@ -110,6 +110,30 @@ export function addContacts(world) {
   });
 }
 
+/** Turns `isoWorld` into testkit's `pivot_world_scene`. */
+export function addPivots(world, textures) {
+  const contact = { radius: 0.3, strength: 0.75 };
+  const part = (texture, [x, y, width, height], pivot) => ({
+    texture: textures.get(texture),
+    frame: { x, y, width, height },
+    pivot,
+  });
+  world.update(37, { ...part(PILLAR, [0, 0, 16, 40], [4, 38]), contact });
+  world.update(38, { ...part(ORB, [0, 0, 10, 10], [5, 14.5]), contact });
+  const frames = [
+    part(PILLAR, [0, 0, 16, 40], [8, 40]),
+    part(PILLAR, [3, 2, 10, 38], [5, 38]),
+    part(PILLAR, [3, 10, 7, 30], [5, 30]),
+  ].map((frame) => ({ ...frame, millis: 100 }));
+  world.update(39, { texture: undefined, animation: { frames }, contact });
+  world.update(40, { ...part(ORB, [0, 0, 10, 10], [1, 10]), contact });
+  const ground = (id, tile, rank, art) => world.put({ id, tile, rank, anchor: 'ground', ...art });
+  ground(41, [6, 6], 1, part(GRASS, [0, 0, 48, 23], [24, 23]));
+  ground(42, [6, 6], 2, part(SAND, [0, 0, 14, 23], [24, 23]));
+  ground(43, [1, 1], 2, part(SAND, [0, 0, 20, 23], [24, 23]));
+  ground(44, [3, 4], 2, part(GRASS, [30, 0, 18, 23], [-6, 23]));
+}
+
 /** Floods the ground, which has the first IDs; `isoWorld` becomes testkit's `water_world_scene`. */
 export function addWater(world, tiles = 36) {
   for (let id = 1; id <= tiles; id += 1) {

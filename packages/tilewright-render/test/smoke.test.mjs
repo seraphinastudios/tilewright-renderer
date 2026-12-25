@@ -147,6 +147,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { bloom, dull, covered, badBloom } = result;
     const { grade, warm, badGrade, mood, fogged, fogless, badFog } = result;
     const { through, litThrough, groundThrough } = result;
+    const { pivots, stretchedPivot } = result;
     const { faced, groundFaces, shaped, facing, badShape } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
     // renders them to the manifest's exact digests.
@@ -166,6 +167,12 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual(sky.digests, corpusCase('world-light-sky').digests);
     assert.notDeepEqual(skyless.digests.rgba8, sky.digests.rgba8);
     assert.deepEqual(contact.digests, corpusCase('world-contact').digests);
+    assert.deepEqual(pivots.digests, corpusCase('world-pivot').digests);
+    assert.ok(pivots.presentedDifference <= 1, `canvas differs by ${pivots.presentedDifference}`);
+    assert.equal(pivots.picks.wrong, 0);
+    assert.notDeepEqual(pivots.takenAway, pivots.digests);
+    assert.deepEqual(pivots.takenAway, pivots.anew);
+    assert.equal(stretchedPivot, 'invalid-world');
     assert.deepEqual(water.digests, corpusCase('world-water').digests);
     assert.notDeepEqual(lake.digests.rgba8, dull.digests.rgba8);
     assert.ok(lake.rgbaDifference <= 1, `RGBA differs by ${lake.rgbaDifference}`);

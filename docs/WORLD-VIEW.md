@@ -48,8 +48,10 @@ The output path must not exist; the write is atomic and never overwrites.
   frame whether or not the clock selects it, so panning or advancing the clock
   never turns a valid view into an invalid one. Object IDs are nonzero and
   unique, and each object names exactly one of `texture` and `animation`.
+  A `pivot` goes with `texture`, or with a frame of an `animation`, and both its
+  numbers are from -16,384 to 16,384.
   Ground objects take no `offset`, `z`, `scale`, `rotation` or `glow`,
-  isometric ground keeps the 1 × 1 footprint, and no ground footprint covers
+  top-down ground takes no `pivot`, isometric ground keeps the 1 × 1 footprint, and no ground footprint covers
   a tile whose height is `null`. A glow radius is at most the width and height
   of every frame of its object. A frame `rect` is nonempty and lies inside its
   texture, an animation's frame durations sum to at most 4,294,967,295 ms, and
@@ -112,6 +114,7 @@ The output path must not exist; the write is atomic and never overwrites.
       "animation": {"frames": [1, 2], "frame_millis": 200, "phase_millis": 0},
                                       // or frames from a sheet; see "Animation"
       "footprint": [2, 1],            // default [1, 1]
+      // "pivot": [8.0, 24.0],         // with "texture" only; see "Pivots"
       "sub_layer": 0,
       "offset": [0.0, -4.0],          // art pixels
       "z": 6,                         // extra height units
@@ -130,20 +133,34 @@ The output path must not exist; the write is atomic and never overwrites.
 
 The comments above are for this document only; view files are strict JSON.
 
+## Pivots
+
+Standing art has the middle of its bottom edge at the front of its footprint.
+A `"pivot": [x, y]` beside an object's `texture`, or in a frame of its
+animation, names another point of the picture to lie there: in the picture's own
+pixels to the right of and down from its top left corner, also outside it. Frames
+of different sizes hold still when each names the same point of what it shows.
+
+A pivot scales with the object and moves its picture, glow and picking, but not
+its place in the order. `rotation` turns the placed picture around its own
+centre. In isometric views it also places ground art that is narrower than its
+tile, with the pivot on the tile's front corner. Top-down ground is stretched over
+its footprint and takes none.
+
 ## Animation
 
 An object's `animation` lists its frames in order. Each frame is either a
 texture ID, which shows the whole texture, or an object:
 
 ```jsonc
-{"texture": 4, "rect": [32, 0, 16, 24], "millis": 120}
+{"texture": 4, "rect": [32, 0, 16, 24], "millis": 120, "pivot": [8, 24]}
 ```
 
 - `rect` is `[x, y, width, height]` in texels: one frame of a sprite sheet or
   atlas. Without it the frame shows the whole texture. The rectangle must be
   nonempty and lie inside the texture. The frame then is art of the
-  rectangle's size: standing art puts the rectangle's bottom centre on the
-  front of its footprint, ground maps the rectangle onto its tile, and scale,
+  rectangle's size: standing art puts the rectangle's bottom centre, or the
+  frame's `pivot`, on the front of its footprint, ground maps the rectangle onto its tile, and scale,
   the glow radius limit and picking all use the rectangle, never the rest of
   the sheet. Frames from one sheet count as one texture.
 - `millis` is how long the frame shows. A frame without it lasts the

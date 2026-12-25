@@ -107,10 +107,15 @@ pub enum Anchor {
     /// covers a tile the height field marks as having none. [`compile`] rejects
     /// other values rather than ignoring them.
     Ground,
-    /// Art standing on the tile: its bottom centre sits at the front of the
-    /// object's footprint, raised by the tile's height and the object's `z`.
+    /// Art standing on the tile: its bottom centre, or the frame's
+    /// [`pivot`](AnimationFrame::pivot), sits at the front of the object's
+    /// footprint, raised by the tile's height and the object's `z`.
     Standing,
 }
+
+/// How far a [pivot](AnimationFrame::pivot) may lie from the top left of its
+/// frame along each axis, in the frame's pixels.
+pub const MAXIMUM_PIVOT: f32 = 16_384.0;
 
 /// Longest pass through an animation's frames, in milliseconds: the sum of
 /// its frame durations (about 49.7 days).
@@ -122,7 +127,7 @@ pub const MAXIMUM_ANIMATION_PERIOD_MILLIS: u64 = u32::MAX as u64;
 /// The frame's size is the rectangle's when it has one, and the texture's
 /// otherwise; anchoring, scale, glow and picking all use that size. A
 /// rectangle must be nonempty and lie inside the texture.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AnimationFrame {
     pub texture: TextureRef,
     /// The part of the texture the frame shows; `None` shows all of it.
@@ -131,6 +136,21 @@ pub struct AnimationFrame {
     /// least 1 ms each, unless every frame lasts 0 ms, which shows the first
     /// frame only.
     pub millis: u32,
+    /// The point of the frame that lies where its object is anchored, in the
+    /// frame's own pixels to the right of and down from its top left corner.
+    /// `None` is the middle of the bottom edge, wherever that is for the
+    /// frame's size. Frames of different sizes, or trimmed ones, hold still
+    /// if each names the same point of what it shows.
+    ///
+    /// It may lie outside the frame, up to [`MAXIMUM_PIVOT`] away, and scales
+    /// with the object. It moves the picture with its glow, and so what is
+    /// picked, but not the object's shadows, light or place in the order.
+    /// Rotation still turns the placed picture around its own centre.
+    ///
+    /// Standing art and isometric ground take one. [`compile`] rejects it on
+    /// top-down ground, which is stretched over its footprint, and on an
+    /// object with [`faces`](WorldObject::faces).
+    pub pivot: Option<[f32; 2]>,
 }
 
 impl TextureRef {
@@ -156,6 +176,7 @@ impl AnimationFrame {
             texture,
             rect: None,
             millis,
+            pivot: None,
         }
     }
 
@@ -166,6 +187,7 @@ impl AnimationFrame {
             texture,
             rect: Some(rect),
             millis,
+            pivot: None,
         }
     }
 
@@ -176,6 +198,15 @@ impl AnimationFrame {
             Some(rect) => (rect.width, rect.height),
             None => (self.texture.width, self.texture.height),
         }
+    }
+
+    /// The pivot, or the middle of the bottom edge without one.
+    fn pivot_point(&self) -> [f64; 2] {
+        let (width, height) = self.size();
+        self.pivot
+            .map_or([f64::from(width) / 2.0, f64::from(height)], |pivot| {
+                pivot.map(f64::from)
+            })
     }
 }
 
@@ -303,6 +334,11 @@ impl Animation {
         })
     }
 
+    /// Whether any frame names its pivot.
+    fn has_pivots(&self) -> bool {
+        self.frames.iter().any(|frame| frame.pivot.is_some())
+    }
+
     /// Checks the animation on its own as [`compile`] does, with the
     /// scene's dimension limit, and says what is wrong.
     ///
@@ -315,7 +351,7 @@ impl Animation {
     ///
     /// # Errors
     /// Returns the first problem found, checking in turn the frame count,
-    /// each frame's texture and rectangle, the period bound, and then 0 ms
+    /// each frame's texture, rectangle and pivot, the period bound, and then 0 ms
     /// frames among timed ones.
     pub fn validate(&self, limits: SceneLimits) -> Result<(), AnimationError> {
         let frames = &self.frames;
@@ -331,6 +367,10 @@ impl Animation {
             }
             if !frame.rect_fits() {
                 return Err(AnimationError::RectOutsideTexture { frame: index });
+            }
+            let within = |value: &f32| value.abs() <= MAXIMUM_PIVOT;
+            if !frame.pivot.is_none_or(|pivot| pivot.iter().all(within)) {
+                return Err(AnimationError::InvalidPivot { frame: index });
             }
         }
         // At most `MAXIMUM_ANIMATION_FRAMES` durations of `u32`, so `u64`
@@ -438,6 +478,9 @@ pub enum AnimationError {
     InvalidTexture { frame: usize },
     /// A frame's rectangle is empty or does not lie inside its texture.
     RectOutsideTexture { frame: usize },
+    /// A frame's pivot is not finite or lies more than [`MAXIMUM_PIVOT`]
+    /// from the frame's top left corner.
+    InvalidPivot { frame: usize },
     /// A frame lasts 0 ms while other frames last longer.
     ZeroDuration { frame: usize },
     /// The frame durations sum past [`MAXIMUM_ANIMATION_PERIOD_MILLIS`].
@@ -461,6 +504,10 @@ impl fmt::Display for AnimationError {
             Self::RectOutsideTexture { frame } => write!(
                 formatter,
                 "frames[{frame}]: rect is empty or does not lie inside its texture"
+            ),
+            Self::InvalidPivot { frame } => write!(
+                formatter,
+                "frames[{frame}]: pivot is not two numbers from -{MAXIMUM_PIVOT} to {MAXIMUM_PIVOT}"
             ),
             Self::ZeroDuration { frame } => write!(
                 formatter,
@@ -562,8 +609,8 @@ pub struct WorldObject {
     /// Draws these flat faces, in this order, instead of the animation's art,
     /// for things with a shape such as walls and roofs. At most
     /// [`MAXIMUM_OBJECT_FACES`], and only for standing objects with a still
-    /// animation, which is not drawn, and without a scale, rotation, glow,
-    /// contact shadow, `show_through` or `double_draw`.
+    /// animation, which is not drawn, and without a pivot, scale, rotation,
+    /// glow, contact shadow, `show_through` or `double_draw`.
     ///
     /// The whole object still draws at one place in the order, that of its
     /// front tile, so a long wall is best one object a tile.
@@ -1045,12 +1092,12 @@ fn emit_scene(
             );
         }
         if check && !draw.repeat {
-            // Frames of other sizes give other quads at another clock, so
+            // Frames of other kinds give other quads at another clock, so
             // check those quads too, without drawing them.
             if animation.frames.len() > 1 {
-                let mut sizes = HashSet::from([shown.size()]);
+                let mut kinds = HashSet::from([projector.kind(object, shown)]);
                 for frame in &animation.frames {
-                    if sizes.insert(frame.size()) {
+                    if kinds.insert(projector.kind(object, *frame)) {
                         let samples = projector.emit(
                             view,
                             object,
@@ -1253,7 +1300,8 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
             && object.scale == [1.0, 1.0]
             && object.rotation_degrees == 0.0
             && object.glow.is_none()
-            && (!isometric || object.footprint == [1, 1]));
+            && (!isometric || object.footprint == [1, 1])
+            && (isometric || !object.animation.has_pivots()));
     object.semantic_id.0 != 0
         && object.tile.iter().all(|value| coordinate(*value))
         && object.footprint[0] >= 1
@@ -1655,8 +1703,8 @@ impl Projector {
     /// ground's art horizontally on screen, stands lower than the ground's
     /// highest corner (both in screen pixels of lift). Screen x does not
     /// depend on heights, so the overlap test uses each object's widest
-    /// frame, scale, rotation, glow and offset, widened by two screen pixels
-    /// for snapping. It is conservative: a pair it cannot rule out counts as
+    /// frame, pivots, scale, rotation, glow and offset, widened by two screen
+    /// pixels for snapping. It is conservative: a pair it cannot rule out counts as
     /// overlapping, and ground then keeps its 0.8 place. An object with
     /// faces reaches as far as they do, and stands as low as their lowest
     /// corner; up to [`SEAM_BLEED_PX`] below its base still counts as on it.
@@ -1690,7 +1738,7 @@ impl Projector {
         let ground_reach = objects
             .iter()
             .filter(|object| object.anchor == Anchor::Ground)
-            .map(|object| f64::from(widest(object).0) / 2.0 * bent)
+            .map(|object| ground_reach(object) * bent)
             .fold(None, |reach: Option<f64>, value| {
                 Some(reach.map_or(value, |reach| reach.max(value)))
             });
@@ -1878,6 +1926,14 @@ impl Projector {
             sampling: self.sampling,
             layer: Layer::World,
         }
+    }
+
+    /// What the size and cost of a frame's quads depend on: the frame's size,
+    /// and its pivot if they are cut or bent at the object's place.
+    fn kind(&self, object: &WorldObject, frame: AnimationFrame) -> ((u32, u32), Option<[u32; 2]>) {
+        let placed = object.anchor == Anchor::Ground || self.bends(object);
+        let pivot = frame.pivot.filter(|_| placed);
+        (frame.size(), pivot.map(|pivot| pivot.map(f32::to_bits)))
     }
 
     /// How often an object's quads count towards a view's limits: once for
@@ -2094,6 +2150,7 @@ impl Projector {
         let (frame_w, frame_h) = frame.size();
         let art_w = f64::from(frame_w);
         let art_h = f64::from(frame_h);
+        let pivot = frame.pivot_point();
         let mut samples = 0_u64;
         let mut push = |quad: Quad, corners: [[f64; 2]; 4], span: [f64; 2], skewed: bool| {
             samples = samples.saturating_add(self.push(
@@ -2147,8 +2204,10 @@ impl Projector {
                                 * self.zoom,
                         ]
                     });
-                    let center_x = art_w / 2.0;
-                    let center_y = art_h - (f64::from(diamond_height) - 1.0) / 2.0;
+                    // The point of the art in the middle of the tile. The
+                    // pivot lies on its front corner, as for standing art.
+                    let center_x = pivot[0];
+                    let center_y = pivot[1] - (f64::from(diamond_height) - 1.0) / 2.0;
                     // Bent tiles map their art onto a diamond one art pixel larger than the
                     // lattice cell, so neighbouring meshes overlap instead of leaving
                     // hairline gaps where the art's stepped edges no longer interlock.
@@ -2374,7 +2433,7 @@ impl Projector {
                 true,
             )?;
         }
-        // Standing art: bottom centre at the front of the footprint.
+        // Standing art: its pivot at the front of the footprint.
         let footprint = [
             f64::from(object.footprint[0]),
             f64::from(object.footprint[1]),
@@ -2399,8 +2458,11 @@ impl Projector {
         };
         let width = art_w * f64::from(object.scale[0]) * self.zoom;
         let height = art_h * f64::from(object.scale[1]) * self.zoom;
-        let left = snap(anchor[0] - width / 2.0 + f64::from(object.offset_px[0]) * self.zoom);
-        let top = snap(anchor[1] + f64::from(object.offset_px[1]) * self.zoom - height);
+        // How far the pivot lies from the art's top left corner on screen.
+        let [across, down] =
+            [0, 1].map(|axis| pivot[axis] * f64::from(object.scale[axis]) * self.zoom);
+        let left = snap(anchor[0] - across + f64::from(object.offset_px[0]) * self.zoom);
+        let top = snap(anchor[1] + f64::from(object.offset_px[1]) * self.zoom - down);
         let rotation = f64::from(object.rotation_degrees).to_radians();
         let rotate = |corners: [[f64; 2]; 4]| -> [[f64; 2]; 4] {
             if rotation == 0.0 {
@@ -2524,7 +2586,7 @@ impl Projector {
         #[allow(clippy::cast_possible_truncation)]
         let along = ((cut - left) / width) as f32;
         // Its place in the art, which does not depend on the camera.
-        let share = (width / 2.0 - f64::from(object.offset_px[0]) * self.zoom)
+        let share = (across - f64::from(object.offset_px[0]) * self.zoom)
             .max(0.0)
             .min(width);
         for (part, [start, end], [from, to], share) in [
@@ -2637,10 +2699,20 @@ impl Projector {
     }
 }
 
+/// Parts of a pixel that [`snap`] tells apart. Rounding noise is far smaller:
+/// about 1/65,536 px for an `f32` offset of a tile at zoom 8.
+const SNAP_STEPS: f64 = 1_024.0;
+
 /// Snaps an axis-aligned edge to the pixel grid, rounding halves up, so pixel
 /// centres fall on texel centres and every backend samples the same texels.
+///
+/// An edge often lies exactly between two pixels, such as that of a figure the
+/// camera follows in a window of odd size, and rounding noise puts it a little
+/// to either side from frame to frame. It is therefore rounded to
+/// [`SNAP_STEPS`] first, so that it always snaps the same way.
 fn snap(value: f64) -> f64 {
-    (value + 0.5).floor()
+    let steady = (value * SNAP_STEPS + 0.5).floor() / SNAP_STEPS;
+    (steady + 0.5).floor()
 }
 
 /// The pixel edge before the first pixel whose centre lies at or after
@@ -2648,6 +2720,10 @@ fn snap(value: f64) -> f64 {
 /// (inclusive) to an end (exclusive), the same rule by which nearest sampling
 /// gives a centre on a texel boundary to the later texel. An edge at zero is
 /// positive zero, as `snap` gives, so quads keep the same bits.
+///
+/// It needs no rounding against noise as `snap` does: ground at whole zooms
+/// already lies on whole pixels, and at others [`GROUND_TIE_OFFSET_PX`] keeps
+/// the edges of round camera positions off the pixel centres.
 fn centre_edge(value: f64) -> f64 {
     (value - 0.5).ceil() + 0.0
 }
@@ -2702,6 +2778,16 @@ fn widest(object: &WorldObject) -> (u32, u32) {
         })
 }
 
+/// How far the art of ground reaches to either side of the middle of its tile,
+/// in art pixels, in any frame.
+fn ground_reach(object: &WorldObject) -> f64 {
+    let frames = object.animation.frames.iter();
+    frames.fold(0.0, |reach, frame| {
+        let pivot = frame.pivot_point()[0];
+        reach.max(pivot).max(f64::from(frame.size().0) - pivot)
+    })
+}
+
 /// For [`Projector::ground_first`]: the diagonals whose ground an object's
 /// draws precede, the base in pixels of lift that ground must not rise
 /// above to draw first, and the centre and half width in art pixels of
@@ -2732,19 +2818,32 @@ fn holds_back(
                 (f64::from(height) + 2.0 * radius) * scale_y,
                 f64::from(object.rotation_degrees).to_radians(),
             );
-            // A contact shadow can be wider than thin art.
-            let contact = object
-                .contact
-                .map_or(0.0, |contact| 2.0 * f64::from(contact.radius) * half);
+            // Pivots move the middle of the art aside.
+            let (left, right) = object.animation.frames.iter().fold(
+                (f64::INFINITY, f64::NEG_INFINITY),
+                |(left, right), frame| {
+                    let middle = f64::from(frame.size().0) / 2.0 - frame.pivot_point()[0];
+                    let aside = middle * scale_x;
+                    (left.min(aside), right.max(aside))
+                },
+            );
+            let (mut left, mut right) = (left - span[0] / 2.0, right + span[0] / 2.0);
+            if let Some(contact) = object.contact {
+                // The shadow stays, and can be wider than thin art.
+                let shadow = 2.0 * f64::from(contact.radius) * half;
+                (left, right) = (left.min(-shadow), right.max(shadow));
+            }
             let base = (Projector::tile_height(view, object) + f64::from(object.z)) * ppu;
-            let (reach, low) =
-                faces_reach(object, half).unwrap_or(((span[0] / 2.0).max(contact), 0.0));
+            let (centre, reach, low) = faces_reach(object, half).map_or(
+                (f64::midpoint(left, right), (right - left) / 2.0, 0.0),
+                |(reach, low)| (0.0, reach, low),
+            );
             // The first draw precedes diagonal + 1; a repeat also
             // precedes the ground of diagonal + 2.
             Some((
                 diagonal + 1..=diagonal + 1 + i64::from(repeats),
                 base + low,
-                column + f64::from(object.offset_px[0]),
+                column + f64::from(object.offset_px[0]) + centre,
                 reach,
             ))
         }
@@ -2754,7 +2853,7 @@ fn holds_back(
             diagonal + 2..=diagonal + 2,
             f64::NEG_INFINITY,
             column,
-            f64::from(widest(object).0) / 2.0 * bent,
+            ground_reach(object) * bent,
         )),
         Anchor::Ground => None,
     }
@@ -2938,6 +3037,8 @@ mod tests;
 mod face_tests;
 #[cfg(test)]
 mod light_tests;
+#[cfg(test)]
+mod pivot_tests;
 #[cfg(test)]
 mod shape_tests;
 #[cfg(test)]

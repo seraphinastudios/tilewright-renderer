@@ -107,6 +107,42 @@ test('a contact shadow has a default size and strength', () => {
   assert.deepEqual(contact(2), [Math.fround(0.2), 1]);
 });
 
+test('pivots follow the frames, and only where one is set', () => {
+  const { world, submit } = subject();
+  const sent = () => submit(0).find(([name]) => name === 'change')[1].slice();
+  const flags = (record) => new DataView(record.buffer).getUint32(4, true);
+  world.put(tree(1, { pivot: [2.5, -3] }));
+  const still = sent();
+  assert.equal(still.length, HEAD + FRAME + 8);
+  assert.equal(flags(still) & (1 << 12), 1 << 12);
+  assert.deepEqual([...new Float32Array(still.buffer).slice(-2)], [2.5, -3]);
+  world.update(1, { tile: [5, 5] });
+  assert.equal(sent().length, HEAD + FRAME + 8);
+  // Taken away, the record is that of an object that never had one.
+  world.update(1, { tile: [1, 2], pivot: undefined });
+  const without = sent();
+  assert.deepEqual(without, (world.put(tree(1)), sent()));
+  assert.equal(flags(without) & (1 << 12), 0);
+
+  const corners = [[0, 1, 0], [1, 1, 0], [1, 1, 8], [0, 1, 8]];
+  const face = { texture, corners, uvs: [[0, 1], [1, 1], [1, 0], [0, 0]] };
+  const walking = { frames: [{ texture, millis: 5 }, { texture, millis: 5, pivot: [0, 0] }] };
+  world.put({ id: 2, tile: [1, 2], anchor: 'standing', animation: walking });
+  const animated = sent();
+  assert.equal(animated.length, HEAD + 2 * FRAME + 16);
+  assert.deepEqual([...new Float32Array(animated.buffer).slice(-4)], [Number.NaN, Number.NaN, 0, 0]);
+
+  refused(() => world.put({ id: 3, tile: [1, 2], anchor: 'standing', animation: walking, pivot: [1, 1] }));
+  refused(() => world.put({ id: 3, tile: [1, 2], anchor: 'standing', faces: [face], pivot: [1, 1] }));
+  for (const pivot of [[1], [1, Number.NaN], [16_385, 0], [0, '1'], null]) {
+    refused(() => world.put(tree(3, { pivot })));
+  }
+  refused(() => world.put(tree(3, { anchor: 'ground', pivot: [1, 1] })));
+  const iso = subject({ projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 } });
+  iso.world.put(tree(3, { anchor: 'ground', pivot: [1, 1] }));
+  assert.equal(world.size, 2);
+});
+
 test('water has defaults and takes a flow', () => {
   const { world, submit } = subject();
   world.put(tree(1, { water: {} })).put(tree(2, { water: { size: 2, flow: [1, -0.5], glint: 0 } }));
