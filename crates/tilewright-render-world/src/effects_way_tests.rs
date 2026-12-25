@@ -194,7 +194,8 @@ fn flames_are_where_the_effect_was_when_they_were_born() {
         jumped: false,
     }];
     let (mut particles, mut same_clock, mut changes) = (0, 0, 0);
-    for frame in 0..3_000 {
+    let mut end = None;
+    for frame in 0..3_100 {
         clock += match random.roll(40) {
             0 => 2_000,
             1..4 => 0,
@@ -232,7 +233,18 @@ fn flames_are_where_the_effect_was_when_they_were_born() {
             },
         );
         jumped |= climbs;
-        let update = if goes { update } else { WorldUpdate::default() };
+        let mut update = if goes { update } else { WorldUpdate::default() };
+        // In the end, its past is full, and goes on being right.
+        if frame == 3_000 {
+            assert!(world.view().effects[&7].way.stands().count() > 10);
+            update.effect_ends.insert(7, clock);
+            end = Some(clock);
+        }
+        if end.is_some_and(|end| clock >= end + 300) {
+            world.frame(update, view.camera, clock).unwrap();
+            assert!(world.view().effects.is_empty());
+            break;
+        }
         let scene = world.frame(update, view.camera, clock).unwrap();
         seen.push(Seen {
             clock,
@@ -244,7 +256,7 @@ fn flames_are_where_the_effect_was_when_they_were_born() {
         let moment = EffectMoment {
             clock_millis: clock,
             start_millis: 1_000,
-            end_millis: None,
+            end_millis: end,
             seed: 3,
             amount: 1.0,
         };
@@ -279,6 +291,7 @@ fn flames_are_where_the_effect_was_when_they_were_born() {
             found.swap_remove(at);
         }
     }
+    assert!(end.is_some() && world.view().effects.is_empty());
     assert!(particles > 400_000, "{particles}");
     assert!(same_clock > 100 && changes > 50, "{same_clock} {changes}");
 }
