@@ -9,6 +9,7 @@ use super::{
     HeightField, Landing, Level, Light, Lighting, MAXIMUM_WORLD_EFFECTS, PlacedEffect, Projection,
     RetainedWorld, Stretch, Sway, TextureRef, UpdateError, Visibility, WorldObject, WorldUpdate,
     WorldView, compile,
+    light_tests::{flat, shown, slanted},
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{
@@ -1043,6 +1044,49 @@ fn lit_particles_take_the_light_of_their_tile() {
     assert_eq!(color(&view, true), [0, 0, 0, 255]);
     view.lighting = None;
     assert_eq!(color(&view, true), [200, 200, 100, 255]);
+}
+
+/// The light on tops of walls is one of its own. Smoke there takes the one that
+/// other art takes at that height, and neither changes the other.
+#[test]
+#[allow(
+    clippy::cast_possible_truncation, // Small whole heights.
+    clippy::float_cmp // The same bits.
+)]
+fn smoke_over_the_top_of_a_wall_is_lit_as_other_art() {
+    let mut darker = 0;
+    for height in [0.0, 24.0, 48.0, 90.0] {
+        let lit = |wall_top| {
+            let faces = vec![flat(height as f32, wall_top)];
+            let mut view = slanted([5, 5], faces, [1.0; 3]);
+            view.lighting.as_mut().unwrap().facing = true;
+            let corners = [[5.0, 5.0], [5.99, 5.0], [5.99, 5.99], [5.0, 5.99]];
+            let smoke = corners.map(|tile| {
+                let emitter = EmitterSpec {
+                    lit: true,
+                    color: vec![(0.0, [200, 200, 200, 255])],
+                    ..spot(4.0)
+                };
+                placed(emitter, tile, height)
+            });
+            let bare = shown(&scene(&view), 0);
+            let scene = scene(&with(&view, smoke));
+            assert_eq!(shown(&scene, 0), bare);
+            let mut colors: Vec<_> = scene.particles().iter().map(|one| one.color).collect();
+            colors.sort_unstable();
+            (colors, bare)
+        };
+        let ((smoke, top), (beside, art)) = (lit(true), lit(false));
+        assert_eq!(smoke, beside, "at {height}");
+        let mut expected = art.map(|light| 200.0 * light);
+        expected.sort_unstable_by(f32::total_cmp);
+        for (color, expected) in smoke.iter().zip(expected) {
+            let color = f32::from(color[0]);
+            assert!((color - expected).abs() < 4.0, "{smoke:?} for {expected}");
+        }
+        darker += usize::from(art[0] + 0.1 < top[0]);
+    }
+    assert!(darker > 0, "no wall top differs from other art");
 }
 
 #[test]

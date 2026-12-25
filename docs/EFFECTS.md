@@ -143,7 +143,9 @@ their level. A cutaway takes the effects of the levels it opens along, and those
 marked `overhead` on its own, over what it cut and one tile around.
 
 **Light.** `lit` particles take the light of the point of the ground they are
-over, at their height. Others shine by themselves.
+over, at their height. Others shine by themselves. The light that only
+[tops of walls](ARCHITECTURE.md) get is not for particles: over a wall in the
+shade, smoke is as dark as a person there.
 
 **Too many.** A scene draws at most 32,768 particles. If the effects in view ask
 for more, those with the highest `importance` get theirs first, and of equal

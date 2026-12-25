@@ -167,18 +167,24 @@ async function windowed(renderer) {
  * What a renderer says to one picture more than fits the default limit on raster
  * samples, all of them as large as the canvas: as a scene, and as a world where
  * all but one lie out of view. Also when it is made again with other limits.
+ * `effects` has the red and green of a red world with a green spot in the
+ * middle, which is left out when the pictures in view leave no room for it.
  */
 async function limited(backend) {
   const side = 256;
   const count = 268_435_456 / side ** 2 + 1;
   const need = count * side ** 2;
-  const submits = async (maximumRasterSamples, pictures = count) => {
+  const make = async (maximumRasterSamples) => {
     const { renderer } = await createRenderer(() => document.createElement('canvas'), {
       backends: [backend],
       width: side,
       height: side,
       maximumRasterSamples,
     });
+    return renderer;
+  };
+  const submits = async (maximumRasterSamples, pictures = count) => {
+    const renderer = await make(maximumRasterSamples);
     try {
       const texture = renderer.uploadTexture(plain(1, [255, 0, 0, 255], 64));
       const scene = renderer.scene();
@@ -202,7 +208,35 @@ async function limited(backend) {
       renderer.destroy();
     }
   };
+  const spot = {
+    format: 'tilewright.effect/1',
+    still: 0,
+    emitters: [{ births: { burst: 1 }, life: [900, 900], size: [[0, 200]], color: [[0, '#00ff00ff']] }],
+  };
+  const burns = async (maximumRasterSamples, pictures) => {
+    const renderer = await make(maximumRasterSamples);
+    try {
+      const texture = renderer.uploadTexture(plain(1, [255, 0, 0, 255], 64));
+      const world = renderer.world({ projection: { kind: 'top-down', tileSize: 16 }, camera: { center: [8, 8] } });
+      for (let id = 1; id <= pictures; id += 1) {
+        world.put({ id, tile: [7, 16], anchor: 'standing', texture, scale: [8, 8] });
+      }
+      world.setEffect(1, { effect: renderer.effect(spot), position: [8, 8], level: 0, rank: 9 });
+      renderer.submitWorld(world, { clockMillis: 100 });
+      const { rgba } = await renderer.readFrame();
+      return [...rgba.subarray((side / 2) * (side + 1) * 4).subarray(0, 2)];
+    } finally {
+      renderer.destroy();
+    }
+  };
   return {
+    effects: [
+      await burns(undefined, 1),
+      await burns(undefined, count - 1),
+      await burns(need, count - 1),
+      await burns(side ** 2, 1),
+      await burns(2 * side ** 2, 1),
+    ],
     without: await submits(undefined),
     fits: await submits(undefined, count - 1),
     raised: await submits(need),

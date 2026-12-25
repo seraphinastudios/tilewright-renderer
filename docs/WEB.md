@@ -930,6 +930,8 @@ decoded quads then pass the full scene validation.
   Raise it then with `maximumRasterSamples`, from 1 to 4,294,967,296, when you
   create the renderer: the graphics card still draws only what is in view, but
   `renderReference` may take long.
+- [Particle effects](#particle-effects) take what the objects in view leave of the
+  raster samples. An effect without room is left out, and the submit does not fail.
 - A texture is at most 8,192 pixels per side and 16 MiB as an envelope
   (about 4.2 megapixels, for example 2,047 × 2,048).
 - Each renderer has its own texture store, holding at most 256 MiB of
@@ -968,7 +970,7 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
 - draws a small world with the [page helpers](#page-helpers), and lets
   `createRenderer` fall back from this backend to the other;
 - submits a scene and a world that need exactly `maximumRasterSamples`, and ones
-  that need more.
+  that need more, and effects with and without room below it.
 
 Another test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;
