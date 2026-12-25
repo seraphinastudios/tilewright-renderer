@@ -1530,7 +1530,7 @@ fn neighbours_that_stand_back_differently_are_lit_alike_where_they_meet() {
 fn level_faces_that_say_their_side_take_the_light_of_the_ground_in_front() {
     let mut view = with_light(Light::new([8.0, 5.5], 4.0, [1.0; 3]));
     view.lights
-        .insert(2, Light::new([4.0, 4.5], 4.0, [0.0, 0.5, 1.0]));
+        .insert(2, Light::new([3.2, 5.2], 5.0, [0.0, 0.5, 1.0]));
     view.walls = walls(&[
         ([5, 5], solid()),
         (
@@ -1563,6 +1563,8 @@ fn level_faces_that_say_their_side_take_the_light_of_the_ground_in_front() {
             assert_eq!(south[corner], sample(&scene, [5, 6], [along, 0], 0));
             assert_eq!(east[corner], sample(&scene, [6, 5], [0, along], 0));
         }
+        // From behind, past the end of the rock.
+        assert!(south[2][2] > 0.1);
         assert!(east[1][0] > south[1][0] + 0.1);
         assert_eq!(own[2][0], east[1][0]);
     }
