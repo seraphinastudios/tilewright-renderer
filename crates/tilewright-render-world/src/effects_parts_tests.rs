@@ -358,6 +358,67 @@ fn who_is_downstairs_changes_nothing_for_a_glow_upstairs() {
     }
 }
 
+/// Where the only run of particles draws, and all draws of the art.
+fn run_and_art(view: &WorldView) -> (usize, Vec<usize>) {
+    let scene = scene(view);
+    let quads = scene.quads().iter().enumerate();
+    let own = quads.filter(|(_, quad)| quad.semantic_id.0 == ART);
+    (
+        scene.particle_runs()[0].quads,
+        own.map(|(index, _)| index).collect(),
+    )
+}
+
+#[test]
+fn a_wide_glow_is_behind_the_last_pixels_of_who_stands_before_it() {
+    let glow = placed(spot(30.0), [3.5, 3.5], 0.0);
+    for tile in [[4, 3], [3, 4]] {
+        let person = WorldObject {
+            tile,
+            ..art([1, 1], [40, 90])
+        };
+        let (run, person) = run_and_art(&with(&roofed([person], 48, true), [glow.clone()]));
+        assert!(run <= person[0], "{tile:?}: {run} {person:?}");
+    }
+}
+
+#[test]
+fn a_wide_glow_on_a_bed_covers_the_last_pixels_of_that() {
+    for (footprint, tile) in [([1, 2], [4.5, 3.5]), ([2, 1], [3.5, 4.5])] {
+        let bed = WorldObject {
+            underfoot: true,
+            ..art(footprint, [72, 50])
+        };
+        let glow = PlacedEffect {
+            layer_rank: 4,
+            ..placed(spot(40.0), tile, 0.0)
+        };
+        let scene = scene(&with(&floored([bed]), [glow]));
+        let last = scene
+            .quads()
+            .iter()
+            .rposition(|quad| quad.semantic_id.0 == ART && quad.part & 0x8000 != 0);
+        let run = scene.particle_runs()[0].quads;
+        assert!(last.unwrap() < run, "{footprint:?}: {last:?} {run}");
+    }
+}
+
+#[test]
+fn a_wide_glow_on_a_floor_is_behind_art_that_is_only_partly_under_it() {
+    for (footprint, tile) in [([1, 2], [4, 2]), ([2, 1], [2, 4])] {
+        let below = WorldObject {
+            tile,
+            ..art(footprint, [40, 90])
+        };
+        let glow = PlacedEffect {
+            surface: 1,
+            ..placed(spot(40.0), [3.5, 3.5], 0.0)
+        };
+        let (run, art) = run_and_art(&with(&floored([below]), [glow]));
+        assert!(run <= *art.last().unwrap(), "{footprint:?}: {run} {art:?}");
+    }
+}
+
 #[test]
 fn a_fire_on_a_table_stays_under_the_floor_that_covers_it() {
     let mut random = Random(11);
