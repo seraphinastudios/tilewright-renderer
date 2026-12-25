@@ -2143,7 +2143,7 @@ impl Projector {
         let [across, down] = footprint.map(i64::from);
         let full = f64::from(lighting.fade_height).max(1.0);
         Some(QuadLight {
-            level: level_name(self.levels.binary_search(&level).unwrap_or(0), false),
+            level: level_name(self.levels.binary_search(&level).unwrap_or(0)),
             tiles: [edge(0, 0), edge(1, 0), edge(0, across), edge(1, down)],
             at: at.map(|[x, y, height]| {
                 [first[0] as f64 + x, first[1] as f64 + y, height / full]
