@@ -14,8 +14,8 @@
 //! covers it wherever it has art of its own.
 
 use crate::{
-    Anchor, Error, GroundKey, MAXIMUM_CUTAWAY_TILES, Projection, Projector, Sight, WorldObject,
-    WorldView,
+    Anchor, COPY_PARTS, Error, GroundKey, MAXIMUM_CUTAWAY_TILES, MAXIMUM_OBJECT_FACES, Projection,
+    Projector, Sight, WorldObject, WorldView,
     large::{AllStrips, MAXIMUM_STRIPS, Part, Strips, place},
 };
 use std::collections::{BTreeSet, HashSet};
@@ -25,18 +25,22 @@ use tilewright_scene::{Quad, SemanticId};
 /// [`WorldObject::show_through`].
 const COVERING_ALPHA: f32 = 0.5;
 
-/// Part numbers of the pieces of cut art, above all parts of whole standing art,
-/// and of those that draw before the floor. The latter lie where the repeats of
-/// double-drawn art would, which never repeats under a floor.
-const PIECES: u16 = 0x0800;
+/// Part numbers of the pieces that draw before the floor. They lie where the
+/// repeats of double-drawn art would, which never repeats under a floor. Those
+/// of all other quads of cut art begin at 0: see [`Cutter::next`].
 const LAST_PIXELS: u16 = 0x8000;
 
 /// The bit of the part numbers of a double-drawn object's second copy.
 const REPEAT_PARTS: u16 = 0x8000;
 
-/// How many pieces of either kind one object may be cut into, so that no part
-/// is that of a copy that shows through.
-pub(crate) const MAXIMUM_PIECES: [usize; 2] = [0x3800, 0x8000];
+/// How many numbers there are for either kind, so that no part is that of a copy
+/// that shows through.
+const NUMBERS: [usize; 2] = [COPY_PARTS as usize, 0x8000];
+
+/// How many pieces one object may be cut into. Its whole quads take the rest of
+/// the numbers.
+pub(crate) const MAXIMUM_PIECES: usize = 0x3800;
+const _: () = assert!(MAXIMUM_PIECES + MAXIMUM_OBJECT_FACES <= NUMBERS[0]);
 
 /// Most pieces that one strip of a quad turns into. If its two triangles are cut
 /// on their own, each has three corners; every edge they are cut along adds at
@@ -429,7 +433,7 @@ impl Projector {
                 continue;
             }
             #[allow(clippy::cast_precision_loss)]
-            let limit = (MAXIMUM_PIECES[0] / STRIP_PIECES) as f64;
+            let limit = (MAXIMUM_PIECES / STRIP_PIECES) as f64;
             if strips > limit {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }
@@ -881,6 +885,9 @@ impl Projector {
             cutter.pieces = pieces;
             return Ok(cost);
         }
+        // Taken wherever it lies, in view or not.
+        let part = quad.part & REPEAT_PARTS | cutter.next()?;
+        let quad = Quad { part, ..quad };
         let [[low, top], [high, bottom]] = bounds(corners);
         // Nothing of it is in view, but for what rounding may bring there.
         if quads.is_none() || top > self.viewport[1] + 1.0 || bottom < -1.0 {
@@ -1113,16 +1120,20 @@ pub(crate) struct Cutter<'a> {
     /// The part each quad belongs to, if the object draws in strips. All of
     /// them are worked out at once.
     pub parts: Vec<Part>,
-    /// The number of the next piece in view. Both kinds of draws count all.
+    /// The number of the next quad, or piece in view. Both kinds of draws count
+    /// all.
     next: u16,
 }
 
 impl Cutter<'_> {
+    /// The part number of the next quad or piece. Each quad of an object takes
+    /// one, whether a floor reaches it or not, and then its pieces, so they draw
+    /// in the order of the quads.
     fn next(&mut self) -> Result<u16, Error> {
         let (first, maximum) = if matches!(self.shown, Part::LastPixels(..)) {
-            (LAST_PIXELS, MAXIMUM_PIECES[1])
+            (LAST_PIXELS, NUMBERS[1])
         } else {
-            (PIECES, MAXIMUM_PIECES[0])
+            (0, NUMBERS[0])
         };
         let next = self.next;
         if usize::from(next) >= maximum {
