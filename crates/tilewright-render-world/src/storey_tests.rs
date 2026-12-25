@@ -253,6 +253,38 @@ fn overhead_art_is_a_floor_and_other_standing_art_is_not() {
 }
 
 #[test]
+fn a_roof_over_several_tiles_of_art_cuts_each_part_once() {
+    let wall = WorldObject {
+        tile: [1, 2],
+        footprint: [2, 1],
+        ..art(96, 120)
+    };
+    let roof = WorldObject {
+        overhead: true,
+        level: 1,
+        footprint: [3, 3],
+        ..WorldObject::new(
+            SemanticId(1),
+            [0, 0],
+            3,
+            Anchor::Standing,
+            texture(1, 144, 72),
+        )
+    };
+    let cut = quads(&view(vec![wall, roof]));
+    let mut parts: Vec<_> = cut
+        .iter()
+        .filter(|quad| quad.semantic_id.0 == ART)
+        .map(|quad| quad.part)
+        .collect();
+    let all = parts.len();
+    assert!(all > 4, "{all}");
+    parts.sort_unstable();
+    parts.dedup();
+    assert_eq!(parts.len(), all);
+}
+
+#[test]
 fn only_the_part_under_a_floor_is_cut() {
     let mut tree = art(96, 160);
     tree.tile = [1, 1];
