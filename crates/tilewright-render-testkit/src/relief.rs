@@ -333,6 +333,7 @@ mod tests {
     use super::*;
     use crate::{LIGHT_VERTEX_BYTES, RELIEF_VERTEX_BYTES, ReferenceRenderer, VERTEX_BYTES};
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
+    use tilewright_render_resources::{NormalRelief, relief_from_normals};
 
     fn render(
         scene: &SceneBundle,
@@ -450,6 +451,109 @@ mod tests {
             assert!(
                 matches!(outside(origin), Err(Error::Resource(message)) if message.contains("Frame"))
             );
+        }
+    }
+
+    const BALL: u32 = 32;
+
+    /// How far outside the ball a texel's middle is, and the way there.
+    fn from_ball(x: u32, y: u32) -> (f32, [f32; 2]) {
+        #[allow(clippy::cast_precision_loss)]
+        let [across, down] = [x, y].map(|at| at as f32 + 0.5 - 16.0);
+        let far = across.hypot(down).max(0.01);
+        (far - 11.0, [across / far, down / far])
+    }
+
+    /// A ball's normals as another tool draws them. Its outline is hard, or
+    /// soft over 3 texels, whose normals are those of the ball's rim.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn ball(soft: bool) -> (Vec<u8>, Vec<u8>) {
+        let (mut art, mut normals) = (Vec::new(), Vec::new());
+        for y in 0..BALL {
+            for x in 0..BALL {
+                let (outside, [across, down]) = from_ball(x, y);
+                let alpha = if soft {
+                    ((1.5 - outside) / 3.0).clamp(0.0, 1.0)
+                } else {
+                    f32::from(u8::from(outside <= 0.0))
+                };
+                let lean = ((outside + 11.0) / 11.0).min(1.0);
+                let normal = [across * lean, -down * lean, (1.0 - lean * lean).sqrt()];
+                let alpha = (alpha * 255.0).round() as u8;
+                art.push([200, 200, 200, alpha]);
+                normals.extend(normal.map(|part| (part * 127.5 + 127.5) as u8));
+                normals.push(alpha);
+            }
+        }
+        (envelope(BALL, BALL, art), normals)
+    }
+
+    /// Away from the lamp, art drawn larger gets darker up to its outline.
+    #[test]
+    fn the_shadow_side_has_no_light_rim() {
+        for soft in [false, true] {
+            let (art, normals) = ball(soft);
+            let map = relief_from_normals(&normals, BALL, BALL, NormalRelief::default())
+                .unwrap()
+                .envelope();
+            // From the left, from the upper left and from the viewer.
+            for lamp in [[-1.0, 0.0, 0.25], [-1.0, 1.0, 0.25], [0.0, 0.0, 1.0]] {
+                let base = relief_scene(192, 128).unwrap();
+                let quad = Quad {
+                    resource_id: ResourceId(1),
+                    resource_digest: digest_of(&art),
+                    frame: None,
+                    positions: [[0.0, 0.0], [192.0, 0.0], [192.0, 192.0], [0.0, 192.0]],
+                    sampling: Sampling::Linear,
+                    ..base.quads()[0]
+                };
+                let relief = QuadRelief {
+                    resource_id: ResourceId(2),
+                    resource_digest: digest_of(&map),
+                    origin: [0; 2],
+                    ways: [[[lamp[0], lamp[1], lamp[2], 1.0]; 3]; 4],
+                    ..base.reliefs()[0]
+                };
+                let viewport = Viewport {
+                    width: 192,
+                    height: 192,
+                    scale_milli: 1_000,
+                };
+                let tables = SceneTables {
+                    light: None,
+                    reliefs: vec![relief],
+                };
+                let black = [0.0, 0.0, 0.0, 1.0];
+                let limits = SceneLimits::default();
+                let scene = SceneBundle::from_tables(1, 0, viewport, black, tables, [quad], limits);
+                let resources = Arc::new(FakeResourceProvider::default());
+                resources.insert(ResourceId(1), 1, art.clone()).unwrap();
+                resources.insert(ResourceId(2), 1, map.clone()).unwrap();
+                let frame = render(&scene.unwrap(), resources).unwrap();
+                // Rays from the middle, up to 45 degrees around the way away
+                // from the lamp, or all around for one in front.
+                for step in 0..64_u8 {
+                    let angle = f32::from(step) * std::f32::consts::TAU / 64.0;
+                    let way = [angle.cos(), -angle.sin()];
+                    let toward = (way[0] * lamp[0] + way[1] * lamp[1]) / lamp[0].hypot(lamp[1]);
+                    // Not a number for the lamp in front.
+                    if toward > -0.7 {
+                        continue;
+                    }
+                    let mut darkest = u8::MAX;
+                    for far in 0..96_u8 {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let [x, y] =
+                            [way[0], -way[1]].map(|part| (96.0 + part * f32::from(far)) as usize);
+                        let red = frame.rgba8[(y * 192 + x) * 4];
+                        assert!(
+                            red <= darkest.saturating_add(2),
+                            "soft {soft}, lamp {lamp:?}, angle {angle}, {far} out: {red} after {darkest}"
+                        );
+                        darkest = darkest.min(red);
+                    }
+                }
+            }
         }
     }
 }

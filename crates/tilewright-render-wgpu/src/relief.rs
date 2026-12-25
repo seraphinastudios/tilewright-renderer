@@ -125,7 +125,8 @@ mod tests {
         world_provider,
     };
     use tilewright_scene::{
-        Bloom, Quad, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle, SceneTables,
+        Bloom, Layer, LightField, Quad, QuadLight, QuadRelief, ResourceId, Reveal, Sampling,
+        SceneBundle, SceneLimits, SceneTables, SemanticId, Viewport,
     };
 
     fn reference_error(scene: &SceneBundle, resources: &Arc<FakeResourceProvider>) -> Error {
@@ -182,7 +183,7 @@ mod tests {
                 light: None,
                 ..*quad
             }),
-            tilewright_scene::SceneLimits::default(),
+            SceneLimits::default(),
         )
         .unwrap();
         assert!(unlit.light().is_none());
@@ -198,7 +199,7 @@ mod tests {
         };
         let scene = with_quads(&scene(), |quad| Quad {
             layer: if quad.semantic_id.0 == 7 {
-                tilewright_scene::Layer::Interface
+                Layer::Interface
             } else {
                 quad.layer
             },
@@ -312,7 +313,7 @@ mod tests {
                         ..*quad
                     }
                 }),
-                tilewright_scene::SceneLimits::default(),
+                SceneLimits::default(),
             );
             assert!(count > 10);
             assert_matches_reference(&scene.unwrap(), &resources);
@@ -369,5 +370,256 @@ mod tests {
             renderer.render(request(&outside)).unwrap_err(),
             reference_error(&outside, &provider(&all))
         );
+    }
+
+    /// A map as large as the relief art's, of blocks of these texels.
+    fn blocks(leans: [[u8; 2]; 4]) -> Vec<u8> {
+        let mut bytes = b"ATX1".to_vec();
+        bytes.extend_from_slice(&48_u32.to_le_bytes());
+        bytes.extend_from_slice(&24_u32.to_le_bytes());
+        for y in 0..24 {
+            for x in 0..48 {
+                let [right, up] = leans[x / 3 % 2 + y / 3 % 2 * 2];
+                bytes.extend_from_slice(&[right, up, 0, 255]);
+            }
+        }
+        bytes
+    }
+
+    const OTHER_MAP: ResourceId = ResourceId(404);
+
+    /// The relief scene's resources, and this map.
+    fn with_map(map: Vec<u8>) -> (Arc<FakeResourceProvider>, QuadRelief) {
+        let relief = QuadRelief {
+            resource_id: OTHER_MAP,
+            resource_digest: digest_of(&map),
+            ..scene().reliefs()[0]
+        };
+        let resources = relief_provider().unwrap();
+        resources.insert(OTHER_MAP, 1, map).unwrap();
+        (resources, relief)
+    }
+
+    /// The relief scene's first quad once for each entry, side by side in
+    /// rows of five, with an ID and order by its place.
+    fn row(
+        reliefs: Vec<QuadRelief>,
+        places: &[Option<u32>],
+        change: impl Fn(Quad) -> Quad,
+    ) -> SceneBundle {
+        let base = scene();
+        let art = *base.quads().iter().find(|q| q.semantic_id.0 == 1).unwrap();
+        let quads = (0_u8..).zip(places).map(|(index, relief)| {
+            let [left, top] = [f32::from(index % 5) * 34.0, f32::from(index / 5) * 34.0];
+            change(Quad {
+                semantic_id: SemanticId(u32::from(index) + 1),
+                painter_order: u32::from(index),
+                positions: art.positions.map(|[x, y]| [x + left, y + top]),
+                color: [1.0, 1.0 - f32::from(index) * 0.1, 1.0, 1.0],
+                relief: *relief,
+                ..art
+            })
+        });
+        SceneBundle::from_tables(
+            1,
+            999,
+            base.viewport(),
+            [0.0, 0.0, 0.0, 1.0],
+            SceneTables {
+                light: None,
+                reliefs,
+            },
+            quads,
+            SceneLimits::default(),
+        )
+        .unwrap()
+    }
+
+    /// Batches with and without relief in turns, and two maps on the same art.
+    #[test]
+    fn neighbours_draw_with_their_own_map_or_none() {
+        let (resources, other) = with_map(blocks([[230, 128], [128, 230], [26, 128], [128, 26]]));
+        let reliefs = vec![scene().reliefs()[0], other];
+        let places = [None, Some(0), None, Some(0), Some(1), None];
+        assert_matches_reference(&row(reliefs, &places, |quad| quad), &resources);
+    }
+
+    /// Texels that lean further than 1, steep points at a share of 2, lights
+    /// nearer than any that counts, and the clocked colours of effects.
+    #[test]
+    fn limits_match_the_reference() {
+        let (resources, map) = with_map(blocks([[255, 255], [1, 1], [255, 128], [60, 200]]));
+        let near = |long: f32| {
+            [
+                [long, 0.0, 0.0, 2.0],
+                [0.0, long, 0.0, 1.5],
+                [0.0, 0.0, long, 2.0],
+            ]
+        };
+        let reliefs = [
+            [
+                [3.0, 0.5, 0.0, 2.0],
+                [-3.0, 3.0, 0.1, 2.0],
+                [0.0, -1.0, 1.0, 2.0],
+            ],
+            near(0.03),
+            near(0.09),
+        ]
+        .map(|ways| QuadRelief {
+            ways: [ways; 4],
+            ..map
+        });
+        for layer in [Layer::World, Layer::Effect] {
+            let places = [Some(0), Some(1), Some(2)];
+            let scene = row(reliefs.to_vec(), &places, |quad| Quad { layer, ..quad });
+            assert_matches_reference(&scene, &resources);
+        }
+    }
+
+    /// Mirrored by its corners, a slanted quad winds the other way.
+    #[test]
+    fn quads_mirrored_by_their_positions_match_the_reference() {
+        let slanted = with_quads(&scene(), |quad| {
+            let [first, second, third, fourth] = quad.positions;
+            Quad {
+                positions: if quad.semantic_id.0 == 4 {
+                    [second, first, fourth, third]
+                } else {
+                    quad.positions
+                },
+                ..quad
+            }
+        });
+        // Other lights at each corner, one of them behind the art.
+        let corners = [[2.0, 0.5], [-1.0, 1.0], [-2.0, -2.0], [0.5, -1.0]];
+        let slanted = with_reliefs(&slanted.unwrap(), |relief| QuadRelief {
+            ways: corners.map(|[right, up]| [[right, up, 0.5, 1.0]; 3]),
+            ..relief
+        });
+        assert_matches_reference(&slanted.unwrap(), &relief_provider().unwrap());
+    }
+
+    /// Linear art can round a texel to the next byte on some cards. Shade,
+    /// light and relief each multiply that step by up to 2.
+    #[test]
+    fn straight_linear_art_stays_within_the_documented_steps() {
+        let side = 48_u32;
+        let noise = |index: u32| (index.wrapping_mul(2_654_435_761) >> 13).to_le_bytes()[0];
+        let mut art = b"ATX1".to_vec();
+        art.extend_from_slice(&side.to_le_bytes());
+        art.extend_from_slice(&side.to_le_bytes());
+        for index in 0..side * side {
+            // Dark, so that nothing is cut off at white.
+            art.extend((0..3).map(|channel| noise(index * 3 + channel) / 8));
+            art.push(255);
+        }
+        let heights = (0..side * side)
+            .map(|index| f32::from(noise(index + 9_001)) / 128.0)
+            .collect::<Vec<_>>();
+        let map = tilewright_render_resources::relief_from_heights(
+            &heights,
+            side,
+            side,
+            tilewright_render_resources::HeightRelief::default(),
+        )
+        .unwrap()
+        .envelope();
+        let resources = Arc::new(FakeResourceProvider::default());
+        let base = scene();
+        let quad = Quad {
+            resource_id: ResourceId(1),
+            resource_digest: digest_of(&art),
+            frame: None,
+            sampling: Sampling::Linear,
+            ..base.quads()[0]
+        };
+        let relief = QuadRelief {
+            resource_id: OTHER_MAP,
+            resource_digest: digest_of(&map),
+            origin: [0; 2],
+            ..base.reliefs()[0]
+        };
+        resources.insert(ResourceId(1), 1, art).unwrap();
+        resources.insert(OTHER_MAP, 1, map).unwrap();
+        // Light 2 everywhere.
+        let light = LightField::new(1, 1, 1, 2, vec![[u16::MAX, u16::MAX, u16::MAX, 0]; 8]);
+        let light = Arc::new(light.unwrap());
+        for (shade, lit, allowance) in [(1.0, false, 2), (2.0, false, 4), (2.0, true, 8)] {
+            let lamps = [[1.0, 0.25], [-0.5, 1.0], [-1.0, -0.75], [0.25, -1.0]];
+            let quads = (0_u8..).zip(lamps).map(|(index, _)| {
+                let [left, top] = [index % 2, index / 2].map(|at| 8.0 + f32::from(at) * 96.0);
+                let [right, bottom] = [left + 96.0, top + 96.0];
+                Quad {
+                    semantic_id: SemanticId(u32::from(index) + 1),
+                    positions: [[left, top], [right, top], [right, bottom], [left, bottom]],
+                    shade: [shade; 4],
+                    light: lit.then_some(QuadLight {
+                        level: 0,
+                        tiles: [0, 0, 1, 1],
+                        at: [[0.5, 0.5, 0.0]; 4],
+                    }),
+                    relief: Some(u32::from(index)),
+                    ..quad
+                }
+            });
+            let scene = SceneBundle::from_tables(
+                1,
+                0,
+                Viewport {
+                    width: 208,
+                    height: 208,
+                    scale_milli: 1_000,
+                },
+                [0.0, 0.0, 0.0, 1.0],
+                SceneTables {
+                    light: lit.then(|| light.clone()),
+                    reliefs: lamps
+                        .map(|[right, up]| QuadRelief {
+                            ways: [[[right, up, 0.5, 2.0]; 3]; 4],
+                            ..relief
+                        })
+                        .to_vec(),
+                },
+                quads,
+                SceneLimits::default(),
+            );
+            assert_matches_reference_with_allowance(&scene.unwrap(), &resources, allowance);
+        }
+    }
+
+    /// A scene's cached maps stay when a full cache makes room for its art.
+    #[test]
+    fn needed_maps_are_not_evicted() {
+        let scene = scene();
+        let viewport = scene.viewport();
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(viewport.width, viewport.height))
+        else {
+            eprintln!("skipping GPU cache test: no supported adapter");
+            return;
+        };
+        let resources = relief_provider().unwrap();
+        let request = RenderRequest {
+            scene: &scene,
+            resources,
+        };
+        let expected = renderer.render(request.clone()).unwrap().rgba8;
+        // Forget the art, and fill the cache with textures nobody needs.
+        let art = scene.quads()[0].texture();
+        let entry = renderer.textures.remove(&art).unwrap();
+        assert_eq!(renderer.textures.len(), 1);
+        for index in 1..crate::MAXIMUM_CACHED_TEXTURES as u64 {
+            renderer.textures.insert(
+                (ResourceId(1_000 + index), 1, art.2),
+                crate::TextureCacheEntry {
+                    image: entry.image.clone(),
+                    nearest: entry.nearest.clone(),
+                    linear: entry.linear.clone(),
+                },
+            );
+        }
+        let frame = renderer.render(request).unwrap();
+        assert_eq!(frame.rgba8, expected);
+        assert_eq!(frame.metrics.resource_requests, 1);
+        assert_eq!(renderer.textures.len(), 2);
     }
 }

@@ -30,7 +30,8 @@ Default limits are 131,072 quads, 8,192 pixels on either axis, 16,777,216 total
 pixels, 8× scale, 268,435,456 raster samples, and 16 MiB per resource request.
 Raster samples bound overdraw: an axis-aligned quad counts its viewport-clipped
 bounding box in pixels and any other quad the boxes of both its triangles, 33
-times over for a glow quad with a nonzero radius. The GPU device is created with
+times over for a glow quad with a nonzero radius and twice for one with a relief
+map. The GPU device is created with
 downlevel limits except for the 2D texture dimension, which follows the adapter
 up to the same 8,192 bound; targets and textures beyond the device's bound are
 rejected with a typed error. All float inputs must be finite; color channels are
@@ -494,7 +495,9 @@ CPU work is O(pixels + quads), GPU vertex generation is O(quads), and GPU
 readback is O(pixels). A completed frame owns 11 bytes per pixel across RGBA,
 semantic, depth, and coverage planes. The GPU path additionally owns a color
 target, private depth/stencil target, at most 255 bytes of readback row padding
-per row, and 672 bytes of transient vertices per quad (six 112-byte vertices).
+per row, and 672 bytes of transient vertices per quad (six 112-byte vertices). In a
+scene with a light field or a quad with relief, every quad takes 144 more for
+light, and each quad with relief another 168: 984 in all.
 Checked arithmetic precedes every size-derived allocation. Offscreen
 targets/readback buffers are reused until resize; immutable textures are reused
 by ID/revision/digest with a hard 4,096-entry cache. A scene's missing textures
@@ -511,7 +514,7 @@ next power of two, capped at the device's largest buffer (larger streams are
 rejected before they are generated), and is reused by offscreen and surface
 presentation until a larger scene is submitted; per-texture nearest/linear bind
 groups are created only on cache misses, and consecutive quads of one texture
-with the same sampling, such as layered characters drawn from one atlas, share
+with the same sampling and the same relief map, or none, such as layered characters drawn from one atlas, share
 a draw call whether they draw the whole texture or different frames.
 
 The following historical fill-cost measurements describe the 0.3 sampling
