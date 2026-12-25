@@ -308,6 +308,10 @@ for (const backend of ['webgl2', 'webgpu']) {
       const sheet = { exact: true, ordinary: false };
       assert.deepEqual(result.sheets, { gamma: sheet, profile: sheet, soft: sheet });
       assert.ok(result.browsersOwn, 'decodes what the browser wrote');
+      // A strip cut to what shows looks as if it were not.
+      const { drawn, ...file } = result.file;
+      assert.deepEqual(file, { compared: 90, smaller: true, unlike: [] });
+      assert.ok(drawn >= 90 * 4, `only ${drawn} people drawn`);
       assert.deepEqual(result.codes, {
         damaged: 'invalid-figure',
         conflict: 'invalid-texture',

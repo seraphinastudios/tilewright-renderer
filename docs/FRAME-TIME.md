@@ -149,3 +149,47 @@ fall back to it need a smaller view or fewer quads.
 Per-pixel fill cost, for plain, framed and glowing layers, is measured
 separately by the `fill_rate` example; see
 [the architecture notes](ARCHITECTURE.md).
+
+## A crowd of figures
+
+`npm run bench:figures -- --gpu` walks 500 people in at once and times the
+figure library of [WEB.md](WEB.md): looks of ten dyed layers with an outline of
+shade 165, random facings, and a tenth of the crowd turning every 30 frames once
+everybody shows, or from frame 300 on. The art has double detail (`pixels` 2) and
+a box of 144 × 162, and its parts cover about as much as those of a real figure of
+that size, with a soft rim. `work` is the time spent making pictures, with the
+limit `workMillis`, 2 ms unless the table says otherwise.
+
+A strip of 8 frames is cut to 46 × 83 a frame and takes 119 KiB; the whole box
+would take 729 KiB. Making one took 2.1 ms with the outline and 1.8 ms without
+(medians).
+
+Measured on 2026-12-24 with WebGL2 in headless Chrome 159 on the RTX 3090,
+while the host ran other builds (load average 22 to 27 on 28 threads). The times
+vary with that load: other runs that night gave 1.9 to 2.5 ms a picture.
+
+| People | Looks | Limit | Memory for pictures | `work` p50 | p95 | p99 | max | Frames over the limit | Everybody shown | At the end |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100 | 100 | 2 ms | 64 MiB | 0.0 ms | 2.7 ms | 3.4 ms | 8.0 ms | 145 of 600 | after 101 frames | all as asked |
+| 500 | 100 | 2 ms | 64 MiB | 2.2 ms | 3.0 ms | 4.5 ms | 12.1 ms | 368 of 600 | after 392 frames | all as asked |
+| 500, no outline | 100 | 2 ms | 64 MiB | 1.9 ms | 2.8 ms | 4.9 ms | 12.0 ms | 134 of 600 | after 392 frames | all as asked |
+| 500 | 500 | 2 ms | 64 MiB | 2.6 ms | 3.4 ms | 4.4 ms | 8.3 ms | 712 of 900 | after 501 frames | 137 facing an older way |
+| 500 | 500 | 3 ms | 64 MiB | 2.3 ms | 3.1 ms | 4.5 ms | 11.4 ms | 48 of 900 | after 501 frames | 137 facing an older way |
+| 500 | 500 | 4 ms | 64 MiB | 2.4 ms | 3.9 ms | 4.2 ms | 9.2 ms | 18 of 900 | after 435 frames | 63 facing an older way |
+| 500 | 500 | 4 ms | 128 MiB | 2.5 ms | 3.6 ms | 4.1 ms | 12.3 ms | 11 of 900 | after 490 frames | 95 facing an older way |
+| 500 | 100 | 2 ms | 32 MiB | 2.4 ms | 3.6 ms | 6.1 ms | 22.4 ms | 348 of 600 | never | 39 not shown, 101 facing an older way |
+
+The limit is a target, not a guarantee. The library does not start a picture that
+it expects to outlast the limit, but cannot stop one, and it makes one a frame
+however long that takes. A picture here takes about as long as the limit of 2 ms,
+so many frames go over it. The harness lists every one.
+
+So with 2 or 3 ms one picture is made in a frame, and a crowd of 500 different
+looks takes 501 frames to show and falls behind while it turns. With 4 ms two
+fit now and then, which helps a little. More would need a larger limit, fewer
+looks or smaller art. More memory does not help there.
+
+64 MiB hold 549 such strips. The last row has far too little memory for its crowd.
+A picture that several people show goes only when all of them wish for the same
+next one, and here everybody turns on their own, so many keep facing an older way.
+`state().waitingForRoom` was 140 there and tells a page to raise the limit.

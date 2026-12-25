@@ -1,0 +1,1209 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+// Figure files, how a look becomes layers, and what the library makes and
+// forgets within its limits, against a fake renderer and clock. The browser
+// half is in test/figures.test.mjs.
+
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { inflateSync } from 'node:zlib';
+import { readFigureFile, resolveLook } from '../dist/figure-file.js';
+import { FigureLibrary, TilewrightError } from '../dist/index.js';
+import { pngOf } from './png.mjs';
+
+const coded = (code) => (error) => error instanceof TilewrightError && error.code === code;
+const facings = (entry) => Array(8).fill([entry]);
+const worn = (place, more = {}) => ({
+  place,
+  areas: ['cloth'],
+  art: { human: { frames: { stand: facings([0, 0, 0, 2, 2, 1, 1]) } } },
+  ...more,
+});
+
+/** Art of one frame with a point named `tip`. */
+const pointed = (sheet, tip) => ({
+  frames: { stand: facings([sheet, 0, 0, 2, 2, 1, 1]) },
+  points: { tip: { stand: facings(tip) } },
+});
+
+const pngOfSide = (side) => pngOf({ width: side, height: 16, type: 6, data: new Uint8Array(side * 64) });
+const PNG = pngOfSide(16);
+const blobOf = (bytes) => ({ arrayBuffer: async () => new Uint8Array(bytes).buffer });
+
+const file = () => ({
+  format: 'tilewright.figure/1',
+  frame: [8, 10],
+  feet: [4, 9.5],
+  sheets: [
+    { size: [16, 16], color: 'a.png', guide: 'a.guide.png' },
+    { size: [16, 16], color: 'ring.png' },
+  ],
+  actions: { stand: { millis: [500] }, wave: { millis: [100, 200], mode: 'once' } },
+  rest: 'stand',
+  places: [
+    { name: 'back', lift: [3, 0, -3, -3, -3, 0, 3, 3] },
+    { name: 'hair', lift: 1 },
+    { name: 'head', lift: 2, plain: 'cap' },
+    { name: 'light' },
+    { name: 'shield' },
+    { name: 'weapon' },
+    { name: 'left_ring' },
+    { name: 'right_ring' },
+  ],
+  bodies: {
+    man: {
+      build: 'human',
+      areas: ['leather'],
+      art: {
+        frames: { stand: facings([0, 0, 0, 4, 8, 2, 1]) },
+        points: { hand: { stand: facings([1, 5, 1]) }, eyes: { stand: facings([4, 2, 1]) } },
+      },
+    },
+    // Waves, and shows only when it faces the viewer.
+    ox: {
+      build: 'cow',
+      areas: [],
+      art: {
+        frames: {
+          stand: facings(null).with(3, [[0, 0, 0, 4, 8, 2, 1]]),
+          wave: Array(8).fill([[0, 0, 0, 4, 8, 2, 1], null]),
+        },
+        points: { hand: { stand: facings([2, 2, 0]) } },
+      },
+    },
+  },
+  shapes: {
+    cap: worn('head'),
+    helmet: worn('head', { takes: ['hair'] }),
+    braid: worn('hair'),
+    sword: worn('weapon'),
+    sword_two_hands: worn('weapon', { takes: ['shield', 'light'] }),
+    round_shield: worn('shield', { takes: ['light'], instead: 'round_shield_back' }),
+    round_shield_back: worn('back'),
+    lamp: worn('light', { instead: 'lamp_belt' }),
+    lamp_belt: worn('back'),
+    horns: worn('head', { art: { cow: {} } }),
+    club: worn('weapon', { art: { human: pointed(0, [7, 7, 0]) } }),
+    left_ring: worn('left_ring', { art: { human: pointed(1, [2, 3, 1]) } }),
+    right_ring: worn('right_ring', { art: { human: pointed(1, [6, 3, 0]) } }),
+    torch: worn('light', { instead: 'torch_belt', art: { human: pointed(0, [1, 1, 1]) } }),
+    torch_belt: worn('back', { art: { human: pointed(0, [3, 8, 0]) } }),
+  },
+});
+
+const layers = (...shapes) =>
+  resolveLook(readFigureFile(file()), {
+    body: 'man',
+    parts: shapes.map((shape) => (typeof shape === 'string' ? { shape } : shape)),
+  })
+    .slice(1)
+    .map(({ name }) => name);
+
+test('the example of docs/FIGURES.md is a figure file', async () => {
+  const text = await readFile(new URL('../../../docs/FIGURES.md', import.meta.url), 'utf8');
+  const example = JSON.parse(/```json\n([^]*?)```/.exec(text)[1]);
+  const read = readFigureFile(example);
+  const helmet = read.shapes.get('helmet').art.get('human');
+  assert.deepEqual(helmet.frames.get('stand')[1], [
+    { sheet: 0, source: [12, 0], size: [12, 14], at: [22, 9] },
+  ]);
+  assert.deepEqual(helmet.frames.get('stand')[2], [null]);
+  assert.deepEqual(helmet.points.get('crest').get('stand')[0], [{ x: 28, y: 9.5, front: true }]);
+  assert.deepEqual(read.places[3].lift, [0, 1, 1, 1, 1, 1, 0, 0]);
+  const layers = (...parts) =>
+    resolveLook(read, { body: 'human_male', parts: parts.map((shape) => ({ shape })) });
+  assert.deepEqual(layers('hood').map(({ name }) => name), ['human_male', 'bare_legs', 'hood']);
+});
+
+test('a malformed figure file is refused', () => {
+  assert.doesNotThrow(() => readFigureFile(file()));
+  const stand = (entry) => (f) => (f.shapes.cap.art.human.frames.stand = entry);
+  for (const change of [
+    (f) => (f.format = 'tilewright.figure/2'),
+    (f) => (f.more = 1),
+    (f) => (f.frame = [0, 4]),
+    (f) => (f.feet = [1]),
+    (f) => (f.feet = [Number.NaN, 1]),
+    (f) => (f.sheets[0].size = [8_193, 1]),
+    (f) => (f.sheets[0].color = ''),
+    (f) => (f.sheets[0].guide = null),
+    (f) => (f.actions.stand.millis = []),
+    (f) => (f.actions.stand.millis = [0]),
+    (f) => (f.actions.stand.mode = 'toString'),
+    (f) => (f.actions['Bad Name'] = { millis: [1] }),
+    (f) => (f.places[0].lift = [1, 2]),
+    (f) => (f.places[0].lift = 256),
+    (f) => (f.places[1].name = 'back'),
+    (f) => (f.places[2].plain = 'constructor'),
+    (f) => (f.bodies = []),
+    (f) => (f.bodies.man.areas = ['wood']),
+    (f) => (f.bodies.man.areas = [{ level: 62 }]),
+    (f) => (f.bodies.man.areas = [{ material: 'cloth', level: 0 }]),
+    (f) => (f.bodies.man.areas = [{ material: 'cloth', level: 256 }]),
+    (f) => (f.bodies.man.areas = [{ material: 'cloth', color: 1 }]),
+    (f) => (f.bodies.man.areas = [null]),
+    (f) => (f.bodies.man.wears = ['crown']),
+    // Known, but not on this build.
+    (f) => (f.bodies.man.wears = ['horns']),
+    (f) => (f.bodies.man.wears = Array(33).fill('cap')),
+    (f) => (f.pixels = 0),
+    (f) => (f.pixels = 1.5),
+    (f) => (f.pixels = 5),
+    (f) => (f.sheets[0].relief = 1),
+    (f) => (f.sheets = Array(4_097).fill(f.sheets[0])),
+    (f) => (f.bodies.man.art = {}),
+    (f) => delete f.rest,
+    (f) => (f.rest = 'run'),
+    // Not every body waves.
+    (f) => (f.rest = 'wave'),
+    (f) => (f.actions.stand.millis = [60_001]),
+    (f) => (f.places[1].plain = 'cap'),
+    (f) => (f.shapes.horns.art = { goat: {} }),
+    (f) => (f.sheets[0].size = [2_048, 2_048]),
+    (f) => Object.assign(f, { frame: [512, 512] }).actions.wave.millis = Array(16).fill(9),
+    (f) => Object.assign(f, { frame: [1_024, 8] }).actions.wave.millis = Array(9).fill(9),
+    (f) => (f.bodies.ox.art.frames.wave[2] = [[0, 0, 0, 1, 1, 0, 0], [1, 0, 0, 1, 1, 0, 0]]),
+    (f) => (f.bodies.man.areas = Array(5).fill('cloth')),
+    (f) => (f.shapes.cap.place = 'tail'),
+    (f) => (f.shapes.cap.takes = ['head']),
+    (f) => (f.shapes.cap.hides = ['head']),
+    (f) => (f.shapes.cap.hides = ['tail']),
+    (f) => (f.shapes.lamp.instead = 'candle'),
+    (f) => (f.shapes.cap.art.human.frames.run = facings(null)),
+    stand(facings(null).slice(1)),
+    stand(Array(8).fill([null, null])),
+    stand(facings([2, 0, 0, 1, 1, 0, 0])),
+    stand(facings([0, 15, 0, 2, 2, 0, 0])),
+    stand(facings([0, 0, 0, 2, 2, 7, 0])),
+    stand(facings([0, 0, 0, 0, 2, 0, 0])),
+    stand(facings([0, 0, 0, 2, 2, 0.5, 0])),
+    (f) => (f.bodies.man.art.points.hand.stand = facings([1, 1, 2])),
+  ]) {
+    const bad = file();
+    change(bad);
+    assert.throws(() => readFigureFile(bad), coded('invalid-figure'), String(change));
+  }
+  assert.throws(() => readFigureFile(null), coded('invalid-figure'));
+  const large = file();
+  large.sheets[0].size = [2_048, 2_047];
+  large.sheets.push(...Array(4_094).fill(large.sheets[1]));
+  assert.doesNotThrow(() => readFigureFile(large));
+});
+
+test('a refusal says where the fault is and what was expected', () => {
+  const wave = 'bodies.ox.art.frames.wave';
+  const part = [0, 0, 0, 1, 1, 0, 0];
+  for (const [entry, message] of [
+    [[part], `${wave} must be a list of 8`],
+    [Array(8).fill([part, null]).with(3, [part]), `${wave}[3] must be a list of 2`],
+    [
+      Array(8).fill([part, null]).with(5, [null, [0, 16, 0, 1, 1, 0, 0]]),
+      `${wave}[5][1] reaches outside its sheet`,
+    ],
+    [
+      Array(8).fill([part, null]).with(6, [part, [1, 0, 0, 1, 1, 0, 0]]),
+      `${wave}[6] lies in more than one sheet`,
+    ],
+  ]) {
+    const bad = file();
+    bad.bodies.ox.art.frames.wave = entry;
+    assert.throws(() => readFigureFile(bad), { message });
+  }
+});
+
+test('the order of members means nothing', () => {
+  const sorted = (value) =>
+    Array.isArray(value) || typeof value !== 'object' || value === null
+      ? value
+      : Object.fromEntries(
+          Object.entries(value)
+            .map(([name, entry]) => [name, sorted(entry)])
+            .toSorted(([a], [b]) => (a < b ? 1 : -1)),
+        );
+  assert.deepEqual(readFigureFile(sorted(file())), readFigureFile(file()));
+});
+
+test('a shape at a taken place shows its other form, or nothing', () => {
+  // Places give the order, not the look.
+  assert.deepEqual(layers('sword', 'cap', 'braid'), ['braid', 'cap', 'sword']);
+  assert.deepEqual(layers('braid', 'helmet'), ['helmet']);
+  assert.deepEqual(layers('lamp', 'round_shield'), ['lamp_belt', 'round_shield']);
+  // The shield on the back still took the lamp's place: one round only.
+  assert.deepEqual(layers('sword_two_hands', 'round_shield', 'lamp'), [
+    'round_shield_back',
+    'lamp_belt',
+    'sword_two_hands',
+  ]);
+});
+
+test('an unknown shape loses words until one fits', () => {
+  assert.deepEqual(layers('sword_long_flame', 'round_shield_oak'), ['round_shield', 'sword']);
+  assert.deepEqual(layers({ shape: 'crown_gold', place: 'head' }), ['cap']);
+  // Known, but not on this build.
+  assert.deepEqual(layers({ shape: 'horns', place: 'head' }), ['cap']);
+  for (const shape of ['crown', 'constructor', '', '_', 'a'.repeat(41)]) {
+    assert.deepEqual(layers(shape, { shape, place: 'weapon' }, { shape, place: 'tail' }), []);
+  }
+  assert.equal(resolveLook(readFigureFile(file()), { body: 'cat' }), undefined);
+});
+
+test('dyes take the material of their area, and lifts their place', () => {
+  const [body, back] = resolveLook(readFigureFile(file()), {
+    body: 'man',
+    dyes: [null, 5],
+    parts: [{ shape: 'lamp_belt', dyes: [0, 7] }],
+  });
+  assert.deepEqual(body.dyes, [null]);
+  assert.deepEqual(back.dyes, [{ color: 0, material: 'cloth' }]);
+  assert.deepEqual(back.lift, [3, 0, -3, -3, -3, 0, 3, 3]);
+  const look = (more) => () => resolveLook(readFigureFile(file()), { body: 'man', ...more });
+  assert.throws(look({ dyes: [0x0100_0000] }), coded('invalid-argument'));
+  assert.throws(look({ parts: Array(33).fill({ shape: 'cap' }) }), coded('limit-exceeded'));
+});
+
+/** What shows on a man in `parts`, given changes to the file. */
+const shown = (change, ...parts) => {
+  const json = file();
+  change(json);
+  return resolveLook(readFigureFile(json), {
+    body: 'man',
+    dyes: [5],
+    parts: parts.map((shape) => ({ shape, dyes: [9] })),
+  }).slice(1);
+};
+
+test('a hood trims hair and a helmet hides it', () => {
+  const hair = (f) => {
+    f.shapes.hood = worn('head', { takes: ['hair'] });
+    f.shapes.helmet = worn('head', { hides: ['hair'] });
+    f.shapes.braid.instead = 'braid_hood';
+    f.shapes.braid_hood = worn('hair');
+  };
+  const names = (...parts) => shown(hair, ...parts).map(({ name }) => name);
+  assert.deepEqual(names('braid'), ['braid']);
+  assert.deepEqual(names('braid', 'hood'), ['braid_hood', 'hood']);
+  assert.deepEqual(names('braid', 'helmet'), ['helmet']);
+  // Hiding wins over taking.
+  assert.deepEqual(names('hood', 'braid', 'helmet'), ['hood', 'helmet']);
+});
+
+test('two that hide or take each other are both hidden or replaced', () => {
+  const each = (rule) => (f) => {
+    Object.assign(f.shapes.sword, { [rule]: ['shield'], instead: 'lamp_belt' });
+    Object.assign(f.shapes.round_shield, { [rule]: ['weapon'] });
+    // A replacement is not hidden or replaced itself.
+    f.shapes.cap[rule] = ['back'];
+  };
+  const names = (rule) => shown(each(rule), 'sword', 'round_shield', 'cap').map(({ name }) => name);
+  assert.deepEqual(names('hides'), ['cap']);
+  assert.deepEqual(names('takes'), ['lamp_belt', 'round_shield_back', 'cap']);
+});
+
+test('what a body wears lies under everything and gives way to clothes', () => {
+  const bare = (f) => {
+    f.places.push({ name: 'legs' }, { name: 'feet' });
+    f.shapes.bare_legs = worn('legs', { areas: ['leather'] });
+    f.shapes.bare_feet = worn('feet', { areas: ['leather'], instead: 'bare_toes' });
+    f.shapes.bare_toes = worn('feet', { areas: ['leather'] });
+    f.shapes.trousers = worn('back', { hides: ['legs'] });
+    f.shapes.sandals = worn('back', { takes: ['feet'] });
+    f.bodies.man.wears = ['bare_feet', 'bare_legs'];
+  };
+  const names = (...parts) => shown(bare, ...parts).map(({ name }) => name);
+  // By place among themselves, and before `cap`, whose place comes first.
+  assert.deepEqual(names('cap'), ['bare_legs', 'bare_feet', 'cap']);
+  assert.deepEqual(names('trousers'), ['bare_feet', 'trousers']);
+  assert.deepEqual(names('sandals'), ['bare_legs', 'bare_toes', 'sandals']);
+  const [legs, , cap] = shown(bare, 'cap');
+  assert.deepEqual(legs.dyes, [{ color: 5, material: 'leather' }]);
+  assert.deepEqual(cap.dyes, [{ color: 9, material: 'cloth' }]);
+  // What it wears can take places as well.
+  const horned = (f) => {
+    bare(f);
+    f.shapes.bare_legs.takes = ['shield'];
+  };
+  assert.deepEqual(
+    shown(horned, 'round_shield').map(({ name }) => name),
+    ['bare_legs', 'bare_feet', 'round_shield_back'],
+  );
+});
+
+test('an area says how light its art is', () => {
+  const [{ dyes }] = shown((f) => {
+    f.shapes.cap.areas = [{ material: 'metal', level: 62 }];
+  }, 'cap');
+  assert.deepEqual(dyes, [{ color: 9, material: 'metal', level: 62 }]);
+});
+
+test('layers are counted once hidden shapes are gone', () => {
+  const crowded = (wears) => (f) => {
+    f.bodies.man.wears = wears;
+    f.shapes.sword.hides = ['hair'];
+  };
+  const caps = (count) => Array(count).fill('cap');
+  assert.equal(shown(crowded([]), ...caps(31)).length, 31);
+  assert.throws(() => shown(crowded([]), ...caps(32)), coded('limit-exceeded'));
+  assert.throws(() => shown(crowded(['lamp_belt']), ...caps(31)), coded('limit-exceeded'));
+  assert.throws(() => shown(crowded(['braid']), ...caps(31)), coded('limit-exceeded'));
+  assert.equal(shown(crowded(['braid']), 'sword', ...caps(30)).length, 31);
+});
+
+/** Long enough for sheets that are on their way to arrive. */
+async function settle() {
+  for (let turn = 0; turn < 50; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+/** Inflates without another thread, for which a test could only guess how long to wait. */
+class Inflating extends TransformStream {
+  constructor() {
+    const parts = [];
+    super({
+      transform: (part) => void parts.push(part),
+      flush: (controller) => controller.enqueue(new Uint8Array(inflateSync(Buffer.concat(parts)))),
+    });
+  }
+}
+/** What a picture of one frame takes: the body, a pixel around it, cut to the box. */
+const ONE = 6 * 10 * 4;
+
+/**
+ * A library whose pictures take `cost` milliseconds each, on a renderer that
+ * holds `store` bytes of pictures and fails with `fail`.
+ */
+async function subject(context, options = {}, { json = file(), taken = [] } = {}) {
+  const state = {
+    clock: 1_000,
+    cost: 1,
+    store: Infinity,
+    fail: undefined,
+    made: [],
+    removed: [],
+    errors: [],
+    held: new Map(taken.map((id) => [id, 0])),
+  };
+  context.mock.method(performance, 'now', () => state.clock);
+  const before = globalThis.DecompressionStream;
+  globalThis.DecompressionStream = Inflating;
+  context.after(() => {
+    globalThis.DecompressionStream = before;
+  });
+  const hold = (id, bytes) => {
+    if (state.fail) {
+      throw state.fail;
+    }
+    if (state.held.has(id)) {
+      throw new Error('invalid-texture: other pixels');
+    }
+    if ([...state.held.values()].reduce((sum, one) => sum + one, bytes) > state.store) {
+      throw new Error('limit-exceeded: the store is full');
+    }
+    state.held.set(id, bytes);
+    return { id, revision: 1, width: 16, height: 16, digest: 'ab'.repeat(32) };
+  };
+  const renderer = {
+    maximumTextureSide: 64,
+    // Of what is uploaded only pictures count.
+    uploadTexture: ({ id, rgba }) => hold(id, rgba.length > 4 ? 0 : 4),
+    composeTexture(figure) {
+      state.clock += state.cost;
+      const [{ parts }] = figure.layers;
+      const [width, height] = figure.frame;
+      const handle = hold(figure.id, parts.length * width * height * 4);
+      state.made.push(figure);
+      return handle;
+    },
+    removeTexture({ id }) {
+      if (state.fail) {
+        throw state.fail;
+      }
+      assert.ok(state.held.delete(id), `removed ${id} twice`);
+      state.removed.push(id);
+    },
+  };
+  state.fetchSheet = async () => blobOf(PNG);
+  state.library = new FigureLibrary(renderer, json, {
+    firstId: 100,
+    base: 'https://art.example/figures/people.json',
+    fetchSheet: (address, signal) => state.fetchSheet(address, signal),
+    onError: (error) => state.errors.push(error.code),
+    ...options,
+  });
+  if (options.load !== false) {
+    await state.library.loadSheets();
+  }
+  /** Figures that differ in the colour of their skin. */
+  state.people = (count, from = 0) =>
+    Array.from({ length: count }, (_, index) =>
+      state.library.figure({ body: 'man', dyes: [from + index] }),
+    );
+  /**
+   * One frame, as a page runs it: returns whose picture is ready. Checks that
+   * everything given out can be drawn.
+   */
+  state.frame = (people, millis, facing = 4, action = 'stand') => {
+    const count = state.made.length;
+    const start = state.clock;
+    state.library.work(millis);
+    state.spent = state.clock - start;
+    state.count = state.made.length - count;
+    const strips = people.map((figure) => figure.strip(action, facing));
+    for (const strip of strips) {
+      assert.ok(!strip || state.held.has(strip.texture.id), 'a removed picture is shown');
+    }
+    return strips;
+  };
+  state.facing = (people, facing) =>
+    state.frame(people, 99, facing).filter((strip) => strip?.facing === facing).length;
+  return state;
+}
+
+test('no frame starts a picture that would outlast its limit', async (context) => {
+  const state = await subject(context);
+  const people = state.people(20);
+  state.cost = 0.6;
+  assert.ok(state.frame(people, 2).every((strip) => strip === undefined));
+  const counts = [];
+  for (let frame = 0; frame < 8; frame += 1) {
+    state.frame(people, 2);
+    assert.ok(state.spent <= 2, `took ${state.spent}`);
+    counts.push(state.count);
+  }
+  assert.deepEqual(counts, [3, 3, 3, 3, 3, 3, 2, 0]);
+  assert.equal(state.library.state().waiting, 0);
+  // Everybody is made at last where a single picture takes longer, or where
+  // the page has no time to give.
+  state.cost = 5;
+  for (const [from, millis] of [[50, 2], [60, 0], [70, -1]]) {
+    const slow = state.people(2, from);
+    state.frame(slow, millis);
+    assert.deepEqual([state.frame(slow, millis).filter(Boolean).length, state.count], [1, 1]);
+    assert.equal(state.frame(slow, millis).filter(Boolean).length, 2);
+  }
+});
+
+test('the page may set how long the library works in a frame', async (context) => {
+  const state = await subject(context, { workMillis: 4 });
+  const people = state.people(30);
+  const made = () => {
+    state.frame(people);
+    return state.count;
+  };
+  assert.equal(made(), 0, 'nobody has asked yet');
+  const counts = [made(), made()];
+  state.library.workMillis = 2;
+  counts.push(made());
+  assert.deepEqual([counts, state.library.workMillis], [[4, 4, 2], 2]);
+  // A limit given for one frame counts for that frame.
+  state.frame(people, 6);
+  assert.deepEqual([state.count, made()], [6, 2]);
+  for (const wrong of [-1, Number.NaN, '2x']) {
+    assert.throws(() => (state.library.workMillis = wrong), coded('invalid-argument'));
+  }
+  assert.throws(
+    () => new FigureLibrary({ maximumTextureSide: 64 }, file(), { firstId: 1, workMillis: -1 }),
+    coded('invalid-argument'),
+  );
+});
+
+test('one slow picture is believed at once and forgotten slowly', async (context) => {
+  const state = await subject(context);
+  const people = state.people(60);
+  state.cost = 0.1;
+  state.frame(people, 1);
+  state.frame(people, 1);
+  assert.ok(state.count >= 9);
+  // One picture in a frame takes 0.9 ms: the next is not risked.
+  state.cost = 0.9;
+  state.frame(people, 1);
+  assert.equal(state.count, 1);
+  state.cost = 0.1;
+  state.frame(people, 1);
+  assert.ok(state.count >= 1 && state.count <= 5, `made ${state.count}`);
+  for (let frame = 0; frame < 4; frame += 1) {
+    state.frame(people, 1);
+  }
+  assert.ok(state.count >= 6, `made ${state.count}`);
+});
+
+test('equal looks share a picture, which says how to draw it', async (context) => {
+  const state = await subject(context, { outline: { shade: 165 } });
+  const look = { body: 'man', parts: [{ shape: 'club', dyes: [9] }] };
+  const [one, two] = [state.library.figure(look), state.library.figure(look)];
+  state.frame([one, two]);
+  const [strip, same] = state.frame([one, two]);
+  assert.equal(strip, same);
+  assert.equal(state.made.length, 1);
+  const [{ layers: sent, ...figure }] = state.made;
+  assert.deepEqual(figure, { id: 103, frame: [8, 10], outline: { shade: 165 } });
+  const [color, guide] = [sent[0].texture.id, sent[0].guide.id];
+  assert.deepEqual(
+    sent.map((layer) => [layer.texture.id, layer.guide.id, layer.lift, layer.dyes]),
+    [
+      [color, guide, 0, [null]],
+      [color, guide, 0, [{ color: 9, material: 'cloth' }]],
+    ],
+  );
+  assert.deepEqual([strip.action, strip.facing, strip.texture.id], ['stand', 4, 103]);
+  assert.deepEqual(strip.animation, {
+    mode: 'loop',
+    frames: [
+      {
+        texture: strip.texture,
+        frame: { x: 0, y: 0, width: 8, height: 10 },
+        millis: 500,
+        pivot: [4, 9.5],
+      },
+    ],
+  });
+  assert.deepEqual(strip.scale, [1, 1]);
+  assert.equal(state.library.figure({ body: 'cat' }), undefined);
+  assert.throws(() => one.strip('fly', 1), coded('invalid-argument'));
+  assert.throws(() => one.strip('stand', 9), coded('invalid-argument'));
+});
+
+test('shapes with equal dyes do not share a picture, and lifts go by facing', async (context) => {
+  const state = await subject(context);
+  const people = ['cap', 'helmet', 'round_shield_back'].map((shape) =>
+    state.library.figure({ body: 'man', parts: [{ shape, dyes: [7] }] }),
+  );
+  state.frame(people, 99);
+  const [cap, helmet] = state.frame(people, 99);
+  assert.notEqual(cap, helmet);
+  assert.equal(state.made.length, 3);
+  assert.equal(state.made[2].layers[1].lift, -3);
+  state.frame(people, 99, 7);
+  state.frame(people, 99, 7);
+  assert.equal(state.made[5].layers[1].lift, 3);
+});
+
+test('points of shapes carry their place, and count from the feet', async (context) => {
+  const state = await subject(context);
+  const strip = (...shapes) => {
+    const figure = state.library.figure({ body: 'man', parts: shapes.map((shape) => ({ shape })) });
+    state.frame([figure]);
+    return state.frame([figure])[0];
+  };
+  const { points } = strip('club', 'left_ring', 'right_ring', 'torch');
+  assert.deepEqual(Object.fromEntries(points), {
+    hand: [{ x: -3, y: -4.5, front: true }],
+    eyes: [{ x: 0, y: -7.5, front: true }],
+    'light.tip': [{ x: -3, y: -8.5, front: true }],
+    'weapon.tip': [{ x: 3, y: -2.5, front: false }],
+    'left_ring.tip': [{ x: -2, y: -6.5, front: true }],
+    'right_ring.tip': [{ x: 2, y: -6.5, front: false }],
+  });
+  // A replacement's points go by its own place.
+  const moved = strip('round_shield', 'torch').points;
+  assert.deepEqual([...moved.keys()], ['hand', 'eyes', 'back.tip']);
+  assert.deepEqual(moved.get('back.tip'), [{ x: -1, y: -1.5, front: false }]);
+});
+
+test('a strip is cut to what shows in any of its frames', async (context) => {
+  const json = file();
+  json.pixels = 2;
+  json.frame = [21, 30];
+  json.feet = [12, 28.5];
+  json.actions.wave.millis = [100, 200, 300];
+  json.bodies.ox.art.frames.wave = Array(8).fill([
+    [0, 0, 0, 4, 8, 10, 21],
+    null,
+    [0, 0, 0, 6, 8, 8, 20],
+  ]);
+  const horn = [1, 0, 0, 2, 2, 17, 10];
+  json.shapes.horns.art.cow = { frames: { wave: Array(8).fill([null, horn, null]) } };
+  const state = await subject(context, { load: false }, { json });
+  state.fetchSheet = async (address) => {
+    if (address.endsWith('ring.png')) {
+      throw new Error('gone');
+    }
+    return blobOf(PNG);
+  };
+  const figure = state.library.figure({ body: 'ox', parts: [{ shape: 'horns' }] });
+  for (let frame = 0; frame < 6; frame += 1) {
+    state.frame([figure], 2, 4, 'wave');
+    await settle();
+  }
+  // Right to the horn though its sheet is missing, and down to the box's edge.
+  const [strip] = state.frame([figure], 2, 4, 'wave');
+  assert.deepEqual(state.made[0].frame, [13, 21]);
+  assert.deepEqual(
+    state.made[0].layers.map(({ parts }) => parts.map((part) => part && part.at)),
+    [[[3, 12], null, [1, 11]]],
+  );
+  assert.deepEqual(
+    strip.animation.frames.map(({ frame, pivot }) => [frame.x, frame.width, frame.height, pivot]),
+    [0, 13, 26].map((x) => [x, 13, 21, [5, 19.5]]),
+  );
+  assert.deepEqual(strip.scale, [0.5, 0.5]);
+  assert.equal(state.library.state().bytes, 3 * 13 * 21 * 4);
+  // A line takes a pixel more, up to the edge of the box.
+  const lined = await subject(context, { outline: { shade: 165 } }, { json });
+  const other = lined.library.figure({ body: 'ox', parts: [{ shape: 'horns' }] });
+  lined.frame([other], 2, 4, 'wave');
+  lined.frame([other], 2, 4, 'wave');
+  assert.deepEqual(lined.made[0].frame, [15, 22]);
+  // Points count in pixels of the world, so half of the art's.
+  state.frame([figure], 2, 4, 'stand');
+  const [standing] = state.frame([figure], 2, 4, 'stand');
+  assert.deepEqual(standing.points.get('hand'), [{ x: -5, y: -13.25, front: false }]);
+});
+
+test('a body without an action shows the one at rest', async (context) => {
+  const state = await subject(context);
+  const figure = state.library.figure({ body: 'man', parts: [{ shape: 'club' }] });
+  state.frame([figure], 2, 4, 'wave');
+  const [strip] = state.frame([figure], 2, 4, 'wave');
+  assert.deepEqual([strip.action, strip.animation.frames.length], ['stand', 1]);
+  assert.equal(state.made[0].layers.length, 2);
+  // It is the same picture.
+  assert.equal(figure.strip('stand', 4), strip);
+  const ox = state.library.figure({ body: 'ox' });
+  state.frame([ox], 2, 4, 'wave');
+  assert.equal(state.frame([ox], 2, 4, 'wave')[0].action, 'wave');
+});
+
+test('somebody of whom nothing shows gets a clear picture', async (context) => {
+  const state = await subject(context);
+  const oxen = [1, 2].map(() => state.library.figure({ body: 'ox' }));
+  state.frame(oxen, 9);
+  const [seen] = state.frame(oxen, 9);
+  state.frame(oxen, 9, 1);
+  const [clear] = state.frame(oxen, 9, 1);
+  assert.deepEqual([clear.facing, clear.points.get('hand')], [1, [{ x: -2, y: -7.5, front: false }]]);
+  assert.notEqual(clear.texture.id, seen.texture.id);
+  assert.deepEqual(clear.animation.frames[0].frame, { x: 0, y: 0, width: 1, height: 1 });
+  state.frame(oxen, 9, 2);
+  const [other] = state.frame(oxen, 9, 2);
+  // One texture for all of them.
+  assert.equal(other.texture.id, clear.texture.id);
+  assert.deepEqual([other.facing, state.made.length, state.errors], [2, 1, []]);
+  assert.equal(state.library.state().bytes, ONE + 4);
+  state.library.destroy();
+  assert.deepEqual([state.held.size, state.library.state().bytes], [0, 0]);
+});
+
+test('a failed sheet leaves out its shape until it loads', async (context) => {
+  const state = await subject(context, { load: false });
+  let broken = 'ring.png';
+  state.fetchSheet = async (address) => {
+    if (address.endsWith(broken)) {
+      throw new Error('gone');
+    }
+    return blobOf(PNG);
+  };
+  const look = { body: 'man', parts: [{ shape: 'club' }, { shape: 'left_ring' }] };
+  const figure = state.library.figure(look);
+  const frames = async (count) => {
+    let strip;
+    for (let frame = 0; frame < count; frame += 1) {
+      [strip] = state.frame([figure]);
+      await settle();
+    }
+    return strip;
+  };
+  // While the sheets are on their way nobody is drawn half dressed.
+  assert.equal(await frames(2), undefined);
+  const without = await frames(3);
+  assert.equal(state.made[0].layers.length, 2);
+  assert.ok(without.points.has('weapon.tip') && !without.points.has('left_ring.tip'));
+  assert.equal(state.library.state().waiting, 0);
+  // Not made again while it still fails, nor told again.
+  state.clock += 5_000;
+  assert.equal(await frames(3), without);
+  assert.deepEqual([state.errors, state.made.length], [['resource'], 1]);
+  broken = 'nothing';
+  state.clock += 5_000;
+  const whole = await frames(4);
+  assert.equal(state.made.length, 2);
+  assert.ok(whole.points.has('left_ring.tip'));
+  // What was drawn until now is only forgotten for want of room.
+  assert.deepEqual([state.removed, state.library.state().strips], [[], 2]);
+  assert.equal(await frames(2), whole);
+  assert.equal(state.made.length, 2);
+
+  // The body's own sheet holds the figure back.
+  const other = await subject(context, { load: false });
+  other.fetchSheet = async () => {
+    throw new Error('gone');
+  };
+  const people = other.people(1);
+  for (let count = 0; count < 4; count += 1) {
+    assert.deepEqual(other.frame(people), [undefined]);
+    await settle();
+  }
+  assert.equal(other.made.length, 0);
+});
+
+test('the last picture shows until the next is ready', async (context) => {
+  const state = await subject(context);
+  const [figure] = state.people(1);
+  state.frame([figure]);
+  const [standing] = state.frame([figure]);
+  assert.equal(figure.strip('stand', 2), standing);
+  const changed = state.library.figure({ body: 'man', dyes: [77] }, figure);
+  assert.equal(changed.strip('stand', 4), standing);
+  const [next] = state.frame([changed]);
+  assert.equal(next.facing, 4);
+  assert.notEqual(next, standing);
+});
+
+test('a look that changes every frame is seen changing', async (context) => {
+  const state = await subject(context);
+  let figure;
+  let seen = 0;
+  let last;
+  for (let frame = 0; frame < 50; frame += 1) {
+    figure = state.library.figure({ body: 'man', dyes: [frame] }, figure);
+    const [strip] = state.frame([figure], 0);
+    seen += strip && strip !== last ? 1 : 0;
+    last = strip;
+  }
+  assert.equal(seen, 49);
+  // The same where the look arrives between the frames, before `work`.
+  const [strip] = state.frame([state.library.figure({ body: 'man', dyes: [99] }, figure)], 0);
+  assert.ok(strip && strip !== last);
+});
+
+test('pictures nobody shows make room, the least recently shown first', async (context) => {
+  const state = await subject(context, { maximumBytes: 3 * ONE });
+  const [first, second, third, fourth] = state.people(4);
+  state.frame([first, second, third], 9);
+  const [, , kept] = state.frame([first, second, third], 9);
+  state.frame([first, third], 9);
+  // `first` leaves after `second`, so the picture of `second` goes.
+  state.frame([third], 9);
+  state.frame([third, fourth], 9);
+  assert.ok(state.frame([third, fourth], 9)[1]);
+  assert.equal(state.removed.length, 1);
+  state.frame([first, third, fourth], 9);
+  assert.equal(state.library.state().bytes, 3 * ONE);
+  assert.equal(state.count, 0);
+  // A picture that only stands in for another is in use too.
+  for (let frame = 0; frame < 5; frame += 1) {
+    state.library.work(0);
+    assert.ok(third.strip('stand', 1));
+    assert.ok(first.strip('stand', 4) && fourth.strip('stand', 4));
+  }
+  assert.ok(!state.held.has(kept.texture.id));
+  // Who leaves before being made is not made.
+  const count = state.made.length;
+  state.frame(state.people(3, 90), 0);
+  state.frame([], 0);
+  state.frame([], 9);
+  assert.equal(state.made.length, count + 1);
+});
+
+test('a full crowd can still turn', async (context) => {
+  const state = await subject(context, { maximumBytes: 10 * ONE });
+  const people = state.people(10);
+  state.facing(people, 4);
+  assert.equal(state.facing(people, 4), 10);
+  assert.equal(state.facing(people, 1), 0);
+  assert.equal(state.facing(people, 1), 10);
+  assert.deepEqual([state.held.size - 3, state.library.state().bytes], [10, 10 * ONE]);
+  // Two more find no room, and take none from those who turn.
+  const more = [...people, ...state.people(2, 50)];
+  state.facing(more, 2);
+  assert.equal(state.facing(more, 2), 10);
+  assert.deepEqual(state.errors, []);
+  const { waiting, waitingForRoom } = state.library.state();
+  assert.deepEqual([waiting, waitingForRoom], [2, 2]);
+  state.library.maximumBytes = 12 * ONE;
+  assert.equal(state.facing(more, 2), 12);
+  // With less room again, who has a picture keeps it.
+  state.library.maximumBytes = 5 * ONE;
+  assert.equal(state.facing(more, 2), 12);
+  state.facing(more.slice(0, 5), 2);
+  state.facing(more.slice(0, 5), 2);
+  assert.equal(state.library.state().bytes, 5 * ONE);
+});
+
+test('people who share a picture give it up together', async (context) => {
+  const state = await subject(context, { maximumBytes: 2 * ONE });
+  const pairs = [...state.people(2), ...state.people(2)];
+  state.frame(pairs, 0);
+  state.frame(pairs, 0);
+  assert.ok(state.frame(pairs, 0).every(Boolean));
+  for (let round = 0; round < 9; round += 1) {
+    const facing = 1 + (round % 8);
+    const count = state.made.length;
+    state.frame(pairs, 0, facing);
+    // One picture a frame: the first pair, then the other.
+    const turned = [0, 1].map(
+      () => state.frame(pairs, 0, facing).filter((strip) => strip.facing === facing).length,
+    );
+    assert.deepEqual(turned, [2, 4]);
+    assert.equal(state.made.length, count + 2);
+  }
+  // Not where one of them stays, or wishes for something else.
+  const both = (facings) => {
+    state.library.work(9);
+    return pairs.map((figure, index) => figure.strip('stand', facings[index]).facing);
+  };
+  for (let frame = 0; frame < 4; frame += 1) {
+    assert.deepEqual(both([2, 3, 1, 2]), [1, 1, 1, 1]);
+  }
+  // Nor where somebody has just come to show it.
+  both([1, 2, 1, 2]);
+  assert.deepEqual(both([1, 2, 1, 2]), [1, 2, 1, 2]);
+  assert.equal(state.library.state().bytes, 2 * ONE);
+});
+
+test('a large picture at the head of the line holds nobody up', async (context) => {
+  const state = await subject(context, { maximumBytes: 3 * ONE });
+  const [one, two] = [1, 2].map((dye) =>
+    state.library.figure({ body: 'ox', parts: [{ shape: 'horns', dyes: [dye] }] }),
+  );
+  const [small] = state.people(1);
+  const frame = () => {
+    state.library.work(9);
+    return [one.strip('wave', 4), two.strip('wave', 1), small.strip('stand', 4)];
+  };
+  frame();
+  frame();
+  const strips = frame();
+  assert.deepEqual(
+    strips.map((strip) => strip?.animation.frames.length),
+    [2, undefined, 1],
+  );
+  assert.deepEqual(
+    [state.library.state().waiting, state.library.state().waitingForRoom],
+    [1, 1],
+  );
+  // One that can never fit is told once.
+  state.library.maximumBytes = ONE;
+  for (let count = 0; count < 4; count += 1) {
+    state.clock += 5_000;
+    state.library.work(9);
+    two.strip('wave', 1);
+    small.strip('stand', 4);
+  }
+  assert.deepEqual(state.errors, ['limit-exceeded']);
+  assert.ok(small.strip('stand', 4));
+});
+
+test('who shows nothing yet comes first, then who waits longest', async (context) => {
+  const state = await subject(context);
+  const people = state.people(500);
+  const seen = new Set();
+  let frames = 0;
+  while (seen.size < people.length && frames < 2_000) {
+    state.library.work(0);
+    people.forEach((figure, index) => {
+      // Everybody turns about once a second.
+      const facing = 1 + ((Math.floor((frames + index * 7) / 60) + index) % 8);
+      if (figure.strip('stand', facing)) {
+        seen.add(index);
+      }
+    });
+    frames += 1;
+  }
+  assert.equal(frames, 501);
+});
+
+test('newcomers go before those who show something, and turning keeps the place', async (context) => {
+  const state = await subject(context);
+  const [x, y, z] = state.people(3);
+  state.frame([x, y], 99);
+  assert.ok(state.frame([x, y], 99).every(Boolean));
+  /** One picture a frame; who asks in which order must not matter. */
+  const frame = (...asks) => {
+    state.library.work(0);
+    return asks.map(([figure, facing]) => figure.strip('stand', facing)?.facing);
+  };
+  frame([y, 4], [x, 5], [z, 4]);
+  // `z` came last and is served first.
+  assert.deepEqual(frame([z, 4], [y, 5], [x, 6]), [4, 4, 4]);
+  // `x` has waited longer than `y`, whatever it wishes now.
+  assert.deepEqual(frame([z, 4], [y, 5], [x, 6]), [4, 4, 6]);
+  assert.deepEqual(frame([z, 4], [y, 5], [x, 6]), [4, 5, 6]);
+});
+
+test('a picture in use is taken from nobody', async (context) => {
+  const state = await subject(context, { maximumBytes: ONE });
+  const [one, newcomer] = state.people(2);
+  state.frame([one], 9);
+  assert.ok(state.frame([one], 9)[0]);
+  // What stands in for another picture is in use as well.
+  state.frame([one, newcomer], 9, 5);
+  assert.deepEqual(
+    state.frame([one, newcomer], 9, 5).map((strip) => strip?.facing),
+    [5, undefined],
+  );
+  // Two who share a picture: one cannot give it up for both.
+  const twin = state.people(1)[0];
+  state.frame([one, twin], 9, 5);
+  const both = (facing) => {
+    state.library.work(9);
+    return [one.strip('stand', facing)?.facing, twin.strip('stand', 5)?.facing];
+  };
+  both(6);
+  assert.deepEqual(both(6), [5, 5]);
+  assert.equal(state.library.state().waitingForRoom, 1);
+});
+
+test('people who wait for a sheet cost no time', async (context) => {
+  const json = file();
+  json.bodies.ghost = {
+    build: 'human',
+    areas: ['cloth'],
+    art: { frames: { stand: facings([1, 0, 0, 1, 1, 0, 0]) } },
+  };
+  const state = await subject(context, { load: false }, { json });
+  state.fetchSheet = async (address) => {
+    if (address.endsWith('ring.png')) {
+      throw new Error('gone');
+    }
+    return blobOf(PNG);
+  };
+  const ghosts = Array.from({ length: 300 }, (_, dye) =>
+    state.library.figure({ body: 'ghost', dyes: [dye] }),
+  );
+  const crowd = [...ghosts, ...state.people(1)];
+  for (let frame = 0; frame < 4; frame += 1) {
+    state.frame(crowd, 0);
+    await settle();
+  }
+  assert.ok(state.frame(crowd, 0).at(-1));
+  // Their layers are not even looked at until the sheet settles.
+  let looked = 0;
+  const { get } = Map.prototype;
+  Map.prototype.get = function counted(key) {
+    looked += key === 'stand' ? 1 : 0;
+    return get.call(this, key);
+  };
+  try {
+    state.library.work(0);
+  } finally {
+    Map.prototype.get = get;
+  }
+  assert.equal(looked, 0);
+  assert.deepEqual(state.errors, ['resource']);
+});
+
+test('a full texture store counts as no room', async (context) => {
+  const state = await subject(context);
+  state.store = 10 * ONE;
+  const gone = state.people(10);
+  state.facing(gone, 4);
+  assert.equal(state.facing(gone, 4), 10);
+  // Pictures of who left make room for who comes.
+  const people = state.people(10, 50);
+  state.facing(people, 4);
+  assert.equal(state.facing(people, 4), 10);
+  assert.deepEqual(state.errors, ['limit-exceeded']);
+  // A full crowd turns, and newcomers wait.
+  const more = [...people, ...state.people(3, 80)];
+  for (let round = 0; round < 6; round += 1) {
+    state.clock += 4_000;
+    state.facing(more, 1 + round);
+    assert.equal(state.facing(more, 1 + round), 10);
+  }
+  assert.equal(state.library.state().waitingForRoom, 3);
+  assert.deepEqual(state.errors, ['limit-exceeded']);
+  // They come once there is room again.
+  state.store = Infinity;
+  state.clock += 10_000;
+  assert.equal(state.facing(more, 6), 13);
+});
+
+test('sheets load when needed, and failures are tried again later', async (context) => {
+  const state = await subject(context, { load: false });
+  const asked = [];
+  state.fetchSheet = async (address) => {
+    asked.push(address);
+    throw new Error('offline');
+  };
+  const people = state.people(1);
+  const frames = async (count) => {
+    for (let frame = 0; frame < count; frame += 1) {
+      state.frame(people);
+      await settle();
+    }
+  };
+  await frames(4);
+  assert.deepEqual(asked, [
+    'https://art.example/figures/a.png',
+    'https://art.example/figures/a.guide.png',
+  ]);
+  assert.deepEqual(state.errors, ['resource']);
+  // Every sheet has to be a PNG.
+  state.fetchSheet = async (address) => blobOf(address.includes('guide') ? [1] : PNG);
+  state.clock += 5_000;
+  await frames(2);
+  assert.deepEqual(state.errors, ['resource', 'invalid-figure']);
+  // The half that did load is not stored.
+  assert.equal(state.held.size, 0);
+  // Nor is a sheet of another size than the file says.
+  state.fetchSheet = async (address) => blobOf(address.includes('guide') ? PNG : pngOfSide(15));
+  state.clock += 5_000;
+  await frames(2);
+  assert.equal(state.held.size, 0);
+  assert.equal(state.errors.length, 3);
+  state.clock += 5_000;
+  // Asked for twice, it is loaded once.
+  asked.length = 0;
+  state.fetchSheet = async (address) => {
+    asked.push(address);
+    return blobOf(PNG);
+  };
+  await Promise.all([state.library.loadSheets(), state.library.loadSheets()]);
+  assert.equal(asked.length, 3);
+  assert.equal(state.library.state().sheetBytes, 3 * 16 * 16 * 4);
+});
+
+test('a relief sheet is checked but not kept', async (context) => {
+  const json = file();
+  json.sheets[0].relief = 'a.relief.png';
+  const state = await subject(context, { load: false }, { json });
+  const asked = [];
+  let relief = [1];
+  state.fetchSheet = async (address) => {
+    asked.push(address.split('/').at(-1));
+    return blobOf(address.includes('relief') ? relief : PNG);
+  };
+  await state.library.loadSheets();
+  assert.deepEqual(asked, ['a.png', 'a.guide.png', 'a.relief.png', 'ring.png']);
+  assert.deepEqual([state.errors, state.library.state().sheets], [['invalid-figure'], 1]);
+  relief = PNG;
+  state.clock += 5_000;
+  await state.library.loadSheets();
+  assert.equal(state.library.state().sheets, 3);
+  assert.equal(state.library.state().sheetBytes, 3 * 16 * 16 * 4);
+});
+
+test('a pair of which the renderer refuses one is not left half stored', async (context) => {
+  const state = await subject(context, { load: false }, { json: file() });
+  state.fetchSheet = async (address) => {
+    if (address.endsWith('ring.png')) {
+      throw new Error('gone');
+    }
+    return blobOf(PNG);
+  };
+  const set = state.held.set.bind(state.held);
+  state.held.set = (id, bytes) => {
+    if (state.held.size === 1) {
+      throw new Error('internal: refused');
+    }
+    return set(id, bytes);
+  };
+  await state.library.loadSheets();
+  assert.deepEqual([state.held.size, state.removed.length], [0, 1]);
+  assert.deepEqual(state.errors.toSorted(), ['internal', 'resource']);
+});
+
+test('a busy renderer makes everybody wait, and loses no sheet', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const state = await subject(context, { load: false });
+  state.fail = new Error('busy: reading');
+  let loaded = false;
+  const loading = state.library.loadSheets().then(() => (loaded = true));
+  await settle();
+  await settle();
+  context.mock.timers.tick(200);
+  await settle();
+  assert.deepEqual([loaded, state.held.size, state.errors], [false, 0, []]);
+  state.fail = undefined;
+  context.mock.timers.tick(200);
+  await loading;
+  assert.deepEqual([state.held.size, state.library.state().sheets], [3, 3]);
+  const people = state.people(2);
+  state.frame(people);
+  state.fail = new Error('busy: reading');
+  assert.deepEqual(state.frame(people), [undefined, undefined]);
+  assert.equal(state.library.state().waiting, 2);
+  state.fail = undefined;
+  assert.ok(state.frame(people, 99).every(Boolean));
+  assert.deepEqual(state.errors, []);
+});
+
+test('a picture that cannot be made is told once and tried now and then', async (context) => {
+  const state = await subject(context);
+  const people = state.people(3);
+  state.fail = new Error('invalid-figure: refused');
+  const start = state.clock;
+  for (let frame = 0; frame < 9; frame += 1) {
+    state.frame(people, 99);
+  }
+  // Each was tried once.
+  assert.equal(state.clock - start, 3);
+  state.clock += 5_000;
+  state.frame(people, 99);
+  assert.deepEqual(state.errors, ['invalid-figure']);
+  state.fail = undefined;
+  state.clock += 5_000;
+  assert.ok(state.frame(people, 99).every(Boolean));
+  state.fail = new Error('destroyed: gone');
+  const [other] = state.people(1, 5);
+  other.strip('stand', 1);
+  assert.throws(() => state.library.work(), coded('destroyed'));
+});
+
+test('taken IDs are stepped over', async (context) => {
+  const taken = Array.from({ length: 5_000 }, (_, index) => 100 + index);
+  const state = await subject(context, {}, { taken });
+  const people = state.people(2);
+  state.frame(people, 99);
+  const strips = state.frame(people, 99);
+  assert.ok(strips.every((strip) => strip.texture.id >= 5_100));
+  assert.deepEqual([state.errors, state.library.state().sheets], [[], 3]);
+});
+
+test('destroying a library removes all it made and stops loading', async (context) => {
+  const state = await subject(context);
+  const people = state.people(3);
+  state.frame(people, 99);
+  assert.ok(state.frame(people, 99).every(Boolean));
+  // Not while a frame is read back, but then again.
+  state.fail = new Error('busy: reading');
+  assert.throws(() => state.library.destroy(), coded('busy'));
+  state.fail = undefined;
+  state.library.destroy();
+  state.library.destroy();
+  assert.equal(state.held.size, 0);
+  assert.deepEqual(state.library.state(), {
+    strips: 0,
+    bytes: 0,
+    waiting: 0,
+    waitingForRoom: 0,
+    sheets: 0,
+    sheetBytes: 0,
+  });
+  assert.deepEqual(state.frame(people, 99), [undefined, undefined, undefined]);
+  assert.deepEqual(state.frame(people, 99), [undefined, undefined, undefined]);
+
+  const early = await subject(context, { load: false });
+  let signal;
+  let arrive;
+  early.fetchSheet = (_address, given) => {
+    signal = given;
+    return new Promise((resolve) => (arrive = resolve));
+  };
+  const loading = early.library.loadSheets();
+  early.fetchSheet = undefined;
+  early.library.destroy();
+  assert.ok(signal.aborted);
+  arrive(blobOf(PNG));
+  void loading;
+  await settle();
+  assert.deepEqual([early.held.size, early.errors], [0, []]);
+});
+
+test('a file too large for the device is refused', async (context) => {
+  await assert.rejects(subject(context, { firstId: 0 }), coded('invalid-argument'));
+  for (const change of [
+    (f) => (f.actions.run = { millis: Array(9).fill(50) }),
+    (f) => (f.frame = [8, 65]),
+    (f) => (f.sheets[1].size = [16, 65]),
+  ]) {
+    const large = file();
+    change(large);
+    assert.throws(
+      () => new FigureLibrary({ maximumTextureSide: 64 }, large, { firstId: 1 }),
+      coded('limit-exceeded'),
+    );
+  }
+});

@@ -73,8 +73,8 @@ it is solid: see [soft edges](#soft-edges).
 - Without depth, `lift` alone decides. It then is the order of the layers,
   and the caller chooses it by facing.
 
-Hiding is up to the caller. Depth hides hair inside a helmet but not hair
-below it: leave the hair layer out.
+Depth hides hair inside a helmet but not hair below it. Leave the hair layer
+out, as [figure files](#figure-files) do with `takes`.
 
 ## Soft edges
 
@@ -164,6 +164,224 @@ and a breastplate:
 A dye whose strongest channel is below 36 is raised to it, and one whose
 weakest is above 232 is lowered to it. Pure black and white would otherwise
 lose their shadows or lights.
+
+## Figure files
+
+A figure file, `tilewright.figure/1`, is JSON beside its sheets. It says which
+bodies and shapes there are, where their art lies, and how they go together.
+
+```json
+{
+  "format": "tilewright.figure/1",
+  "pixels": 1,
+  "frame": [56, 64],
+  "feet": [28, 54],
+  "sheets": [
+    {
+      "size": [256, 128],
+      "color": "human.png",
+      "guide": "human.guide.png",
+      "relief": "human.relief.png"
+    }
+  ],
+  "actions": {
+    "stand": { "millis": [1000] },
+    "strike": { "millis": [80, 80, 120], "mode": "once" }
+  },
+  "rest": "stand",
+  "places": [
+    { "name": "legs", "lift": 1 },
+    { "name": "hair", "lift": 1 },
+    { "name": "head", "lift": 2, "plain": "helmet" },
+    { "name": "shield", "lift": [0, 1, 1, 1, 1, 1, 0, 0] },
+    { "name": "weapon" }
+  ],
+  "bodies": {
+    "human_male": {
+      "build": "human",
+      "areas": ["leather"],
+      "wears": ["bare_legs"],
+      "art": {
+        "frames": {
+          "stand": [
+            [[0, 0, 64, 20, 48, 18, 7]],
+            null, null, null, null, null, null, null
+          ]
+        }
+      }
+    }
+  },
+  "shapes": {
+    "bare_legs": {
+      "place": "legs",
+      "areas": ["leather"],
+      "art": {
+        "human": {
+          "frames": {
+            "stand": [
+              [[0, 64, 64, 12, 24, 22, 30]],
+              null, null, null, null, null, null, null
+            ]
+          }
+        }
+      }
+    },
+    "hood": {
+      "place": "head",
+      "areas": ["cloth"],
+      "takes": ["hair"],
+      "art": {
+        "human": {
+          "frames": {
+            "stand": [
+              [[0, 24, 0, 14, 14, 21, 9]],
+              null, null, null, null, null, null, null
+            ]
+          }
+        }
+      }
+    },
+    "helmet": {
+      "place": "head",
+      "areas": [{ "material": "metal", "level": 90 }, "cloth"],
+      "hides": ["hair"],
+      "art": {
+        "human": {
+          "frames": {
+            "stand": [
+              [[0, 0, 0, 12, 14, 22, 9]],
+              [[0, 12, 0, 12, 14, 22, 9]],
+              null, null, null, null, null, null
+            ]
+          },
+          "points": {
+            "crest": {
+              "stand": [[[28, 9.5, 1]], [[28, 9.5, 1]], null, null, null, null, null, null]
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+| Field | Holds |
+| --- | --- |
+| `pixels` | How many art pixels lie side by side in one pixel of the world, 1 to 4; 1 by default. With 2, art of double detail is drawn at half size, so a figure stays as large |
+| `frame` | Width and height of the box all frames share, in art pixels |
+| `feet` | The point of the box that stands on the ground |
+| `sheets` | Each with its `size`, the address of its `color` sheet and, if it has them, of its `guide` and `relief` sheets, all PNG, relative to the file |
+| `actions` | By name: `millis`, how long each frame shows, which also says how many there are; `mode`, `loop` (the default), `ping-pong` or `once` |
+| `rest` | The action shown for one that a body does not have. Every body has it |
+| `places` | In the order of their layers, the first listed drawn first. `lift` is one number, or one for each facing; 0 by default. `plain` is the shape shown there for one the file does not know |
+| `bodies` | By name: the `build`, which says whose clothes fit; `areas`, for dye areas 1 to 4; `wears`, shapes it has on without being told; and `art` |
+| `shapes` | By name: `place`, `areas`, `takes`, `hides`, `instead` and `art`, by build |
+
+**Art** is `frames`, by action, and `points`, by name and then by action. Both
+hold a list of the eight facings, each a list with one entry for each frame of
+the action. An entry is `null` where nothing shows, and so may be a whole
+facing. A shape may leave an action out, as a bow does that shows only while
+shooting. If the body leaves out the action that is asked for, the whole figure
+shows `rest` instead. The order of an object's members never means anything.
+
+- An entry of `frames` is `[sheet, x, y, width, height, left, top]`: the
+  rectangle in the sheet, counted from 0, and where its top left corner goes in
+  the box. All frames of one action and facing of an art lie in one sheet.
+- An entry of `points` is `[x, y, front]`: a point of the box, which may lie
+  between pixels or outside the box, and 1 if it is in front of the body or 0
+  if it is behind. Points are places for effects, such as a hand or the tip of
+  a sword. A reader gives the body's points by name, `hand`, and those of a
+  shape by its place and name, `weapon.tip`, so that a sword's and a torch's do
+  not clash. For a replacement that is the replacement's place.
+
+**The body** is drawn first, with lift 0, and the places follow in their order.
+Two shapes at one place are drawn in the order the look names them. Of a point
+that both have, the later one's counts.
+
+**Areas.** Each is the name of its material, `cloth`, `leather` or `metal`, or an
+object such as `{ "material": "metal", "level": 90 }`: art as light as `level`,
+from 1 to 255 and 128 by default, becomes the [dye](#dyes) itself. Skin uses
+`leather`, whose lights are weak, and hair `cloth`.
+
+**Rims.** Art may have [soft edges](#soft-edges). The guide's depth and area count
+for every pixel whose colour has an alpha above 0. So write them for the faintest
+rim pixel, too, and take both from one thing that covers part of that pixel,
+never as a mean. Where the alpha is 0 they mean nothing. A sheet of half-size art
+is made the same way from the fine art, not by shrinking a finished guide.
+
+**Relief.** A `relief` sheet has the size of its `color` sheet and is loaded and
+checked with it, but nothing is drawn with it yet. A page fetches it all the
+same, so leave it out until it is used.
+
+**Facings** are numbered 1 to 8 clockwise on screen: 1 is up and to the right,
+2 right, 4 towards the viewer, 6 left and 8 away.
+
+**Taken places.** A shape may take places besides its own, listed in `takes`.
+A shape whose place another one takes is drawn as its `instead`, or not at all
+without one:
+
+- A hood takes `hair`. A braid's `instead` is `braid_hood`, which fits under it.
+- A two-handed sword takes `shield`. A round shield's `instead` is
+  `round_shield_back`, a shape of its own that hangs on the back.
+- A shield takes `light`. A lamp's `instead` is `lamp_belt`.
+
+**Hidden places.** What is at a place listed in `hides` is left out, whatever its
+`instead`, also if another shape takes that place. So a closed helmet with
+`"hides": ["hair"]` leaves no braid hanging below it, where a hood trims it.
+
+Both rules are applied once, to the shapes a look names and those its body wears:
+a replacement neither takes nor hides places, nor is it replaced or hidden
+itself. If two shapes take each other's places, both are replaced; if they hide
+each other's, both are left out. An `instead` without art for the body's build is
+left out; it is not looked up by a shorter name.
+
+**Names** are 1 to 40 of `a` to `z`, `0` to `9` and `_`, which separates words.
+A shape that the file does not have, or not for the body's build, is looked up
+again without its last word until one fits: `sword_long_flame`, `sword_long`,
+`sword`. Then the `plain` shape of its place is taken, and without one it is
+left out. A body is never replaced.
+
+**What a body wears** is part of it, such as bare legs, but gives way to clothes:
+trousers with `"hides": ["legs"]` leave out `bare_legs`, so that no skin shows at
+their edge. These shapes are drawn right after the body, in the order of their
+places and below everything a look names. They take the body's dyes by the number
+of the area, and can take and hide places themselves. Each needs art for the
+body's build. Give them places of their own, as a shape cannot hide its own. A
+look does not name them.
+
+**A look's dyes** go by the number of the area to whatever is shown in place of
+the shape it names: a shorter name, `plain` or `instead`. So give a shape and
+what may stand in for it the same areas in the same order.
+
+**The name of a look is public.** Everybody who is sent a look can read its
+names, and a page that drops the last word learns that a variant exists. A
+sender must use only names that everybody may know: if nobody is to learn that
+a sword is enchanted, it must be called `sword_long`, not `sword_long_flame`.
+
+A reader refuses a file with a field it does not know, a rectangle outside its
+sheet or box, or a name that leads nowhere, which includes a build that no body
+has and a `plain` that belongs to another place. It also refuses a file beyond
+these limits:
+
+| What | Limit |
+| --- | --- |
+| Sheets | 4,096 |
+| A sheet | 8,192 pixels a side, and 16 MiB less 12 bytes at 4 bytes a pixel: 2,048 × 2,048 is just too large, 2,048 × 2,047 fits |
+| Actions | 64, each of 1 to 64 frames |
+| An action's picture, its frames side by side | the same as a sheet |
+| The time of a frame | 1 to 60,000 whole milliseconds |
+| Places | 64 |
+| `lift` | whole numbers from -255 to 255 |
+| Bodies, shapes | 4,096 each |
+| Shapes a body wears, and shapes a look names | 32 each |
+| Layers of a look: the body and all that is left once hidden shapes are gone | 32 |
+| Names of points | 64 for each art |
+| `feet` and points | numbers from -8,192 to 8,192 |
+
+A device may allow less than 8,192 pixels a side. Pack art that shows together
+into the same sheets, such as one shape on one build: a page loads the whole
+sheet for one picture in it.
 
 ## Limits
 

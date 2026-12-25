@@ -332,6 +332,111 @@ const frames = SpriteSheet.covering(walk, 56, 64);
   very busy Ryzen 9 9950X3D; the medians were up to four fifths higher. So cut the
   parts to what they show, and make many looks over several frames.
 
+### Figure library
+
+A page that draws people from a [figure file](FIGURES.md#figure-files) leaves
+the composing to a `FigureLibrary`:
+
+```ts
+const address = new URL('figures/people.json', location.href);
+const library = new FigureLibrary(renderer, await (await fetch(address)).json(), {
+  base: address, // sheets lie beside the file
+  firstId: 1_000_000, // the library counts texture IDs up from here
+  outline: { shade: 165 }, // or one colour; none if left out
+});
+await library.loadSheets(); // behind the loading screen
+
+// When a look arrives or changes; undefined if the file lacks the body.
+person.figure = library.figure(
+  {
+    body: 'human_male',
+    dyes: [0x7a4a2a],
+    parts: [{ place: 'weapon', shape: 'sword_long', dyes: [null, 0x263e96] }],
+  },
+  person.figure, // shown until the new look is ready
+);
+
+// Every frame:
+library.work(); // aims at no more than 2 ms
+for (const person of people) {
+  const strip = person.figure?.strip(person.action, person.facing);
+  if (strip === person.strip) {
+    continue;
+  }
+  if (strip) {
+    // Also puts a newcomer into the world.
+    world.put({
+      id: person.id,
+      tile: person.tile,
+      anchor: 'standing',
+      animation: strip.animation,
+      scale: strip.scale, // half size for art of two pixels a side
+    });
+  } else {
+    world.remove(person.id); // the file has no such body
+  }
+  person.strip = strip;
+}
+renderer.submitWorld(world, { clockMillis });
+```
+
+- **Time.** `workMillis` is the limit for a frame, 2 ms by default, which the
+  page may change at any time. `work` makes one picture if any can be made, even
+  for a limit of 0; otherwise a slow machine would never show anybody. It starts no other that
+  would probably outlast its limit. The limit is a target: a picture under way
+  is not stopped if it takes longer than expected
+  ([measurements](FRAME-TIME.md#a-crowd-of-figures)). A new picture's upload to
+  the GPU happens when it is first drawn, outside this limit.
+- **Who comes first.** People wait, not pictures. Each figure has one wish, the
+  picture it asked for last. Those who show nothing yet come first, then the
+  others, each by how long they have waited; turning again does not lose the
+  place. Who did not ask since the last `work` does not wait.
+- **Until a picture is ready**, `strip` returns the one the figure showed last,
+  and `undefined` for a newcomer: leave them out or fade them in.
+- **Ask every frame**, after `work` and before `submitWorld`, for everybody who
+  is in the world, seen or not. A picture that nobody asked for may be removed,
+  and a world object that still shows it fails the frame.
+- **Memory.** Pictures take at most `maximumBytes`, 64 MiB by default, which the
+  page may change at any time. A picture may go when nobody shows it, the least
+  recently shown first, or when everybody who shows it is to get the picture made
+  in its place. So a full crowd can still turn, but newcomers wait.
+  `state().waitingForRoom` says how many figures wait for room: raise the limit
+  then. 64 MiB hold 549 strips of 8 frames of 46 × 83. The renderer holds a
+  second copy of what it draws, and the GPU a third.
+- **Size.** A strip is cut to what shows in any of its frames, so an empty part
+  of the file's box costs nothing. One clear pixel stays on each side for smooth
+  sampling, and one more for an outline. Each frame has its pivot at the feet, so
+  a cut strip looks like an uncut one, but for the rounding of any two pictures
+  of other sizes: single pixels at zooms with many decimals, and 2 of 255 steps of
+  colour with linear sampling.
+- **When the texture store is full**, the library makes do with what it holds
+  and tries for more after ten seconds.
+- **Sheets** stay in the texture store, where they and the pictures share its
+  256 MiB. Those not loaded by `loadSheets` load when first needed. All must be
+  PNG files, which `decodeSheet` reads, so soft edges keep their colour. A sheet
+  that fails is tried again after five seconds if it is still needed. Until then
+  the figure is drawn without the shape whose sheet it is; only the body's own
+  sheet keeps a figure away.
+- **Many people.** Walls and floors in the same detail need a part of the store as
+  well. Then there is room for about 200 people in sight at double detail. Above
+  that, change to a second set of art at half the size, with a library of its own,
+  and lower `maximumBytes` of the first before the change.
+- **Errors.** `onError` is told once for each cause, not for each picture or try.
+- **Actions.** For an action the body does not have, `strip` gives the file's
+  `rest`; `strip.action` tells.
+- **The end.** `library.destroy()` removes all its pictures and sheets and stops
+  loading. Take the people out of the world first. A second library on the same
+  renderer steps over IDs that are taken.
+- **Points.** `strip.points` has the file's points for each frame, and whether
+  each is in front of the body: the body's own by name, such as `hand`, and those
+  of what it wears by place and name, such as `weapon.tip`. They count from the
+  feet, right and down in pixels of the world, so a point is the `offset` of an
+  effect on the same tile: `offset: [tip.x, tip.y]`. The feet themselves are the
+  `pivot` of every frame of `strip.animation`.
+- Equal looks share their pictures, whoever wears them.
+
+### Packed figures
+
 A figure crosses into WebAssembly as one buffer of little-endian words: the
 frame's width and height, the number of frames and of layers, and the
 outline; then each layer, followed by its parts.

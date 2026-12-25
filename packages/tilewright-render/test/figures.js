@@ -4,7 +4,7 @@
 // Browser half of the figure test; test/figures.test.mjs asserts on
 // `window.figuresResult`.
 
-import { TilewrightRenderer, decodeSheet } from '../dist/index.js';
+import { FigureLibrary, TilewrightRenderer, decodeSheet } from '../dist/index.js';
 import { codeOf, equal, maximumDifference } from './compare.js';
 
 /** The noise figures of `every_machine_makes_the_same_bytes` in figure_tests.rs. */
@@ -198,6 +198,189 @@ async function damagedSheet() {
   return bytes.fill(0xff, bytes.length / 2, bytes.length / 2 + 8);
 }
 
+const BOX = [32, 32];
+/** Not on a whole pixel, as feet at double detail need not be. */
+const FEET = [15.5, 28];
+const MOVES = { stand: { millis: [100] }, walk: { millis: [100, 100, 100] } };
+
+/** A sheet of blobs whose clear texels have no color, as from an image file. */
+async function blobSheet(side, seed) {
+  const color = new Uint8Array(side * side * 4);
+  const guide = new Uint8Array(side * side * 4);
+  for (let at = 0; at < side * side; at += 1) {
+    const [x, y] = [at % side, Math.floor(at / side)];
+    if ((x * 5 + y * 3 + seed) % 7 !== 0) {
+      const alpha = [90, 200, 25][(x + y * seed) % 11] ?? 255;
+      color.set([(x * 9) & 255, (y * 7) & 255, (at * seed) & 255, alpha], at * 4);
+    }
+    guide.set([(x + y) % 3, 100 + ((x * seed) % 50), 0, 255], at * 4);
+  }
+  return { side, files: [await pngOf(color, side), await pngOf(guide, side)] };
+}
+
+/**
+ * Art whose every facing, action and frame lies elsewhere and has another size:
+ * at most two pixels wider than `size`, and up to six farther right and down.
+ */
+function blobArt(sheet, size, start) {
+  const entry = (step, facing, frame) => [
+    ...[sheet, facing * 2, frame * 3],
+    ...[size[0] + (step % 3), size[1] - step],
+    ...start.map((at) => at + step),
+  ];
+  const frames = Object.entries(MOVES).map(([action, { millis }], number) => [
+    action,
+    Array.from({ length: 8 }, (_, facing) =>
+      millis.map((_time, frame) => {
+        const step = (facing * 3 + frame * 5 + number * 2) % 7;
+        return sheet === 1 && step === 0 ? null : entry(step, facing, frame);
+      }),
+    ),
+  ]);
+  return { frames: Object.fromEntries(frames) };
+}
+
+/**
+ * Draws the strips a library makes of a figure, cut to what shows, and the same
+ * frames composed by hand in the whole box, and tells where they differ.
+ */
+async function fromFile(renderer) {
+  const sheets = [await blobSheet(64, 3), await blobSheet(48, 5)];
+  const blobs = Object.fromEntries(
+    sheets.flatMap(({ files }, index) => files.map((file, kind) => [`${index}.${kind}`, file])),
+  );
+  // The second reaches the right edge of the box.
+  const arts = [blobArt(0, [9, 17], [8, 9]), blobArt(1, [6, 11], [18, 3])];
+  const file = {
+    format: 'tilewright.figure/1',
+    frame: BOX,
+    feet: FEET,
+    sheets: sheets.map(({ side }, index) => ({
+      size: [side, side],
+      color: `${index}.0`,
+      guide: `${index}.1`,
+    })),
+    actions: MOVES,
+    rest: 'stand',
+    places: [{ name: 'hand', lift: 2 }],
+    bodies: {
+      blob: { build: 'blob', areas: ['metal', { material: 'cloth', level: 80 }], art: arts[0] },
+    },
+    shapes: { flag: { place: 'hand', areas: ['cloth'], art: { blob: arts[1] } } },
+  };
+  const upload = async (id, blob) =>
+    renderer.uploadTexture({ id, ...(await decodeSheet(await blob.arrayBuffer())) });
+  const [body, flag] = await Promise.all(
+    sheets.map(async ({ files: [color, guide] }, index) => ({
+      texture: await upload(60 + index * 2, color),
+      guide: await upload(61 + index * 2, guide),
+    })),
+  );
+  const layers = [
+    { ...body, dyes: [{ color: 0x3366cc, material: 'metal' }, { color: 0x993311, level: 80 }] },
+    { ...flag, lift: 2, dyes: [{ color: 0x229944 }] },
+  ];
+  const people = Object.keys(MOVES).flatMap((action) =>
+    Array.from({ length: 8 }, (_, facing) => ({ action, facing })),
+  );
+  const views = [
+    { zoom: 1 },
+    { zoom: 2 },
+    // Edges lie on whole 1/256 px, as renderers round them.
+    { zoom: 1.375, center: [2.03, 0.51] },
+    { zoom: 1.375, center: [2.03, 0.51], sampling: 'linear' },
+    { zoom: 3, sampling: 'linear' },
+  ];
+  let nextId = 1_000;
+  const result = { compared: 0, drawn: 0, smaller: true, unlike: [] };
+  for (const outline of [undefined, 0xe0d0c0, { shade: 165 }]) {
+    const lined = outline === undefined ? {} : { outline };
+    const whole = people.map(({ action, facing }) => {
+      const texture = renderer.composeTexture({
+        id: (nextId += 1),
+        frame: BOX,
+        ...lined,
+        layers: layers.map((layer, index) => ({
+          ...layer,
+          parts: arts[index].frames[action][facing].map(
+            (part) =>
+              part && { source: part.slice(1, 3), size: part.slice(3, 5), at: part.slice(5) },
+          ),
+        })),
+      });
+      const [width, height] = BOX;
+      const frames = MOVES[action].millis.map((millis, index) => ({
+        texture,
+        frame: { x: index * width, y: 0, width, height },
+        millis,
+        pivot: FEET,
+      }));
+      return { mode: 'loop', frames };
+    });
+    for (const pixels of [1, 2]) {
+      const library = new FigureLibrary(renderer, { ...file, pixels }, {
+        firstId: (nextId += 1_000),
+        fetchSheet: async (address) => blobs[address.split('/').pop()],
+        ...lined,
+      });
+      await library.loadSheets();
+      const look = {
+        body: 'blob',
+        dyes: [0x3366cc, 0x993311],
+        parts: [{ shape: 'flag', dyes: [0x229944] }],
+      };
+      const figures = people.map(() => library.figure(look));
+      const ask = () =>
+        people.map(({ action, facing }, index) => figures[index].strip(action, facing + 1));
+      ask();
+      library.work(1e6);
+      const strips = ask();
+      const narrow = ({ animation }) => animation.frames[0].frame.width < BOX[0];
+      result.smaller &&= strips.every(narrow);
+      const cut = strips.map(({ animation }) => animation);
+      for (const view of views) {
+        const worlds = [cut, whole].map((animations) => {
+          const world = renderer.world({
+            projection: { kind: 'top-down', tileSize: 16 },
+            camera: { center: [2, 0], ...view },
+            clearColor: [0.2, 0.4, 0.6, 1],
+          });
+          animations.forEach((animation, index) =>
+            world.put({
+              id: index + 1,
+              tile: [(index % 8) - 2, Math.floor(index / 8) * 2 - 1],
+              anchor: 'standing',
+              animation,
+              scale: strips[index].scale,
+            }),
+          );
+          return world;
+        });
+        for (let frame = 0; frame < 3; frame += 1) {
+          const seen = { drawn: [], reference: [] };
+          for (const world of worlds) {
+            renderer.submitWorld(world, { clockMillis: frame * 100 + 50 });
+            seen.drawn.push(await renderer.readFrame());
+            seen.reference.push(renderer.renderReference());
+          }
+          result.compared += 1;
+          result.drawn += new Set(seen.drawn[0].semanticIds.filter((id) => id !== 0)).size;
+          for (const [name, [a, b]] of Object.entries(seen)) {
+            const by = maximumDifference(a.rgba, b.rgba);
+            // Blending weights are rounded by the size of the frame.
+            const allowed = view.sampling === 'linear' ? 2 : 0;
+            if (by > allowed || !equal(a.semanticIds, b.semanticIds)) {
+              result.unlike.push({ name, outline: outline ?? 'none', pixels, view, frame, by });
+            }
+          }
+        }
+      }
+      library.destroy();
+    }
+  }
+  return result;
+}
+
 async function run() {
   const backend = new URLSearchParams(location.search).get('backend');
   const canvas = document.getElementById('target');
@@ -235,6 +418,7 @@ async function run() {
     ),
     sheets: await decodes(renderer),
     browsersOwn: await decodesTheBrowsersOwn(),
+    file: await fromFile(renderer),
     codes: {
       damaged: await codeOf(async () => decodeSheet(await damagedSheet())),
       conflict: await code({ id: 30, outline: undefined }),
