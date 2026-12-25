@@ -691,7 +691,8 @@ function update() {
 - Outside the window the world has its defaults: height 0, no walls, all ambient
   light, and *visible* fog. The point stays at least half a side less `step` from
   each edge, so make a side the tiles in view, with what reaches into it, and two
-  steps more.
+  steps more. Only the outermost tiles then bend and shade differently from those
+  of the whole map, as they do not know the heights beyond; keep them out of view.
 - An `area` as the last argument sends only that rectangle of the window, for
   levels with few tiles. The defaults then begin at its edge.
 - Set these things through the window only. If `submitWorld` refuses the changes,

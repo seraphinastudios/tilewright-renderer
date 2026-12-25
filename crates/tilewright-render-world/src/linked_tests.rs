@@ -6,10 +6,11 @@
 #![allow(clippy::float_cmp)]
 
 use super::{
-    Anchor, Camera, CliffArt, CornerRule, HeightField, Projection, Projector, RetainedWorld,
-    SlopeLight, Stretch, TextureRef, WorldObject, WorldUpdate, WorldView, compile,
+    Anchor, AnimationFrame, Camera, CliffArt, CornerRule, HeightField, Projection, Projector,
+    RetainedWorld, SlopeLight, Stretch, TextureRef, WorldObject, WorldUpdate, WorldView, compile,
+    tests::{quads_of, texture},
 };
-use tilewright_scene::{Digest256, ResourceId, Sampling, SceneLimits, SemanticId};
+use tilewright_scene::{Digest256, ResourceId, Sampling, SceneLimits, SemanticId, TextureRect};
 
 const RULES: [CornerRule; 3] = [CornerRule::Mean, CornerRule::Max, CornerRule::Min];
 
@@ -298,6 +299,70 @@ fn holes_link_nothing_and_the_field_ends_without_sagging() {
     // The field's edge keeps its height, and ground outside comes to meet it.
     assert_eq!(corners([1, 1]), [4.0; 4]);
     assert_eq!(corners([2, 1]), [4.0, 0.0, 0.0, 4.0]);
+}
+
+/// Tile [2, 2] of a linked hillside bends by all its neighbours.
+#[test]
+fn pivots_place_pictures_on_linked_ground() {
+    const ID: u32 = 900;
+    for rule in RULES {
+        let hill = land(6, &hillside(), linked(rule, 8));
+        let quads = |object: WorldObject| {
+            let mut view = hill.clone();
+            view.objects.push(WorldObject {
+                semantic_id: SemanticId(ID),
+                tile: [2, 2],
+                layer_rank: 5,
+                ..object
+            });
+            quads_of(&view, ID)
+        };
+
+        // Two halves of a tile's art, each placed by its pivot, fill the mesh
+        // of the whole, which meets its neighbours.
+        let whole = quads(ground(ID, [2, 2]));
+        assert_eq!(whole.len(), 16, "{rule:?}");
+        let halves: Vec<_> = [(0, 24.0), (24, 0.0)]
+            .into_iter()
+            .flat_map(|(x, pivot)| {
+                let half = TextureRect {
+                    x,
+                    y: 0,
+                    width: 24,
+                    height: 23,
+                };
+                let mut object = ground(ID, [2, 2]);
+                object.animation.frames = vec![AnimationFrame {
+                    pivot: Some([pivot, 23.0]),
+                    ..AnimationFrame::part(texture(1, 48, 23), half, 0)
+                }];
+                quads(object)
+            })
+            .collect();
+        for corner in whole.iter().flat_map(|quad| quad.positions) {
+            let mut others = halves.iter().flat_map(|quad| quad.positions);
+            assert!(
+                others.any(|other| (0..2).all(|axis| (corner[axis] - other[axis]).abs() < 1.0e-3)),
+                "{rule:?}: {corner:?}"
+            );
+        }
+
+        // Standing frames of other sizes hold the point they name where art
+        // without a pivot stands.
+        let stands = |width, height, pivot: Option<[f32; 2]>| {
+            let art = texture(2, width, height);
+            let mut object = WorldObject::new(SemanticId(ID), [2, 2], 5, Anchor::Standing, art);
+            object.animation.frames[0].pivot = pivot;
+            let [left, top] = quads(object)[0].positions[0];
+            #[allow(clippy::cast_precision_loss)]
+            let [x, y] = pivot.unwrap_or([width as f32 / 2.0, height as f32]);
+            [left + x, top + y]
+        };
+        let foot = stands(20, 40, None);
+        assert_eq!(stands(20, 40, Some([10.0, 40.0])), foot, "{rule:?}");
+        assert_eq!(stands(33, 48, Some([24.0, 45.0])), foot, "{rule:?}");
+        assert_eq!(stands(29, 51, Some([3.0, 50.0])), foot, "{rule:?}");
+    }
 }
 
 #[test]

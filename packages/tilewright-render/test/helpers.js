@@ -93,6 +93,76 @@ async function outlined(renderer) {
   return { apart, wrong };
 }
 
+/**
+ * Walks over hills with linked corners, once with the whole map and once with a
+ * window of it. Names the places where the two pictures differ.
+ */
+async function windowed(renderer) {
+  const [first, side] = [-20, 56];
+  const wave = (at) => Math.abs((((at % 4) + 4) % 4) - 2);
+  // Slopes of 6 a tile along both axes, with a few blocks on them.
+  const height = (x, y) => 6 * (wave(x) + wave(y)) + ((x * 5 + y * 3) % 11 === 0 ? 20 : 0);
+  const rgba = new Uint8Array(32 * 15 * 4);
+  for (let y = 0; y < 15; y += 1) {
+    for (let x = 0; x < 32; x += 1) {
+      if (Math.abs(x - 15.5) / 16 + Math.abs(y - 7) / 8 <= 1) {
+        rgba.set([80 + 5 * x, 60 + 12 * y, 40, 255], (y * 32 + x) * 4);
+      }
+    }
+  }
+  const texture = renderer.uploadTexture({ id: 20, width: 32, height: 15, rgba });
+  const stretch = { rule: 'mean', cliffThreshold: 8, linkedCorners: true };
+  const options = {
+    projection: { kind: 'isometric', tileWidth: 32, tileHeight: 16 },
+    groundRanks: 1,
+    stretch,
+    slopeLight: { strength: 0.6 },
+  };
+  const [whole, part] = [renderer.world(options), renderer.world(options)];
+  const tile = (index) => [first + (index % side), first + Math.floor(index / side)];
+  const all = Array.from({ length: side * side }, (_, index) => index);
+  const put = (world, index) => world.put({ id: index + 1, tile: tile(index), anchor: 'ground', texture });
+  whole.setHeights({ origin: [first, first], width: side, height: side, values: all.map((index) => height(...tile(index))) });
+  all.forEach((index) => put(whole, index));
+
+  const tiles = new TileWindow(part, { width: 24, height: 24, step: 4, center: [0, 0] });
+  const fill = () => {
+    const heights = new Int32Array(tiles.size);
+    for (const index of all) {
+      const at = tiles.index(...tile(index));
+      if (at >= 0) {
+        heights[at] = height(...tile(index));
+        put(part, index);
+      } else if (part.get(index + 1)) {
+        part.remove(index + 1);
+      }
+    }
+    tiles.setHeights(heights);
+  };
+  const seen = (world, center) => {
+    world.setCamera({ center });
+    renderer.submitWorld(world);
+    return renderer.renderReference().rgba;
+  };
+  fill();
+  const different = [];
+  let moves = 0;
+  for (let step = 0; step <= 12; step += 1) {
+    const center = [step * 1.3, step * 0.9];
+    if (tiles.follow(center)) {
+      moves += 1;
+      fill();
+    }
+    const pixels = maximumDifference(seen(whole, center), seen(part, center));
+    if (pixels > 0) {
+      different.push([step, pixels]);
+    }
+  }
+  const linked = seen(whole, [0, 0]);
+  whole.setStretch({ ...stretch, linkedCorners: false });
+  return { moves, different, unlinked: maximumDifference(linked, seen(whole, [0, 0])) };
+}
+
 /** Tries `backend` on a canvas that something else has begun with, then the other. */
 async function fallBack(backend) {
   const canvases = [];
@@ -207,10 +277,12 @@ async function run() {
   fadeCodes.push(await submitted());
 
   const outlines = await outlined(renderer);
+  const windows = await windowed(renderer);
 
   renderer.destroy();
   return {
     outlines,
+    windowed: windows,
     fadeCodes,
     ghostGone,
     backend: renderer.backend,

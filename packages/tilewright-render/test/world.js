@@ -51,6 +51,20 @@ async function comparison(renderer) {
   };
 }
 
+/** Ground all over the view that falls 6 a tile along both axes, without cliff art. */
+function hillside(renderer, texture) {
+  const [side, first] = [24, -12];
+  const tiles = Array.from({ length: side * side }, (_, at) => [first + (at % side), first + Math.floor(at / side)]);
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [0, 0] },
+    groundRanks: 1,
+  });
+  world.setHeights({ origin: [first, first], width: side, height: side, values: tiles.map(([x, y]) => -6 * (x + y)) });
+  tiles.forEach((tile, at) => world.put({ id: at + 1, tile, anchor: 'ground', texture }));
+  return world;
+}
+
 /** Points where `pick` and the semantic plane disagree, and ground found. */
 function picks(renderer) {
   const { width, height, semanticIds } = renderer.renderReference();
@@ -376,11 +390,13 @@ async function run() {
 
   renderer.resize(224, 192);
   const joined = [];
-  const slopes = terrainWorld(renderer, textures);
+  const slopes = hillside(renderer, textures.get(101));
   for (const linkedCorners of [false, true]) {
     slopes.setStretch({ rule: 'max', cliffThreshold: 8, linkedCorners });
     renderer.submitWorld(slopes);
-    joined.push(await comparison(renderer));
+    const { semanticIds } = renderer.renderReference();
+    const cracks = semanticIds.filter((id) => id === 0).length;
+    joined.push({ ...(await comparison(renderer)), cracks });
   }
   renderer.submitWorld(terrainWorld(renderer, textures));
   const terrain = await comparison(renderer);
