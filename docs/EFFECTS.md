@@ -128,6 +128,6 @@ Things to know when making effects:
   spot burn out to flat white. Fewer and fainter ones, drawn after the smoke,
   keep their colour.
 - Particles do not notice walls.
-- The moments of landing and of rest after a bounce are found to within a tenth
-  of a millisecond.
+- The moments of landing and of rest after a bounce are found to within a
+  hundredth of a millisecond.
 - Births are exact up to 2^56 milliseconds after the start, two million years.

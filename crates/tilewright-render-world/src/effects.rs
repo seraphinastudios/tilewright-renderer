@@ -49,9 +49,10 @@ const STEPS: usize = 64;
 /// How far ahead a streak looks to see where it is going, in milliseconds.
 const AHEAD_MILLIS: u32 = 16;
 
-/// Halvings that find when a particle reaches the ground: a fiftieth of a
-/// millisecond at most from the true moment for the longest life.
-const LANDING_HALVINGS: u32 = 20;
+/// Most steps towards the moment at which a particle reaches the ground, and
+/// the length in seconds of a step that is the last. Three are usual.
+const LANDING_STEPS: u32 = 40;
+const LAST_LANDING_STEP: f64 = 1e-7;
 
 /// An effect as its file describes it, before it is checked.
 #[derive(Clone, Debug, PartialEq)]
@@ -526,7 +527,7 @@ impl Effect {
                 if spec.carried {
                     from.follow(now, emitter.never_lands());
                 }
-                let Some(at) = emitter.place(&luck, &from, old, life, false) else {
+                let Some((at, rests)) = emitter.place(&luck, &from, old, life, false) else {
                     continue;
                 };
                 each(EffectParticle {
@@ -535,7 +536,7 @@ impl Effect {
                     size,
                     color,
                     shine,
-                    look: emitter.look(&luck, &from, at, old, life),
+                    look: emitter.look(&luck, &from, (at, rests), old, life),
                     lit: spec.lit,
                     flat: spec.flat,
                 });
@@ -834,7 +835,7 @@ impl Emitter {
         }
     }
 
-    /// Where a particle is, or `None` when it ended on the ground, unless it
+    /// Where a particle is, and whether it lies still, or `None` when it ended on the ground, unless it
     /// `stays` there.
     fn place(
         &self,
@@ -843,7 +844,7 @@ impl Emitter {
         old: u32,
         life: u32,
         stays: bool,
-    ) -> Option<EffectPoint> {
+    ) -> Option<(EffectPoint, bool)> {
         let spec = &self.spec;
         let start = (from.middle.height + from.height).max(0.0);
         let climb = Climb {
@@ -852,7 +853,7 @@ impl Emitter {
             drag: spec.drag,
         };
         let (time, whole) = (f64::from(old) / 1_000.0, f64::from(life) / 1_000.0);
-        let (time, height) = climb.landed(start, time, whole, spec.ground, stays)?;
+        let (time, height, rests) = climb.landed(start, time, whole, spec.ground, stays)?;
 
         let way = match self.aim {
             None => circle(luck.part(DIRECTION)),
@@ -874,20 +875,24 @@ impl Emitter {
             offset[0] += wave(phase + luck.part(SWAY_X)) * swing;
             offset[1] += wave(phase * 0.77 + luck.part(SWAY_Y)) * swing;
         }
-        Some(EffectPoint {
-            tile: [
-                from.middle.tile[0] + offset[0],
-                from.middle.tile[1] + offset[1],
-            ],
-            height,
-        })
+        let on_ground = [
+            from.middle.tile[0] + offset[0],
+            from.middle.tile[1] + offset[1],
+        ];
+        Some((
+            EffectPoint {
+                tile: on_ground,
+                height,
+            },
+            rests,
+        ))
     }
 
     fn look(
         &self,
         luck: &Luck,
         from: &Start,
-        at: EffectPoint,
+        (at, rests): (EffectPoint, bool),
         old: u32,
         life: u32,
     ) -> ParticleLook<'_> {
@@ -896,9 +901,12 @@ impl Emitter {
             EmitterShape::Ring => ParticleLook::Ring,
             EmitterShape::Streak { long } => ParticleLook::Streak {
                 long: *long,
-                toward: self
-                    .place(luck, from, old + AHEAD_MILLIS, life, true)
-                    .unwrap_or(at),
+                toward: if rests {
+                    at
+                } else {
+                    self.place(luck, from, old + AHEAD_MILLIS, life, true)
+                        .map_or(at, |(ahead, _)| ahead)
+                },
             },
             EmitterShape::Flake => ParticleLook::Flake {
                 turn: luck.part(TURN),
@@ -955,7 +963,7 @@ fn entry(spec: &EmitterSpec, step: usize) -> Step {
 
 /// Movement up and down. Its speed only ever falls, so a particle that
 /// starts on or above the ground comes down through it once at most.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Climb {
     rise: f64,
     pull: f64,
@@ -976,26 +984,67 @@ impl Climb {
             - self.rise / (risen * risen)
     }
 
-    /// The last moment above the ground, for one that is below it at `time`.
+    /// The moment it reaches the ground, for one that is below it at `time`.
     /// One that comes down within its `whole` life gets the same answer
     /// whenever it is asked, so what lies on the ground lies still. A streak
     /// also looks a little past the end of its life.
     fn landing(self, start: f64, time: f64, whole: f64) -> f64 {
+        let Self { rise, pull, drag } = self;
+        if start == 0.0 {
+            // Back where it started: a quadratic, also with drag.
+            let even = pull - drag * rise;
+            let root = (even * even + 8.0 * pull * drag * rise).sqrt();
+            return if rise <= 0.0 {
+                0.0
+            } else if even >= 0.0 {
+                4.0 * rise / (even + root)
+            } else {
+                (root - even) / (2.0 * pull * drag)
+            };
+        }
+        let root = (rise * rise + 2.0 * pull * start).sqrt();
+        // Written so that nothing is lost by taking near numbers apart.
+        let free = if rise > 0.0 {
+            (rise + root) / pull
+        } else {
+            2.0 * start / (root - rise)
+        };
+        if drag == 0.0 {
+            return free;
+        }
+        // With drag the height times both of its divisors is a cubic, which is
+        // above 0 before the landing and below 0 after it. Newton's steps
+        // lead there, and halving helps out where one would leave the span.
+        let one = rise + 1.5 * drag * start;
+        let two = 0.5 * (drag * (drag * start + rise) - pull);
+        let three = -0.5 * pull * drag;
         let lands = start + self.height(whole) < 0.0;
         let (mut above, mut below) = (0.0, if lands { whole } else { time });
-        for _ in 0..LANDING_HALVINGS {
-            let middle = (above + below) * 0.5;
-            if start + self.height(middle) >= 0.0 {
-                above = middle;
+        let mut at = free.min(below);
+        for _ in 0..LANDING_STEPS {
+            let value = start + at * (one + at * (two + at * three));
+            if value >= 0.0 {
+                above = at;
             } else {
-                below = middle;
+                below = at;
+            }
+            let slope = one + at * (2.0 * two + at * 3.0 * three);
+            let mut next = at - value / slope;
+            // Also when it is not a number.
+            if !(above..=below).contains(&next) {
+                next = (above + below) * 0.5;
+            }
+            let step = (next - at).abs();
+            at = next;
+            if step < LAST_LANDING_STEP {
+                break;
             }
         }
-        above
+        at
     }
 
-    /// How long it has been moving along the ground, and its height, or
-    /// `None` when it is gone.
+    /// How long it has been moving along the ground, its height, and whether
+    /// it lies still, or `None` when it is gone.
     fn landed(
         self,
         start: f64,
@@ -1003,19 +1052,20 @@ impl Climb {
         whole: f64,
         ground: Landing,
         stays: bool,
-    ) -> Option<(f64, f64)> {
+    ) -> Option<(f64, f64, bool)> {
         let height = start + self.height(time);
         if height >= 0.0 {
-            return Some((time, height));
+            return Some((time, height, false));
         }
         let part = match ground {
             Landing::End if !stays => return None,
             Landing::End | Landing::Stay => 0.0,
             Landing::Bounce(part) => part,
         };
-        let first = self.landing(start, time, whole);
+        // Not after `time`, however it was rounded.
+        let first = self.landing(start, time, whole).min(time);
         if part == 0.0 {
-            return Some((first, 0.0));
+            return Some((first, 0.0, true));
         }
         let again = Self {
             rise: self.falls(first).max(0.0) * part,
@@ -1023,9 +1073,10 @@ impl Climb {
         };
         let height = again.height(time - first);
         if height >= 0.0 {
-            return Some((time, height));
+            return Some((time, height, false));
         }
-        Some((first + again.landing(0.0, time - first, whole - first), 0.0))
+        let second = again.landing(0.0, time - first, whole - first);
+        Some((first + second, 0.0, true))
     }
 }
 
@@ -1111,5 +1162,59 @@ impl Luck {
     /// A whole number from 0 to `most`, which is at most 65,535.
     fn whole(&self, which: usize, most: u32) -> u32 {
         self.bits(which) * (most + 1) / 65_536
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Climb;
+
+    /// Halves until nothing is left to halve.
+    fn slowly(climb: Climb, start: f64, [mut above, mut below]: [f64; 2]) -> f64 {
+        for _ in 0..80 {
+            let middle = (above + below) * 0.5;
+            if start + climb.height(middle) >= 0.0 {
+                above = middle;
+            } else {
+                below = middle;
+            }
+        }
+        above
+    }
+
+    #[test]
+    fn landings_are_found_closely() {
+        let whole = 20.0;
+        let mut found = [0, 0];
+        for rise in [-4_096.0, -60.0, -0.5, 0.0, 0.5, 60.0, 4_096.0] {
+            for pull in [0.0, 0.5, 30.0, 4_096.0] {
+                for drag in [0.0, 0.001, 0.6, 8.0, 64.0] {
+                    for start in [0.0, 0.02, 1.0, 200.0, 4_096.0] {
+                        let climb = Climb { rise, pull, drag };
+                        if start + climb.height(whole) >= 0.0 {
+                            continue;
+                        }
+                        let first = climb.landing(start, whole, whole);
+                        let off = first - slowly(climb, start, [0.0, whole]);
+                        assert!(off.abs() < 1e-6, "{climb:?} from {start}: {off}");
+                        found[0] += 1;
+                        // Up again with all of its speed.
+                        let again = Climb {
+                            rise: climb.falls(first).max(0.0),
+                            ..climb
+                        };
+                        if again.rise == 0.0 || again.height(whole) >= 0.0 {
+                            continue;
+                        }
+                        let second = again.landing(0.0, whole, whole);
+                        // Not from 0, which is on the ground too.
+                        let off = second - slowly(again, 0.0, [second * 0.5, whole]);
+                        assert!(off.abs() < 1e-6, "{again:?}: {off}");
+                        found[1] += 1;
+                    }
+                }
+            }
+        }
+        assert!(found[0] > 400 && found[1] > 250, "{found:?}");
     }
 }

@@ -189,7 +189,7 @@ fn particles_are_the_same_to_the_bit() {
     );
     assert_eq!(
         checksum(&effect(everything()), clocks()),
-        6_822_785_730_537_678_987
+        7_515_103_539_013_920_711
     );
 }
 
@@ -510,12 +510,13 @@ fn spin_turns_around_the_middle() {
 fn a_line_is_filled_from_end_to_end() {
     let effect = effect(vec![EmitterSpec {
         from: EffectSource::Line([0.5, -1.0, 20.0]),
+        height: 7.0,
         ..EmitterSpec::new(burst(500), [500, 500], 4.0)
     }]);
     let mut parts: Vec<f64> = shown(&effect, &at(0))
         .iter()
         .map(|particle| {
-            let part = (particle.place.height - HERE.height) / 20.0;
+            let part = (particle.place.height - HERE.height - 7.0) / 20.0;
             close(particle.place.tile[0], HERE.tile[0] + 0.5 * part, 1e-9);
             close(particle.place.tile[1], HERE.tile[1] - part, 1e-9);
             part
@@ -764,28 +765,37 @@ fn a_carrier_does_not_move_the_ground() {
         all
     };
     for ground in [Landing::End, Landing::Stay, Landing::Bounce(0.5)] {
-        let falls = |carried| {
-            effect(vec![EmitterSpec {
-                pull: 400.0,
-                ground,
-                carried,
-                ..EmitterSpec::new(
-                    Births::Burst {
-                        count: 1,
-                        after: 40,
-                    },
-                    [2_000, 2_000],
-                    4.0,
-                )
-            }])
-        };
-        for clock in 0..2_100 {
-            assert_eq!(heights(&falls(true), clock), heights(&falls(false), clock));
+        // By their weight, by their speed, and only some of them.
+        for (pull, rise) in [
+            (400.0, [0.0, 0.0]),
+            (0.0, [-60.0, -60.0]),
+            (0.0, [-60.0, 10.0]),
+        ] {
+            let falls = |carried| {
+                effect(vec![EmitterSpec {
+                    rise,
+                    pull,
+                    ground,
+                    carried,
+                    ..EmitterSpec::new(
+                        Births::Burst {
+                            count: 5,
+                            after: 40,
+                        },
+                        [2_000, 2_000],
+                        4.0,
+                    )
+                }])
+            };
+            let (carried, left) = (falls(true), falls(false));
+            for clock in 0..2_100 {
+                assert_eq!(heights(&carried, clock), heights(&left, clock));
+            }
+            let lying = heights(&carried, 2_000);
+            let gone = 5 - lying.len();
+            assert_eq!(gone > 0, ground == Landing::End);
+            assert_eq!(gone == 5, ground == Landing::End && rise[1] <= 0.0);
         }
-        assert_eq!(
-            heights(&falls(true), 1_900).is_empty(),
-            ground == Landing::End
-        );
     }
     // What can never land goes along.
     let halo = effect(vec![EmitterSpec {
@@ -814,6 +824,7 @@ fn a_blade_leaves_particles_along_its_length() {
     for carried in [false, true] {
         let effect = effect(vec![EmitterSpec {
             from: EffectSource::Between,
+            height: 7.0,
             carried,
             ..EmitterSpec::new(
                 Births::Burst {
@@ -830,7 +841,7 @@ fn a_blade_leaves_particles_along_its_length() {
             close(x, if carried { 0.8 } else { 0.5 }, 1e-9);
             // Where the blade was at the birth: half a tile and 10 pixels.
             let part = (y - 2.0) * 2.0;
-            close(particle.place.height, 10.0 + 10.0 * part, 1e-9);
+            close(particle.place.height, 17.0 + 10.0 * part, 1e-9);
             parts.push(part);
         });
         parts.sort_by(f64::total_cmp);
@@ -842,7 +853,9 @@ fn a_blade_leaves_particles_along_its_length() {
             ..blade(clock)
         };
         effect.particles(&at(500), point, |particle| {
-            assert_eq!(particle.place, blade(500).at);
+            let mut start = blade(500).at;
+            start.height += 7.0;
+            assert_eq!(particle.place, start);
         });
     }
 }
