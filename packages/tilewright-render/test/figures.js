@@ -455,12 +455,12 @@ async function withEffects(renderer) {
       const [x, y] = [frame.width / 2 + right, frame.height / 2 + down].map(Math.floor);
       return Array.from(frame.rgba.subarray((y * frame.width + x) * 4, (y * frame.width + x) * 4 + 3));
     };
-    return { hand: pixel(hand.x, hand.y), aside: pixel(48, -6), difference };
+    return { hand: pixel(hand.x, hand.y), aside: pixel(20, -6), difference };
   };
   const result = { point: hand, plain: await show() };
   const place = { position: [0.5 + hand.x / 48, 0.5 - hand.x / 48], height: -hand.y, rank: 3 };
   world.setEffect(1, { effect: spark, ...place, subLayer: 1 });
-  world.setEffect(2, { effect: picture, position: [1.5, -0.5], height: 6 });
+  world.setEffect(2, { effect: picture, position: [0.5 + 20 / 48, 0.5 - 20 / 48], height: 6 });
   result.before = await show();
   world.setEffect(1, { effect: spark, ...place, subLayer: -1 });
   result.behind = await show();
