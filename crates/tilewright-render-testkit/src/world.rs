@@ -1095,7 +1095,8 @@ fn rock_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scen
                 soften: 0.25,
                 top_shade: 0.75,
                 art,
-                repeat: [61.0, 47.0],
+                // 4 and 3 px a texel, so no pixel centre is on a texel border.
+                repeat: [60.0, 48.0],
                 margin: [0.0; 2],
             })),
             RockKind::Block => Shape::Block(BlockShape {

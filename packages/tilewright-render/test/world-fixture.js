@@ -281,7 +281,7 @@ export function addRock(world, textures) {
   const at = (x, y) => kinds[ROCKS[y]?.[x]] ?? {};
   const shapes = {
     rock: (x, y) => ({
-      ...{ ...art, kind: 'rock', soften: 0.25, topShade: 0.75, repeat: [61, 47] },
+      ...{ ...art, kind: 'rock', soften: 0.25, topShade: 0.75, repeat: [60, 48] },
       around: [-1, 0, 1].flatMap((down) => [-1, 0, 1].map((across) => at(x + across, y + down))),
     }),
     block: () => ({ kind: 'block', heights: [30, 30, 30, 30], material }),
