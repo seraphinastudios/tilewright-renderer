@@ -164,14 +164,14 @@ function frame(time: number) {
 requestAnimationFrame(frame);
 ```
 
-- `create(canvas, { backend, bundle, wasm, width, height })`. `backend` is
-  `auto` (default), `webgpu` or `webgl2`. An explicit backend never falls
-  back. A canvas keeps the first context type it gets, so a WebGPU failure
+- `create(canvas, { backend, bundle, wasm, width, height, maximumRasterSamples })`.
+  `backend` is `auto` (default), `webgpu` or `webgl2`. An explicit backend never
+  falls back. A canvas keeps the first context type it gets, so a WebGPU failure
   after `auto` chose WebGPU cannot switch that canvas to WebGL2;
   [`createRenderer`](#creating-a-renderer-with-a-fallback) tries the next
-  backend on a new one. With the
-  `webgpu` bundle, `auto` on a browser without WebGPU fails with
-  `backend-unavailable`.
+  backend on a new one. With the `webgpu` bundle, `auto` on a browser without
+  WebGPU fails with `backend-unavailable`. Raise `maximumRasterSamples` for a
+  dense world at high zoom; see [Limits](#limits).
 - `uploadTexture({ id, revision, width, height, rgba })` stores unpremultiplied
   RGBA8 pixels and returns a handle with the texture's SHA-256. The texture
   goes through the same verified resource contract as native textures. A
@@ -581,9 +581,12 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   its tiles would, strip by strip if there are several, so make a long wall one
   object a tile. `slopeLight` shades a
   face by its `normal`, or by `normals`, one a corner, to look round. In a lit
-  world it shows the light of its `lightTile`, at most 8 tiles away. The object
-  is hidden while its own front tile is unseen, so mark a wall's tile as seen
-  when either side of it is. Faces do not block light
+  world it shows the light of its `lightTile`, at most 8 tiles away. Set
+  `wallTop` on the top of a wall, so that walls of its own level shade it from the
+  sky the less the higher it lies in its storey, and at the storey's top not at
+  all; `shapes` do so themselves. It has no effect with more than 42 levels under
+  `facing`. The object is hidden while its own front tile is unseen, so mark a
+  wall's tile as seen when either side of it is. Faces do not block light
   (`setWalls` does), and textures do not repeat inside one. `pick` finds
   the object wherever one of its faces shows.
 - `shapes` on a standing object describes walls, roofs and rock by what stands
@@ -685,7 +688,7 @@ is not drawn; `World` gives it the art of the first shape or face.
 | 20–31 | corner normals (`f32`, four x/y/up triples) |
 | 32–35 | corner shades (`f32`) |
 | 36 | alpha (`f32`) |
-| 37 | tile whose light it shows, x and y (`i8` each, low half; the rest zero) |
+| 37 | tile whose light it shows, x and y (`i8` each, bytes 0 and 1); byte 2: 1 for the top of a wall, otherwise 0; byte 3: 0 |
 | 38–54 | its art, as a frame record with no duration |
 
 With shapes, one word follows with the tile width (low half) and height (high
@@ -879,7 +882,14 @@ decoded quads then pass the full scene validation.
 ## Limits
 
 - Scenes have the native limits: 131,072 quads, 8,192 pixels per side,
-  16,777,216 pixels, 4,096 distinct textures and the raster-sample budget.
+  16,777,216 pixels, 4,096 distinct textures and, by default, 268,435,456 raster
+  samples.
+- Raster samples bound overdraw. A world counts every object as if it were in
+  view, and the count grows with the square of the zoom, so a dense world kept
+  around a player can reach the bound at high zoom although far less is drawn.
+  Raise it then with `maximumRasterSamples`, from 1 to 4,294,967,296, when you
+  create the renderer: the graphics card still draws only what is in view, but
+  `renderReference` may take long.
 - A texture is at most 8,192 pixels per side and 16 MiB as an envelope
   (about 4.2 megapixels, for example 2,047 × 2,048).
 - Each renderer has its own texture store, holding at most 256 MiB of
@@ -916,7 +926,9 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   narrow ground or a contact shadow changes the neighbours in the reference;
   on flat ground that world has to match in every pixel;
 - draws a small world with the [page helpers](#page-helpers), and lets
-  `createRenderer` fall back from this backend to the other.
+  `createRenderer` fall back from this backend to the other;
+- submits a scene and a world that need exactly `maximumRasterSamples`, and ones
+  that need more.
 
 Another test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;

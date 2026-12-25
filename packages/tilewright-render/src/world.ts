@@ -286,6 +286,12 @@ export interface FaceInput {
    * of the one it faces. An object on an unseen tile still shows no face.
    */
   readonly lightTile?: Point;
+  /**
+   * It is the top of a wall. The higher it lies in its storey, the less the
+   * walls of its own level shade it from the sky: at the storey's top, not at
+   * all. `false` by default; shapes mark the tops of their walls.
+   */
+  readonly wallTop?: boolean;
 }
 
 /**
@@ -711,6 +717,7 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     const [east, south] = face.lightTile ?? ORIGIN;
     view.setInt8((base + 37) * 4, integer(east, 'lightTile x', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
     view.setInt8((base + 37) * 4 + 1, integer(south, 'lightTile y', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
+    view.setInt8((base + 37) * 4 + 2, face.wallTop ? 1 : 0);
     writeFrame(words, base + 38, { texture: face.texture, ...(face.frame && { frame: face.frame }) });
   });
   return new Uint8Array(words.buffer);

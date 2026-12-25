@@ -1672,6 +1672,8 @@ struct Projector {
     light_origin: [i64; 2],
     /// All of the view's levels, ascending.
     levels: Vec<i16>,
+    /// How high the walls of each of them reach, for the light on their tops.
+    tall: Vec<f32>,
     /// All of the view's further surfaces, ascending.
     surfaces: Vec<SurfaceKey>,
 }
@@ -1733,6 +1735,7 @@ impl Projector {
                 levels.sort_unstable();
                 levels
             },
+            tall: light::tall(view),
             surfaces: surfaces::laid(view),
         };
         projector.camera_world = projector.world(view.camera.center[0], view.camera.center[1], 0.0);
@@ -2407,7 +2410,7 @@ impl Projector {
         let [across, down] = footprint.map(i64::from);
         let full = f64::from(lighting.fade_height).max(1.0);
         Some(QuadLight {
-            level: level_name(self.levels.binary_search(&level).unwrap_or(0), false),
+            level: level_name(self.levels.binary_search(&level).unwrap_or(0)),
             tiles: [edge(0, 0), edge(1, 0), edge(0, across), edge(1, down)],
             at: at.map(|[x, y, height]| {
                 [first[0] as f64 + x, first[1] as f64 + y, height / full]

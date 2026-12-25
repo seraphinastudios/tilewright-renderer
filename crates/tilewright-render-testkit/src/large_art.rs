@@ -103,8 +103,9 @@ mod tests {
     use std::sync::Arc;
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_world::{
-        Anchor, Camera, ContactShadow, CornerRule, GlowEffect, HeightField, Projection,
-        RetainedWorld, TextureRef, WorldObject, WorldView, compile,
+        Anchor, Camera, ContactShadow, CornerRule, GlowEffect, HeightField, Lighting, ObjectFace,
+        Projection, RetainedWorld, Sky, SkyLight, TextureRef, Wall, WallField, WorldObject,
+        WorldView, compile,
     };
     use tilewright_scene::{ResourceId, Sampling, SceneLimits, SemanticId};
 
@@ -265,6 +266,78 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_top_of_a_long_wall_is_lit_as_one_face() {
+        let resources = world_provider().unwrap();
+        let texture = picture(&resources, ART, [96, 32], |_, _| [220, 220, 220, 255]);
+        let mut view = empty(2.0, [3.5, 2.5]);
+        view.lighting = Some(Lighting {
+            ambient: [0.3; 3],
+            tile_height: 36.0,
+            ..Lighting::default()
+        });
+        let mut sky = Sky::default();
+        sky.wall_height = 48.0;
+        sky.lights[0] = Some(SkyLight::new([1.0, 0.5, 0.3], [1.0; 3]));
+        view.sky = Some(sky);
+        let wall = Wall {
+            sides: [255; 4],
+            ..Wall::default()
+        };
+        let walls = WallField {
+            origin: [0, 0],
+            width: 7,
+            height: 7,
+            tiles: vec![wall; 49],
+        };
+        view.walls = [(0, Arc::new(walls))].into();
+        // As high as its storey, within it, and rising through its top.
+        for [low, high] in [[48.0, 48.0], [12.0, 40.0], [20.0, 80.0]] {
+            let pictures =
+                [([1, 1], true), ([3, 1], true), ([3, 1], false)].map(|(footprint, wall_top)| {
+                    let top = ObjectFace {
+                        texture,
+                        rect: None,
+                        corners: [
+                            [0.0, 0.0, low],
+                            [3.0, 0.0, high],
+                            [3.0, 1.0, high],
+                            [0.0, 1.0, low],
+                        ],
+                        uvs: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                        normals: [[0.0; 3]; 4],
+                        shade: [1.0; 4],
+                        alpha: 1.0,
+                        light_tile: [0, 0],
+                        wall_top,
+                    };
+                    view.objects = vec![WorldObject {
+                        footprint,
+                        faces: vec![top],
+                        ..WorldObject::new(SemanticId(ART), [2, 2], 3, Anchor::Standing, texture)
+                    }];
+                    let count = compile(&view, SceneLimits::default())
+                        .unwrap()
+                        .quads()
+                        .len();
+                    (count, render(&view, &resources))
+                });
+            let [(one, whole), (many, strips), (_, plain)] = pictures;
+            assert!(one == 1 && many > 3, "{low} to {high}: {one} and {many}");
+            assert_eq!(whole.semantic_ids, strips.semantic_ids);
+            let apart = |a: &FrameOutput, b: &FrameOutput| {
+                let pairs = a.rgba8.iter().zip(&b.rgba8);
+                pairs.map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+            };
+            assert!(
+                apart(&whole, &strips) <= 1,
+                "{low} to {high}: {}",
+                apart(&whole, &strips)
+            );
+            assert_eq!(apart(&strips, &plain) > 9, high <= 48.0, "{low} to {high}");
         }
     }
 

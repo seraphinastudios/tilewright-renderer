@@ -134,6 +134,7 @@ fn block(texture: TextureRef, height: f32) -> Vec<ObjectFace> {
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: [0, 0],
+        wall_top: false,
     };
     vec![
         face([
@@ -169,8 +170,8 @@ mod tests {
     use std::sync::Arc;
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_world::{
-        Anchor, Camera, CornerRule, HeightField, Level, Projection, RetainedWorld, Stretch,
-        TextureRef, WorldObject, WorldView, compile,
+        Anchor, Camera, CornerRule, HeightField, Level, Lighting, Projection, RetainedWorld, Sky,
+        SkyLight, Stretch, TextureRef, Wall, WallField, WorldObject, WorldView, compile,
     };
     use tilewright_scene::{ResourceId, Sampling, SceneLimits, SemanticId};
 
@@ -358,6 +359,91 @@ mod tests {
                         ends_at_the_floor(&view, &art, &resources, &case);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_top_of_a_wall_keeps_its_light_where_a_floor_cuts_it() {
+        let (texture, resources) = solid(48, 48);
+        let wall = Wall {
+            sides: [255; 4],
+            ..Wall::default()
+        };
+        // A solid floor, and one that lets half of the light through.
+        for (floor, zoom) in [(255, 1.0), (128, 1.5), (0, 2.0)] {
+            // From the front corner to the back: level and sloping, up to its
+            // storey's top, within it and through it.
+            for [front, back] in [[50.0, 50.0], [30.0, 30.0], [10.0, 45.0], [20.0, 80.0]] {
+                let mut view = floors(&hall(), zoom, [3.0, 3.0]);
+                view.lighting = Some(Lighting {
+                    ambient: [0.3; 3],
+                    tile_height: 36.0,
+                    ..Lighting::default()
+                });
+                let mut sky = Sky::default();
+                sky.lights[0] = Some(SkyLight::new([1.0, 0.5, 0.3], [1.0; 3]));
+                view.sky = Some(sky);
+                let field = |tile| WallField {
+                    origin: [0, 0],
+                    width: 7,
+                    height: 7,
+                    tiles: vec![tile; 49],
+                };
+                let above = Wall {
+                    floor,
+                    ..Wall::default()
+                };
+                view.walls = [(0, Arc::new(field(wall))), (1, Arc::new(field(above)))].into();
+                let mut faces = block(texture, front);
+                let middle = f32::midpoint(front, back);
+                for (corner, height) in faces[2]
+                    .corners
+                    .iter_mut()
+                    .zip([back, middle, front, middle])
+                {
+                    corner[2] = height;
+                }
+                let pictures = [true, false].map(|wall_top| {
+                    let mut faces = faces.clone();
+                    faces[2].wall_top = wall_top;
+                    view.objects.truncate(hall().len());
+                    view.objects.push(WorldObject {
+                        faces,
+                        ..WorldObject::new(SemanticId(ART), [3, 3], 3, Anchor::Standing, texture)
+                    });
+                    [true, false].map(|cut| {
+                        view.cut_at_floors = cut;
+                        render(&view, &resources)
+                    })
+                });
+                let case = format!("floor {floor}, {front} to {back}");
+                let [[marked, whole], [plain, _]] = &pictures;
+                assert_eq!(marked.semantic_ids, plain.semantic_ids, "{case}");
+                assert_ne!(
+                    marked.semantic_ids, whole.semantic_ids,
+                    "{case}: nothing is cut"
+                );
+                let shown =
+                    (0..marked.semantic_ids.len()).filter(|at| marked.semantic_ids[*at] == ART);
+                let mut differs = 0;
+                for at in shown {
+                    let color = |frame: &FrameOutput| frame.rgba8[at * 4..at * 4 + 4].to_vec();
+                    for (cut, whole) in color(marked).into_iter().zip(color(whole)) {
+                        assert!(
+                            cut.abs_diff(whole) <= 1,
+                            "{case}: {cut} for {whole} at {at}"
+                        );
+                    }
+                    differs += usize::from(color(marked) != color(plain));
+                }
+                // The mark counts for a face that ends within its storey, unless a
+                // solid floor leaves it the light on the ground.
+                assert_eq!(
+                    differs > 0,
+                    floor < 255 && back <= 50.0,
+                    "{case}: {differs}"
+                );
             }
         }
     }
