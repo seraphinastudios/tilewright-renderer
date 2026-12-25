@@ -84,8 +84,11 @@ pub fn relief_from_heights(
 }
 
 /// How far out of the art a normal of length 1 may point backwards and still
-/// count as sideways: smooth shading of coarse models stays above this, and
-/// black, dark grey and dark blue backgrounds lie below it.
+/// count as sideways. This is a trade-off. Round models with 8 or more
+/// segments, shaded smooth, stay above it but for a few pixels. Black, greys
+/// below 127 and very dark blue such as (0, 0, 60) lie below it; a lighter blue
+/// does not, and leans. Boxes and closed cylinders shaded smooth over their
+/// edges go further back and are level there.
 const FACES_AWAY: f64 = -0.35;
 
 /// How [`relief_from_normals`] reads a normal map.
@@ -450,6 +453,7 @@ mod tests {
             assert_eq!(lean([255, 128, blue]), [255, 128], "{blue}");
         }
         assert_eq!(lean([254, 130, 110]), [255, 131]);
+        assert_eq!(lean([249, 128, 89]), [255, 129]);
         // These face away: a normal, backgrounds, and a map of two channels.
         for away in [
             [230, 128, 60],
