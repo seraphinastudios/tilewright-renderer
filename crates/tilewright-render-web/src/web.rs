@@ -190,6 +190,8 @@ pub struct WebRenderer {
     textures: Arc<WebTextures>,
     /// Ends a readback still waiting when the renderer is destroyed.
     loss: LossSignal,
+    /// What every scene and world of this renderer is checked against.
+    limits: SceneLimits,
     backend: String,
     adapter: String,
 }
@@ -213,6 +215,8 @@ impl WebRenderer {
     /// whose drawing buffer is `width` × `height` pixels. `backend` is
     /// `"auto"` (WebGPU when the browser provides an adapter, else WebGL2),
     /// `"webgpu"` or `"webgl2"`; explicit choices never fall back.
+    /// `maximum_raster_samples` replaces the default
+    /// [`SceneLimits::maximum_raster_samples`].
     ///
     /// # Errors
     /// Rejects with `invalid-argument`, `invalid-target`,
@@ -223,7 +227,13 @@ impl WebRenderer {
         width: u32,
         height: u32,
         backend: String,
+        maximum_raster_samples: Option<f64>,
     ) -> Result<WebRenderer, JsError> {
+        let mut limits = SceneLimits::default();
+        if let Some(samples) = maximum_raster_samples {
+            limits.maximum_raster_samples =
+                safe_integer(samples, "maximumRasterSamples").map_err(js_error)?;
+        }
         let preference = match backend.as_str() {
             "auto" => BackendPreference::Automatic,
             "webgpu" => BackendPreference::WebGpu,
@@ -278,6 +288,7 @@ impl WebRenderer {
             state: Rc::new(State::default()),
             textures: Arc::new(textures),
             loss,
+            limits,
             backend,
             adapter,
         })
@@ -442,7 +453,7 @@ impl WebRenderer {
             bloom,
             grade,
         };
-        let scene = decode_scene(header, quads, &self.textures, SceneLimits::default())
+        let scene = decode_scene(header, quads, &self.textures, self.limits)
             .map_err(|error| js_error(&error))?;
         let mut inner = self.inner.try_borrow_mut().map_err(|_| busy())?;
         // A scene of another size could never be drawn; the previous scene
@@ -479,10 +490,8 @@ impl WebRenderer {
             sampling: Sampling::Nearest,
         };
         Ok(WebWorld {
-            world: Rc::new(RefCell::new(RetainedWorld::new(
-                camera,
-                SceneLimits::default(),
-            ))),
+            world: Rc::new(RefCell::new(RetainedWorld::new(camera, self.limits))),
+            limits: self.limits,
             staged: RefCell::new(WorldUpdate::default()),
             camera: Cell::new(camera),
             staged_camera: Cell::new(camera),
@@ -751,6 +760,7 @@ pub struct WebWorld {
     camera: Cell<Camera>,
     staged_camera: Cell<Camera>,
     textures: Arc<WebTextures>,
+    limits: SceneLimits,
 }
 
 #[wasm_bindgen]
@@ -773,8 +783,7 @@ impl WebWorld {
     /// # Errors
     /// Throws `invalid-world`, `unknown-texture` or `limit-exceeded`.
     pub fn change(&self, records: &[u8], removed: &[u32]) -> Result<(), JsError> {
-        let objects =
-            decode_objects(records, &self.textures, SceneLimits::default()).map_err(js_error)?;
+        let objects = decode_objects(records, &self.textures, self.limits).map_err(js_error)?;
         let mut staged = self.staged.borrow_mut();
         for id in removed {
             staged.remove(SemanticId(*id));
