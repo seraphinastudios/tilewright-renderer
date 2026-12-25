@@ -11,9 +11,10 @@ use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, AnimationFrame, BlockShape, Camera, CliffArt, ContactShadow,
     Cutaway, EaveShape, Flicker, FogField, FogStyle, Frame, GlowEffect, HeightField, Level, Light,
-    Lighting, Material, MoundShape, ObjectFace, Opening, Pane, Projection, RoundFog, Shadow, Shape,
-    ShapeArt, ShapePlace, Side, Sky, SkyLight, SlopeLight, Stretch, TextureRef, Visibility, Wall,
-    WallField, WallShape, WallSide, Water, WorldObject, WorldView, compile, shape_faces,
+    Lighting, Material, MoundShape, ObjectFace, Opening, Pane, Projection, RockKind, RockShape,
+    RockTile, RoundFog, Shadow, Shape, ShapeArt, ShapePlace, Side, Sky, SkyLight, SlopeLight,
+    Stretch, TextureRef, Visibility, Wall, WallField, WallShape, WallSide, Water, WorldObject,
+    WorldView, compile, shape_faces,
 };
 use tilewright_scene::{
     Bloom, Digest256, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
@@ -1026,6 +1027,119 @@ pub fn facing_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
     compiled(&view)
 }
 
+/// Rock for [`lit_world_scene`], over its first tiles: `#` rock, `B` a
+/// block, `S` a thin wall and `.` nothing.
+const ROCKS: [&str; 7] = [
+    "####S####",
+    "#........",
+    ".........",
+    ".........",
+    "........#",
+    "#........",
+    "##B......",
+];
+
+/// [`lit_world_scene`] with natural rock: a cave's corner with a wall in it, rock
+/// beside a block, and a lone pillar.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn rock_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    compiled(&rock_world_view(width, height)?)
+}
+
+fn rock_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scene::Error> {
+    let mut view = lit_world_view(width, height);
+    view.slope_light.strength = 0.75;
+    let art = ShapeArt {
+        texture: world_texture(STONE),
+        // As for the cliffs of `terrain_world_scene`.
+        rect: Some(TextureRect {
+            x: 0,
+            y: 0,
+            width: 15,
+            height: 16,
+        }),
+    };
+    let material = Material {
+        south: art,
+        east: art,
+        top: art,
+        tiles: [1.5, 0.75],
+        rise: 21.0,
+    };
+    let at = |x: i64, y: i64| {
+        let row = usize::try_from(y).ok().and_then(|y| ROCKS.get(y));
+        let what = row.and_then(|row| row.as_bytes().get(usize::try_from(x).ok()?));
+        let (kind, top) = match what {
+            Some(b'#') => (RockKind::Rock, 42.0),
+            Some(b'B') => (RockKind::Block, 30.0),
+            Some(b'S') => (RockKind::South, 0.0),
+            _ => (RockKind::Open, 0.0),
+        };
+        RockTile {
+            kind,
+            top,
+            ..RockTile::default()
+        }
+    };
+    let mut id = 300;
+    for [x, y] in (0..7).flat_map(|y| (0..9).map(move |x| [x, y])) {
+        let around = [-1, 0, 1].map(|down| [-1, 0, 1].map(|across| at(x + across, y + down)));
+        let shape = match at(x, y).kind {
+            RockKind::Rock => Shape::Rock(Box::new(RockShape {
+                around: std::array::from_fn(|index| around[index / 3][index % 3]),
+                grain: 2,
+                roughness: 1.0,
+                base: 0.0,
+                soften: 0.25,
+                top_shade: 0.75,
+                art,
+                repeat: [61.0, 47.0],
+                margin: [0.0; 2],
+            })),
+            RockKind::Block => Shape::Block(BlockShape {
+                heights: [30.0; 4],
+                south: [0.0; 2],
+                east: [0.0; 2],
+                base: 0.0,
+                material,
+                sides: None,
+                shades: [1.0; 4],
+            }),
+            RockKind::South => Shape::Wall(WallShape {
+                south: WallSide::Solid,
+                east: WallSide::Joined,
+                height: 42.0,
+                base: 0.0,
+                thickness: 0.25,
+                material,
+                coping: None,
+                soften: 0.25,
+            }),
+            _ => continue,
+        };
+        let place = ShapePlace {
+            tile: [x, y],
+            projection: view.camera.projection,
+        };
+        let faces =
+            shape_faces(&place, &[shape]).map_err(|_| tilewright_scene::Error::InvalidValue)?;
+        view.objects.push(WorldObject {
+            faces,
+            ..WorldObject::new(
+                SemanticId(id),
+                place.tile,
+                4,
+                Anchor::Standing,
+                world_texture(STONE),
+            )
+        });
+        id += 1;
+    }
+    Ok(view)
+}
+
 #[allow(clippy::too_many_lines)] // Mostly literals.
 fn shapes_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scene::Error> {
     let mut view = lit_world_view(width, height);
@@ -1634,6 +1748,36 @@ mod tests {
             }
         }
         assert!(changed > 200, "{changed}");
+    }
+
+    /// Whoever stands behind rock shows through it as through any wall, and
+    /// the rock is still what a click there picks.
+    #[test]
+    fn whoever_is_behind_rock_shows_through_it() {
+        let mut view = rock_world_view(256, 192).unwrap();
+        let person = WorldObject::new(
+            SemanticId(500),
+            [7, 3],
+            3,
+            Anchor::Standing,
+            world_texture(PILLAR),
+        );
+        view.objects.push(person);
+        let hidden = drawn(&view);
+        let mut alone = view.clone();
+        alone.objects.retain(|object| object.semantic_id.0 == 500);
+        let alone = drawn(&alone);
+        view.objects.last_mut().unwrap().show_through = 0.5;
+        let shown = drawn(&view);
+        assert_eq!(shown.semantic_ids, hidden.semantic_ids);
+        let mut seen = [0; 2];
+        for index in 0..shown.semantic_ids.len() {
+            let covered = alone.semantic_ids[index] == 500 && shown.semantic_ids[index] != 500;
+            let differs = pixel(&shown, index) != pixel(&hidden, index);
+            assert_eq!(differs, covered, "pixel {index}");
+            seen[usize::from(covered)] += usize::from(alone.semantic_ids[index] == 500);
+        }
+        assert!(seen[0] > 40 && seen[1] > 40, "{seen:?}");
     }
 
     /// Art below half opacity leaves what is behind it in sight, so nothing

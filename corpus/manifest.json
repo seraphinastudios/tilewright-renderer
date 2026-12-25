@@ -646,6 +646,28 @@
       }
     },
     {
+      "name": "world-rock",
+      "width": 256,
+      "height": 192,
+      "clock_millis": 700,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 260,
+        "resource_requests": 4,
+        "uploaded_bytes": 12416,
+        "vertex_count": 1560,
+        "vertex_allocation_bytes": 212160,
+        "target_allocation_bytes": 540672
+      },
+      "digests": {
+        "rgba8": "64d70b9ac34810d5da1ceebc3a09f078e527efdf5f8ae8c641f6b485550ad631",
+        "semantic_u32le": "e8ce4f9a669795c2666c93b3f87f6017170417090a091b69a4fb0a2ede38a87f",
+        "depth_i16le": "c112d9b6c8ebf540ea1b911a6dd0f8a9bad5a065a3104e045a1aef08402f9fc3",
+        "coverage_u8": "d2fe1b6b06dab966b43f2783b163747ba7343f44208256307f5b27a9299acf90"
+      }
+    },
+    {
       "name": "atlas-layered-characters",
       "width": 112,
       "height": 64,
