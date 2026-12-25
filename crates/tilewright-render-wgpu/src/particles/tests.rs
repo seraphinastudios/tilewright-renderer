@@ -94,7 +94,8 @@ fn particles_match_the_reference() {
     }
 }
 
-/// Its texels are found in whole numbers, so also those on an edge are the same.
+/// Its texels are found in whole numbers, so also those on an edge are the same,
+/// whichever way it is turned.
 #[test]
 fn art_matches_wherever_its_edges_are() {
     let resources = atlas_provider().unwrap();
@@ -106,7 +107,13 @@ fn art_matches_wherever_its_edges_are() {
         for high in [1, 2, 15] {
             for middle in 0..8 {
                 let [art, _] = art_and_quad_scenes([wide, high], middle).unwrap();
-                assert_same(&mut renderer, &art, &resources);
+                let (particle, runs) = (art.particles()[0], art.particle_runs().to_vec());
+                for turn in [[16_384, 0], [0, 16_384], [-16_384, 0], [0, -16_384]] {
+                    let turned = vec![Particle { turn, ..particle }];
+                    let limits = SceneLimits::default();
+                    let scene = art.clone().with_particles(turned, runs.clone(), limits);
+                    assert_same(&mut renderer, &scene.unwrap(), &resources);
+                }
             }
         }
     }
