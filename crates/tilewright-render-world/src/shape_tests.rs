@@ -874,6 +874,35 @@ fn a_cap_shows_its_edge_in_front_and_shades_what_is_under_it() {
             }
         }
     }
+}
+
+#[test]
+fn a_cap_has_edges_only_where_it_ends() {
+    // An outside corner has one edge on each side, and none across its top.
+    let shape = WallShape {
+        cap: Some(cap([false; 2])),
+        ..wall(WallSide::Solid, WallSide::Solid)
+    };
+    let corner = build([5, 3], Shape::Wall(shape));
+    for (side, axis) in [(Side::South, 1), (Side::East, 0)] {
+        let mut own = corner.iter().filter(|face| face.side == Some(side));
+        assert!(own.all(|face| face.corners.iter().all(|corner| corner[axis] == 1.125)));
+    }
+    // A block's sticks out only where the block in front is lower.
+    for (south, east, wanted) in [(48.0, 0.0, [1.125, 1.0]), (0.0, 48.0, [1.0, 1.125])] {
+        let shape = BlockShape {
+            south: [south; 2],
+            east: [east; 2],
+            cap: Some(cap([false; 2])),
+            ..block([48.0; 4])
+        };
+        let faces = build([5, 3], Shape::Block(shape));
+        let corners = faces.iter().flat_map(|face| face.corners);
+        for axis in [0, 1] {
+            let far = corners.clone().map(|corner| corner[axis]);
+            assert_eq!(far.fold(0.0, f32::max), wanted[axis]);
+        }
+    }
     // It hides no more than it has to: sills, and a door through the whole wall.
     let door = WallSide::Opening(Box::new(Opening {
         heights: [16.0, 48.0],
