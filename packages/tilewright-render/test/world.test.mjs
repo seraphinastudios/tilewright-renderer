@@ -128,6 +128,19 @@ test('surfaces reach the bindings, and objects name theirs', () => {
     return [view.getInt16(at, true), view.getUint16(at + 2, true)];
   };
   assert.deepEqual([0, 1, 2].map(place), [[0, 0], [0, 1], [-2, 65_535]]);
+
+  // One number on two levels is two surfaces.
+  world.setSurface(0, 1, road).setSurface(-2, 1, road).put(tree(4, { level: -2, surface: 1 }));
+  const later = submit(0);
+  assert.deepEqual(
+    later.filter(([name]) => name.endsWith('Surface')),
+    [
+      ['setSurface', 0, 1, 1, -2, 2, 1, values],
+      ['setSurface', -2, 1, 1, -2, 2, 1, values],
+    ],
+  );
+  const record = later.find(([name]) => name === 'change')[1].slice();
+  assert.equal(new DataView(record.buffer).getUint32(27 * 4, true), 0x0001_fffe);
 });
 
 test('a contact shadow has a default size and strength', () => {

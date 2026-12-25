@@ -622,6 +622,10 @@ use `tilewright_render_web::world::encode_object`.
 | 40 | number of faces (`u32`) |
 | 41 | number of shapes (`u32`) |
 
+Up to 0.28, word 27 was the level alone, as an `i32`. For level 0 and above such
+a record still reads the same; one below 0 now names surface 65535 and is
+refused, so write the level as an `i16` and the surface as 0.
+
 With bit 7, one more frame record with no duration follows the animation's:
 the cliff art.
 

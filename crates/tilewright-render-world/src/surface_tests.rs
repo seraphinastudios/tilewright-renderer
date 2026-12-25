@@ -293,6 +293,29 @@ fn somebody_on_a_deck_has_their_shadow_there() {
 }
 
 #[test]
+fn feet_are_as_high_as_the_front_corner_of_their_tile() {
+    // Rows of 0 8 16 16 8 0, as in the pull request that added surfaces.
+    let mut view = bridge(highest());
+    let rows = [0, 8, 16, 16, 8, 0].map(Some);
+    let field = HeightField {
+        origin: [2, 0],
+        width: 1,
+        height: 6,
+        heights: rows.to_vec(),
+    };
+    view.surfaces.insert((0, 1), Arc::new(field));
+    let feet = |view: &WorldView| {
+        let projector = Projector::new(view, SceneLimits::default());
+        [0, 1, 2, 3, 4, 5].map(|y| projector.standing_height(view, &person(1, [2, y], 1)))
+    };
+    assert_eq!(feet(&view), [8.0, 16.0, 16.0, 16.0, 8.0, 0.0]);
+    view.stretch.rule = CornerRule::Mean;
+    assert_eq!(feet(&view), [4.0, 12.0, 16.0, 12.0, 4.0, 0.0]);
+    view.stretch.linked_corners = false;
+    assert_eq!(feet(&view), [0.0, 8.0, 16.0, 16.0, 8.0, 0.0]);
+}
+
+#[test]
 fn ground_hides_only_who_stands_lower() {
     let mut view = bridge(highest());
     // On the water right behind the road, which begins at the same height; on
@@ -355,6 +378,61 @@ fn from_above_a_deck_covers_who_is_under_it_and_nobody_else() {
         ..ground(deck, [1, 0], 1)
     });
     assert_eq!(order(&view, &ids), expected);
+}
+
+#[test]
+fn a_storey_covers_every_surface_below_it() {
+    let mut view = bridge(highest());
+    view.levels.insert(
+        1,
+        Arc::new(Level {
+            elevation: 60,
+            heights: HeightField::empty(),
+        }),
+    );
+    // The floor right in front of somebody on the road, which draws first of
+    // its own level's part.
+    let floor = WorldObject {
+        level: 1,
+        ..ground(3_000, [2, 9], 0)
+    };
+    view.objects.push(floor);
+    view.objects.push(person(2_000, [2, 8], 1));
+    assert_eq!(order(&view, &[2_000, 3_000]), [2_000, 3_000]);
+}
+
+#[test]
+fn from_above_ground_of_a_surface_draws_by_its_first_row() {
+    for surface in [0, 1] {
+        let mut view = bridge(mean());
+        view.camera.projection = TOP_DOWN;
+        // A patch on one large piece shows, as on the level's own ground.
+        view.objects = vec![
+            ground(1, [2, 8], surface),
+            WorldObject {
+                footprint: [4, 18],
+                ..ground(2, [1, 0], surface)
+            },
+        ];
+        assert_eq!(order(&view, &[1, 2]), [2, 1]);
+    }
+}
+
+#[test]
+fn corners_link_through_nothing_beyond_a_surface() {
+    // Beyond a level's own field, ground at height 0 would link the two.
+    let field = Arc::new(HeightField {
+        origin: [0, 0],
+        width: 2,
+        height: 1,
+        heights: vec![Some(5), Some(-5)],
+    });
+    let mut view = bridge(highest());
+    view.objects.clear();
+    view.surfaces.insert((0, 1), field);
+    let projector = Projector::new(&view, SceneLimits::default());
+    let corners = |x| projector.ground_corners(&view, &ground(1, [x, 0], 1));
+    assert_eq!([corners(0), corners(1)], [[5.0; 4], [-5.0; 4]]);
 }
 
 #[test]

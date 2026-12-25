@@ -110,8 +110,8 @@ never depends on the order of earlier updates.
   - Light stays the level's, and so do cast shadows: a `shadow` falls on every
     surface it reaches, on a deck and again on the water below. Give art on a
     deck a contact shadow only.
-  - At most 256 surfaces, whose tiles count towards the height fields' limit
-    of 2²⁰ together with the levels'.
+  - At most 256 surfaces, whose tiles count with the levels' towards the
+    height fields' limit (see Validation).
 - **Cutaways.** Objects on higher levels, and `overhead` objects on the same
   level, cover the tiles below. A view's cutaway names a tile and its level.
   If ground or overhead art covers that tile, the whole surface connected to
