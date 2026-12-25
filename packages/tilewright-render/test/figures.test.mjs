@@ -6,6 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { crc32 } from 'node:zlib';
 import { TilewrightError, TilewrightRenderer, decodeGuide } from '../dist/index.js';
 import { launch } from './browser.mjs';
 import { serve } from './server.mjs';
@@ -99,7 +100,12 @@ test('invalid figures are refused before they are sent', () => {
 });
 
 test('a guide sheet is decoded from what its pixels need', async (context) => {
-  const chunk = (type, ...data) => [0, 0, 0, data.length, ...Buffer.from(type), ...data, 1, 2, 3, 4];
+  const chunk = (type, ...data) => {
+    const body = Buffer.from([...Buffer.from(type), ...data]);
+    const checksum = Buffer.alloc(4);
+    checksum.writeUInt32BE(crc32(body));
+    return [0, 0, 0, data.length, ...body, ...checksum];
+  };
   const start = [137, 80, 78, 71, 13, 10, 26, 10];
   const colors = ['iCCP', 'gAMA', 'cHRM', 'cICP', 'sRGB', 'tEXt'].flatMap((type) => chunk(type, 7));
   const pixels = [chunk('PLTE', 5, 5, 5), chunk('tRNS', 9), chunk('IDAT', 8), chunk('IEND')].flat();
@@ -128,6 +134,18 @@ test('a guide sheet is decoded from what its pixels need', async (context) => {
   await refused([71, 73, 70, 56, 57, 97, 0, 0, 0, 0]);
   await refused(start);
   await refused([...start, ...colors]);
+  // One wrong bit in anything that is kept, but not in what is left out.
+  const damaged = (type, offset) => {
+    const bytes = Buffer.from(png);
+    bytes[bytes.indexOf(type) + offset] ^= 1;
+    return bytes;
+  };
+  for (const type of ['PLTE', 'tRNS', 'IDAT']) {
+    await refused(damaged(type, 4));
+    await refused(damaged(type, -1));
+  }
+  await refused(damaged('IEND', 7));
+  assert.equal(await decodeGuide(damaged('iCCP', 4)), 'image');
   await refused([...start, 255, 255, 255, 255, ...Buffer.from('IDAT'), 0, 0, 0, 0]);
   globalThis.createImageBitmap = async () => {
     throw new Error('broken');
@@ -155,7 +173,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       assert.equal(result.error, undefined, `${result.error}\n${result.stack}`);
       assert.equal(result.backend, backend);
       // The digest that `every_machine_makes_the_same_bytes` pins natively.
-      const digest = '03bb6c8b41c26879456a380e7cfc6eef94b1dc1034165e162c1cbfae66bcb907';
+      const digest = '53e36dc07740a2caf7297aba7816bfdc532afc90e56c0c2241c98d421ad2a1b9';
       assert.deepEqual(result.composed, { id: 30, revision: 1, width: 40, height: 18, digest });
       assert.equal(result.again, digest);
       assert.ok(result.rgbaDifference <= 1, `differs by ${result.rgbaDifference}`);
@@ -164,6 +182,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       const guide = { exact: true, ordinary: false };
       assert.deepEqual(result.guides, { gamma: guide, profile: guide });
       assert.deepEqual(result.codes, {
+        damaged: 'invalid-figure',
         conflict: 'invalid-texture',
         outside: 'invalid-figure',
         colorAsGuide: 'invalid-figure',

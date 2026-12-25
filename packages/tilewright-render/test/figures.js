@@ -181,6 +181,12 @@ async function decodes(renderer) {
   return results;
 }
 
+/** A guide sheet with some of its pixel data overwritten. */
+async function damagedSheet() {
+  const bytes = new Uint8Array(await (await pngOf(everyValue(), 256)).arrayBuffer());
+  return bytes.fill(0xff, bytes.length / 2, bytes.length / 2 + 8);
+}
+
 async function run() {
   const backend = new URLSearchParams(location.search).get('backend');
   const canvas = document.getElementById('target');
@@ -212,6 +218,7 @@ async function run() {
     picked: frame.semanticIds.includes(7),
     guides: await decodes(renderer),
     codes: {
+      damaged: await codeOf(async () => decodeGuide(await damagedSheet())),
       conflict: await code({ id: 30, outline: undefined }),
       outside: await code({ frame: [17, 18] }),
       colorAsGuide: await code({ layers: [{ ...layer, guide: layer.texture }] }),

@@ -299,6 +299,9 @@ const frames = SpriteSheet.covering(walk, 56, 64);
   values, by leaving them out of the PNG. `createImageBitmap` alone is not
   enough: WebKit applies them even with `colorSpaceConversion: 'none'`, which
   changes areas and so loses dyes without an error.
+- `decodeGuide` refuses a cut off or damaged PNG with `invalid-figure`, by the
+  file's own checksums. A badly written file whose checksums are right can still
+  come out blank in WebKit, which reports no error for it.
 - `uploadImage` reads an image through a canvas, which drops the colour of clear
   texels, so an edge drawn smoothly can darken there. `uploadTexture` keeps it.
 - The result is stored as `uploadTexture` stores pixels: the same figure again
