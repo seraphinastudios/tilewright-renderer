@@ -149,7 +149,20 @@ part of the world, under its bloom, vignette and grade.
 - `shine` at 255 adds the colour to what is behind it, and at 0 covers that.
   Between them it does some of both, so fire can turn into smoke.
 - `shape` is `Spot`, `Ring`, `Streak`, `Flake`, or `Art`: a rectangle of the run's
-  texture, sampled as `Nearest`.
+  texture, sampled as `Nearest`. Art shows the pixels that a quad of the same
+  size in the same place would.
+
+A shape is looked at in the middle of each pixel. A tiny one that moves would
+blink as it passes between them, so one with a half below the least for its shape
+is drawn at the least, and as much fainter as it is larger: it adds as much light
+in all. `Particle::drawn` gives that form, which every renderer uses.
+
+| Shape | Least half, in eighths of a pixel | What it adds over the places in a pixel |
+| --- | --- | --- |
+| `Spot` | 8 | 0.85 to 1.15 of the mean |
+| `Streak` | 10 long, 8 wide | 0.8 to 1.25 |
+| `Ring` | 16 | 0.8 to 1.3 |
+| `Flake` | 24 | 0.5 to 2 |
 
 Everything about a pixel is worked out in whole numbers, and the colour is
 multiplied with the opacity before it reaches the blending unit. That leaves it a

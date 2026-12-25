@@ -35,6 +35,7 @@ impl Instance {
     ];
 
     fn new(particle: &Particle) -> Self {
+        let particle = particle.drawn();
         let mut frame = [0; 4];
         let shape = match particle.shape {
             ParticleShape::Spot => 0,
