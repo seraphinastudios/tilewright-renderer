@@ -44,6 +44,7 @@ pub(crate) fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> World
         ground_layer_ranks: 2,
         levels: std::collections::BTreeMap::new(),
         surfaces: std::collections::BTreeMap::new(),
+        cut_at_floors: false,
         cutaway: None,
         fog: std::collections::BTreeMap::new(),
         fog_style: crate::FogStyle::default(),

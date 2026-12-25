@@ -360,6 +360,28 @@
       }
     },
     {
+      "name": "world-storey-cut",
+      "width": 256,
+      "height": 192,
+      "clock_millis": 0,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 96,
+        "resource_requests": 4,
+        "uploaded_bytes": 12416,
+        "vertex_count": 576,
+        "vertex_allocation_bytes": 64512,
+        "target_allocation_bytes": 540672
+      },
+      "digests": {
+        "rgba8": "75d2d7a3b8774612c78bcc853bfb5b6f44e000f8802edfaf7bd449d49469754d",
+        "semantic_u32le": "9ffafab11f828f88bf2b00c441afaceff6c8ce9e5d7daa91dc947c6e0c02c0a1",
+        "depth_i16le": "60a59da1bf60442faee9dccc90c0781973398504f484e82fd186f26a260ef79e",
+        "coverage_u8": "5a9439466cdfe2407b0bbe4ad1f528702abfa514424d97e5758b37978b4087c4"
+      }
+    },
+    {
       "name": "world-light",
       "width": 256,
       "height": 192,

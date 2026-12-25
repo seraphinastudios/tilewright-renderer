@@ -5,8 +5,8 @@
 //! instead of one upright picture.
 
 use crate::{
-    Anchor, AnimationFrame, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX, Sight,
-    SlopeLight, TextureRef, WorldObject, WorldView, finite, light::TILE_OFFSET, span_of,
+    Anchor, AnimationFrame, Cutter, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX,
+    Sight, SlopeLight, TextureRef, WorldObject, WorldView, finite, light::TILE_OFFSET, span_of,
 };
 use tilewright_scene::{MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, SceneLimits, TextureRect};
 
@@ -160,7 +160,11 @@ impl SlopeLight {
 impl Projector {
     /// Emits an object's faces in the order it lists them. As
     /// [`Self::emit`] otherwise.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::too_many_arguments
+    )]
     pub(crate) fn emit_object_faces(
         &self,
         view: &WorldView,
@@ -168,6 +172,7 @@ impl Projector {
         painter_order: u32,
         repeat: bool,
         sight: Sight,
+        mut cutter: Option<&mut Cutter>,
         mut quads: Option<&mut Vec<Quad>>,
     ) -> Result<u64, Error> {
         let mut samples = 0_u64;
@@ -257,7 +262,8 @@ impl Projector {
                 light,
                 ..base
             };
-            samples = samples.saturating_add(self.push(
+            samples = samples.saturating_add(self.push_part(
+                cutter.as_deref_mut(),
                 quads.as_deref_mut(),
                 quad,
                 corners,

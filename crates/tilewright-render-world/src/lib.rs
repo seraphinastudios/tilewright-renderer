@@ -17,6 +17,7 @@ mod retained;
 mod round_fog;
 mod shapes;
 mod sky;
+mod storeys;
 mod surfaces;
 mod terrain;
 
@@ -54,6 +55,7 @@ use std::{
     fmt,
     sync::Arc,
 };
+use storeys::{CutPass, Cuts, Cutter};
 use surfaces::{SurfaceKey, Terrain};
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
@@ -950,6 +952,21 @@ pub struct WorldView {
     /// level the view does not have makes its surfaces unused, not invalid. At
     /// most [`MAXIMUM_SURFACES`], whose cells count with the levels'.
     pub surfaces: BTreeMap<(i16, u16), Arc<HeightField>>,
+    /// Cuts standing art off at the floor above its tile, so that nothing
+    /// reaches through it; off by default. A floor is ground or
+    /// [`WorldObject::overhead`] art of a higher level, or of a higher surface
+    /// of the same level, that lies above the art's foot. Of art on several
+    /// tiles, each part is cut by the floor over the tile in front of it.
+    ///
+    /// The art ends along the edge the floor turns to the viewer, whatever its
+    /// parts: glow and contact shadow, faces, turned art. What is cut away
+    /// cannot be picked and does not show through. A floor that is not drawn
+    /// cuts nothing: one the [`Cutaway`] opens, the fog hides or whose `alpha`,
+    /// times its opacity, is below 0.5.
+    ///
+    /// Only for isometric views; seen from above, each level covers the ones
+    /// below it.
+    pub cut_at_floors: bool,
     pub cutaway: Option<Cutaway>,
     /// Per level, what the viewer knows of it; all of it if absent.
     pub fog: BTreeMap<i16, Arc<FogField>>,
@@ -1029,10 +1046,10 @@ impl std::error::Error for Error {}
 /// and O(log n) per choice, with no allocation per object.
 pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Error> {
     let objects: Vec<&WorldObject> = view.objects.iter().collect();
-    let draws = draw_order(view, &objects, false, limits)?;
+    let order = draw_order(view, &objects, false, limits)?;
     let cut = cut_away(view, &objects)?;
     let mut light = LightCache::default();
-    emit_scene(view, &objects, &draws, &cut, true, &mut light, limits)
+    emit_scene(view, &objects, &order, &cut, true, &mut light, limits)
 }
 
 /// One draw of an object, by its index in the view's object list.
@@ -1040,9 +1057,19 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
 struct Draw {
     object: u32,
     repeat: bool,
+    /// Whether it only shows the last pixels under the floors this many
+    /// diagonals behind the object's front.
+    last_pixels: Option<u16>,
 }
 
-/// Validates a view and returns its draws in painter order. The order does
+/// A view's draws in painter order, and what its floors may cut.
+#[derive(Debug, Default)]
+struct Order {
+    draws: Vec<Draw>,
+    cuts: Cuts,
+}
+
+/// Validates a view and returns its draws in painter order. They do
 /// not depend on the camera centre, the clock or the viewport.
 ///
 /// `objects` stands in for `view.objects`, which is not read, so a retained
@@ -1052,7 +1079,7 @@ fn draw_order(
     objects: &[&WorldObject],
     known: bool,
     limits: SceneLimits,
-) -> Result<Vec<Draw>, Error> {
+) -> Result<Order, Error> {
     // Bound ordering and frame work by the scene budget before allocating or
     // traversing anything.
     let (draws, _) = objects
@@ -1071,7 +1098,8 @@ fn draw_order(
         .ok_or(Error::Scene(tilewright_scene::Error::LimitExceeded))?;
     validate(view, objects, known, limits)?;
     let projector = Projector::new(view, limits);
-    check_emission(view, objects, &projector, limits)?;
+    let cuts = projector.cuts(view, objects)?;
+    check_emission(view, objects, &projector, &cuts, limits)?;
     let places = projector.ground_after(view, objects);
     let mut entries: Vec<(OrderKey, Draw)> = Vec::with_capacity(draws);
     for (index, object) in objects.iter().enumerate() {
@@ -1086,12 +1114,30 @@ fn draw_order(
                 Draw {
                     object: sequence,
                     repeat,
+                    last_pixels: None,
+                },
+            ));
+        }
+        let Some(cut) = storeys::find(&cuts, sequence) else {
+            continue;
+        };
+        for slot in 0..cut.slots() {
+            let under_surface = cut.under_surface;
+            entries.push((
+                Projector::last_pixels_key(object, slot, under_surface),
+                Draw {
+                    object: sequence,
+                    repeat: false,
+                    last_pixels: Some(slot),
                 },
             ));
         }
     }
     entries.sort_by_key(|(key, draw)| (*key, draw.object, draw.repeat));
-    Ok(entries.into_iter().map(|(_, draw)| draw).collect())
+    Ok(Order {
+        draws: entries.into_iter().map(|(_, draw)| draw).collect(),
+        cuts,
+    })
 }
 
 /// Projects a view's draws into a scene.
@@ -1100,10 +1146,11 @@ fn draw_order(
 /// it were in view, as [`compile`] promises. A retained world passes `false`
 /// when only the camera centre or the clock has moved since a checked frame:
 /// neither changes what those checks see.
+#[allow(clippy::too_many_lines)]
 fn emit_scene(
     view: &WorldView,
     objects: &[&WorldObject],
-    draws: &[Draw],
+    order: &Order,
     cut: &[bool],
     check: bool,
     light: &mut LightCache,
@@ -1120,6 +1167,7 @@ fn emit_scene(
     // costliest frame, so panning or the clock cannot push a view over the
     // scene's sample budget.
     let mut raster_samples = 0_u64;
+    let Order { draws, cuts } = order;
     for (order, draw) in draws.iter().enumerate() {
         let object = objects
             .get(draw.object as usize)
@@ -1130,6 +1178,12 @@ fn emit_scene(
         animation.ends_into(&mut ends);
         let shown = animation.frames[animation.locate(&ends, view.clock_millis).0];
         let sight = Sight::of(view, object, cut.get(draw.object as usize) == Some(&true));
+        let pass = draw.last_pixels.map_or(CutPass::Rest, CutPass::LastPixels);
+        let mut cutter = storeys::find(cuts, draw.object)
+            .and_then(|found| projector.cutter(view, objects, cut, found, pass, check));
+        if cutter.is_none() && draw.last_pixels.is_some() {
+            continue;
+        }
         // A faded object draws once: its repeat would composite over it.
         let visible = sight.opacity >= 1.0 || (sight.opacity > 0.0 && !draw.repeat);
         // Faces do not change with the frame.
@@ -1149,10 +1203,11 @@ fn emit_scene(
             painter_order,
             draw.repeat,
             sight,
+            cutter.as_mut(),
             visible.then_some(&mut quads),
         )?;
         // Art the cutaway opens is itself in the way.
-        if object.show_through > 0.0 && !draw.repeat && !sight.cut {
+        if object.show_through > 0.0 && !draw.repeat && draw.last_pixels.is_none() && !sight.cut {
             copies.extend(
                 quads[first..]
                     .iter()
@@ -1167,6 +1222,9 @@ fn emit_scene(
                 let mut kinds = HashSet::from([projector.kind(object, shown)]);
                 for frame in &animation.frames {
                     if kinds.insert(projector.kind(object, *frame)) {
+                        if let Some(cutter) = &mut cutter {
+                            cutter.restart();
+                        }
                         let samples = projector.emit(
                             view,
                             object,
@@ -1174,6 +1232,7 @@ fn emit_scene(
                             painter_order,
                             false,
                             sight,
+                            cutter.as_mut(),
                             None,
                         )?;
                         costliest = costliest.max(samples);
@@ -1242,13 +1301,17 @@ fn check_emission(
     view: &WorldView,
     objects: &[&WorldObject],
     projector: &Projector,
+    cuts: &Cuts,
     limits: SceneLimits,
 ) -> Result<(), Error> {
     // Every quad each draw will emit is counted before culling, from the
     // view's own geometry, so the budget does not depend on the camera.
+    let pieces = cuts
+        .iter()
+        .fold(0_usize, |total, cut| total.saturating_add(cut.quads));
     objects
         .iter()
-        .try_fold(0_usize, |total, object| {
+        .try_fold(pieces, |total, object| {
             let draws = projector.draws(object);
             total
                 .checked_add(projector.quads_per_draw(view, object) * draws)
@@ -1521,7 +1584,7 @@ fn rotated_span(width: f64, height: f64, rotation: f64) -> [f64; 2] {
     ]
 }
 
-fn span_of(points: &[[f64; 2]; 4]) -> [f64; 2] {
+fn span_of(points: &[[f64; 2]]) -> [f64; 2] {
     let (min_x, max_x, min_y, max_y) = points.iter().fold(
         (f64::MAX, f64::MIN, f64::MAX, f64::MIN),
         |(min_x, max_x, min_y, max_y), point| {
@@ -1787,6 +1850,32 @@ impl Projector {
                 row: 0,
                 column: front_x,
             },
+        }
+    }
+
+    /// The painter-order key of the last pixels of standing art under the floor
+    /// `slot` diagonals behind its front: right before that floor. Levels follow
+    /// the object's own; a further surface of it lies among its ground.
+    fn last_pixels_key(object: &WorldObject, slot: u16, under_surface: bool) -> OrderKey {
+        let front_x = object.tile[0] + i64::from(object.footprint[0]) - 1;
+        let front_y = object.tile[1] + i64::from(object.footprint[1]) - 1;
+        let (after, phase, surface) = if under_surface {
+            (0, 0, object.surface.saturating_add(1))
+        } else {
+            (u16::MAX, 3, 0)
+        };
+        OrderKey {
+            storey: 0,
+            group: 1,
+            primary: front_x + front_y - i64::from(slot),
+            level: object.level,
+            after,
+            phase,
+            surface,
+            rank: 0,
+            sub_layer: i16::MIN,
+            row: 0,
+            column: i64::MIN,
         }
     }
 
@@ -2193,6 +2282,24 @@ impl Projector {
         Ok(self.raster_estimate(span, skewed, quad.glow))
     }
 
+    /// Adds the part of a quad that `cutter` leaves of it, or all of it without
+    /// one. As [`Self::push`] otherwise.
+    #[allow(clippy::large_types_passed_by_value)]
+    fn push_part(
+        &self,
+        cutter: Option<&mut Cutter>,
+        quads: Option<&mut Vec<Quad>>,
+        quad: Quad,
+        corners: [[f64; 2]; 4],
+        span: [f64; 2],
+        skewed: bool,
+    ) -> Result<u64, Error> {
+        match cutter {
+            Some(cutter) => self.push_cut(cutter, quads, quad, corners, span, skewed),
+            None => self.push(quads, quad, corners, span, skewed),
+        }
+    }
+
     /// Emits one draw's cliff faces, which come before the ground above them
     /// because it covers their top edge. As [`Self::emit`] otherwise.
     fn emit_faces(
@@ -2270,10 +2377,19 @@ impl Projector {
         painter_order: u32,
         repeat: bool,
         sight: Sight,
+        mut cutter: Option<&mut Cutter>,
         mut quads: Option<&mut Vec<Quad>>,
     ) -> Result<u64, Error> {
         if !object.faces.is_empty() {
-            return self.emit_object_faces(view, object, painter_order, repeat, sight, quads);
+            return self.emit_object_faces(
+                view,
+                object,
+                painter_order,
+                repeat,
+                sight,
+                cutter,
+                quads,
+            );
         }
         let tile_height = Self::tile_height(view, object);
         let base = self.base_quad(object, frame, painter_order, repeat, sight);
@@ -2286,7 +2402,8 @@ impl Projector {
         let pivot = frame.pivot_point();
         let mut samples = 0_u64;
         let mut push = |quad: Quad, corners: [[f64; 2]; 4], span: [f64; 2], skewed: bool| {
-            samples = samples.saturating_add(self.push(
+            samples = samples.saturating_add(self.push_part(
+                cutter.as_deref_mut(),
                 quads.as_deref_mut(),
                 quad,
                 corners,
@@ -3251,6 +3368,8 @@ mod pivot_tests;
 mod shape_tests;
 #[cfg(test)]
 mod sky_tests;
+#[cfg(test)]
+mod storey_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]

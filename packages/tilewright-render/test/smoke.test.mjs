@@ -143,7 +143,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       return;
     }
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
-    const { iso, flat, changed, resized, levels, open, terrain, surfaces } = result;
+    const { iso, flat, changed, resized, levels, open, terrain, surfaces, cut } = result;
     const { lit, storeys, sky, skyless, contact, water, lake, relit, unlit } = result;
     const { bloom, dull, covered, badBloom } = result;
     const { grade, warm, badGrade, mood, fogged, fogless, badFog } = result;
@@ -170,6 +170,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     const [apart, linked] = result.joined.map(({ cracks }) => cracks);
     assert.ok(apart > 0 && linked === 0, `${apart} pixels open without links, ${linked} with them`);
     assert.deepEqual(surfaces.digests, corpusCase('world-surfaces').digests);
+    assert.deepEqual(cut.digests, corpusCase('world-storey-cut').digests);
     assert.deepEqual(lit.digests, corpusCase('world-light').digests);
     assert.deepEqual(storeys.digests, corpusCase('world-light-storeys').digests);
     assert.deepEqual(sky.digests, corpusCase('world-light-sky').digests);
@@ -321,6 +322,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(picking.terrain.objects > 300 && picking.terrain.ground > 300);
     assert.deepEqual(picking.hill, { object: 100, ground: { object: 25, tile: [3, 3], level: 0, surface: 0 } });
     assert.equal(picking.surfaces.wrong, 0);
+    assert.equal(picking.cut.wrong, 0);
     assert.deepEqual(picking.road.ground, { object: 109, tile: [2, 4], level: 0, surface: 1 });
     assert.deepEqual(picking.below.ground, { object: 48, tile: [5, 7], level: 0, surface: 0 });
     assert.deepEqual(picking.outside, [{}, {}, {}]);

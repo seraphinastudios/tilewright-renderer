@@ -183,6 +183,9 @@ linked therefore always meet along their whole edge:
   corner of its tile, not at the tile's own height: on a slope it moves by up
   to one step, or two where the ground rises along both axes.
 
+A view file holds one level with one surface. Fields for what lies above that,
+such as `cut_at_floors`, are only in `WorldView`.
+
 ## Animation
 
 An object's `animation` lists its frames in order. Each frame is either a

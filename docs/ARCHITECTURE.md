@@ -381,8 +381,9 @@ never depends on the order of earlier updates.
   lower art and ground on the diagonals behind it, and art in front of a house
   covers its upper floor. Art on the tile under an upper floor draws after
   that floor, so the part of it taller than its storey shows above the floor;
-  the two floor tiles in front still trim that part's lower corners. Walls up
-  to one storey high show no such seams. Double-drawn isometric art draws once
+  the two floor tiles in front still trim that part's lower corners. A wall
+  shape exactly one storey high shows its top there, and a picture of one its
+  upper face. `cut_at_floors`, below, ends such art at the floor. Double-drawn isometric art draws once
   if the view has any level above its own, even an empty one, since the repeat
   would cover that level's floors.
 
@@ -397,7 +398,8 @@ never depends on the order of earlier updates.
   threshold of the water beside it bends down there, and the deck covers a
   little of who stands on that corner; bridges want `max`, which keeps banks
   level. As with storeys, the part of somebody's art that is taller than the gap
-  to the deck right above them shows over it. Double-drawn isometric art draws
+  to the deck right above them shows over it, unless `cut_at_floors` ends it
+  there. Double-drawn isometric art draws
   once if a higher surface of its level lies anywhere.
 
   With `linked_corners`, isometric standing art without faces stands on the
@@ -408,6 +410,31 @@ never depends on the order of earlier updates.
   before it, and the next tile past a cliff's edge still hides their feet. A
   `z` below 0 lowers the picture but not that comparison. The contact shadow of
   a footprint above 1×1 lies level at the height the art stands at.
+
+  With `cut_at_floors`, off by default, nothing standing in an isometric view
+  reaches through the floor above its own tile. A floor is ground or `overhead`
+  art of a higher level, or of a higher surface of the same level, whose tile
+  lies above the art's foot; of several, the lowest that is drawn counts. One
+  that the cutaway opens, the fog hides or that is fainter than half does not.
+  Art ends along the edge the floor turns to the viewer, as bent as the floor
+  is drawn there: from the front corner up along both sides of the footprint.
+  Footprints of several tiles are cut half a tile's width at a time, each by
+  the floor over the front tile there, so a tree half under a roof keeps its
+  other half. Art wider than its footprint goes on as if the outer floor did.
+  Floors beside the art's tiles do not cut it: a large footprint still draws
+  over the floors in front of its rear tiles, as it draws after them.
+  The cut applies to faces, turned and scaled art, halos, contact shadows and
+  the copies that show through alike, and cut art cannot be picked there.
+  Light, texture and shade stay where they were.
+
+  A floor's art may end in steps short of its edge. The last pixel of the cut
+  art on either side of the edge (an art pixel, at least one on screen)
+  therefore draws right before the floor, which covers it wherever it has art.
+  That leaves neither a gap nor a rim, but a floor with holes at its edge shows
+  that pixel there. Pieces count against the scene's quads. An object may fall
+  into at most 14,336 of them, and the floors of a view that uses this, with
+  the front sides of what stands in it, may cover at most 262,144 tiles. Views without the option, or with
+  nothing on a higher level or surface, do no extra work.
 
   Seen from above, whatever lies under a higher surface draws right before the
   ground of the lowest one above it, and each surface's ground draws whole;

@@ -443,6 +443,8 @@ export interface WorldOptions {
   readonly grade?: GradeInput;
   /** Ranks below this draw before every other object in top-down views. */
   readonly groundRanks?: number;
+  /** See `World.setCutAtFloors`. */
+  readonly cutAtFloors?: boolean;
 }
 
 const HEAD_WORDS = 42;
@@ -765,6 +767,9 @@ export class World {
     }
     if (options.groundRanks !== undefined) {
       this.setGroundRanks(options.groundRanks);
+    }
+    if (options.cutAtFloors !== undefined) {
+      this.setCutAtFloors(options.cutAtFloors);
     }
     this.#initial = new Map(this.#settings);
   }
@@ -1147,6 +1152,20 @@ export class World {
   setGroundRanks(ranks: number): this {
     integer(ranks, 'groundRanks', 0, 0xffff);
     this.#settings.set('groundRanks', (world) => world.setGroundRanks(ranks));
+    return this;
+  }
+
+  /**
+   * Whether standing art ends at the floor above its tile instead of showing
+   * over it, in isometric worlds. A floor is ground or `overhead` art of a
+   * higher level or surface. One that is not drawn, or fainter than half, cuts
+   * nothing.
+   */
+  setCutAtFloors(on: boolean): this {
+    if (typeof on !== 'boolean') {
+      throw new TilewrightError('invalid-argument', 'cutAtFloors must be a boolean');
+    }
+    this.#settings.set('cutAtFloors', (world) => world.setCutAtFloors(on));
     return this;
   }
 

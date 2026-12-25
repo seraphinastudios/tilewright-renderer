@@ -41,6 +41,7 @@ pub(crate) fn dark() -> WorldView {
         ground_layer_ranks: 2,
         levels: BTreeMap::new(),
         surfaces: BTreeMap::new(),
+        cut_at_floors: false,
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: crate::FogStyle::default(),

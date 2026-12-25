@@ -31,6 +31,7 @@ function subject(options = {}, bundle = 'world') {
       'setAmbient',
       'setCamera',
       'setClearColor',
+      'setCutAtFloors',
       'setFog',
       'setGroundRanks',
       'setHeights',
@@ -104,6 +105,17 @@ test('corners are linked only when asked to', () => {
   assert.deepEqual(sent(), ['setStretch', true, 1, 8, true, 1]);
   world.setStretch({ cliffThreshold: 8 });
   assert.deepEqual(sent(), ['setStretch', true, 0, 8, false, 1]);
+});
+
+test('cutting at floors reaches the bindings', () => {
+  const { world, submit } = subject({ cutAtFloors: true });
+  const sent = () => submit(0).filter(([name]) => name === 'setCutAtFloors');
+  assert.deepEqual(sent(), [['setCutAtFloors', true]]);
+  assert.deepEqual(sent(), []);
+  world.setCutAtFloors(true).setCutAtFloors(false);
+  assert.deepEqual(sent(), [['setCutAtFloors', false]]);
+  refused(() => world.setCutAtFloors(1), 'invalid-argument');
+  refused(() => subject({ cutAtFloors: 'yes' }), 'invalid-argument');
 });
 
 test('surfaces reach the bindings, and objects name theirs', () => {

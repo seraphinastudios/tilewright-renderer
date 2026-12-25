@@ -512,6 +512,12 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 
 - `setLevel` adds or replaces a level above or below 0, `null` removes it, and
   an object's `level` must exist when the changes are submitted.
+- `setCutAtFloors(true)`, or `cutAtFloors` when making the world, ends standing
+  art at the floor above its tile, in isometric worlds. Without it, a wall as
+  high as its storey shows its top on the floor above, and a tall tree under a
+  deck shows over the deck. A floor is ground or `overhead` art of a higher
+  level or surface. One the cutaway opens, or drawn at less than half `alpha`,
+  cuts nothing. Of art on several tiles only the part under a floor ends there.
 - `setCutaway` hides the roof or floor connected over a tile and the walls on
   it, or fades them with `opacity`. Moving it to a tile nothing covers costs
   about as much as moving the camera; opening a surface also takes time for
