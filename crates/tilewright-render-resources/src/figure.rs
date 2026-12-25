@@ -9,7 +9,7 @@ use crate::{DEFAULT_MAXIMUM_RESOURCE_BYTES, Texels};
 use std::fmt;
 
 /// Most layers one figure may have.
-pub const MAXIMUM_FIGURE_LAYERS: usize = 24;
+pub const MAXIMUM_FIGURE_LAYERS: usize = 32;
 /// Dye areas one layer may mark.
 pub const DYE_AREAS: usize = 4;
 /// Furthest [`FigureLayer::lift`] may move a layer nearer or farther.
@@ -21,12 +21,13 @@ pub const NO_LAYER: u8 = 255;
 /// [`ComposedFigure::winners`] on the outline.
 pub const OUTLINE_LAYER: u8 = 254;
 
-/// Texels at least this solid make up the figure; the rest is its soft edge.
+/// Texels at least this solid make up the figure and get its line; the rest is
+/// its soft edge.
 const SOLID: u8 = 128;
 /// More than depths and lifts differ, so that solidity ranks above both.
 const RANK_STEP: i32 = 1_024;
 /// The rank from which on a texel is solid.
-const SOLID_RANK: i32 = 128 * RANK_STEP - RANK_STEP / 2;
+const SOLID_RANK: i32 = SOLID as i32 * RANK_STEP - RANK_STEP / 2;
 /// Dyes are kept between these, so that black still has shadows to show and
 /// white still has lights.
 const DARKEST_DYE: u8 = 36;
@@ -62,10 +63,17 @@ impl DyeMaterial {
 pub struct Dye {
     pub color: [u8; 3],
     pub material: DyeMaterial,
+    /// The lightness of the art where it is plainly lit, from 1 to 255. That
+    /// art becomes the dye itself. [`Dye::LEVEL`] unless the art is drawn
+    /// darker or lighter.
+    pub level: u8,
 }
 
 impl Dye {
-    /// The dyed colour for every lightness of the art. Lightness 128 is the
+    /// The usual [`level`](Self::level).
+    pub const LEVEL: u8 = 128;
+
+    /// The dyed colour for every lightness of the art. Lightness `level` is the
     /// dye itself; darker art goes towards black, lighter towards white.
     #[must_use]
     pub fn ramp(self) -> [[u8; 3]; 256] {
@@ -76,7 +84,10 @@ impl Dye {
         let lower = darkest.saturating_sub(LIGHTEST_DYE);
         let color = self.color.map(|channel| u32::from(channel + raise - lower));
         let mut ramp = [[0; 3]; 256];
+        let level = u32::from(self.level.max(1));
         for (lightness, entry) in (0_u32..).zip(&mut ramp) {
+            // As light as the same art would be at the usual level.
+            let lightness = ((lightness * 128 + level / 2) / level).min(255);
             *entry = color.map(|channel| {
                 let value = if lightness < 128 {
                     let share = shadow * 128 + lightness * (256 - shadow);
@@ -119,6 +130,17 @@ pub struct FigureLayer<'a> {
     pub parts: &'a [Option<FigurePart>],
 }
 
+/// The line around a figure, one pixel wide.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Outline {
+    /// One RGBA8 colour.
+    Color([u8; 4]),
+    /// Solid, in a shade of what each pixel of the line touches: this many
+    /// 256ths, from 1 to 255, of the mean of the pixels at least half solid
+    /// beside, above and below. A small number gives a dark line.
+    Shade(u8),
+}
+
 /// A figure to put together: some frames that share one box.
 #[derive(Clone, Copy)]
 pub struct Figure<'a> {
@@ -129,7 +151,7 @@ pub struct Figure<'a> {
     pub layers: &'a [FigureLayer<'a>],
     /// The RGBA8 colour of a one-pixel outline around what is at least half
     /// solid of each frame's figure. A soft edge lies over the line.
-    pub outline: Option<[u8; 4]>,
+    pub outline: Option<Outline>,
 }
 
 /// The frames of a figure side by side, from left to right.
@@ -173,6 +195,8 @@ pub enum FigureError {
     TooManyLayers,
     /// The picture would not fit one resource.
     TooLarge,
+    /// An [`Outline::Shade`] of 0.
+    InvalidShade,
     /// This layer's parts do not match the frames or lie outside their sheet
     /// or frame, its guide differs in size, or its lift is out of range.
     InvalidLayer(usize),
@@ -192,6 +216,7 @@ impl fmt::Display for FigureError {
                 )
             }
             Self::TooLarge => formatter.write_str("the figure exceeds one texture"),
+            Self::InvalidShade => formatter.write_str("an outline's shade is 1 to 255"),
             Self::InvalidLayer(layer) => write!(
                 formatter,
                 "layer {layer} does not fit its sheets, frames or lift"
@@ -208,8 +233,8 @@ impl std::error::Error for FigureError {}
 /// Puts a figure together: at each pixel the nearest layer at least half solid
 /// shows, dyed. Without one the most solid texel shows, and the nearest of
 /// equally solid ones. A pixel is as solid as the most solid texel there, so
-/// soft edges between layers leave no holes. Clear pixels keep a colour, for
-/// sampling between texels.
+/// soft edges between layers leave no holes. Clear pixels take the colour of
+/// what shows beside them, for sampling between texels.
 ///
 /// # Errors
 /// Returns a [`FigureError`] for a figure that is empty, too large or holds
@@ -230,6 +255,9 @@ pub fn compose_figure(figure: &Figure<'_>) -> Result<ComposedFigure, FigureError
         .ok()
         .filter(|count| *count <= (DEFAULT_MAXIMUM_RESOURCE_BYTES - 12) / 4)
         .ok_or(FigureError::TooLarge)?;
+    if figure.outline == Some(Outline::Shade(0)) {
+        return Err(FigureError::InvalidShade);
+    }
     for (index, layer) in figure.layers.iter().enumerate() {
         if !fits(layer, figure) {
             return Err(FigureError::InvalidLayer(index));
@@ -248,6 +276,7 @@ pub fn compose_figure(figure: &Figure<'_>) -> Result<ComposedFigure, FigureError
     if let Some(outline) = figure.outline {
         canvas.outline(outline);
     }
+    canvas.surround();
     Ok(ComposedFigure {
         width,
         height,
@@ -350,48 +379,102 @@ impl Canvas {
 
     /// Draws a line on every pixel beside, above or below a solid one, never
     /// across the edge of a frame. What shows there faintly lies over the line.
-    fn outline(&mut self, color: [u8; 4]) {
+    fn outline(&mut self, outline: Outline) {
         let solid = |rank: Option<&i32>| rank.is_some_and(|rank| *rank >= SOLID_RANK);
-        let ranks = &self.ranks;
-        for index in 0..ranks.len() {
-            if solid(ranks.get(index)) {
+        for index in 0..self.ranks.len() {
+            if solid(self.ranks.get(index)) {
                 continue;
             }
             let column = index % self.frame_width;
-            if (column > 0 && solid(ranks.get(index - 1)))
-                || (column + 1 < self.frame_width && solid(ranks.get(index + 1)))
-                || (index >= self.width && solid(ranks.get(index - self.width)))
-                || solid(ranks.get(index + self.width))
-            {
-                self.winners[index] = OUTLINE_LAYER;
-                let pixel = &mut self.pixels[index * 4..index * 4 + 4];
-                pixel.copy_from_slice(&over([pixel[0], pixel[1], pixel[2], pixel[3]], color));
+            let near = [
+                (column > 0).then(|| index - 1),
+                (column + 1 < self.frame_width).then_some(index + 1),
+                index.checked_sub(self.width),
+                Some(index + self.width),
+            ]
+            .map(|near| near.filter(|near| solid(self.ranks.get(*near))));
+            if near == [None; 4] {
+                continue;
             }
+            let line = match outline {
+                Outline::Color(color) => color,
+                Outline::Shade(share) => {
+                    let [red, green, blue] = self.mean(near.into_iter().flatten(), share.into());
+                    [red, green, blue, 255]
+                }
+            };
+            self.winners[index] = OUTLINE_LAYER;
+            let pixel = &mut self.pixels[index * 4..index * 4 + 4];
+            pixel.copy_from_slice(&over([pixel[0], pixel[1], pixel[2], pixel[3]], line));
         }
-        self.surround_outline(color);
     }
 
-    /// Gives every clear pixel that touches the line, also at a corner, the
-    /// line's colour, because smooth sampling mixes it into the line.
-    fn surround_outline(&mut self, color: [u8; 4]) {
-        for index in 0..self.winners.len() {
-            if self.winners[index] != NO_LAYER {
-                continue;
-            }
-            let column = index % self.frame_width;
-            let first = index - column.min(1);
-            let last = index + usize::from(column + 1 < self.frame_width);
-            let touches = |from: usize, to: usize| {
-                let row = self.winners.get(from..=to);
-                row.is_some_and(|row| row.contains(&OUTLINE_LAYER))
-            };
-            if touches(first, last)
-                || touches(first + self.width, last + self.width)
-                || (index >= self.width && touches(first - self.width, last - self.width))
-            {
-                self.pixels[index * 4..index * 4 + 3].copy_from_slice(&color[..3]);
+    /// Gives every clear pixel that touches the figure or its line, also at a
+    /// corner, the mean colour of what it touches, the line first, because
+    /// smooth sampling mixes it into the edge.
+    fn surround(&mut self) {
+        // Whether anything shows in the three pixels of a column.
+        let shows = |winners: &[u8], index: usize| {
+            [
+                index.checked_sub(self.width),
+                Some(index),
+                Some(index + self.width),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|index| winners.get(index).is_some_and(|winner| *winner != NO_LAYER))
+        };
+        for start in (0..self.winners.len()).step_by(self.frame_width) {
+            let end = start + self.frame_width;
+            let mut columns = [false, false, shows(&self.winners, start)];
+            for index in start..end {
+                columns = [
+                    columns[1],
+                    columns[2],
+                    index + 1 < end && shows(&self.winners, index + 1),
+                ];
+                if self.winners[index] != NO_LAYER || columns == [false; 3] {
+                    continue;
+                }
+                let row = start.max(index.saturating_sub(1))..end.min(index + 2);
+                let beside = [
+                    row.start
+                        .checked_sub(self.width)
+                        .map(|start| start..row.end - self.width),
+                    Some(row.clone()),
+                    Some(row.start + self.width..row.end + self.width),
+                ]
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|near| {
+                    self.winners
+                        .get(*near)
+                        .is_some_and(|winner| *winner != NO_LAYER)
+                });
+                let line = |near: &usize| self.winners[*near] == OUTLINE_LAYER;
+                let color = if beside.clone().any(|near| line(&near)) {
+                    self.mean(beside.filter(line), 256)
+                } else {
+                    self.mean(beside, 256)
+                };
+                self.pixels[index * 4..index * 4 + 3].copy_from_slice(&color);
             }
         }
+    }
+
+    /// `share`/256 of the mean colour of some pixels.
+    fn mean(&self, near: impl Iterator<Item = usize>, share: u32) -> [u8; 3] {
+        let mut count = 0;
+        let mut sums = [0_u32; 3];
+        for index in near {
+            count += 1;
+            for (sum, channel) in sums.iter_mut().zip(&self.pixels[index * 4..]) {
+                *sum += u32::from(*channel);
+            }
+        }
+        let whole = (count * 256).max(1);
+        sums.map(|sum| u8::try_from((sum * share + whole / 2) / whole).unwrap_or(u8::MAX))
     }
 }
 

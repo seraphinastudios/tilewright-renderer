@@ -6,17 +6,19 @@ use crate::figure_art::{
 };
 use crate::{
     ComposedFigure, Dye, DyeMaterial, Figure, FigureError, FigureLayer, FigurePart, NO_LAYER,
-    OUTLINE_LAYER, Texels, compose_figure,
+    OUTLINE_LAYER, Outline, Texels, compose_figure,
 };
 use sha2::{Digest, Sha256};
 
 const RED: Dye = Dye {
     color: [170, 32, 36],
     material: DyeMaterial::Cloth,
+    level: Dye::LEVEL,
 };
 const BLUE: Dye = Dye {
     color: [38, 62, 150],
     material: DyeMaterial::Metal,
+    level: Dye::LEVEL,
 };
 
 fn sheet(width: u32, texels: &[[u8; 4]]) -> Sheet {
@@ -70,7 +72,7 @@ fn turnaround(layers: &[&[Sheet; 2]]) -> ComposedFigure {
         frame: FRAME,
         frames: 8,
         layers: &layers,
-        outline: Some([0, 0, 0, 255]),
+        outline: Some(Outline::Color([0, 0, 0, 255])),
     })
     .unwrap()
 }
@@ -155,7 +157,12 @@ fn each_area_takes_its_own_dye_and_the_rest_keeps_its_color() {
 fn ramps_keep_light_and_dark() {
     for material in [DyeMaterial::Cloth, DyeMaterial::Leather, DyeMaterial::Metal] {
         for color in [[170, 32, 36], [0; 3], [255; 3], [255, 0, 0]] {
-            let ramp = Dye { color, material }.ramp();
+            let ramp = Dye {
+                color,
+                material,
+                ..RED
+            }
+            .ramp();
             for pair in ramp.windows(2) {
                 assert!((0..3).all(|channel| pair[0][channel] <= pair[1][channel]));
             }
@@ -230,6 +237,54 @@ fn the_most_solid_of_faint_texels_gives_the_color() {
 }
 
 #[test]
+fn clear_pixels_take_the_color_beside_them() {
+    // The sheet lost the colors of its clear texels, but for one.
+    let texels = [[200, 100, 40, 255], [0, 200, 80, 1], [0; 4], [0; 4]];
+    let art = sheet(2, &texels);
+    let parts = [part([0, 0], [2, 1], [1, 1]), part([0, 0], [1, 1], [0, 0])];
+    let own = [[7, 7, 7, 0]; 15];
+    let own = sheet(5, &own);
+    let wide = [part([0, 0], [5, 3], [0, 0]), None];
+    let figure = compose_figure(&Figure {
+        frame: [5, 3],
+        frames: 2,
+        layers: &[plain(&own, &wide), plain(&art, &parts)],
+        outline: None,
+    })
+    .unwrap();
+    let one = [200, 100, 40, 0];
+    let faint = [0, 200, 80, 0];
+    let both = [100, 150, 60, 0];
+    let far = [7, 7, 7, 0];
+    let shown = [texels[0], texels[1]];
+    // A faint pixel counts like any other, and nothing crosses to the next frame.
+    let rows = [
+        [
+            one, both, both, faint, far, texels[0], one, [0; 4], [0; 4], [0; 4],
+        ],
+        [
+            one, shown[0], shown[1], faint, far, one, one, [0; 4], [0; 4], [0; 4],
+        ],
+        [
+            one, both, both, faint, far, [0; 4], [0; 4], [0; 4], [0; 4], [0; 4],
+        ],
+    ];
+    assert_eq!(figure.pixels(), rows.as_flattened().as_flattened());
+    // Both show at the right edge of their frame, so the left one of the second
+    // lies between them.
+    let art = sheet(2, &[[200, 0, 0, 255], [0, 0, 200, 255]]);
+    let parts = [part([0, 0], [1, 1], [1, 0]), part([1, 0], [1, 1], [1, 0])];
+    let figure = compose_figure(&Figure {
+        frame: [2, 1],
+        frames: 2,
+        layers: &[plain(&art, &parts)],
+        outline: None,
+    })
+    .unwrap();
+    assert_eq!(figure.pixels()[8..12], [0, 0, 200, 0]);
+}
+
+#[test]
 fn clear_pixels_keep_their_color() {
     // Clear texels in an area, outside, in an unknown area, and with no color.
     let color = sheet(4, &[[128, 128, 128, 0], [9, 8, 7, 0], [9, 8, 7, 0], [0; 4]]);
@@ -278,7 +333,7 @@ fn a_soft_edge_lies_over_the_outline() {
             frame: [6, 1],
             frames: 1,
             layers: &[plain(&soft, &parts)],
-            outline: Some(line),
+            outline: Some(Outline::Color(line)),
         })
         .unwrap()
     };
@@ -288,7 +343,8 @@ fn a_soft_edge_lies_over_the_outline() {
         figure.pixels(),
         [
             [200, 0, 0, 1],
-            [0; 4],
+            // Clear, and takes the colour of the line it touches.
+            [78, 39, 0, 0],
             [78, 39, 0, 255],
             [200, 100, 0, 128],
             [100, 50, 0, 255],
@@ -314,7 +370,7 @@ fn the_outline_surrounds_the_figure_within_its_frame() {
         frame: [3, 3],
         frames: 3,
         layers: &[plain(&dot, &parts)],
-        outline: Some([1, 2, 3, 200]),
+        outline: Some(Outline::Color([1, 2, 3, 200])),
     })
     .unwrap();
     let [clear, line] = [NO_LAYER, OUTLINE_LAYER];
@@ -351,7 +407,7 @@ fn a_light_outline_has_no_dark_rim() {
         frame: [7, 7],
         frames: 1,
         layers: &[plain(&dot, &parts)],
-        outline: Some([255; 4]),
+        outline: Some(Outline::Color([255; 4])),
     })
     .unwrap();
     for (index, pixel) in figure.pixels().chunks_exact(4).enumerate() {
@@ -367,14 +423,100 @@ fn a_light_outline_has_no_dark_rim() {
 }
 
 #[test]
+fn a_shaded_outline_takes_a_dark_shade_of_what_it_touches() {
+    let texels = [
+        [200, 100, 40, 255],
+        [0; 4],
+        [100, 50, 20, 128],
+        // Too faint to count, and it lies over the line.
+        [0, 0, 250, 127],
+        [0; 4],
+        [0; 4],
+    ];
+    let art = sheet(6, &texels);
+    let parts = [part([0, 0], [6, 1], [0, 1])];
+    let figure = compose_figure(&Figure {
+        frame: [6, 3],
+        frames: 1,
+        layers: &[plain(&art, &parts)],
+        outline: Some(Outline::Shade(165)),
+    })
+    .unwrap();
+    // 165/256 of one pixel, of the mean of two, and of the half solid one.
+    let [one, both, half] = [[129, 64, 26], [97, 48, 19], [64, 32, 13]];
+    let solid = |[red, green, blue]: [u8; 3]| [red, green, blue, 255];
+    // Clear pixels carry the mean of the line they touch.
+    let beside = [97, 48, 19, 0];
+    assert_eq!(
+        figure.pixels()[..24],
+        [
+            solid(one),
+            beside,
+            solid(half),
+            [48, 24, 72, 0],
+            [32, 16, 131, 0],
+            [0; 4]
+        ]
+        .concat()
+    );
+    assert_eq!(figure.pixels()[28..32], solid(both));
+    assert_eq!(figure.pixels()[36..40], [32, 16, 131, 255]);
+    let line = OUTLINE_LAYER;
+    assert_eq!(
+        figure.winners()[6..12],
+        [0, line, 0, line, NO_LAYER, NO_LAYER]
+    );
+}
+
+#[test]
+fn a_level_dyes_dark_and_light_art_alike() {
+    for material in [DyeMaterial::Cloth, DyeMaterial::Metal] {
+        let ramp = |level| {
+            Dye {
+                material,
+                level,
+                ..RED
+            }
+            .ramp()
+        };
+        let usual = ramp(Dye::LEVEL);
+        for level in [1, 62, 111, 200, 255] {
+            let stretched = ramp(level);
+            // Plainly lit art becomes the dye itself, and black stays black.
+            assert_eq!(stretched[usize::from(level)], RED.color, "{level}");
+            assert_eq!(stretched[0], usual[0]);
+            assert!(
+                stretched
+                    .windows(2)
+                    .all(|pair| (0..3).all(|channel| pair[0][channel] <= pair[1][channel]))
+            );
+        }
+        // Half as light as plainly lit is so at every level.
+        assert_eq!(ramp(62)[31], usual[64]);
+        assert_eq!(ramp(62)[93], usual[192]);
+        assert_eq!(ramp(62)[124..], [usual[255]; 132]);
+    }
+    let color = sheet(1, &[[62, 62, 62, 255]]);
+    let guide = sheet(1, &[[1, 128, 0, 255]]);
+    let parts = [part([0, 0], [1, 1], [0, 0])];
+    let layer = FigureLayer {
+        guide: Some(&guide),
+        dyes: [Some(Dye { level: 62, ..RED }), None, None, None],
+        ..plain(&color, &parts)
+    };
+    assert_eq!(row(&[layer], 1).unwrap().pixels(), [170, 32, 36, 255]);
+}
+
+#[test]
 fn invalid_figures_are_refused() {
     let color = sheet(2, &[[1, 2, 3, 255]; 4]);
     let parts = [part([0, 0], [2, 1], [0, 0])];
     let layer = plain(&color, &parts);
     assert!(row(&[layer], 2).is_ok());
     assert!(row(&[], 2).is_ok());
+    assert!(row(&[layer; 32], 2).is_ok());
     assert_eq!(row(&[layer], 0), Err(FigureError::Empty));
-    assert_eq!(row(&[layer; 25], 2), Err(FigureError::TooManyLayers));
+    assert_eq!(row(&[layer; 33], 2), Err(FigureError::TooManyLayers));
     assert_eq!(row(&[layer], u32::MAX), Err(FigureError::TooLarge));
     let refused = Err(FigureError::InvalidLayer(1));
     // Wider than the frame.
@@ -415,6 +557,13 @@ fn invalid_figures_are_refused() {
         row(&[layer, marked], 2),
         Err(FigureError::UnknownArea { layer: 1, area: 5 })
     );
+    let refused = compose_figure(&Figure {
+        frame: [1, 1],
+        frames: 1,
+        layers: &[],
+        outline: Some(Outline::Shade(0)),
+    });
+    assert_eq!(refused, Err(FigureError::InvalidShade));
 }
 
 /// Four layers of noise in two frames. The browser package's tests make the
@@ -455,28 +604,37 @@ fn every_machine_makes_the_same_bytes() {
                 (area != index).then(|| Dye {
                     color: [area * 80, index * 60, 200],
                     material: materials[usize::from(area + index) % 3],
+                    level: [Dye::LEVEL, 62, 111, 230][usize::from(area ^ index)],
                 })
             }),
             ..plain(color, &parts)
         })
         .collect();
-    let figure = compose_figure(&Figure {
-        frame: [20, 18],
-        frames: 2,
-        layers: &layers,
-        outline: Some([9, 8, 7, 255]),
-    })
-    .unwrap();
-    // As a texture store keeps it.
-    let sides = [figure.width(), figure.height()].map(u32::to_le_bytes);
-    let envelope = [b"ATX1", &sides[0][..], &sides[1], figure.pixels()].concat();
-    let digest = Sha256::digest(envelope);
+    let digest = |outline| {
+        let figure = compose_figure(&Figure {
+            frame: [20, 18],
+            frames: 2,
+            layers: &layers,
+            outline,
+        })
+        .unwrap();
+        // As a texture store keeps it.
+        let sides = [figure.width(), figure.height()].map(u32::to_le_bytes);
+        let envelope = [b"ATX1", &sides[0][..], &sides[1], figure.pixels()].concat();
+        Sha256::digest(envelope)
+            .iter()
+            .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
+    };
     assert_eq!(
-        digest[..],
-        [
-            0x53, 0xe3, 0x6d, 0xc0, 0x77, 0x40, 0xa2, 0xca, 0xf7, 0x29, 0x7a, 0xba, 0x78, 0x16,
-            0xbf, 0xdc, 0x53, 0x2a, 0xfc, 0x90, 0xe5, 0x6c, 0x0c, 0x22, 0x41, 0xc9, 0x8d, 0x42,
-            0x1a, 0xd2, 0xa1, 0xb9
-        ]
+        digest(None),
+        "54db2cec9870752946236cfbed1b1968e2727fd5250f2e844638ee04179a1c0c"
+    );
+    assert_eq!(
+        digest(Some(Outline::Color([9, 8, 7, 255]))),
+        "9de23986ddf67b016fdefef7756558088312bc7136a0ef13ef956b6d3f1b02db"
+    );
+    assert_eq!(
+        digest(Some(Outline::Shade(165))),
+        "9cfdc550a1f052f31dc3edbbb89e3514e8d3c5baa833e43755e9d62732a597fc"
     );
 }
