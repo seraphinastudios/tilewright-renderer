@@ -9,12 +9,12 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::Error as ResourceError;
 use tilewright_render_world::{
-    AmbientField, Anchor, Animation, AnimationFrame, BlockShape, Camera, CliffArt, ContactShadow,
-    Cutaway, EaveShape, Flicker, FogField, FogStyle, Frame, GlowEffect, HeightField, Level, Light,
-    Lighting, Material, MoundShape, ObjectFace, Opening, Pane, Projection, RockKind, RockShape,
-    RockTile, RoundFog, Shadow, Shape, ShapeArt, ShapePlace, Side, Sky, SkyLight, SlopeLight,
-    Stretch, TextureRef, Visibility, Wall, WallField, WallShape, WallSide, Water, WorldObject,
-    WorldView, compile, shape_faces,
+    AmbientField, Anchor, Animation, AnimationFrame, BlockShape, Camera, Cap, CliffArt,
+    ContactShadow, Cutaway, EaveShape, Flicker, FogField, FogStyle, Frame, GlowEffect, HeightField,
+    Level, Light, Lighting, Material, MoundShape, ObjectFace, Opening, Pane, Projection, RockKind,
+    RockShape, RockTile, RoundFog, Shadow, Shape, ShapeArt, ShapePlace, Side, Sky, SkyLight,
+    SlopeLight, Stretch, TextureRef, Visibility, Wall, WallField, WallShape, WallSide, Water,
+    WorldObject, WorldView, compile, shape_faces,
 };
 use tilewright_scene::{
     Bloom, Digest256, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
@@ -910,6 +910,10 @@ pub fn faces_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewri
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: [0, 0],
+        wall_top: false,
+        tint: [1.0; 3],
+        limit: 2.0,
+        side: None,
     };
     let south = ObjectFace {
         light_tile: [0, 1],
@@ -1161,6 +1165,7 @@ fn shapes_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_sc
         top: art(texture),
         tiles,
         rise,
+        ..Material::new(art(texture), 1.0)
     };
     let stone = material(STONE, [1.5, 0.75], 21.0);
     let meadow = material(MEADOW, [2.0, 1.25], 9.0);
@@ -1177,6 +1182,7 @@ fn shapes_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_sc
         thickness: 0.25,
         material: stone,
         coping: None,
+        cap: None,
         soften: 0.25,
     };
     let window = WallSide::Opening(Box::new(Opening {
@@ -1227,6 +1233,9 @@ fn shapes_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_sc
             material: brick,
             sides: Some(stone),
             shades: heights.map(|height| if height > 20.0 { 1.25 } else { 1.0 }),
+            soften: 0.0,
+            wall_top: false,
+            cap: None,
         })
     };
     let eave = |side, ends, trim| {
@@ -1336,6 +1345,197 @@ fn shapes_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_sc
         });
     }
     Ok(view)
+}
+
+/// [`lit_world_scene`] with [`Lighting::facing`], its room under caps that stick
+/// out, a small fort, and a rough stump made by hand that stands back from its
+/// tile's edges. One stone picture serves all sides, dyed and brightened.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+#[allow(clippy::too_many_lines)] // Mostly literals.
+pub fn materials_world_scene(
+    width: u32,
+    height: u32,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = lit_world_view(width, height);
+    view.slope_light.strength = 0.75;
+    if let Some(lighting) = &mut view.lighting {
+        lighting.facing = true;
+    }
+    let art = |texture| ShapeArt {
+        texture: world_texture(texture),
+        // As for the cliffs of `terrain_world_scene`.
+        rect: Some(TextureRect {
+            x: 0,
+            y: 0,
+            width: 15,
+            height: 16,
+        }),
+    };
+    let stone = Material {
+        tiles: [1.5, 0.75],
+        dye: [1.0, 0.875, 0.625],
+        brightness: [1.25, 1.75, 1.0],
+        limit: 1.125,
+        ..Material::new(art(STONE), 21.0)
+    };
+    let boards = Material {
+        tiles: [2.0, 1.25],
+        dye: [1.75, 0.75, 0.5],
+        turn: true,
+        ..Material::new(art(MEADOW), 9.0)
+    };
+    let slab = Material {
+        tiles: [2.0, 2.0],
+        brightness: [1.5, 2.0, 1.25],
+        ..Material::new(art(STONE), 11.0)
+    };
+    let cap = |ends| Cap {
+        material: slab,
+        height: 5.0,
+        over: 0.0625,
+        ends,
+        shade: 0.375,
+        reach: 7.0,
+    };
+    let wall = |south, east, ends| {
+        Shape::Wall(WallShape {
+            south,
+            east,
+            height: 37.0,
+            base: 5.0,
+            thickness: 0.25,
+            material: stone,
+            coping: Some(boards),
+            cap: Some(cap(ends)),
+            soften: 0.25,
+        })
+    };
+    let hole = |low, arch| {
+        WallSide::Opening(Box::new(Opening {
+            span: [0.1875, 0.8125],
+            heights: [low, 31.0],
+            arch,
+            depth: 0.25,
+            panes: Vec::new(),
+            frame: None,
+        }))
+    };
+    let block = |height, south, east, cap: Option<Cap>| {
+        Shape::Block(BlockShape {
+            heights: [height; 4],
+            south: [south; 2],
+            east: [east; 2],
+            base: 3.0,
+            material: boards,
+            sides: Some(stone),
+            shades: [1.0; 4],
+            soften: 0.25,
+            wall_top: true,
+            cap,
+        })
+    };
+    let (end, along) = (WallSide::Joined, WallSide::Solid);
+    let mut things = Vec::new();
+    for (id, tile, shape) in [
+        (
+            200,
+            [2, 4],
+            wall(hole(11.0, 0.0), end.clone(), [false, true]),
+        ),
+        (201, [3, 4], wall(along.clone(), end.clone(), [false; 2])),
+        (202, [4, 4], wall(along.clone(), along.clone(), [false; 2])),
+        (203, [4, 2], wall(WallSide::Open, along, [true, false])),
+        (204, [4, 3], wall(end, hole(0.0, 9.0), [false; 2])),
+        (
+            205,
+            [5, 1],
+            block(34.0, 34.0, 20.0, Some(cap([true, false]))),
+        ),
+        (206, [6, 1], block(20.0, 0.0, 0.0, None)),
+        (207, [5, 2], block(34.0, 0.0, 0.0, Some(cap([false, true])))),
+    ] {
+        let place = ShapePlace {
+            tile,
+            projection: view.camera.projection,
+        };
+        let faces =
+            shape_faces(&place, &[shape]).map_err(|_| tilewright_scene::Error::InvalidValue)?;
+        things.push((id, tile, faces));
+    }
+    let face = |side, corners, normals| ObjectFace {
+        texture: world_texture(STONE),
+        rect: art(STONE).rect,
+        corners,
+        uvs: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        normals,
+        shade: [1.0, 1.0, 0.75, 0.75],
+        alpha: 1.0,
+        light_tile: if side == Side::South { [0, 1] } else { [1, 0] },
+        wall_top: false,
+        tint: [1.25, 1.0, 0.75],
+        limit: 1.0,
+        side: Some(side),
+    };
+    let ground = |side, corner| ObjectFace {
+        texture: world_texture(SAND),
+        rect: None,
+        shade: [0.75; 4],
+        ..face(
+            side,
+            [[0.0, 0.0, 0.0], corner, [1.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+            [[0.0, 0.0, 1.0]; 4],
+        )
+    };
+    let stump = vec![
+        ground(Side::South, [0.0, 1.0, 0.0]),
+        ground(Side::East, [1.0, 0.0, 0.0]),
+        face(
+            Side::South,
+            [
+                [0.125, 0.625, 26.0],
+                [0.75, 0.75, 22.0],
+                [0.875, 0.875, 0.0],
+                [0.0, 0.75, 0.0],
+            ],
+            [
+                [-1.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0],
+                [-1.0, 1.0, 0.0],
+            ],
+        ),
+        face(
+            Side::East,
+            [
+                [0.75, 0.75, 22.0],
+                [0.625, 0.125, 26.0],
+                [0.75, 0.0, 0.0],
+                [0.875, 0.875, 0.0],
+            ],
+            [
+                [1.0, 1.0, 1.0],
+                [1.0, -1.0, 1.0],
+                [1.0, -1.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+        ),
+    ];
+    things.push((208, [5, 5], stump));
+    for (id, tile, faces) in things {
+        view.objects.push(WorldObject {
+            faces,
+            ..WorldObject::new(
+                SemanticId(id),
+                tile,
+                4,
+                Anchor::Standing,
+                world_texture(STONE),
+            )
+        });
+    }
+    compiled(&view)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1893,6 +2093,10 @@ mod tests {
                     shade: [1.0; 4],
                     alpha: 1.0,
                     light_tile: [0, 0],
+                    wall_top: false,
+                    tint: [1.0; 3],
+                    limit: 2.0,
+                    side: None,
                 }],
                 ..WorldObject::new(SemanticId(1), [3, 3], 3, Anchor::Standing, half_art)
             }];

@@ -5,11 +5,13 @@
 
 mod bloom;
 mod grade;
+mod particles;
 mod vignette;
 mod water;
 
 pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
 pub use grade::{GradeMatrix, grade_rgba8};
+pub use particles::{check_particle_frames, draw_particle_rgba8, particle_rgba8};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use tilewright_scene::{

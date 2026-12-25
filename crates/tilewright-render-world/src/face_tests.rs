@@ -6,8 +6,8 @@
 use super::{
     Anchor, Animation, Camera, ContactShadow, Error, FogField, GlowEffect, HeightField, Lighting,
     MAXIMUM_OBJECT_FACES, Material, ObjectFace, Projection, RetainedWorld, Shape, ShapeArt,
-    ShapePlace, SlopeLight, TextureRef, Visibility, WallShape, WallSide, WorldObject, WorldUpdate,
-    WorldView, compile, shape_faces,
+    ShapePlace, Side, SlopeLight, TextureRef, Visibility, WallShape, WallSide, WorldObject,
+    WorldUpdate, WorldView, compile, shape_faces,
 };
 use std::sync::Arc;
 use tilewright_scene::{
@@ -65,6 +65,10 @@ pub(crate) fn south(height: f32) -> ObjectFace {
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: [0, 0],
+        wall_top: false,
+        tint: [1.0; 3],
+        limit: 2.0,
+        side: None,
     }
 }
 
@@ -252,6 +256,58 @@ fn the_slope_light_shades_faces_by_their_normals() {
     assert_eq!(shaded([[0.0, 3.0, 4.0]; 4], [2.0; 4], 1.0), [2.0; 4]);
 }
 
+/// A quad's colour only darkens, so what a tint brightens goes to its shade.
+#[test]
+fn a_tint_multiplies_the_art_and_may_brighten_it() {
+    let drawn = |tint, limit, shade, strength| {
+        let face = ObjectFace {
+            normals: [[0.0, 3.0, 4.0]; 4],
+            tint,
+            limit,
+            shade: [shade; 4],
+            ..south(40.0)
+        };
+        let mut view = view(vec![object(1, [2, 2], vec![face])]);
+        view.objects[0].tint = [1.0, 0.5, 0.25];
+        // Right towards the light: 1 + 0.25 strength.
+        (view.slope_light.toward, view.slope_light.strength) = ([0.0, 3.0, 4.0], strength);
+        let quad = quads(&view)[0];
+        assert!(quad.shade.iter().all(|shade| *shade == quad.shade[0]));
+        (
+            [0, 1, 2].map(|channel| quad.color[channel] * quad.shade[0]),
+            quad,
+        )
+    };
+    let near = |found: [f32; 3], wanted: [f32; 3]| {
+        let away = found.iter().zip(wanted).map(|(a, b)| (a - b).abs());
+        assert!(away.fold(0.0, f32::max) < 1e-6, "{found:?} {wanted:?}");
+    };
+    let (shown, quad) = drawn([1.0; 3], 2.0, 1.0, 0.0);
+    assert_eq!((quad.color, quad.shade), ([1.0, 0.5, 0.25, 1.0], [1.0; 4]));
+    near(shown, [1.0, 0.5, 0.25]);
+    let (shown, quad) = drawn([0.75, 0.5, 1.0], 2.0, 1.0, 0.0);
+    assert_eq!(quad.shade, [1.0; 4]);
+    near(shown, [0.75, 0.25, 0.25]);
+    let (shown, quad) = drawn([1.99, 1.0, 0.5], 2.0, 1.0, 0.0);
+    assert_eq!(quad.shade, [1.99; 4]);
+    near(shown, [1.99, 0.5, 0.125]);
+    near(drawn([0.0; 3], 2.0, 1.0, 0.0).0, [0.0; 3]);
+    // The limit bounds shade and slope light, and the tint counts after it.
+    let bright = drawn([1.0; 3], 2.0, 1.25, 0.5).0[0];
+    assert!(bright > 1.3, "{bright}");
+    near(
+        drawn([1.0; 3], 1.125, 1.25, 0.5).0,
+        [1.125, 0.5625, 0.281_25],
+    );
+    near(
+        drawn([1.5; 3], 1.125, 1.25, 0.5).0,
+        [1.6875, 0.843_75, 0.421_875],
+    );
+    near(drawn([1.0; 3], 1.125, 1.0, 0.0).0, [1.0, 0.5, 0.25]);
+    // Together they stay in a scene's bounds.
+    near(drawn([2.0; 3], 2.0, 1.5, 0.0).0, [2.0, 1.0, 0.5]);
+}
+
 #[test]
 fn a_face_shows_the_light_of_the_tile_it_names() {
     let outside = ObjectFace {
@@ -379,8 +435,10 @@ fn ground_in_front_keeps_clear_of_what_faces_cover() {
             top: art,
             tiles: [1.0; 2],
             rise: 40.0,
+            ..Material::new(art, 1.0)
         },
         coping: None,
+        cap: None,
         soften: 0.0,
     };
     let place = ShapePlace {
@@ -476,7 +534,7 @@ fn what_faces_do_not_do_is_refused() {
         vec![south(1.0); MAXIMUM_OBJECT_FACES + 1],
     ));
 
-    let changes: [fn(&mut ObjectFace); 16] = [
+    let changes: [fn(&mut ObjectFace); 23] = [
         |face| face.texture.id = ResourceId(0),
         |face| {
             face.rect = Some(TextureRect {
@@ -500,6 +558,13 @@ fn what_faces_do_not_do_is_refused() {
         |face| face.alpha = f32::NAN,
         |face| face.light_tile[0] = 9,
         |face| face.light_tile[1] = i8::MIN,
+        |face| face.tint[1] = 2.5,
+        |face| face.tint[2] = f32::NAN,
+        |face| face.limit = -0.5,
+        |face| face.limit = f32::NAN,
+        |face| face.side = Some(Side::North),
+        |face| face.side = Some(Side::West),
+        |face| (face.side, face.wall_top) = (Some(Side::South), true),
     ];
     for change in changes {
         let mut bad = wall();

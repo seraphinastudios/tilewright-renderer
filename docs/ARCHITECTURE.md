@@ -36,7 +36,8 @@ up to the same 8,192 bound; targets and textures beyond the device's bound are
 rejected with a typed error. All float inputs must be finite; color channels are
 within 0–1; zero identities/revisions and all-zero digests are rejected. Each
 (semantic ID, part) pair is unique, so one object may own several quads, and a
-scene names at most 4,096 distinct textures. Sorting is stable by layer, depth,
+scene names at most 4,096 distinct textures and holds at most 32,768
+[particles](SCENE.md#particles), whose bounds count as raster samples too. Sorting is stable by layer, depth,
 painter order, semantic ID, then part.
 
 ## Quads, rasterisation and effects
@@ -146,7 +147,9 @@ never depends on the order of earlier updates.
   of a tile it names, at most 8 tiles away, so the two sides of a wall can differ.
   That light carries the tile's fog, which fades at its edges as on the ground;
   the object as a whole is hidden while its own front tile is unseen. Faces
-  block no light themselves. What sprites have and faces do not (scale,
+  block no light themselves. A face's `tint` multiplies its art and its `limit`
+  bounds what `shade` and the slope light make of it. A quad's colour only
+  darkens, so a tint above 1 goes to the quad's shade. What sprites have and faces do not (scale,
   rotation, glow, contact shadow, showing through, double draw and animation)
   is rejected, not ignored.
 - **Shapes.** `shape_faces` turns walls, blocks, eaves, mounds and rock into such
@@ -159,6 +162,15 @@ never depends on the order of earlier updates.
   belongs to the tile behind. The foot of walls and blocks reaches
   `SEAM_BLEED_PX` below height 0, because ground art reaches that far past its
   tile; for the order of ground and objects it still stands at 0.
+  A material's `dye`, `brightness` for each side and `limit` become the tint,
+  shade and limit of its faces; `turn` swaps the two texture coordinates, so
+  whatever derives directions from them sees the art as it lies. Art that a page
+  mirrors itself instead needs a relief map made from the mirrored heights. A `Cap` is the
+  top part of a wall or level block, not on top of it, so heights and storeys
+  stay as they are. Its edges name their `side` and its top is a wall top, so
+  what sticks out past its tile keeps the light of the wall below. The side
+  goes on behind a cap, because the end of what sticks out is open beside
+  something higher.
 - **Rock.** A rock is built from the 3 × 3 tiles around it alone. Each point of
   its surface moves by an amount that follows from its place in the world and
   from what stands within three quarters of a tile of it, or on the tiles that
@@ -246,6 +258,39 @@ never depends on the order of earlier updates.
     shaft when it stands high enough. Where the caller has no upper level to
     draw, a level with floors alone still covers what is below. Rock with rock
     all around it shows its top.
+  - *Blocked tiles.* A solid tile shows the light in front of its sides towards
+    the viewer. Where those are solid too, as at the back corner of a fort,
+    it shows the lamplight of the next tile towards the viewer, diagonally in
+    isometric views and straight ahead from above: of an open one the nearest
+    corner, which its neighbours show there as well, and of a solid one that is
+    not blocked itself what that shows. From above its left and right must be
+    solid as well, or the side walls of a room would show the light outside its
+    front. It looks two tiles far, enough for 3 × 3 solid ones; behind that
+    nothing changes. The light of the sky and shares of ambient
+    light do not follow this, as the sky lights such a top from above.
+  - *Tops of walls.* A face marked as the top of a wall (`ObjectFace::wall_top`,
+    which wall shapes set on theirs) is not shaded by walls of its own level. It
+    goes evenly from the light on the ground to the sky's light above the walls
+    by its height in its storey, so a low wall in the shade stays nearly as dark
+    as its front, and one as high as its storey is shaded only by walls of the
+    levels above, by floors farther up or to the side and by taller objects.
+    Where a floor lies right over the storey, whichever level it belongs to,
+    the light at the top goes from the sky's light there towards the light on
+    the ground, if that is brighter, by how much light the floor stops: all the
+    way under a solid floor, 90 of 255 of it under one of opacity 90. Shadows of
+    objects do not take it below that share of the ground's own, shaded light.
+    So under a solid floor a top is never darker than the ground, also with
+    somebody on that floor, but it can change at once where the floor ends, as
+    at the edge of a terrace beside a taller house. A storey reaches up to the
+    next level, or to the sky's `wall_height` on the highest one. Lamps light
+    such a face as they do any, though one lower than its storey is lit as if
+    `fade_height` were at least the storey's height. A marked face above the top
+    of its storey, in a storey of no height or without a sky shows what all other
+    art does. The light on tops is kept beside a level's own, only for levels that
+    show one, and in room of its own, so it never makes other light coarser, and
+    where the camera is does not matter. Only in a view of more than 42 levels
+    with `facing` has a light field too few layers for it. There marked faces show
+    what all other art does.
   - *Object shadows.* An object with a `shadow` stands in the sky's light as an
     upright column, and shades the ground and what stands there, but not
     itself or the ground of its own level that it covers. Shadows fall as if the
@@ -292,9 +337,15 @@ never depends on the order of earlier updates.
     front row. Turned art on a larger footprint only roughly follows those
     sides, and where the two quads meet a texel can fall the other way. Up the
     art, lights fade to the chosen share at the chosen height. Emissive art and glows take none, so they stay bright.
+  - *Sides.* `ObjectFace::side` says which side of its object a face belongs to.
+    Its light is then looked up at the near edge of the tile it takes light from,
+    however far from there it lies and wherever its normals point, so rough
+    rock, a foot that stands back and a cap that sticks out show what a flat side
+    would, and neighbours agree where they meet. A level face with a side shows
+    all the light there, also that from behind, as the ground beside it does.
   - *Light in front.* The light of the ground before a wall includes what comes
     from behind the wall, through its windows. With `Lighting::facing`, upright
-    faces right behind the tile they take light from show only the lights in
+    faces right behind the tile they take light from, and all upright ones with a `side`, show only the lights in
     front of that line; one whose soft source crosses it counts in part, unless
     a wall there holds the source to one side as it does for shadows, and
     the sun or moon by the way it stands. Such faces need the light along two
@@ -600,6 +651,11 @@ groups are created only on cache misses, and consecutive quads of one texture
 with the same sampling, such as layered characters drawn from one atlas, share
 a draw call whether they draw the whole texture or different frames.
 
+Particles take 32 bytes each in a buffer of their own, and a draw call for each
+run. Their shader, pipeline and buffer are made when a scene first has some; a
+scene without any does no extra work. Runs split the batches of the quads around
+them.
+
 The following historical fill-cost measurements describe the 0.3 sampling
 implementation, before staged RGBA8 sampling and physical-coordinate UVs.
 Current performance evidence must be measured for the new implementation.
@@ -644,7 +700,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 10; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 11; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change

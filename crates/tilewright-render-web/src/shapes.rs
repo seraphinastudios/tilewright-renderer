@@ -10,9 +10,9 @@ use crate::{
     world::{OBJECT_FRAME_BYTES, Words, decode_frame, malformed, too_many},
 };
 use tilewright_render_world::{
-    BlockShape, EaveShape, Error, Frame, MAXIMUM_MOUND_STEPS, MAXIMUM_OBJECT_FACES, MAXIMUM_PANES,
-    Material, MoundShape, ObjectFace, Opening, Pane, Projection, RockKind, RockShape, RockTile,
-    Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
+    BlockShape, Cap, EaveShape, Error, Frame, MAXIMUM_MOUND_STEPS, MAXIMUM_OBJECT_FACES,
+    MAXIMUM_PANES, Material, MoundShape, ObjectFace, Opening, Pane, Projection, RockKind,
+    RockShape, RockTile, Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
 };
 
 /// Builds the faces of `count` shapes on `tile` and returns what follows them.
@@ -110,6 +110,10 @@ impl Reader<'_, '_> {
         Ok(Material {
             tiles: [across, down],
             rise,
+            dye: self.floats()?,
+            brightness: self.floats()?,
+            limit: self.floats::<1>()?[0],
+            turn: self.flag()?,
             south: self.art()?,
             east: self.art()?,
             top: self.art()?,
@@ -118,6 +122,21 @@ impl Reader<'_, '_> {
 
     fn optional_material(&mut self, there: bool) -> Result<Option<Material>, CodedError> {
         there.then(|| self.material()).transpose()
+    }
+
+    fn cap(&mut self) -> Result<Option<Cap>, CodedError> {
+        if !self.flag()? {
+            return Ok(None);
+        }
+        let [height, over, shade, reach] = self.floats()?;
+        Ok(Some(Cap {
+            height,
+            over,
+            shade,
+            reach,
+            ends: [self.flag()?, self.flag()?],
+            material: self.material()?,
+        }))
     }
 
     fn shape(&mut self) -> Result<Shape, CodedError> {
@@ -134,6 +153,7 @@ impl Reader<'_, '_> {
     fn wall(&mut self) -> Result<WallShape, CodedError> {
         let [height, base, thickness, soften] = self.floats()?;
         let coped = self.flag()?;
+        let cap = self.cap()?;
         let sides = [self.word()?, self.word()?];
         let material = self.material()?;
         let coping = self.optional_material(coped)?;
@@ -154,6 +174,7 @@ impl Reader<'_, '_> {
             thickness,
             material,
             coping,
+            cap,
             soften,
         })
     }
@@ -202,13 +223,19 @@ impl Reader<'_, '_> {
         let east = self.floats()?;
         let [base] = self.floats()?;
         let shades = self.floats()?;
+        let [soften] = self.floats()?;
+        let wall_top = self.flag()?;
         let sided = self.flag()?;
+        let cap = self.cap()?;
         Ok(BlockShape {
             heights,
             south,
             east,
             base,
             shades,
+            soften,
+            wall_top,
+            cap,
             material: self.material()?,
             sides: self.optional_material(sided)?,
         })
@@ -311,9 +338,9 @@ mod tests {
         world::{OBJECT_HEAD_BYTES, decode_objects, encode_object},
     };
     use tilewright_render_world::{
-        Anchor, BlockShape, EaveShape, Frame, MAXIMUM_OBJECT_FACES, Material, MoundShape, Opening,
-        Pane, Projection, RockKind, RockShape, RockTile, Shape, ShapeArt, ShapePlace, Side,
-        TextureRef, WallShape, WallSide, WorldObject, shape_faces,
+        Anchor, BlockShape, Cap, EaveShape, Frame, MAXIMUM_OBJECT_FACES, Material, MoundShape,
+        Opening, Pane, Projection, RockKind, RockShape, RockTile, Shape, ShapeArt, ShapePlace,
+        Side, TextureRef, WallShape, WallSide, WorldObject, shape_faces,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -348,8 +375,23 @@ mod tests {
         fn material(&mut self, material: &Material) {
             self.floats(&material.tiles);
             self.floats(&[material.rise]);
+            self.floats(&material.dye);
+            self.floats(&material.brightness);
+            self.floats(&[material.limit]);
+            self.word(material.turn.into());
             for art in [material.south, material.east, material.top] {
                 self.art(art);
+            }
+        }
+
+        fn cap(&mut self, cap: Option<&Cap>) {
+            self.word(cap.is_some().into());
+            if let Some(cap) = cap {
+                self.floats(&[cap.height, cap.over, cap.shade, cap.reach]);
+                for end in cap.ends {
+                    self.word(end.into());
+                }
+                self.material(&cap.material);
             }
         }
 
@@ -375,6 +417,7 @@ mod tests {
             self.word(1);
             self.floats(&[wall.height, wall.base, wall.thickness, wall.soften]);
             self.word(wall.coping.is_some().into());
+            self.cap(wall.cap.as_ref());
             for side in [&wall.south, &wall.east] {
                 self.word(match side {
                     WallSide::Open => 0,
@@ -404,7 +447,10 @@ mod tests {
                     self.floats(&block.east);
                     self.floats(&[block.base]);
                     self.floats(&block.shades);
+                    self.floats(&[block.soften]);
+                    self.word(block.wall_top.into());
                     self.word(block.sides.is_some().into());
+                    self.cap(block.cap.as_ref());
                     self.material(&block.material);
                     if let Some(sides) = &block.sides {
                         self.material(sides);
@@ -500,7 +546,7 @@ mod tests {
             east,
             top,
             tiles: [2.0, 1.5],
-            rise: 21.0,
+            ..Material::new(south, 21.0)
         };
         let other = Material {
             south: cut,
@@ -508,6 +554,10 @@ mod tests {
             top: cut,
             tiles: [0.5, 1.0],
             rise: 9.0,
+            dye: [0.5, 1.0, 1.75],
+            brightness: [1.25, 1.5, 0.75],
+            limit: 1.625,
+            turn: true,
         };
         let hole = Opening {
             span: [0.25, 0.75],
@@ -539,7 +589,15 @@ mod tests {
             frame: None,
             ..hole.clone()
         };
-        let wall = |south, east, coping| {
+        let cap = Cap {
+            material: other,
+            height: 4.0,
+            over: 0.125,
+            ends: [true, false],
+            shade: 0.25,
+            reach: 6.0,
+        };
+        let wall = |south, east, coping: Option<Material>| {
             Shape::Wall(WallShape {
                 south,
                 east,
@@ -548,6 +606,7 @@ mod tests {
                 thickness: 0.25,
                 material,
                 coping,
+                cap: coping.is_none().then_some(cap),
                 soften: 0.5,
             })
         };
@@ -560,6 +619,9 @@ mod tests {
             material,
             sides: Some(other),
             shades: [0.5, 1.0, 1.5, 2.0],
+            soften: 0.375,
+            wall_top: false,
+            cap: None,
         };
         let eave = |side, trim| {
             Shape::Eave(EaveShape {
@@ -617,7 +679,10 @@ mod tests {
             wall(WallSide::Open, WallSide::Open, None),
             Shape::Block(block),
             Shape::Block(BlockShape {
+                heights: [9.0; 4],
                 sides: None,
+                wall_top: true,
+                cap: Some(cap),
                 ..block
             }),
             eave(Side::North, None),
@@ -690,6 +755,17 @@ mod tests {
         assert!(pack(room).is_ok());
         let error = pack(room + 1).unwrap_err().message();
         assert!(error.contains("too many faces"), "{error}");
+
+        // What is wrong with a shape comes with its object's ID.
+        writer.0[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
+        let mut bytes = encode_object(&object(Vec::new()));
+        bytes[OBJECT_HEAD_BYTES - 4..OBJECT_HEAD_BYTES].copy_from_slice(&1_u32.to_le_bytes());
+        bytes.extend_from_slice(&writer.0);
+        let error = decode_objects(&bytes, &textures, SceneLimits::default()).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "invalid-world: object 1: a shape holds a value out of range"
+        );
     }
 
     /// A small record can build many faces, so one change is bounded as a whole.
@@ -712,9 +788,13 @@ mod tests {
                 top: art,
                 tiles: [1.0 / 31.0; 2],
                 rise: 1.0,
+                ..Material::new(art, 1.0)
             },
             sides: None,
             shades: [1.0; 4],
+            soften: 0.0,
+            wall_top: false,
+            cap: None,
         });
         let mut writer = Writer::default();
         writer.word(ISOMETRIC.0);
@@ -754,12 +834,19 @@ mod tests {
             (0, 1, 6, "unknown shape"),
             (0, 2, f32::NAN.to_bits(), "out of range"),
             (0, 6, 2, "unknown values"),
-            (0, 7, 4, "unknown side"),
-            (0, 9, 1.0e-20_f32.to_bits(), "too many faces"),
-            (0, 12, 9, "is not uploaded"),
-            (0, 20, 1, "unknown values"),
-            (0, 9 + 2 * 54 + 6, 5, "too many panes"),
-            (3, 15, 2, "unknown values"),
+            (0, 7, 2, "unknown values"),
+            (0, 8, 4, "unknown side"),
+            (0, 10, 1.0e-20_f32.to_bits(), "too many faces"),
+            (0, 13, 3.0_f32.to_bits(), "out of range"),
+            (0, 20, 2, "unknown values"),
+            (0, 21, 9, "is not uploaded"),
+            (0, 29, 1, "unknown values"),
+            (0, 10 + 2 * 62 + 6, 5, "too many panes"),
+            (2, 12, 2, "unknown values"),
+            (3, 15, 3.0_f32.to_bits(), "out of range"),
+            (3, 16, 2, "unknown values"),
+            (3, 17, 2, "unknown values"),
+            (3, 18, 2, "unknown values"),
             (6, 2, 4, "unknown side"),
             (9, 2, 9, "too many steps"),
             (9, 2, 0, "out of range"),

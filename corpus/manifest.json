@@ -668,6 +668,28 @@
       }
     },
     {
+      "name": "world-materials",
+      "width": 256,
+      "height": 192,
+      "clock_millis": 700,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 202,
+        "resource_requests": 5,
+        "uploaded_bytes": 13440,
+        "vertex_count": 1212,
+        "vertex_allocation_bytes": 164832,
+        "target_allocation_bytes": 540672
+      },
+      "digests": {
+        "rgba8": "6513c2f7fb5a69be162ad7238dbc140e2948748c0ded2ceee3290f6327129e5a",
+        "semantic_u32le": "3fad927426dae7c8d6c61b8a6a49864d68ba942bb03a726b0f0c2a9f38b74143",
+        "depth_i16le": "0f7dba0fc5b9353b571b35a65706f50ea8d2f3bfb4a288487af0c80cb6fab37c",
+        "coverage_u8": "d1e9b883674709f48e299355e2fb8180343a0145980ef73f251c01b884adf8d7"
+      }
+    },
+    {
       "name": "atlas-layered-characters",
       "width": 112,
       "height": 64,
@@ -687,6 +709,28 @@
         "semantic_u32le": "35de09d9ceaf67e04908320277eb9f86cd1bffe236d6c41b56d4a304183100c3",
         "depth_i16le": "9a7a519e0e25ca63e280709ace8f4da0932c10b5ca2c9abfd98562caa3b2be91",
         "coverage_u8": "d0428c6c2aa3cd276064506d4059c2a8cc8837b6cbbb0c5ad6568fffa9f5c959"
+      }
+    },
+    {
+      "name": "particles",
+      "width": 200,
+      "height": 120,
+      "clock_millis": 375,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 31,
+        "resource_requests": 1,
+        "uploaded_bytes": 16384,
+        "vertex_count": 186,
+        "vertex_allocation_bytes": 29440,
+        "target_allocation_bytes": 264000
+      },
+      "digests": {
+        "rgba8": "2da254e5b5a0bdb85d75a93f1e3b3b5dcc58199c750baf8f8d725b10c54a3adc",
+        "semantic_u32le": "8263a3a12a36eea16a0f689032ad00f2ac63e87ed2cc9cdc62cfe5a82c37af62",
+        "depth_i16le": "61f6db86087fe54075e50988e450f0a7289a41a830b348e8da0e6688a58488e5",
+        "coverage_u8": "2631e15a8bd84545cfc6b8796d03b8b115883be962a78fff46a55dc61c829905"
       }
     },
     {

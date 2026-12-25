@@ -73,6 +73,59 @@ pub struct Material {
     pub tiles: [f32; 2],
     /// Art pixels it covers up a wall before it repeats.
     pub rise: f32,
+    /// Colour that multiplies the art as it is stored, each channel from 0 to
+    /// [`MAXIMUM_SHADE`]; white leaves it alone.
+    pub dye: [f32; 3],
+    /// Brightness of what shows its south, east and top art, each from 0 to
+    /// [`MAXIMUM_SHADE`], so that one picture serves all sides however
+    /// differently [`crate::SlopeLight`] shades them.
+    pub brightness: [f32; 3],
+    /// The brightest that shapes, `brightness` and the slope light together make
+    /// it, before `dye` counts, up to [`MAXIMUM_SHADE`]. It keeps pale art from
+    /// turning white where the slope light changes.
+    pub limit: f32,
+    /// The art lies mirrored along its diagonal: what ran along runs down, or up
+    /// a wall. So one picture of boards serves both ways to lay them. `tiles` and
+    /// `rise` still say how much of the surface it covers.
+    pub turn: bool,
+}
+
+impl Material {
+    /// The same art on all sides, over one tile and `rise` art pixels, as it is.
+    #[must_use]
+    pub const fn new(art: ShapeArt, rise: f32) -> Self {
+        Self {
+            south: art,
+            east: art,
+            top: art,
+            tiles: [1.0, 1.0],
+            rise,
+            dye: [1.0; 3],
+            brightness: [1.0; 3],
+            limit: MAXIMUM_SHADE,
+            turn: false,
+        }
+    }
+}
+
+/// The uppermost stones of a wall or of a level block, which may stick out past
+/// it on the sides where it ends. They are part of its height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cap {
+    pub material: Material,
+    /// Art pixels its edge is high.
+    pub height: f32,
+    /// Tiles it sticks out, at most 1. It does so over ground in front that is
+    /// lower, over the inner side of a wall, and past an [`WallSide::Open`] end.
+    pub over: f32,
+    /// Whether it also does past the far ends, where nothing else tells it: the
+    /// block's side towards tile y − 1 or that end of an east wall, and the
+    /// side towards tile x − 1 or that end of a south wall.
+    pub ends: [bool; 2],
+    /// How much darker the wall is right under it, 0–1.
+    pub shade: f32,
+    /// Art pixels below it where that has faded to nothing.
+    pub reach: f32,
 }
 
 /// One side of a [`WallShape`].
@@ -107,6 +160,8 @@ pub struct WallShape {
     pub material: Material,
     /// Material of the top and of sills; `None` uses the wall's own.
     pub coping: Option<Material>,
+    /// Replaces the wall's plain top.
+    pub cap: Option<Cap>,
     /// How much darker the wall is at its foot than at its top, 0–1.
     pub soften: f32,
 }
@@ -174,6 +229,12 @@ pub struct BlockShape {
     pub sides: Option<Material>,
     /// Brightness of the top at each corner, as `heights`.
     pub shades: [f32; 4],
+    /// As [`WallShape::soften`], for the sides, down to the neighbours' heights.
+    pub soften: f32,
+    /// Marks its level top as [`ObjectFace::wall_top`], as walls do theirs.
+    pub wall_top: bool,
+    /// Replaces its top, which must be level, and is marked so too.
+    pub cap: Option<Cap>,
 }
 
 /// The side of a tile, by where it faces.
@@ -287,6 +348,11 @@ fn heights_ok(heights: &[f32]) -> bool {
         .all(|height| height.abs() <= MAXIMUM_FACE_HEIGHT)
 }
 
+fn level(heights: &[f32; 4]) -> bool {
+    let away = |height: &f32| f64::from(height - heights[0]).abs();
+    heights.iter().all(|height| away(height) < SLACK)
+}
+
 fn shades_ok(shades: &[f32]) -> bool {
     shades
         .iter()
@@ -299,14 +365,31 @@ fn positive(values: &[f32]) -> bool {
 
 impl Material {
     fn valid(&self) -> bool {
-        positive(&self.tiles) && positive(&[self.rise])
+        positive(&self.tiles)
+            && positive(&[self.rise])
+            && shades_ok(&self.dye)
+            && shades_ok(&self.brightness)
+            && shades_ok(&[self.limit])
+    }
+}
+
+impl Cap {
+    fn valid(&self) -> bool {
+        self.material.valid()
+            && positive(&[self.height])
+            && (0.0..=1.0).contains(&self.over)
+            && (0.0..=1.0).contains(&self.shade)
+            && heights_ok(&[self.height, self.reach])
+            && self.reach >= 0.0
     }
 
-    const fn side(&self, side: Side) -> ShapeArt {
-        match side {
-            Side::North | Side::South => self.south,
-            Side::East | Side::West => self.east,
-        }
+    /// Its shade on what it covers up to a height.
+    fn under(&self, top: f32) -> Option<Under> {
+        (self.shade > 0.0 && self.reach > 0.0).then(|| Under {
+            edge: f64::from(top) - f64::from(self.height),
+            reach: f64::from(self.reach),
+            shade: f64::from(self.shade),
+        })
     }
 }
 
@@ -322,6 +405,10 @@ impl Shape {
                     && block.material.valid()
                     && block.sides.is_none_or(|sides| sides.valid())
                     && shades_ok(&block.shades)
+                    && (0.0..=1.0).contains(&block.soften)
+                    && block
+                        .cap
+                        .is_none_or(|cap| cap.valid() && level(&block.heights))
             }
             Self::Eave(eave) => {
                 heights_ok(&[eave.height, eave.fall])
@@ -364,6 +451,9 @@ impl WallShape {
             && finite(&[self.base])
             && self.material.valid()
             && self.coping.is_none_or(|coping| coping.valid())
+            && self
+                .cap
+                .is_none_or(|cap| cap.valid() && cap.height <= self.height)
             && (0.0..=1.0).contains(&self.soften)
             && side_ok(&self.south)
             && side_ok(&self.east)
@@ -451,23 +541,63 @@ fn cell(points: &[Point], axis: usize, (first, count): (f64, f64), index: u16) -
     piece
 }
 
+/// The shade under a cap.
+#[derive(Clone, Copy)]
+struct Under {
+    /// The cap's lower edge, in art pixels as heights are.
+    edge: f64,
+    reach: f64,
+    shade: f64,
+}
+
 /// How a surface is drawn, all over.
 #[derive(Clone, Copy)]
 struct Look {
     art: ShapeArt,
+    dye: [f32; 3],
+    brightness: f64,
+    limit: f32,
+    turn: bool,
     light: [i8; 2],
+    side: Option<Side>,
+    under: Option<Under>,
     alpha: f32,
     /// It stands on the ground where its floor is at height 0.
     standing: bool,
+    wall_top: bool,
 }
 
 impl Look {
     const fn new(art: ShapeArt, light: [i8; 2]) -> Self {
         Self {
             art,
+            dye: [1.0; 3],
+            brightness: 1.0,
+            limit: MAXIMUM_SHADE,
+            turn: false,
             light,
+            side: None,
+            under: None,
             alpha: 1.0,
             standing: false,
+            wall_top: false,
+        }
+    }
+
+    /// Of what faces a side, or up.
+    fn of(material: &Material, faces: Option<Side>, light: [i8; 2]) -> Self {
+        let [south, east, top] = material.brightness.map(f64::from);
+        let (art, brightness) = match faces {
+            Some(Side::North | Side::South) => (material.south, south),
+            Some(Side::East | Side::West) => (material.east, east),
+            None => (material.top, top),
+        };
+        Self {
+            dye: material.dye,
+            brightness,
+            limit: material.limit,
+            turn: material.turn,
+            ..Self::new(art, light)
         }
     }
 
@@ -593,6 +723,17 @@ impl Builder {
     /// Adds a flat convex surface, cut where its pattern repeats.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn lay(&mut self, look: Look, points: &[Point]) -> Result<(), Error> {
+        let turned: Vec<_>;
+        let points = if look.turn {
+            let turn = |point: &Point| Point {
+                uv: [point.uv[1], point.uv[0]],
+                ..*point
+            };
+            turned = points.iter().map(turn).collect();
+            &turned
+        } else {
+            points
+        };
         let [columns, rows] = [0, 1].map(|axis| {
             let places = points.iter().map(|point| point.uv[axis]);
             let low = places.clone().fold(f64::INFINITY, f64::min);
@@ -643,10 +784,16 @@ impl Builder {
                     })
                 }),
                 normals: corners.map(|corner| corner.normal.map(|value| value as f32)),
-                shade: corners
-                    .map(|corner| corner.shade.clamp(0.0, f64::from(MAXIMUM_SHADE)) as f32),
+                shade: corners.map(|corner| {
+                    let shade = corner.shade * look.brightness;
+                    shade.clamp(0.0, f64::from(MAXIMUM_SHADE)) as f32
+                }),
                 alpha: look.alpha,
                 light_tile: look.light,
+                wall_top: look.wall_top,
+                tint: look.dye,
+                limit: look.limit,
+                side: look.side,
             });
         }
         Ok(())
@@ -681,7 +828,26 @@ impl Builder {
                 }
             })
             .collect();
-        self.lay(look, &points)
+        let Some(under) = look.under else {
+            return self.lay(look, &points);
+        };
+        // Where a height is in the pattern, which grows downwards.
+        let line = |up: f64| -(base + up) / f64::from(material.rise);
+        let low = under.edge - under.reach;
+        self.lay(look, &clip(&points, 1, line(low), 1.0))?;
+        let near = clip(&points, 1, line(low), -1.0);
+        let mut near = clip(&near, 1, line(under.edge), 1.0);
+        for point in &mut near {
+            point.shade *= 1.0 - under.shade * (point.at[2] - low) / under.reach;
+        }
+        self.lay(look, &near)?;
+        // It goes on behind the cap: beside something higher the end of what
+        // sticks out is open, and a cap may reach down to the foot.
+        let mut behind = clip(&points, 1, line(under.edge), -1.0);
+        for point in &mut behind {
+            point.shade *= 1.0 - under.shade;
+        }
+        self.lay(look, &behind)
     }
 
     /// A level piece, from its first corner to the opposite one.
@@ -713,6 +879,7 @@ impl Builder {
         let (thick, height) = (f64::from(wall.thickness), f64::from(wall.height));
         let soften = f64::from(wall.soften);
         let shade = |[_, up]: [f64; 2]| 1.0 - soften * (1.0 - up / height);
+        let under = wall.cap.and_then(|cap| cap.under(wall.height));
         // The end of the other side's wall is on the right of the south side
         // and on the left of the east one.
         for (side, what, end) in [
@@ -728,8 +895,9 @@ impl Builder {
                 WallSide::Open => end,
                 WallSide::Solid => [0.0, 1.0],
             };
+            let look = Look::of(&wall.material, Some(side), side.next());
             self.upright(
-                Look::new(wall.material.side(side), side.next()).standing(),
+                Look { under, ..look }.standing(),
                 &wall.material,
                 f64::from(wall.base),
                 (side, 0.0),
@@ -740,17 +908,70 @@ impl Builder {
         let stands = |side: &WallSide| matches!(side, WallSide::Solid | WallSide::Opening(_));
         let (south, east) = (stands(&wall.south), stands(&wall.east));
         let back = 1.0 - thick;
+        let over = wall.cap.map_or(0.0, |cap| f64::from(cap.over));
+        let past = |ends: bool| if ends { over } else { 0.0 };
+        let [north, west] = wall.cap.map_or([0.0; 2], |cap| cap.ends.map(past));
+        // Past the ends towards the viewer, unless another wall runs on.
+        let ends = [&wall.south, &wall.east].map(|side| !matches!(side, WallSide::Joined));
+        let [down, across] = ends.map(|end| 1.0 + past(end));
+        // The part that is on the inner side of the wall, and what is seen of
+        // its edges in front.
+        let inner = back - over;
         let areas = [
-            south.then_some([0.0, back, 1.0, 1.0]),
-            east.then_some([back, 0.0, 1.0, if south { back } else { 1.0 }]),
-            (!south && !east).then_some([back, back, 1.0, 1.0]),
+            south.then_some(([0.0 - west, inner, across, down], [true, ends[1]])),
+            east.then_some((
+                [inner, 0.0 - north, across, if south { inner } else { down }],
+                [ends[0] && !south, true],
+            )),
+            (!south && !east).then_some(([inner, inner, across, down], ends)),
         ];
         let coping = wall.coping.unwrap_or(wall.material);
-        for area in areas.into_iter().flatten() {
-            let look = Look::new(coping.top, [0, 0]);
+        for (area, edges) in areas.into_iter().flatten() {
+            if let Some(cap) = &wall.cap {
+                self.cap(cap, height, area, edges.map(|seen| seen.then_some(0.0)))?;
+                continue;
+            }
+            let look = Look {
+                wall_top: true,
+                ..Look::of(&coping, None, [0, 0])
+            };
             self.level(look, coping.tiles, area, height, CAP_SHADE)?;
         }
         Ok(())
+    }
+
+    /// A cap over an area, up to a height, with its edges towards the south and
+    /// the east where given how low they may reach.
+    fn cap(
+        &mut self,
+        cap: &Cap,
+        height: f64,
+        area: [f64; 4],
+        edges: [Option<f64>; 2],
+    ) -> Result<(), Error> {
+        let [left, top, right, bottom] = area;
+        for (side, floor, span, end) in [
+            (Side::South, edges[0], [left, right], bottom),
+            (Side::East, edges[1], [1.0 - bottom, 1.0 - top], right),
+        ] {
+            let Some(floor) = floor else {
+                continue;
+            };
+            let look = Look {
+                side: Some(side),
+                ..Look::of(&cap.material, Some(side), side.next())
+            };
+            let low = (height - f64::from(cap.height)).max(floor);
+            // Its art starts at its upper edge.
+            let place = (side, end - 1.0);
+            let edge = rectangle(span, [low, height]);
+            self.upright(look, &cap.material, -height, place, &edge, &|_| 1.0)?;
+        }
+        let look = Look {
+            wall_top: true,
+            ..Look::of(&cap.material, None, [0, 0])
+        };
+        self.level(look, cap.material.tiles, area, height, CAP_SHADE)
     }
 
     /// A side of a wall with a hole in it, from back to front.
@@ -775,7 +996,7 @@ impl Builder {
             } else {
                 [back, 1.0 - to, 1.0, 1.0 - from]
             };
-            let look = Look::new(coping.top, side.next());
+            let look = Look::of(&coping, None, side.next());
             self.level(look, coping.tiles, area, low, SILL_SHADE)?;
         }
         // The side of the hole the viewer sees faces the way the wall's other
@@ -793,7 +1014,7 @@ impl Builder {
                 ([back, 1.0], [JAMB_SHADE[1], JAMB_SHADE[0]])
             };
             self.upright(
-                Look::new(wall.material.side(jamb), side.next()),
+                Look::of(&wall.material, Some(jamb), side.next()),
                 &wall.material,
                 base,
                 (jamb, plane),
@@ -807,7 +1028,10 @@ impl Builder {
             self.arch(wall, side, opening, &curve)?;
         }
         self.fill(side, opening)?;
-        let look = Look::new(wall.material.side(side), side.next()).standing();
+        let look = Look {
+            under: wall.cap.and_then(|cap| cap.under(wall.height)),
+            ..Look::of(&wall.material, Some(side), side.next()).standing()
+        };
         let mut put = |outline: Outline<'_>| {
             self.upright(look, &wall.material, base, (side, 0.0), outline, shade)
         };
@@ -879,7 +1103,7 @@ impl Builder {
                     foot: false,
                 }
             });
-            self.lay(Look::new(material.side(jamb), side.next()), &points)?;
+            self.lay(Look::of(material, Some(jamb), side.next()), &points)?;
         }
         Ok(())
     }
@@ -893,7 +1117,7 @@ impl Builder {
             let light = if pane.inside { [0, 0] } else { side.next() };
             let look = Look {
                 alpha: pane.alpha,
-                ..Look::new(pane.material.side(side), light)
+                ..Look::of(&pane.material, Some(side), light)
             };
             let hole = rectangle(span, heights);
             let shade = f64::from(pane.shade);
@@ -918,7 +1142,7 @@ impl Builder {
             (span, [high - tall, high]),
             (span, [low, low + tall]),
         ];
-        let look = Look::new(frame.material.side(side), side.next());
+        let look = Look::of(&frame.material, Some(side), side.next());
         for (span, heights) in bars.iter().filter(|_| frame.bars).chain(&border) {
             let piece = rectangle(*span, *heights);
             self.upright(look, &frame.material, 0.0, plane, &piece, &|_| 1.0)?;
@@ -931,6 +1155,9 @@ impl Builder {
         let [north_west, north_east, south_east, south_west] = heights;
         let sides = block.sides.unwrap_or(block.material);
         let [east_far, east_near] = block.east.map(f64::from);
+        let soften = f64::from(block.soften);
+        // How low the sides that show reach.
+        let mut seen = [None; 2];
         for (side, tops, floors) in [
             (
                 Side::South,
@@ -941,10 +1168,31 @@ impl Builder {
         ] {
             let outline = between(tops, floors);
             if !outline.is_empty() {
-                let look = Look::new(sides.side(side), side.next()).standing();
+                seen[usize::from(side == Side::East)] = Some(floors[0].min(floors[1]));
+                let look = Look {
+                    under: block.cap.and_then(|cap| cap.under(block.heights[0])),
+                    ..Look::of(&sides, Some(side), side.next()).standing()
+                };
                 let base = f64::from(block.base);
-                self.upright(look, &sides, base, (side, 0.0), &outline, &|_| 1.0)?;
+                let shade = |[along, up]: [f64; 2]| {
+                    let [top, floor] = [tops, floors].map(|[a, b]| a + (b - a) * along);
+                    // 0 at the foot, also where the side runs out.
+                    let part = (up - floor) / (top - floor).max(SLACK);
+                    1.0 - soften * (1.0 - part.clamp(0.0, 1.0))
+                };
+                self.upright(look, &sides, base, (side, 0.0), &outline, &shade)?;
             }
+        }
+        if let Some(cap) = &block.cap {
+            let past = |sticks: bool| if sticks { f64::from(cap.over) } else { 0.0 };
+            let [north, west] = cap.ends.map(past);
+            let [south, east] = seen.map(|floor| 1.0 + past(floor.is_some()));
+            return self.cap(
+                cap,
+                heights[0],
+                [0.0 - west, 0.0 - north, east, south],
+                seen,
+            );
         }
         let corners: [_; 4] = std::array::from_fn(|index| {
             let [x, y] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]][index];
@@ -952,7 +1200,7 @@ impl Builder {
         });
         let bend = north_west + south_east - north_east - south_west;
         if bend.abs() < SLACK {
-            return self.slope(&block.material, &corners);
+            return self.slope(block, &corners);
         }
         // It folds through a corner that differs from three equal ones, as hips
         // and valleys do, and otherwise along the higher pair, as a ridge does.
@@ -968,14 +1216,14 @@ impl Builder {
             [[1, 2, 3], [1, 3, 0]]
         };
         for half in halves {
-            self.slope(&block.material, &half.map(|index: usize| corners[index]))?;
+            self.slope(block, &half.map(|index: usize| corners[index]))?;
         }
         Ok(())
     }
 
     /// A flat part of a block's top. Its pattern runs downhill, along the tile
     /// axis it falls more along.
-    fn slope(&mut self, material: &Material, corners: &[([f64; 3], f64)]) -> Result<(), Error> {
+    fn slope(&mut self, block: &BlockShape, corners: &[([f64; 3], f64)]) -> Result<(), Error> {
         let way = |to: usize| -> [f64; 3] {
             std::array::from_fn(|axis| {
                 let scale = if axis == 2 { self.side } else { 1.0 };
@@ -996,12 +1244,11 @@ impl Builder {
             (false, [_, down, _]) if down < -SLACK => Side::North,
             (false, _) => Side::South,
         };
-        let art = if level {
-            material.top
-        } else {
-            material.side(side)
+        let look = Look {
+            wall_top: level && block.wall_top,
+            ..Look::of(&block.material, (!level).then_some(side), [0, 0])
         };
-        let [across, down] = material.tiles.map(f64::from);
+        let [across, down] = block.material.tiles.map(f64::from);
         let points: Vec<_> = corners
             .iter()
             .map(|&(at, shade)| {
@@ -1024,7 +1271,7 @@ impl Builder {
                 }
             })
             .collect();
-        self.lay(Look::new(art, [0, 0]), &points)
+        self.lay(look, &points)
     }
 
     fn eave(&mut self, eave: &EaveShape) -> Result<(), Error> {
@@ -1056,11 +1303,11 @@ impl Builder {
                 foot: false,
             }
         });
-        self.lay(Look::new(eave.material.side(side), [0, 0]), &points)?;
+        self.lay(Look::of(&eave.material, Some(side), [0, 0]), &points)?;
         // On the far sides the trim faces away.
         if let (Some((trim, height)), Side::South | Side::East) = (eave.trim, side) {
             let height = f64::from(height);
-            let look = Look::new(trim.side(side), [0, 0]);
+            let look = Look::of(&trim, Some(side), [0, 0]);
             let outline = rectangle([left, right], [edge - height, edge]);
             // Its art starts at its upper edge.
             self.upright(look, &trim, -edge, (side, over), &outline, &|_| shade)?;

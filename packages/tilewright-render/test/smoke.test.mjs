@@ -149,7 +149,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { grade, warm, badGrade, mood, fogged, fogless, badFog } = result;
     const { through, litThrough, groundThrough } = result;
     const { pivots, flatPivots, stretchedPivot } = result;
-    const { faced, groundFaces, shaped, facing, rocky, badShape } = result;
+    const { faced, groundFaces, shaped, facing, rocky, materials, badShape } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
     // renders them to the manifest's exact digests.
     assert.deepEqual(iso.digests, corpusCase('world-iso-terrain').digests);
@@ -226,6 +226,8 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.equal(badShape, 'invalid-world');
     assert.deepEqual(facing.digests, corpusCase('world-facing').digests);
     assert.ok(facing.rgbaDifference <= 1, `RGBA differs by ${facing.rgbaDifference}`);
+    assert.deepEqual(materials.digests, corpusCase('world-materials').digests);
+    assert.ok(materials.rgbaDifference <= 1, `RGBA differs by ${materials.rgbaDifference}`);
     // Edges of rock run at any slope, and the software GPU rounds corners to
     // 1/16 px, so a few pixels on them show what is next to them (below).
     assert.deepEqual(rocky.digests, corpusCase('world-rock').digests);
