@@ -143,7 +143,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       return;
     }
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
-    const { iso, flat, changed, resized, levels, open, terrain } = result;
+    const { iso, flat, changed, resized, levels, open, terrain, surfaces } = result;
     const { lit, storeys, sky, skyless, contact, water, lake, relit, unlit } = result;
     const { bloom, dull, covered, badBloom } = result;
     const { grade, warm, badGrade, mood, fogged, fogless, badFog } = result;
@@ -169,6 +169,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     }
     const [apart, linked] = result.joined.map(({ cracks }) => cracks);
     assert.ok(apart > 0 && linked === 0, `${apart} pixels open without links, ${linked} with them`);
+    assert.deepEqual(surfaces.digests, corpusCase('world-surfaces').digests);
     assert.deepEqual(lit.digests, corpusCase('world-light').digests);
     assert.deepEqual(storeys.digests, corpusCase('world-light-storeys').digests);
     assert.deepEqual(sky.digests, corpusCase('world-light-sky').digests);
@@ -279,6 +280,11 @@ for (const backend of ['webgl2', 'webgpu']) {
       assert.ok(frame.depthEqual, `${name}: depth plane differs`);
       assert.ok(frame.coverageEqual, `${name}: coverage plane differs`);
     }
+    // Shadows and slope light change across this road, so a neighbouring texel
+    // can come out in a colour of its own.
+    assert.ok(surfaces.semanticEqual && surfaces.depthEqual && surfaces.coverageEqual);
+    context.diagnostic(`surfaces: ${surfaces.unmatched} pixels match nothing near them`);
+    assert.ok(surfaces.unmatched <= 32, `surfaces: ${surfaces.unmatched} pixels`);
     // Only bent ground may shift by a texel, and only where a sample lies
     // almost on a texel's edge.
     assert.ok(iso.shifted < 192 * 128 * 0.03 && changed.shifted < 192 * 128 * 0.03);
@@ -313,7 +319,10 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { picking } = result;
     assert.equal(picking.terrain.wrong, 0);
     assert.ok(picking.terrain.objects > 300 && picking.terrain.ground > 300);
-    assert.deepEqual(picking.hill, { object: 100, ground: { object: 25, tile: [3, 3], level: 0 } });
+    assert.deepEqual(picking.hill, { object: 100, ground: { object: 25, tile: [3, 3], level: 0, surface: 0 } });
+    assert.equal(picking.surfaces.wrong, 0);
+    assert.deepEqual(picking.road.ground, { object: 109, tile: [2, 4], level: 0, surface: 1 });
+    assert.deepEqual(picking.below.ground, { object: 48, tile: [5, 7], level: 0, surface: 0 });
     assert.deepEqual(picking.outside, [{}, {}, {}]);
     assert.equal(picking.invalid, 'invalid-argument');
     assert.equal(picking.resized, 'invalid-target');
@@ -343,7 +352,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       assert.ok(view.rgbaDifference <= 1, `${name}: RGBA differs by ${view.rgbaDifference}`);
       assert.ok(view.semanticEqual, `${name}: semantic plane differs`);
     }
-    const ground = { object: 6, tile: [1, 1], level: 0 };
+    const ground = { object: 6, tile: [1, 1], level: 0, surface: 0 };
     assert.deepEqual([whole.pixel, whole.picked], [[255, 0, 0, 255], { object: 100, ground }]);
     assert.deepEqual([beside.pixel, beside.picked.object], [[255, 255, 255, 255], 101]);
     assert.deepEqual([below.pixel, below.picked.object], [[255, 255, 255, 255], 101]);
