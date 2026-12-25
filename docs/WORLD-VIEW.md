@@ -179,6 +179,9 @@ linked therefore always meet along their whole edge:
   threshold. There the cliff runs out, and its faces narrow to nothing.
 - The slope light counts slopes between linked neighbours, not the cliffs
   between tiles that are linked only through others.
+- Isometric standing art without `faces` stands on the bent ground at the front
+  corner of its tile, not at the tile's own height: on a slope it moves by up
+  to one step, or two where the ground rises along both axes.
 
 ## Animation
 
@@ -297,7 +300,7 @@ Rust API (`tilewright-render-world` 0.10):
   `Quad.frame`.
 - A consumer that builds only `Animation::still`, as the editor's preview
   does with 0.9, needs no change beyond pinning every renderer crate to
-  `=0.28.0`; consumers that only pin the renderer crates, such as the shared
+  `=0.31.0`; consumers that only pin the renderer crates, such as the shared
   UI crates, bump their pins with it. Sheets, per-frame durations and modes are
   then available to it without a further renderer release.
 

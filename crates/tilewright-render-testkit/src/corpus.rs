@@ -32,6 +32,7 @@ mod tests {
             "world-top-down",
             "world-levels",
             "world-terrain",
+            "world-surfaces",
             "world-light",
             "world-light-storeys",
             "world-light-sky",

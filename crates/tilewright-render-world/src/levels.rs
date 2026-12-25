@@ -5,8 +5,8 @@
 //! of them: cutaways and fog.
 
 use crate::{
-    Anchor, Error, GroundKey, HeightField, MAXIMUM_HEIGHT_FIELD_CELLS, WorldObject, WorldView,
-    coordinate, unit,
+    Anchor, Error, GroundKey, HeightField, MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_SURFACES,
+    WorldObject, WorldView, coordinate, unit,
 };
 
 /// A storey above (positive) or below (negative) the base level 0, whose
@@ -116,13 +116,20 @@ pub(crate) fn heights_ok(field: &HeightField) -> Result<(), Error> {
     cells_ok(field.origin, field.width, field.height, field.heights.len())
 }
 
-/// Checks the levels, whose total cells are bounded with the base level's.
+/// Checks the levels and surfaces, whose total cells are bounded together.
 pub(crate) fn levels_ok(view: &WorldView) -> Result<(), Error> {
-    heights_ok(&view.heights)?;
-    let mut cells = view.heights.heights.len();
-    for level in view.levels.values() {
-        heights_ok(&level.heights)?;
-        cells += level.heights.heights.len();
+    if view.surfaces.len() > MAXIMUM_SURFACES {
+        return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+    }
+    if view.surfaces.keys().any(|(_, surface)| *surface == 0) {
+        return Err(Error::InvalidValue);
+    }
+    let mut cells = 0;
+    let levels = view.levels.values().map(|level| &level.heights);
+    let surfaces = view.surfaces.values().map(|heights| &**heights);
+    for heights in [&view.heights].into_iter().chain(levels).chain(surfaces) {
+        heights_ok(heights)?;
+        cells += heights.heights.len();
         if cells > MAXIMUM_HEIGHT_FIELD_CELLS {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
@@ -213,7 +220,7 @@ pub(crate) fn cut_away(view: &WorldView, objects: &[&WorldObject]) -> Result<Vec
     }
     let mut area = 0_u64;
     // The shape `GroundMarks` sorts, so the two share one sort's code.
-    let key = |[x, y]: [i64; 2]| -> (GroundKey, u32) { (((0, x), y), 0) };
+    let key = |[x, y]: [i64; 2]| -> (GroundKey, u32) { (((0, x), y, 0), 0) };
     let mut surface = Vec::new();
     for object in objects.iter().filter(|object| covers(object)) {
         area += u64::from(object.footprint[0]) * u64::from(object.footprint[1]);
@@ -233,7 +240,7 @@ pub(crate) fn cut_away(view: &WorldView, objects: &[&WorldObject]) -> Result<Vec
     reached[start] = true;
     let mut open = vec![start];
     while let Some(index) = open.pop() {
-        let (((_, x), y), _) = surface[index];
+        let (((_, x), y, _), _) = surface[index];
         for next in [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]] {
             if let Ok(next) = surface.binary_search(&key(next))
                 && !std::mem::replace(&mut reached[next], true)
