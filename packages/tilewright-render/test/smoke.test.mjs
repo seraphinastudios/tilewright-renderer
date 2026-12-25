@@ -390,9 +390,8 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual([result.fadeCodes, result.ghostGone], [new Array(7).fill('none'), true]);
     // Submitting the scene and the world, the world again elsewhere, the frame shown and its red.
     const [refused, drawn] = [['limit-exceeded', 'limit-exceeded'], ['none', 'none', 'none', true, 255]];
-    const [left, shown] = [[255, 0], [0, 255]];
     assert.deepEqual(result.limits, {
-      effects: [shown, left, shown, left, shown],
+      effects: [true, false, true, false, true],
       without: refused,
       fits: drawn,
       raised: drawn,
