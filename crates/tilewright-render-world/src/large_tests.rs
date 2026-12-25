@@ -269,7 +269,13 @@ fn strips_are_charged_alike_wherever_they_lie_and_not_much_more() {
         rotation_degrees: 20.0,
         ..thing(1, [1, 1], [2, 3], [130, 100])
     };
-    for (index, art) in [thing(1, [1, 1], [3, 2], [130, 100]), turned]
+    // By rounding, its sides are upright at some places only, and end in this
+    // strip or the next.
+    let on_its_side = WorldObject {
+        rotation_degrees: 270.0,
+        ..turned.clone()
+    };
+    for (index, art) in [thing(1, [1, 1], [3, 2], [130, 100]), turned, on_its_side]
         .into_iter()
         .enumerate()
     {
@@ -281,7 +287,7 @@ fn strips_are_charged_alike_wherever_they_lie_and_not_much_more() {
             plain.objects[0].footprint = [1, 1];
             let whole = charge(&plain);
             // Turned art has no rectangles.
-            let times = [3, 7][index];
+            let times = [3, 7, 7][index];
             assert!(
                 cost <= times * whole,
                 "{index} at {zoom}: {cost} for {whole}"
@@ -291,7 +297,9 @@ fn strips_are_charged_alike_wherever_they_lie_and_not_much_more() {
                 ..SceneLimits::default()
             };
             view.camera.center = [90.0, 3.0];
-            assert_eq!(charge(&view), cost, "{index} at {zoom}: out of view");
+            let away = charge(&view).abs_diff(cost);
+            let most = if index == 2 { cost / 100 } else { 0 };
+            assert!(away <= most, "{index} at {zoom}: {away} more or less");
             // A kept world is not checked again while the camera moves.
             let mut world = RetainedWorld::new(view.camera, limits);
             let update = WorldUpdate {

@@ -414,7 +414,8 @@ mod tests {
                 let at = usize::from(4 + footprint[1]) * 12 + 4;
                 heights[at] = heights[at].map(|height| height + 20);
                 let hidden = count(&ids) - count(&shown(&heights));
-                assert!(hidden > 900, "{footprint:?} {fall:?}: {hidden}");
+                let least = if fall == [6, 0] { 1_200 } else { 900 };
+                assert!(hidden > least, "{footprint:?} {fall:?}: {hidden}");
             }
         }
     }

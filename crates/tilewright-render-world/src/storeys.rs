@@ -646,12 +646,14 @@ impl Projector {
         }
         // What the pieces show is worked out from the whole.
         let quad = off_ties(quad, corners);
+        // Below a zoom of 1 every strip's corners may add a piece.
+        let spare = usize::from(self.zoom < 1.0);
         // An edge right between two strips may lie in either of them, and a
         // corner may add a piece. The third is a margin that no test holds: with
         // two, 1 of some 100,000 random worlds took one quad more than charged.
-        cutter.pieces += 3;
-        // Below a zoom of 1 every strip's corners may.
-        let spare = usize::from(self.zoom < 1.0);
+        // Below a zoom of 1 what every strip adds makes up for it, but not for
+        // the ends of large art.
+        cutter.pieces += if split { 3 } else { 3 - spare };
         let mut cost = 0_u64;
         let halves: &[&[usize]] = if flat(&quad, corners) {
             &[&[0, 1, 2, 3]]
@@ -662,10 +664,11 @@ impl Projector {
         for strip in &strips {
             let in_view = in_view(strip);
             for half in halves {
-                let shape: Vec<Point> = half
+                let mut shape: Vec<Point> = half
                     .iter()
                     .map(|corner| Point::corner(corners, *corner))
                     .collect();
+                strip.keep_between(&mut shape);
                 let wanted = |index: usize| match draw {
                     Part::LastPixels(side, slot, floor) => {
                         index == 1
@@ -680,7 +683,7 @@ impl Projector {
                     // The most each part takes wherever the lines end up.
                     let mut most = [(0, 0); 4];
                     for shift in [-SHIFT_PX, 0.0, SHIFT_PX] {
-                        let clear = !reaches(strip, edge + shift + SHIFT_PX);
+                        let clear = !skewed && !reaches(strip, edge + shift + SHIFT_PX);
                         let lines = (edge, shift);
                         let shapes = strip.shapes(shape.clone(), last_pixels, lines, sorted, clear);
                         for (index, (most, shape)) in most.iter_mut().zip(&shapes).enumerate() {
@@ -702,7 +705,7 @@ impl Projector {
                 if uncut || !in_view {
                     continue;
                 }
-                let clear = !reaches(strip, edge + SHIFT_PX);
+                let clear = !skewed && !reaches(strip, edge + SHIFT_PX);
                 let shapes = strip.shapes(shape, last_pixels, (edge, 0.0), sorted, clear);
                 for (index, shape) in shapes.iter().enumerate() {
                     let part = match index {
@@ -862,11 +865,11 @@ struct Strip {
 }
 
 impl Strip {
-    /// What a draw shows of a shape in this strip. With `sorted`, the art is
+    /// What a draw shows of a shape from this strip. With `sorted`, the art is
     /// large and this its last pixel: then the parts before, right at and
     /// behind the start of the ground that draws after the strip. Of the first,
     /// most is an upright rectangle, which costs half as much to draw and comes
-    /// on its own. It is only looked for if the strip is `clear` of floors. Both
+    /// on its own. It is only looked for in upright art `clear` of floors. Both
     /// lines lie `shift` lower than they do.
     fn shapes(
         &self,
@@ -901,12 +904,16 @@ impl Strip {
         [above, shape, band, lower]
     }
 
-    /// Keeps the part of a shape in this strip that a draw shows, with the
-    /// last pixels reaching `edge` to either side of the floor's edge.
-    fn cut(&self, shape: &mut Vec<Point>, last_pixels: bool, edge: f64) {
+    /// Keeps the part of a shape in this strip.
+    fn keep_between(&self, shape: &mut Vec<Point>) {
         let [left, right] = self.between;
         clip(shape, |[x, _]| x - left);
         clip(shape, |[x, _]| right - x);
+    }
+
+    /// Keeps the part of a shape from this strip that a draw shows, with the
+    /// last pixels reaching `edge` to either side of the floor's edge.
+    fn cut(&self, shape: &mut Vec<Point>, last_pixels: bool, edge: f64) {
         let Some([near, far]) = self.line else { return };
         let under = line([near, far]);
         if !last_pixels {

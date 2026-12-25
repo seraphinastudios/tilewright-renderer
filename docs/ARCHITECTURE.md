@@ -406,8 +406,8 @@ never depends on the order of earlier updates.
   close to a floor that cuts it, is charged a box for each triangle. A house of 5 × 4
   tiles with a picture of 220 × 260 pixels is charged 1.6 to 1.8 times the
   samples of the uncut picture, art of 2 × 2 tiles 1.9 to 2.3 times, turned art up
-  to 7 times. That house counts as 50 quads and the other as 18, so with the
-  default limits a world of 100 × 100 tiles holds some 2,400 such houses at zoom 1
+  to 7 times. That house counts as 42 quads and the other as 18, below a zoom of
+  1 as 64 and 22. With the default limits a world of 100 × 100 tiles holds some 2,400 such houses at zoom 1
   and 570 at zoom 2.
 
   Flat ground therefore no longer cuts standing art where its foot meets the
@@ -493,10 +493,14 @@ never depends on the order of earlier updates.
 
   Pieces count against the scene's quads, as many as the art may take in view
   and some to spare: a wall picture under a floor draws about 6 and counts 13.
-  Moving the camera alone never makes a world that was accepted fail. How much
-  is counted can differ a little with the place of the camera in the first
-  frame, though. With the default limits, a town of houses of 9 × 7 tiles, with
-  tiles of 48 × 24 and only what a screen shows of it, fits as far as this:
+  The spare ones are there so that moving the camera alone does not make a world
+  that was accepted fail; only one very close to a limit still may, with
+  unevenly shaded, turned or very wide art. How much is counted differs a little
+  with the place of the camera in the first frame, and below a zoom of 1 up to
+  about a third more is counted for the same objects, and half more for large art,
+  so a world close to the limit can fail when zoomed out. With the default limits, a town of evenly
+  shaded houses of 9 × 7 tiles, with tiles of 48 × 24 and only what a screen
+  shows of it, fits as far as this:
 
   | Screen | Zoom | Fits | Refused |
   |---|---|---|---|

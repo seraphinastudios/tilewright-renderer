@@ -828,6 +828,15 @@ fn ordinary_towns_fit_the_default_limits() {
         let drawn = scene.expect("the town fits").quads().len();
         assert!(drawn > uncut(&view).len(), "{size:?}, {storeys}, {faces}");
     }
+    // Nor does zooming out a little refuse what fits.
+    for (storeys, faces) in [(2, 3), (3, 2)] {
+        let mut view = town(full_hd, 1.0, storeys, faces);
+        for zoom in [1.0, 0.99, 0.75] {
+            view.camera.zoom = zoom;
+            let scene = compile(&view, SceneLimits::default());
+            assert!(scene.is_ok(), "{storeys}, {faces}, zoom {zoom}");
+        }
+    }
 }
 
 /// Faces of a sign that hangs between two heights.
