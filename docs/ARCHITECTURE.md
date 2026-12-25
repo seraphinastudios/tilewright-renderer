@@ -443,7 +443,10 @@ semantic ID, so a scene never depends on the order of earlier updates.
   ground in front: a table of 96 × 60 pixels 3 times, one of 96 × 30 5 times.
   Turned art costs up to 7 times, and all of it more below a zoom of 1. That
   house counts as 44 quads and art on 2 × 2 tiles as 20, below a zoom of 1 as up
-  to 68 and 33, and twice that if drawn twice. With the default limits a world
+  to 68 and 33, and twice that if drawn twice. Unevenly shaded faces, and in light
+  art that is turned but not by quarters, count for two triangles in each strip:
+  a picture of 48 × 144 pixels on 1 × 3 tiles counts as 14 quads upright, 24 at 90
+  degrees and 46 at 45, at a zoom of 1. With the default limits a world
   of 100 × 100 tiles holds some 2,400 such houses at zoom 1 and 570 at zoom 2.
 
   Flat ground therefore no longer cuts standing art where its foot meets the
@@ -528,7 +531,8 @@ semantic ID, so a scene never depends on the order of earlier updates.
   ground, on both sides of the overhead tile.
 
   Pieces count against the scene's quads, as many as the art may take in view and
-  some to spare: a wall picture under a floor draws about 6 and counts 13. The
+  some to spare: a wall picture under a floor draws about 6 and counts 13, and an
+  unevenly shaded wall face, which is cut as two triangles, counts 22. The
   spare ones are there so that moving the camera alone does not make a world that
   was accepted fail. How much is counted does not depend on where the camera is.
   Below a zoom of 1 more is counted for the same objects: up to about a third for

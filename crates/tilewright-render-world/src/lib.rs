@@ -1053,9 +1053,10 @@ impl std::error::Error for Error {}
 /// [`WorldObject::show_through`], and on top of that the most pieces that
 /// isometric standing art over several tiles takes, about 20 for 2 × 2 tiles,
 /// or art under a floor with [`WorldView::cut_at_floors`]: 12 for a wall
-/// picture), must fit [`SceneLimits::maximum_quads`]. An animation lists at
-/// most [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most
-/// twice [`SceneLimits::maximum_quads`] together, faces included, naming at
+/// picture, 21 for an unevenly shaded wall face), must fit
+/// [`SceneLimits::maximum_quads`]. An animation lists at most
+/// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
+/// [`SceneLimits::maximum_quads`] together, faces included, naming at
 /// most [`MAXIMUM_SCENE_TEXTURES`] distinct textures across every frame and
 /// face; frames that are rectangles of one texture name it once. A frame
 /// rectangle that is empty or leaves its texture, frame durations summing past
