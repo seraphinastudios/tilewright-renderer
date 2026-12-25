@@ -346,6 +346,8 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(ghost.pixel[0] > 100 && ghost.pixel[0] < 200 && ghost.pixel[2] > 100, `ghost ${ghost.pixel}`);
     assert.deepEqual(ghost.picked, { object: 6, ground });
     assert.deepEqual([gone.pixel, gone.picked], [[0, 0, 255, 255], { object: 6, ground }]);
+    // An outline with the picture's pivot and its own edge lies right around it.
+    assert.deepEqual(result.outlines, { apart: [], wrong: 36 });
     assert.deepEqual(result.fading, [true, false]);
     assert.deepEqual([result.fadeCodes, result.ghostGone], [new Array(7).fill('none'), true]);
     if (process.env.TILEWRIGHT_REQUIRE_WEBGPU !== '0') {

@@ -742,7 +742,14 @@ world.put({ id: 1900, tile: [12, 9], anchor: 'standing', rank: 6, pickable: fals
 
 It is `edge` pixels larger than the picture on each side. Standing art hangs from
 its bottom centre, so add `edge` to the picture's own vertical `offset`, times its
-`scale`. `minimumAlpha`, 128 by default, is what counts as part of the picture.
+`scale`.
+
+For a picture with a [`pivot`](#worlds) `[px, py]`, give the outline the pivot
+`[px + line.edge, py + line.edge]` and the same `offset` as the picture. That goes
+for flat ground too, and keeps the two together at every `scale` and at zooms such
+as 1.25, where without pivots they can lie a pixel apart.
+
+`minimumAlpha`, 128 by default, is what counts as part of the picture.
 
 ### Checking a PNG
 
