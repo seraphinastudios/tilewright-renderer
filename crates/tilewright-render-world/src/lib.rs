@@ -1037,7 +1037,8 @@ impl std::error::Error for Error {}
 ///
 /// Every object is validated, including objects the camera culls and
 /// animation frames the clock does not select, so whether a view compiles
-/// never depends on what is in view. Every quad an object produces must span
+/// never depends on what is in view, but for a few spare pieces of art that
+/// [`WorldView::cut_at_floors`] cuts. Every quad an object produces must span
 /// at most [`SceneLimits::maximum_dimension`] less one pixel on each axis,
 /// measured from its own geometry before culling.
 ///
@@ -1049,7 +1050,9 @@ impl std::error::Error for Error {}
 /// double-draw repeats would emit, counted before culling (a bent or
 /// unevenly shaded isometric tile emits 16, a glowing object 2,
 /// a contact shadow one more, a cliff
-/// face up to 65 and each of [`WorldObject::faces`] one, all of it once more with [`WorldObject::show_through`]),
+/// face up to 65 and each of [`WorldObject::faces`] one, all of it once more with [`WorldObject::show_through`],
+/// and on top of that the most pieces that art under a floor may take with
+/// [`WorldView::cut_at_floors`]: 12 for a wall picture),
 /// must fit
 /// [`SceneLimits::maximum_quads`]. An animation lists at most
 /// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
@@ -1137,7 +1140,7 @@ fn draw_order(
         .ok_or(Error::Scene(tilewright_scene::Error::LimitExceeded))?;
     validate(view, objects, known, limits)?;
     let projector = Projector::new(view, limits);
-    let cuts = projector.cuts(view, objects)?;
+    let cuts = projector.cuts(view, objects, limits.maximum_quads)?;
     let strips: AllStrips = (0_u32..)
         .zip(objects)
         .filter_map(|(index, object)| Some((index, projector.strips_of(view, object)?)))
@@ -2032,7 +2035,8 @@ impl Projector {
     /// The painter-order key of the last pixels of standing art under a floor
     /// over `tile`: right before that floor, which draws
     /// after the surface `after` if it is ground. Overhead art stands, and so
-    /// draws later than all of the object's level there.
+    /// draws later than all of the object's level there, but not always than
+    /// the ground of its own.
     fn last_pixels_key(
         &self,
         view: &WorldView,
@@ -2049,13 +2053,18 @@ impl Projector {
                 ..self.order_key(view, floor, (tile, 0), false, after)
             };
         }
+        let (after, phase) = if floor.level > object.level {
+            (0, 0)
+        } else {
+            (u16::MAX, 3)
+        };
         OrderKey {
             storey: 0,
             group: 1,
             primary: tile[0] + tile[1],
-            level: object.level,
-            after: u16::MAX,
-            phase: 3,
+            level: floor.level,
+            after,
+            phase,
             surface: 0,
             rank: 0,
             sub_layer: i16::MIN,
