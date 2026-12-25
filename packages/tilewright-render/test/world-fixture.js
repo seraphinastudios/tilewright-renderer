@@ -266,6 +266,39 @@ export function addShapes(world, textures) {
   }
 }
 
+const ROCKS = ['####S####', '#........', '.........', '.........', '........#', '#........', '##B......'];
+
+/** Turns `litWorld` into testkit's `rock_world_scene`. */
+export function addRock(world, textures) {
+  world.setSlopeLight({ strength: 0.75 });
+  const art = { texture: textures.get(STONE), frame: { x: 0, y: 0, width: 15, height: 16 } };
+  const material = { ...art, tiles: [1.5, 0.75], rise: 21 };
+  const kinds = {
+    '#': { kind: 'rock', top: 42 },
+    B: { kind: 'block', top: 30 },
+    S: { kind: 'south' },
+  };
+  const at = (x, y) => kinds[ROCKS[y]?.[x]] ?? {};
+  const shapes = {
+    rock: (x, y) => ({
+      ...{ ...art, kind: 'rock', soften: 0.25, topShade: 0.75, repeat: [61, 47] },
+      around: [-1, 0, 1].flatMap((down) => [-1, 0, 1].map((across) => at(x + across, y + down))),
+    }),
+    block: () => ({ kind: 'block', heights: [30, 30, 30, 30], material }),
+    south: () => ({ kind: 'wall', south: 'solid', east: 'joined', height: 42, material, soften: 0.25 }),
+  };
+  let id = 300;
+  ROCKS.forEach((row, y) => {
+    [...row].forEach((_, x) => {
+      const shape = shapes[at(x, y).kind]?.(x, y);
+      if (shape) {
+        world.put({ id, tile: [x, y], rank: 4, anchor: 'standing', shapes: [shape] });
+        id += 1;
+      }
+    });
+  });
+}
+
 /** Turns `litWorld` into testkit's `fog_world_scene`. */
 export function addRoundFog(world) {
   world.setRoundFog({ center: [4.75, 4], clear: 1, reach: 3.5, tint: [0.35, 0.35, 0.38], grayscale: 0.7 });

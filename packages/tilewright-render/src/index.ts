@@ -73,6 +73,8 @@ export type {
   OpeningFrameInput,
   OpeningInput,
   PaneInput,
+  RockShapeInput,
+  RockTileInput,
   ShapeArtInput,
   ShapeInput,
   WallShapeInput,

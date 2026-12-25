@@ -149,7 +149,7 @@ never depends on the order of earlier updates.
   block no light themselves. What sprites have and faces do not (scale,
   rotation, glow, contact shadow, showing through, double draw and animation)
   is rejected, not ignored.
-- **Shapes.** `shape_faces` turns walls, blocks, eaves and mounds into such
+- **Shapes.** `shape_faces` turns walls, blocks, eaves, mounds and rock into such
   faces, before anything is compiled, so the compiler knows only faces. It is
   pure, and its result depends on the shapes, the object's tile and the
   projection. A material's art repeats and is placed by world tile, so the
@@ -159,6 +159,17 @@ never depends on the order of earlier updates.
   belongs to the tile behind. The foot of walls and blocks reaches
   `SEAM_BLEED_PX` below height 0, because ground art reaches that far past its
   tile; for the order of ground and objects it still stands at 0.
+- **Rock.** A rock is built from the 3 × 3 tiles around it alone. Each point of
+  its surface moves by an amount that follows from its place in the world and
+  from what stands within three quarters of a tile of it, or on the tiles that
+  touch it. All tiles that share the point know that much, so they place it
+  alike, and a changed tile concerns only the nine around it. Points are whole
+  numbers (1/4096 of a tile, 1/64 of an art pixel). Outer corners draw in, inner
+  ones fill up, the foot is the widest part and the rim is broken; beside masonry and thin
+  walls all of that fades to nothing. Where ground of several heights or a block
+  touches one line of points, the line has a point at each, so no face ends
+  along the middle of another's edge. Rock draws back from its
+  edges and never reaches over the ground beside it. Light, sight and picking keep to tiles.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least

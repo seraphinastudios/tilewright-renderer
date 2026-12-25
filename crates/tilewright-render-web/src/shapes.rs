@@ -11,8 +11,8 @@ use crate::{
 };
 use tilewright_render_world::{
     BlockShape, EaveShape, Error, Frame, MAXIMUM_MOUND_STEPS, MAXIMUM_OBJECT_FACES, MAXIMUM_PANES,
-    Material, MoundShape, ObjectFace, Opening, Pane, Projection, Shape, ShapeArt, ShapePlace, Side,
-    WallShape, WallSide, shape_faces,
+    Material, MoundShape, ObjectFace, Opening, Pane, Projection, RockKind, RockShape, RockTile,
+    Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
 };
 
 /// Builds the faces of `count` shapes on `tile` and returns what follows them.
@@ -126,6 +126,7 @@ impl Reader<'_, '_> {
             2 => self.block().map(Shape::Block),
             3 => self.eave().map(Shape::Eave),
             4 => self.mound().map(Shape::Mound),
+            5 => self.rock().map(|rock| Shape::Rock(Box::new(rock))),
             _ => Err(malformed("unknown shape")),
         }
     }
@@ -257,6 +258,49 @@ impl Reader<'_, '_> {
             repeat: [across, down],
         })
     }
+
+    fn rock(&mut self) -> Result<RockShape, CodedError> {
+        // The world compiler refuses other grains.
+        let grain = u8::try_from(self.word()?).unwrap_or(0);
+        let [roughness, base, soften, top_shade] = self.floats()?;
+        let repeat = self.floats()?;
+        let margin = self.floats()?;
+        let art = self.art()?;
+        let mut around = [RockTile::default(); 9];
+        for tile in &mut around {
+            let what = self.word()?;
+            let [floor, top] = self.floats()?;
+            *tile = RockTile {
+                kind: match what & 0xff {
+                    0 => RockKind::Open,
+                    1 => RockKind::Rock,
+                    2 => RockKind::Block,
+                    3 => RockKind::South,
+                    4 => RockKind::East,
+                    5 => RockKind::Corner,
+                    _ => return Err(malformed("unknown tile beside a rock")),
+                },
+                floor,
+                top,
+                above: what & 0x100 != 0,
+                below: what & 0x200 != 0,
+            };
+            if what > 0x3ff {
+                return Err(malformed("a shape holds unknown values"));
+            }
+        }
+        Ok(RockShape {
+            around,
+            grain,
+            roughness,
+            base,
+            soften,
+            top_shade,
+            art,
+            repeat,
+            margin,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -268,8 +312,8 @@ mod tests {
     };
     use tilewright_render_world::{
         Anchor, BlockShape, EaveShape, Frame, MAXIMUM_OBJECT_FACES, Material, MoundShape, Opening,
-        Pane, Projection, Shape, ShapeArt, ShapePlace, Side, TextureRef, WallShape, WallSide,
-        WorldObject, shape_faces,
+        Pane, Projection, RockKind, RockShape, RockTile, Shape, ShapeArt, ShapePlace, Side,
+        TextureRef, WallShape, WallSide, WorldObject, shape_faces,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -392,6 +436,19 @@ mod tests {
                     self.art(mound.art);
                     self.floats(&mound.heights);
                     self.floats(&mound.shades);
+                }
+                Shape::Rock(rock) => {
+                    self.word(5);
+                    self.word(rock.grain.into());
+                    self.floats(&[rock.roughness, rock.base, rock.soften, rock.top_shade]);
+                    self.floats(&rock.repeat);
+                    self.floats(&rock.margin);
+                    self.art(rock.art);
+                    for tile in &rock.around {
+                        let flags = u32::from(tile.above) << 8 | u32::from(tile.below) << 9;
+                        self.word(flags | tile.kind as u32);
+                        self.floats(&[tile.floor, tile.top]);
+                    }
                 }
             }
         }
@@ -524,6 +581,36 @@ mod tests {
             art: cut,
             repeat: [17.0, 13.0],
         };
+        let mut around = [
+            RockKind::Open,
+            RockKind::Rock,
+            RockKind::Block,
+            RockKind::South,
+            RockKind::Rock,
+            RockKind::East,
+            RockKind::Corner,
+            RockKind::Open,
+            RockKind::Rock,
+        ]
+        .map(|kind| RockTile {
+            kind,
+            floor: 2.0,
+            top: 31.0,
+            ..RockTile::default()
+        });
+        around[1].above = true;
+        around[8].below = true;
+        let rock = RockShape {
+            around,
+            grain: 4,
+            roughness: 1.5,
+            base: 7.0,
+            soften: 0.5,
+            top_shade: 0.75,
+            art: cut,
+            repeat: [19.0, 23.0],
+            margin: [5.0, 3.0],
+        };
         vec![
             wall(holed(hole), WallSide::Joined, Some(other)),
             wall(WallSide::Solid, holed(plain), None),
@@ -542,6 +629,7 @@ mod tests {
                 ..mound.clone()
             }),
             Shape::Mound(mound),
+            Shape::Rock(Box::new(rock)),
         ]
     }
 
@@ -663,7 +751,7 @@ mod tests {
         for (index, word, value, message) in [
             (0, 0, 0, "out of range"),
             (0, 1, 0, "unknown shape"),
-            (0, 1, 5, "unknown shape"),
+            (0, 1, 6, "unknown shape"),
             (0, 2, f32::NAN.to_bits(), "out of range"),
             (0, 6, 2, "unknown values"),
             (0, 7, 4, "unknown side"),
@@ -675,6 +763,10 @@ mod tests {
             (6, 2, 4, "unknown side"),
             (9, 2, 9, "too many steps"),
             (9, 2, 0, "out of range"),
+            (11, 2, 3, "out of range"),
+            (11, 2, 257, "out of range"),
+            (11, 28, 6, "unknown tile"),
+            (11, 28, 0x400, "unknown values"),
         ] {
             let error = refused(index, word, value);
             assert!(error.contains(message), "{index} {word}: {error}");

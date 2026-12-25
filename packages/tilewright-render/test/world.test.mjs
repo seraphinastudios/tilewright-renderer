@@ -340,7 +340,17 @@ test('shapes are packed last, with what they leave out filled in', () => {
   const block = { kind: 'block', heights: [1, 1, 1, 1], material };
   const eave = { kind: 'eave', side: 'south', over: 0.25, material };
   const mound = { kind: 'mound', steps: 1, heights: new Array(16).fill(1), texture, repeat: [9, 9] };
-  records(() => world.put(thing(3, [{ ...wall, east: opening }, block, eave, mound])));
+  const own = { kind: 'rock', top: 40, above: true };
+  const around = [{}, {}, {}, { kind: 'east', floor: 3 }, own, {}, {}, {}, { kind: 'block', top: 9 }];
+  const rock = { kind: 'rock', around, texture, repeat: [9, 9] };
+  ({ floats, words } = records(() => world.put(thing(3, [rock]))));
+  assert.deepEqual([words[start + 1], words[start + 2]], [5, 2]);
+  assert.deepEqual([...floats.slice(start + 3, start + 11)], [1, 0, Math.fround(0.2), 1, 9, 9, 0, 0]);
+  const tiles = start + 11 + FRAME / 4;
+  assert.equal(words.length, tiles + 27);
+  assert.deepEqual([3, 4, 8, 0].map((tile) => words[tiles + tile * 3]), [4, 0x101, 2, 0]);
+  assert.deepEqual([...floats.slice(tiles + 10, tiles + 12), floats[tiles + 14]], [3, 0, 40]);
+  records(() => world.put(thing(3, [{ ...wall, east: opening }, block, eave, mound, rock])));
   for (const shape of [
     { ...wall, south: 'closed' },
     { ...wall, height: undefined },
@@ -354,6 +364,11 @@ test('shapes are packed last, with what they leave out filled in', () => {
     { ...mound, steps: 9 },
     { ...mound, steps: 2 },
     { ...mound, shades: [1] },
+    { ...rock, around: around.slice(1) },
+    { ...rock, around: [...around.slice(1), { kind: 'tree' }] },
+    { ...rock, around: [...around.slice(1), { kind: 'rock' }] },
+    { ...rock, grain: 5 },
+    { ...rock, repeat: 9 },
     { kind: 'cone', material },
   ]) {
     refused(() => world.put(thing(4, [shape])));

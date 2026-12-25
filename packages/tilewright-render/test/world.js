@@ -23,6 +23,7 @@ import {
   addShowThrough,
   addContacts,
   addFaces,
+  addRock,
   addShapes,
   addLevels,
   addPivots,
@@ -366,6 +367,10 @@ async function run() {
   const wide = { kind: 'eave', side: 'south', over: 2, material: { texture: textures.get(106), rise: 1 } };
   built.update(201, { shapes: [wide] });
   const badShape = await codeOf(() => renderer.submitWorld(built));
+  const craggy = litWorld(renderer, textures);
+  addRock(craggy, textures);
+  renderer.submitWorld(craggy, { clockMillis: 700 });
+  const rocky = await comparison(renderer);
   renderer.resize(255, 190);
 
   // The interface draws over a scene's bloom.
@@ -458,6 +463,7 @@ async function run() {
     groundFaces,
     shaped,
     facing,
+    rocky,
     badShape,
     terrain,
     joined,

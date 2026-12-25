@@ -581,13 +581,22 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   | `wall` | A wall on the tile's front edges: its `south` side, its `east` side, both for an outside corner, or neither for the post of an inside one. A side is `solid` or has an opening with an optional arch, frame and panes. `joined` says that another tile's wall hides this one's end. |
   | `block` | A solid whose top has a height at each corner: level, slope, ridge, hip or valley. Its sides show down to the heights given for its neighbours. |
   | `eave` | The edge of a roof, past the tile. Roofs are blocks with eaves around them. |
-  | `mound` | Rock or other rough ground: a mesh of heights. |
+  | `mound` | Low, rough ground: a mesh of heights. |
+  | `rock` | Natural rock that fills its tile, such as a cave's wall, a cliff or a pillar. The renderer rounds it, roughens it and joins it to its neighbours. |
 
   A material's art repeats, and is placed by its tile in the world, so it
   runs on from one object to the next: `tiles` says how many tiles it covers
   first, and `rise` how many art pixels up a wall. Each repeat an object shows
   costs a face more, so art that covers several tiles is cheaper than small art,
-  and looks less regular. A `mound`'s art lies flat on the screen instead, so that it never stretches.
+  and looks less regular. The art of `mound` and `rock` lies flat on the screen instead, so that it never stretches.
+  A `rock` is told what stands on the nine tiles `around` it: open ground, rock,
+  a block of masonry, or a thin wall or door on an edge, with their heights above
+  its own object's base. Neighbours meet exactly if they are told the same, and
+  have the same `grain` and `roughness`. So when a tile changes, `update` the
+  rocks on the nine tiles around it. Rock never reaches over the ground
+  beside it; it draws back, so put ground under it too. Give rocks on raised ground or in a higher
+  storey the height of their object as `base`. Its bumps are only drawn:
+  give its tile a full body in `setWalls`, as for a block.
   An opening belongs to one tile: at the tile's edge the wall still shows its
   thickness, so openings of two tiles do not join into one. One submit builds at
   most 1,048,576 faces from shapes (`limit-exceeded`). `setProjection` with other
@@ -671,6 +680,7 @@ down, its rise, and its art for south, east and top.
 | block | 2; 4 heights; 2 south, 2 east; base; 4 shades; flag for sides; material; sides, if any |
 | eave | 3; side (0 north, 1 east, 2 south, 3 west); height, over, fall, 2 ends, shade, trim height; flag for trim; material; trim, if any |
 | mound | 4; steps (`u32`); relief; 2 repeats; flag for shades; art; `(steps + 3)²` heights; `(steps + 1)²` shades, if any |
+| rock | 5; grain (`u32`); roughness, base, soften, top shade; 2 repeats; 2 margins; art; for each of the nine tiles a word (0 open, 1 rock, 2 block, 3 south, 4 east, 5 corner; bit 8 above, bit 9 below), its floor and its top |
 
 ## Page helpers
 

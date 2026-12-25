@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Shapes of world objects: walls, blocks, eaves and mounds, described by what
- * stands there and what it is made of. The renderer turns them into faces.
+ * Shapes of world objects: walls, blocks, eaves, mounds and rock, described by
+ * what stands there and what it is made of. The renderer turns them into faces.
  */
 
 import { TilewrightError } from './errors.js';
@@ -17,6 +17,7 @@ const FRAME_WORDS = 17;
 const SHAPE_SIDES = { north: 0, east: 1, south: 2, west: 3 } as const;
 const WALL_SIDES = { open: 0, joined: 1, solid: 2 } as const;
 const OPENING_SIDE = 3;
+const ROCK_KINDS = { open: 0, rock: 1, block: 2, south: 3, east: 4, corner: 5 } as const;
 const NOTHING: Point = [0, 0];
 
 /** A texture, or the part of one that `frame` names. */
@@ -187,7 +188,63 @@ export interface MoundShapeInput extends ShapeArtInput {
   readonly repeat: Point;
 }
 
-export type ShapeInput = WallShapeInput | BlockShapeInput | EaveShapeInput | MoundShapeInput;
+/** What stands on one of the tiles a rock knows. */
+export interface RockTileInput {
+  /**
+   * `open` ground, the default; `rock`; a `block` of something flat, such as
+   * masonry, that fills its tile; or ground with a thin wall or a door on its
+   * `south` edge, its `east` edge or both, a `corner`. Rock beside something flat
+   * is flat there.
+   */
+  readonly kind?: keyof typeof ROCK_KINDS;
+  /** Its ground, in art pixels above the base of the rock's own object; 0 by default. */
+  readonly floor?: number;
+  /** The top of rock or a block, in the same way; needed for those. */
+  readonly top?: number;
+  /** Rock that goes on in the storey above, so its top is level. */
+  readonly above?: boolean;
+  /** Rock that goes on in the storey below, so it has no wider foot. */
+  readonly below?: boolean;
+}
+
+/**
+ * Natural rock that fills its tile: a wall of a cave, a cliff or a pillar. It
+ * draws back unevenly by its place in the world, but never reaches over the
+ * ground beside it, so it repeats nowhere, and neighbours make one surface. Give all of them
+ * the same `grain` and `roughness`, and the same facts about each tile. When a
+ * tile changes, the rocks on the nine tiles around change with it.
+ */
+export interface RockShapeInput extends ShapeArtInput {
+  readonly kind: 'rock';
+  /**
+   * The nine tiles around, row by row from (x - 1, y - 1). The middle one is the
+   * rock's own.
+   */
+  readonly around: readonly RockTileInput[];
+  /** Squares along each side: 1, 2 or 4. 2, the default, gives about 10 faces a tile. */
+  readonly grain?: number;
+  /** 0 to 2; 1, the default, is natural rock, and 0 only rounds corners. */
+  readonly roughness?: number;
+  /**
+   * Art pixels its object's base lies above where the rock's pattern starts, 0
+   * by default: the height of its ground and of the storeys below, so that rocks
+   * on other ground meet.
+   */
+  readonly base?: number;
+  /** How much darker its sides are at the foot than at the top, 0 to 1; 0.2 by default. */
+  readonly soften?: number;
+  /** Brightness of the top, 0 to 2; 1 by default. */
+  readonly topShade?: number;
+  /** Art pixels on screen, across and down, before the art repeats. */
+  readonly repeat: Point;
+  /**
+   * Art pixels on screen that the art goes on after that, as it starts; 0 by
+   * default. Faces that fit are not cut where it repeats.
+   */
+  readonly margin?: Point;
+}
+
+export type ShapeInput = WallShapeInput | BlockShapeInput | EaveShapeInput | MoundShapeInput | RockShapeInput;
 
 /** Writes the 17 words that name a frame's art; `docs/WEB.md` documents them. */
 export function writeFrame(words: Uint32Array, base: number, frame: FrameInput): void {
@@ -357,6 +414,25 @@ function packMound(words: Words, mound: MoundShapeInput): void {
   }
 }
 
+function packRock(words: Words, rock: RockShapeInput): void {
+  const { roughness = 1, base = 0, soften = 0.2, topShade = 1, around } = rock;
+  if (!Array.isArray(around) || around.length !== 9) {
+    throw new TilewrightError('invalid-argument', 'around must be nine tiles');
+  }
+  words.word(5);
+  words.word(integer(rock.grain ?? 2, 'grain', 1, 4));
+  words.numbers('rock roughness, base, soften and top shade', [roughness, base, soften, topShade]);
+  words.numbers('repeat', rock.repeat, 2);
+  words.numbers('margin', rock.margin ?? NOTHING, 2);
+  words.art(rock);
+  for (const tile of around as readonly RockTileInput[]) {
+    const kind = side(ROCK_KINDS, tile.kind ?? 'open');
+    const solid = kind === ROCK_KINDS.rock || kind === ROCK_KINDS.block;
+    words.word(kind | (tile.above ? 0x100 : 0) | (tile.below ? 0x200 : 0));
+    words.numbers('floor and top beside a rock', [tile.floor ?? 0, (solid ? tile.top : 0) as number]);
+  }
+}
+
 /** The word for the tiles that shapes are built for. */
 export function tilesWord(projection: Projection): number {
   return projection.kind === 'isometric'
@@ -386,6 +462,9 @@ export function packShapes(shapes: readonly ShapeInput[], projection: Projection
         break;
       case 'mound':
         packMound(words, shape);
+        break;
+      case 'rock':
+        packRock(words, shape);
         break;
       default:
         throw new TilewrightError('invalid-argument', `unknown shape ${String((shape as ShapeInput).kind)}`);
