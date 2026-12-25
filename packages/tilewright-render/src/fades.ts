@@ -144,7 +144,7 @@ export class Fades {
         const { alpha, shadow, doubleDraw } = fade;
         this.#world.update(id, {
           alpha: alpha * part,
-          ...(part === 1 && doubleDraw && { doubleDraw }),
+          ...(!fade.going && part === 1 && doubleDraw && { doubleDraw }),
           ...(shadow && step !== fade.step && { shadow: this.#shadow(shadow, step) }),
         });
         fade.part = part;

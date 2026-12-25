@@ -264,3 +264,25 @@ test('an object has its own alpha when it goes, and fades as long as the default
   assert.equal(fades.frame(250), false);
   assert.equal(world.size, 0);
 });
+
+test('an object that goes before a frame saw it whole is not drawn twice again', () => {
+  const { fake, world, submit, fades } = start({ millis: 250 });
+  // As the renderer does: art drawn twice must be opaque.
+  fake.fail = () => {
+    const { doubleDraw, alpha = 1 } = world.get(1) ?? {};
+    return doubleDraw && alpha < 1 ? new Error('invalid-world: translucent') : undefined;
+  };
+  world.put(object(2));
+  fades.show(object(1, { doubleDraw: true }), 0);
+  fades.frame(240);
+  submit();
+  fades.hide(1, 256);
+  fades.hide(2, 256);
+  for (const now of [256, 272]) {
+    fades.frame(now);
+    assert.equal(world.get(1).doubleDraw, false);
+    submit();
+  }
+  near(world.get(1).alpha, 1 - 16 / 250);
+  near(world.get(2).alpha, 1 - 16 / 250);
+});

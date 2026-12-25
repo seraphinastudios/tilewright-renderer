@@ -689,8 +689,9 @@ renderer.submitWorld(world, { clockMillis: Math.floor(now) });
 - `World.update` may change an object that fades, but not its `alpha`, `shadow`,
   `pickable` or `doubleDraw`; `show` it again for those. `doubleDraw` is off meanwhile.
 - `millis: 0` turns fading off, for viewers who prefer reduced motion.
-- After a submit that is refused all the same, call both `world.clear()` and
-  `fades.clear()`, and show everything again.
+- Whenever you call `world.clear()`, call `fades.clear()` too, or an old fade goes on
+  with a new object of the same ID. After a submit that is refused all the same, call
+  both and show everything again.
 
 ### Outlines
 
