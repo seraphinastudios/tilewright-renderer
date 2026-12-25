@@ -517,6 +517,7 @@ fn pivots_that_cannot_apply_are_refused() {
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: [0, 0],
+        wall_top: false,
     }];
     let mut view = iso_view(vec![wall.clone()], HeightField::empty());
     assert_eq!(compiled(&view), Ok(()));
