@@ -240,6 +240,7 @@ mod tests {
 
     /// Compares a scene drawn with smooth edges with the reference, as it is
     /// and slanted, so that no edge lies on whole pixels or along the samples.
+    /// Slanted ones have no bloom, vignette or grade.
     ///
     /// The allowances are measured. Linear sampling, which slanted art needs to
     /// have no ties between texels, makes 2 steps of 1 on lavapipe without

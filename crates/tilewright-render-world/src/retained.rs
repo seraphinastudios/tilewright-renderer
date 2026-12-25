@@ -98,8 +98,8 @@ impl std::error::Error for UpdateError {}
 /// Each [`Self::frame`] applies one [`WorldUpdate`] and returns the scene
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
 /// nothing but the camera centre, the clock, the cutaway, the fog, the
-/// round fog, the light, the bloom, the grade or the smooth edges changed, the kept draw order is
-/// reused and objects are only projected again.
+/// round fog, the light, the bloom, the grade or the smooth edges changed, the
+/// kept draw order is reused and objects are only projected again.
 ///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
 /// on what the world holds and never on the order of past updates.
