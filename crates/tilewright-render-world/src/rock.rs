@@ -133,7 +133,8 @@ pub struct RockShape {
     /// The pictures of the ground on the rock's own tile, the lowest first, at
     /// most [`MAXIMUM_ROCK_GROUNDS`]: level ground, as [`crate::Anchor::Ground`]
     /// draws it there without a pivot. Of ground over several tiles seen from
-    /// above, the part on this tile. Where the rock draws back, they show in the
+    /// above, the part on this tile. In isometric views, at least a sixteenth as
+    /// wide and as high as the tile. Where the rock draws back, they show in the
     /// light of the ground in front; without them that strip has the rock's own light.
     pub ground: Vec<ShapeArt>,
 }
@@ -638,11 +639,12 @@ impl Rock {
     }
 
     /// The points above a spot from its lowest ground to the rock's top. Where
-    /// other ground or a block touches it higher up, it has a point too.
+    /// other ground, rock's own too, or a block touches it higher up, it has a
+    /// point too.
     fn column(&self, spot: &Spot, at: [i64; 2]) -> Vec<Knot> {
         let mut floors: Vec<_> = Self::touching(at)
             .into_iter()
-            .filter_map(|index| self.surface(index))
+            .map(|index| self.surface(index).unwrap_or(self.floors[index]))
             .filter(|floor| *floor < spot.top)
             .collect();
         floors.sort_unstable();

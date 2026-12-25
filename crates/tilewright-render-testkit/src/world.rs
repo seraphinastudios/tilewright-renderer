@@ -2069,6 +2069,82 @@ mod tests {
         assert!(shown > 500, "{shown}");
     }
 
+    /// The raised ground of a rock's tile is drawn after the rock beside it, which
+    /// has drawn back from the corner they share.
+    #[test]
+    fn raised_ground_and_its_cliffs_stay_below_rock() {
+        let mut view = lit_world_view(256, 192);
+        view.lighting = None;
+        view.lights.clear();
+        view.fog.clear();
+        view.stretch.enabled = false;
+        view.heights = HeightField {
+            origin: [0, 0],
+            width: 9,
+            height: 2,
+            heights: (0..18)
+                .map(|at| Some(if at < 9 { 24 } else { 0 }))
+                .collect(),
+        };
+        view.camera.center = [4.0, 1.0];
+        view.camera.zoom = 2.0;
+        view.objects.truncate(18);
+        let (stone, high) = (world_texture(STONE), [3, 4]);
+        let art = ShapeArt {
+            texture: stone,
+            rect: None,
+        };
+        for object in &mut view.objects {
+            object.cliff = Some(CliffArt {
+                texture: stone,
+                rect: None,
+            });
+        }
+        for (id, x) in (300..).zip(high) {
+            let around = std::array::from_fn(|index| {
+                let index = i64::try_from(index).unwrap();
+                let rock = index / 3 == 1 && high.contains(&(x + index % 3 - 1));
+                RockTile {
+                    kind: if rock { RockKind::Rock } else { RockKind::Open },
+                    floor: if index / 3 == 1 { 0.0 } else { -24.0 },
+                    top: if rock { 40.0 } else { 0.0 },
+                    ..RockTile::default()
+                }
+            });
+            let shape = RockShape {
+                around,
+                grain: 2,
+                roughness: 1.0,
+                base: 24.0,
+                soften: 0.0,
+                top_shade: 1.0,
+                art,
+                repeat: [60.0, 48.0],
+                margin: [0.0; 2],
+                dye: [1.0; 3],
+                limit: 2.0,
+                ground: Vec::new(),
+            };
+            let place = ShapePlace {
+                tile: [x, 0],
+                projection: view.camera.projection,
+            };
+            view.objects.push(WorldObject {
+                faces: shape_faces(&place, &[Shape::Rock(Box::new(shape))]).unwrap(),
+                ..WorldObject::new(SemanticId(id), place.tile, 4, Anchor::Standing, stone)
+            });
+        }
+        let mut bare = view.clone();
+        bare.objects
+            .retain(|object| object.anchor == Anchor::Standing);
+        let (with, bare) = (drawn(&view), drawn(&bare));
+        let wrong = (0..with.semantic_ids.len())
+            .filter(|index| bare.semantic_ids[*index] >= 300)
+            .filter(|index| [4, 5].contains(&with.semantic_ids[*index]))
+            .count();
+        assert!(wrong <= 2, "{wrong} pixels of ground on the rock");
+    }
+
     /// Art below half opacity leaves what is behind it in sight, so nothing
     /// shows through it; more opaque art is a cover.
     #[test]

@@ -307,7 +307,8 @@ export interface RockShapeInput extends ShapeArtInput {
   /**
    * The pictures of the ground on the rock's own tile, the lowest first, at most
    * 4: level ground, as a ground object draws it there without a pivot. Of
-   * ground over several tiles seen from above, the part on this tile. Where the
+   * ground over several tiles seen from above, the part on this tile. In isometric
+   * views, at least a sixteenth as wide and as high as the tile. Where the
    * rock draws back, they show in the light of the ground in front; without
    * them that strip has the rock's own light.
    */
@@ -409,9 +410,9 @@ class Words {
   }
 }
 
-function side<T extends object>(table: T, name: unknown): T[keyof T] {
+function side<T extends object>(table: T, name: unknown, what = 'side'): T[keyof T] {
   if (typeof name !== 'string' || !Object.hasOwn(table, name)) {
-    throw new TilewrightError('invalid-argument', `unknown side ${String(name)}`);
+    throw new TilewrightError('invalid-argument', `unknown ${what} ${String(name)}`);
   }
   return table[name as keyof T];
 }
@@ -504,6 +505,14 @@ function packMound(words: Words, mound: MoundShapeInput): void {
   }
 }
 
+/** Refuses a list with a hole, or with something else than objects. */
+function filled<T extends object>(name: string, list: readonly T[]): readonly T[] {
+  if ([...list].some((entry) => typeof entry !== 'object' || entry === null)) {
+    throw new TilewrightError('invalid-argument', `${name} must hold objects only`);
+  }
+  return list;
+}
+
 function packRock(words: Words, rock: RockShapeInput): void {
   const { roughness = 1, base = 0, soften = 0.2, topShade = 1, around, ground = [] } = rock;
   if (!Array.isArray(around) || around.length !== 9) {
@@ -521,11 +530,11 @@ function packRock(words: Words, rock: RockShapeInput): void {
   }
   words.word(ground.length);
   words.art(rock);
-  for (const art of ground as readonly ShapeArtInput[]) {
+  for (const art of filled('ground', ground as readonly ShapeArtInput[])) {
     words.art(art);
   }
-  for (const tile of around as readonly RockTileInput[]) {
-    const kind = side(ROCK_KINDS, tile.kind ?? 'open');
+  for (const tile of filled('around', around as readonly RockTileInput[])) {
+    const kind = side(ROCK_KINDS, tile.kind ?? 'open', 'kind of tile around a rock');
     const solid = kind === ROCK_KINDS.rock || kind === ROCK_KINDS.block;
     words.word(kind | (tile.above ? 0x100 : 0) | (tile.below ? 0x200 : 0));
     words.numbers('floor and top beside a rock', [tile.floor ?? 0, (solid ? tile.top : 0) as number]);

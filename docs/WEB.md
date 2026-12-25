@@ -616,19 +616,22 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   That strip belongs to the rock's tile and has its light, so a shadow in front
   would end at the tile's edge. Give the rock the pictures of its own tile's
   ground as `ground`, and it shows them there in the light of the ground in
-  front: the same `texture` and `frame` as the ground object under it, so art
-  over several tiles runs on. Where two kinds of ground meet, that is the kind
-  of the rock's tile, and with a second ground object on it, such as an edge,
-  both, the lower one first. Leave it out where that ground slopes, moves as
-  water, or has a pivot or a tint, and where the art of the ground in front
-  reaches over the tile behind it, such as tufts of grass, which it would cover.
-  `pick` then finds the rock on the strip as `object`, and still the tile as
-  `ground`. The strip is drawn with the rock, so it covers what reaches onto the
-  rock's tile from behind: the edge of a contact shadow, or a few pixels of the
-  feet of somebody beside a cut corner. Seen from above, a few pixels of ground
-  at the corners of a rock's tile can keep the light of that tile. With a
-  `roughness` near 2 the surface can fold over itself and show single spots on
-  north and west sides. A rock takes a material's `dye` and `limit` too.
+  front: the same `texture` and `frame` as the ground object under it. If that
+  object covers several tiles seen from above, give as `frame` the part of its
+  picture on the rock's own tile. In isometric views a picture must be at least
+  a sixteenth as wide and as high as the tile. Where two kinds of ground meet,
+  that is the kind of the rock's tile, and with a second ground object on it,
+  such as an edge, both, the lower one first. Leave it out where that ground
+  slopes, moves as water, or has a pivot or a tint, and where the art of the
+  ground in front reaches over the tile behind it, such as tufts of grass, which
+  it would cover. `pick` then finds the rock on the strip as `object`, and still
+  the tile as `ground`. The strip is drawn with the rock, so it covers what
+  reaches onto the rock's tile from behind: the edge of a contact shadow, or a
+  few pixels of the feet of somebody beside a cut corner. Seen from above, a few
+  pixels of ground at the corners of a rock's tile can keep the light of that
+  tile. With a `roughness` near 2 the surface can fold over itself and show
+  single spots on north and west sides. A rock takes a material's `dye` and
+  `limit` too.
 
   Give rocks on raised ground or in a higher storey the height of their object
   as `base`. A rock's bumps and cuts are only drawn: give its tile a full body

@@ -376,6 +376,18 @@ fn the_top_covers_the_east_side_seen_from_above() {
     }
 }
 
+/// Ground of a rock's tile may be drawn after the rock beside it, as at the edge
+/// of raised ground. So both stay on the tiles' edge up to that ground.
+#[test]
+fn rocks_at_the_edge_of_raised_ground_meet_on_its_corner() {
+    let map = Map::drawn(&["rr", ".."]);
+    for at in map.rocks() {
+        let corner = [UNIT, UNIT, 24 * FINE - BLEED];
+        let mut points = map.surface(at).into_iter().flatten();
+        assert!(points.any(|point| point == corner), "{at:?}");
+    }
+}
+
 /// Somebody may stand right beside rock, so it takes no room from the ground there.
 #[test]
 fn rock_never_reaches_over_the_ground_beside_it() {
@@ -761,7 +773,7 @@ fn the_same_rock_has_the_same_bytes_everywhere() {
             }
         }
     }
-    assert_eq!(sum, 0xce7f_2ca8_29ad_5cb3, "{sum:#x}");
+    assert_eq!(sum, 0x3233_d51e_64b5_bf9e, "{sum:#x}");
 }
 
 #[test]

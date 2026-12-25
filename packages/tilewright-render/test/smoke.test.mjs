@@ -231,6 +231,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     // Edges of rock run at any slope, and the software GPU rounds corners to
     // 1/16 px, so a few pixels on them show what is next to them (below).
     assert.deepEqual(rocky.digests, corpusCase('world-rock').digests);
+    assert.ok(rocky.shifted <= 8, `${rocky.shifted} pixels show what is next to them`);
     // The grey of (200, 100, 50) is 124.2. Half as colourful, that is
     // (162.1, 112.1, 87.1); with less contrast, (155.2, 115.2, 95.2).
     assert.deepEqual(mood, [78, 115, 143, 255]);
