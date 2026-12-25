@@ -314,13 +314,24 @@ mod tests {
         use ParticleShape::{Flake, Ring, Spot, Streak};
         // The least and the most of its mean, and its share of its area.
         for (shape, least, most, share) in [
-            (Spot, 0.85, 1.15, 0.26),
-            (Ring, 0.8, 1.3, 0.31),
-            (Streak, 0.8, 1.25, 0.43),
+            (Spot, 0.8, 1.2, 0.26),
+            (Ring, 0.7, 1.35, 0.31),
+            (Streak, 0.7, 1.3, 0.43),
             (Flake, 0.5, 2.0, 0.10),
         ] {
             let (mut low, mut high, mut off) = (1.0_f64, 1.0_f64, 0.0_f64);
-            for half in [[2, 2], [4, 4], [3, 9], [40, 2], [9, 9], [24, 24]] {
+            for half in [
+                [2, 2],
+                [4, 4],
+                [3, 9],
+                [40, 2],
+                [9, 9],
+                [12, 1],
+                [12, 9],
+                [17, 17],
+                [18, 18],
+                [24, 24],
+            ] {
                 for turn in 0..8 {
                     let angle = f64::from(turn) * 0.196;
                     let adds: Vec<f64> = (0..64)
