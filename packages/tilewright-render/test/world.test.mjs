@@ -361,10 +361,15 @@ test('shapes are packed last, with what they leave out filled in', () => {
   ({ floats, words } = records(() => world.put(thing(3, [rock]))));
   assert.deepEqual([words[start + 1], words[start + 2]], [5, 2]);
   assert.deepEqual([...floats.slice(start + 3, start + 11)], [1, 0, Math.fround(0.2), 1, 9, 9, 0, 0]);
-  const tiles = start + 11 + FRAME / 4;
+  assert.deepEqual([...floats.slice(start + 11, start + 15), words[start + 15]], [1, 1, 1, 2, 0]);
+  const tiles = start + 16 + FRAME / 4;
   assert.equal(words.length, tiles + 27);
   assert.deepEqual([3, 4, 8, 0].map((tile) => words[tiles + tile * 3]), [4, 0x101, 2, 0]);
   assert.deepEqual([...floats.slice(tiles + 10, tiles + 12), floats[tiles + 14]], [3, 0, 40]);
+  const ground = [{ texture, frame: { x: 1, y: 0, width: 1, height: 1 } }, { texture }];
+  ({ floats, words } = records(() => world.put(thing(3, [{ ...rock, dye: [2, 1, 0], limit: 1.5, ground }]))));
+  assert.deepEqual([...floats.slice(start + 11, start + 15), words[start + 15]], [2, 1, 0, 1.5, 2]);
+  assert.equal(words.length, tiles + (2 * FRAME) / 4 + 27);
   records(() => world.put(thing(3, [{ ...wall, east: opening }, block, eave, mound, rock])));
   for (const shape of [
     { ...wall, south: 'closed' },
@@ -391,6 +396,9 @@ test('shapes are packed last, with what they leave out filled in', () => {
     { ...rock, around: [...around.slice(1), { kind: 'rock' }] },
     { ...rock, grain: 5 },
     { ...rock, repeat: 9 },
+    { ...rock, dye: [1, 1] },
+    { ...rock, ground: { texture } },
+    { ...rock, ground: new Array(5).fill({ texture }) },
     { kind: 'cone', material },
   ]) {
     refused(() => world.put(thing(4, [shape])));

@@ -17,6 +17,7 @@ const FRAME_WORDS = 17;
 const SHAPE_SIDES = { north: 0, east: 1, south: 2, west: 3 } as const;
 const WALL_SIDES = { open: 0, joined: 1, solid: 2 } as const;
 const OPENING_SIDE = 3;
+const MAXIMUM_ROCK_GROUNDS = 4;
 const ROCK_KINDS = { open: 0, rock: 1, block: 2, south: 3, east: 4, corner: 5 } as const;
 const NOTHING: Point = [0, 0];
 const PLAIN: Triple = [1, 1, 1];
@@ -296,6 +297,21 @@ export interface RockShapeInput extends ShapeArtInput {
    * default. Faces that fit are not cut where it repeats.
    */
   readonly margin?: Point;
+  /**
+   * As for a material. There is no `brightness` for each side: rock is round
+   * where its sides meet, and would show a line there.
+   */
+  readonly dye?: Triple;
+  /** As for a material. */
+  readonly limit?: number;
+  /**
+   * The pictures of the ground on the rock's own tile, the lowest first, at most
+   * 4: level ground, as a ground object draws it there without a pivot. Of
+   * ground over several tiles seen from above, the part on this tile. Where the
+   * rock draws back, they show in the light of the ground in front; without
+   * them that strip has the rock's own light.
+   */
+  readonly ground?: readonly ShapeArtInput[];
 }
 
 export type ShapeInput = WallShapeInput | BlockShapeInput | EaveShapeInput | MoundShapeInput | RockShapeInput;
@@ -489,7 +505,7 @@ function packMound(words: Words, mound: MoundShapeInput): void {
 }
 
 function packRock(words: Words, rock: RockShapeInput): void {
-  const { roughness = 1, base = 0, soften = 0.2, topShade = 1, around } = rock;
+  const { roughness = 1, base = 0, soften = 0.2, topShade = 1, around, ground = [] } = rock;
   if (!Array.isArray(around) || around.length !== 9) {
     throw new TilewrightError('invalid-argument', 'around must be nine tiles');
   }
@@ -498,7 +514,16 @@ function packRock(words: Words, rock: RockShapeInput): void {
   words.numbers('rock roughness, base, soften and top shade', [roughness, base, soften, topShade]);
   words.numbers('repeat', rock.repeat, 2);
   words.numbers('margin', rock.margin ?? NOTHING, 2);
+  words.numbers('dye', rock.dye ?? PLAIN, 3);
+  words.numbers('limit', [rock.limit ?? BRIGHTEST]);
+  if (!Array.isArray(ground) || ground.length > MAXIMUM_ROCK_GROUNDS) {
+    throw new TilewrightError('invalid-argument', 'ground must be at most four pictures');
+  }
+  words.word(ground.length);
   words.art(rock);
+  for (const art of ground as readonly ShapeArtInput[]) {
+    words.art(art);
+  }
   for (const tile of around as readonly RockTileInput[]) {
     const kind = side(ROCK_KINDS, tile.kind ?? 'open');
     const solid = kind === ROCK_KINDS.rock || kind === ROCK_KINDS.block;

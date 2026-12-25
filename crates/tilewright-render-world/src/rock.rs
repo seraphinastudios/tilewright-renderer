@@ -23,6 +23,9 @@ pub const MAXIMUM_ROCK_GRAIN: u8 = 4;
 /// Most [`RockShape::roughness`].
 pub const MAXIMUM_ROCK_ROUGHNESS: f32 = 2.0;
 
+/// Most pictures of ground a rock may have.
+pub const MAXIMUM_ROCK_GROUNDS: usize = 4;
+
 /// How far a rock's base may lie from where its pattern starts, in art pixels.
 const MAXIMUM_BASE: f32 = 1_048_576.0;
 
@@ -90,8 +93,9 @@ pub struct RockTile {
 ///
 /// It draws back from the ground beside it, by up to a third of a tile, and never
 /// reaches over that ground. Where rock runs diagonally over the tiles, it cuts
-/// their outward corners, so that they show a slanting wall and not a staircase. How far follows from its place in the world, so it
-/// repeats nowhere, and neighbours of the same grain and roughness make one surface.
+/// their outward corners, so that they show a slanting wall and not a staircase.
+/// How far follows from its place in the world, so it repeats nowhere, and
+/// neighbours of the same grain and roughness make one surface.
 ///
 /// Only the tiles around a changed one change with it.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +125,17 @@ pub struct RockShape {
     /// Art pixels on screen that the art goes on after that, as it starts. Faces
     /// that fit are not cut where the art repeats.
     pub margin: [f32; 2],
+    /// As [`super::Material::dye`]. Per side there is nothing: rock is round where
+    /// its sides meet, and would show a line there.
+    pub dye: [f32; 3],
+    /// As [`super::Material::limit`].
+    pub limit: f32,
+    /// The pictures of the ground on the rock's own tile, the lowest first, at
+    /// most [`MAXIMUM_ROCK_GROUNDS`]: level ground, as [`crate::Anchor::Ground`]
+    /// draws it there without a pivot. Of ground over several tiles seen from
+    /// above, the part on this tile. Where the rock draws back, they show in the
+    /// light of the ground in front; without them that strip has the rock's own light.
+    pub ground: Vec<ShapeArt>,
 }
 
 impl RockTile {
@@ -151,6 +166,9 @@ impl RockShape {
             && (0.0..=1.0).contains(&self.soften)
             && shades_ok(&[self.top_shade])
             && positive(&self.repeat)
+            && shades_ok(&self.dye)
+            && shades_ok(&[self.limit])
+            && self.ground.len() <= MAXIMUM_ROCK_GROUNDS
             && self
                 .margin
                 .iter()
@@ -659,6 +677,15 @@ impl Rock {
         knots
     }
 
+    /// Whether its own ground may show in front of a side, and goes on there no
+    /// higher.
+    fn shows_ground(&self, side: Side) -> bool {
+        let beside = if side == Side::South { 7 } else { 5 };
+        !self.kinds[4].below
+            && !matches!(self.kinds[beside].kind, RockKind::Rock | RockKind::Block)
+            && self.floors[beside] <= self.floors[4]
+    }
+
     /// Whether the rock needs no more rows than an object may have faces.
     fn bounded(&self) -> bool {
         let heights = self.tops.iter().chain(&self.floors);
@@ -793,6 +820,13 @@ impl Builder {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
         let base = f64::from(shape.base);
+        for side in [Side::South, Side::East] {
+            if rock.shows_ground(side) {
+                for art in &shape.ground {
+                    self.ground(*art, side, f64::from(shape.around[4].floor))?;
+                }
+            }
+        }
         // Where a cut corner lies along the view, bumps turn some of a far side
         // towards the viewer. Those come first, as everything else covers them.
         let mut patches = rock.patches(&[Side::North, Side::West, Side::East, Side::South]);
@@ -818,13 +852,65 @@ impl Builder {
                     foot: false,
                 }
             });
-            let light = patch.side.map_or([0, 0], Side::next);
-            self.lay_seen(
-                Look::new(shape.art, light),
-                &points,
-                shape.repeat,
-                shape.margin,
-            )?;
+            // Of a far side one sees a part that nearly faces the side beside it.
+            let side = patch.side.map(|side| match side {
+                Side::North if rock.surface(5).is_some() => Side::East,
+                Side::West if rock.surface(7).is_some() => Side::South,
+                side => side,
+            });
+            let look = Look {
+                dye: shape.dye,
+                limit: shape.limit,
+                side: side.filter(|side| matches!(side, Side::South | Side::East)),
+                wall_top: side.is_none(),
+                ..Look::new(shape.art, side.map_or([0, 0], Side::next))
+            };
+            self.lay_seen(look, &points, shape.repeat, shape.margin)?;
+        }
+        Ok(())
+    }
+
+    /// The half of the tile behind a side, as its ground object shows it.
+    fn ground(&mut self, art: ShapeArt, side: Side, height: f64) -> Result<(), Error> {
+        let pixels = art
+            .rect
+            .map_or([art.texture.width, art.texture.height], |rect| {
+                [rect.width, rect.height]
+            });
+        let [width, tall] = pixels.map(f64::from);
+        let beside = if side == Side::South {
+            [0.0, 1.0]
+        } else {
+            [1.0, 0.0]
+        };
+        let points = [[0.0, 0.0], beside, [1.0, 1.0]].map(|[x, y]| {
+            let [across, down] = [0, 1].map(|axis| x * self.step[0][axis] + y * self.step[1][axis]);
+            let uv = if self.step[0][1] == 0.0 {
+                [x, y]
+            } else {
+                // In the middle, with its lower edge half an art pixel above the
+                // tile's front corner.
+                let front = 2.0 * self.step[0][1];
+                [across / width + 0.5, (down - front + 0.5) / tall + 1.0]
+            };
+            Point {
+                at: [x, y, height],
+                uv,
+                normal: [0.0, 0.0, 1.0],
+                shade: 1.0,
+                foot: false,
+            }
+        });
+        let look = Look {
+            side: Some(side),
+            ..Look::new(art, side.next())
+        };
+        self.push(look, &points, [0.0; 2])?;
+        // Ground art may end inside its tile, so what is past its edge counts.
+        if let Some(face) = self.faces.last_mut() {
+            #[allow(clippy::cast_possible_truncation)]
+            let uvs = points.map(|point| point.uv.map(|value| value as f32));
+            face.uvs = [uvs[0], uvs[1], uvs[2], uvs[2]];
         }
         Ok(())
     }

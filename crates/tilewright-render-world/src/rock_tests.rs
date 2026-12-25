@@ -130,6 +130,9 @@ impl Map {
             art: art(),
             repeat: [256.0; 2],
             margin: [64.0; 2],
+            dye: [1.0; 3],
+            limit: 2.0,
+            ground: Vec::new(),
         }
     }
 
@@ -576,7 +579,12 @@ fn corners_of_staircases_are_cut() {
 fn far_sides_are_built_only_where_they_are_seen() {
     let far = |map: &Map| {
         let faces = map.rocks().into_iter().flat_map(|at| map.faces(at));
-        faces.filter(|face| face.light_tile.contains(&-1)).count()
+        faces
+            .filter(|face| {
+                let [x, y, _] = face.normals[0];
+                !face.wall_top && x + y < 0.0
+            })
+            .count()
     };
     let slope = Map::new(
         [12, 12],
@@ -594,6 +602,50 @@ fn far_sides_are_built_only_where_they_are_seen() {
         far(&Map::drawn(&["......", ".####.", ".####.", "......"])),
         0
     );
+}
+
+/// The two halves of the tile that show the ground in front, if they may be seen,
+/// come first.
+#[test]
+fn rock_brings_the_ground_below_its_sides() {
+    let map = Map::drawn(&["#B#", "##2", "#r."]);
+    let shape = |at: [i64; 2]| RockShape {
+        dye: [2.0, 1.0, 0.5],
+        limit: 1.5,
+        ground: vec![art(), art()],
+        ..map.shape(at, map.at(at).floor)
+    };
+    for (at, sides) in [
+        ([0, 0], vec![]),
+        ([2, 0], vec![Side::East]),
+        ([1, 1], vec![]),
+        ([0, 2], vec![Side::South]),
+        ([1, 2], vec![Side::South, Side::East]),
+    ] {
+        let faces = build(at, &shape(at)).unwrap();
+        let grounds = sides.len() * 2;
+        for (index, face) in faces.iter().enumerate() {
+            if index < grounds {
+                let side = sides[index / 2];
+                assert_eq!((face.side, face.light_tile), (Some(side), side.next()));
+                assert_eq!((face.tint, face.limit), ([1.0; 3], 2.0));
+                assert_eq!(face.normals, [[0.0, 0.0, 1.0]; 4]);
+                assert!(face.corners.iter().all(|corner| corner[2] == 0.0));
+            } else {
+                assert_eq!((face.tint, face.limit), ([2.0, 1.0, 0.5], 1.5));
+                assert_eq!(face.side.is_none(), face.wall_top);
+                let light = face.side.map_or([0, 0], Side::next);
+                assert_eq!(face.light_tile, light);
+            }
+        }
+        // Nothing else changes, and rock that goes on below has no ground.
+        let mut bare = shape(at);
+        bare.ground.clear();
+        assert_eq!(build(at, &bare).unwrap(), faces[grounds..]);
+        let mut storey = shape(at);
+        storey.around[4].below = true;
+        assert!(build(at, &storey).unwrap()[0].normals != [[0.0, 0.0, 1.0]; 4]);
+    }
 }
 
 /// Every machine must build the same bytes.
@@ -659,6 +711,18 @@ fn values_out_of_range_are_refused() {
         },
         RockShape {
             margin: [-1.0, 0.0],
+            ..shape.clone()
+        },
+        RockShape {
+            dye: [1.0, 2.5, 1.0],
+            ..shape.clone()
+        },
+        RockShape {
+            limit: f32::NAN,
+            ..shape.clone()
+        },
+        RockShape {
+            ground: vec![art(); 5],
             ..shape.clone()
         },
     ] {

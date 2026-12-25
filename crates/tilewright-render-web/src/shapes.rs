@@ -11,8 +11,9 @@ use crate::{
 };
 use tilewright_render_world::{
     BlockShape, Cap, EaveShape, Error, Frame, MAXIMUM_MOUND_STEPS, MAXIMUM_OBJECT_FACES,
-    MAXIMUM_PANES, Material, MoundShape, ObjectFace, Opening, Pane, Projection, RockKind,
-    RockShape, RockTile, Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
+    MAXIMUM_PANES, MAXIMUM_ROCK_GROUNDS, Material, MoundShape, ObjectFace, Opening, Pane,
+    Projection, RockKind, RockShape, RockTile, Shape, ShapeArt, ShapePlace, Side, WallShape,
+    WallSide, shape_faces,
 };
 
 /// Builds the faces of `count` shapes on `tile` and returns what follows them.
@@ -292,7 +293,14 @@ impl Reader<'_, '_> {
         let [roughness, base, soften, top_shade] = self.floats()?;
         let repeat = self.floats()?;
         let margin = self.floats()?;
+        let dye = self.floats()?;
+        let [limit] = self.floats()?;
+        let grounds = self.word()?;
+        if grounds as usize > MAXIMUM_ROCK_GROUNDS {
+            return Err(malformed("a rock has too many pictures of ground"));
+        }
         let art = self.art()?;
+        let ground = (0..grounds).map(|_| self.art()).collect::<Result<_, _>>()?;
         let mut around = [RockTile::default(); 9];
         for tile in &mut around {
             let what = self.word()?;
@@ -326,6 +334,9 @@ impl Reader<'_, '_> {
             art,
             repeat,
             margin,
+            dye,
+            limit,
+            ground,
         })
     }
 }
@@ -489,7 +500,13 @@ mod tests {
                     self.floats(&[rock.roughness, rock.base, rock.soften, rock.top_shade]);
                     self.floats(&rock.repeat);
                     self.floats(&rock.margin);
+                    self.floats(&rock.dye);
+                    self.floats(&[rock.limit]);
+                    self.word(u32::try_from(rock.ground.len()).unwrap());
                     self.art(rock.art);
+                    for art in &rock.ground {
+                        self.art(*art);
+                    }
                     for tile in &rock.around {
                         let flags = u32::from(tile.above) << 8 | u32::from(tile.below) << 9;
                         self.word(flags | tile.kind as u32);
@@ -672,6 +689,9 @@ mod tests {
             art: cut,
             repeat: [19.0, 23.0],
             margin: [5.0, 3.0],
+            dye: [1.5, 1.0, 0.5],
+            limit: 1.25,
+            ground: vec![other.south, cut],
         };
         vec![
             wall(holed(hole), WallSide::Joined, Some(other)),
@@ -852,8 +872,10 @@ mod tests {
             (9, 2, 0, "out of range"),
             (11, 2, 3, "out of range"),
             (11, 2, 257, "out of range"),
-            (11, 28, 6, "unknown tile"),
-            (11, 28, 0x400, "unknown values"),
+            (11, 11, 3.0_f32.to_bits(), "out of range"),
+            (11, 15, 5, "too many pictures"),
+            (11, 67, 6, "unknown tile"),
+            (11, 67, 0x400, "unknown values"),
         ] {
             let error = refused(index, word, value);
             assert!(error.contains(message), "{index} {word}: {error}");

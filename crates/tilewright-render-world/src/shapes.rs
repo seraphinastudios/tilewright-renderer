@@ -13,7 +13,9 @@ use tilewright_scene::{MAXIMUM_SHADE, TextureRect};
 #[path = "rock.rs"]
 mod rock;
 
-pub use rock::{MAXIMUM_ROCK_GRAIN, MAXIMUM_ROCK_ROUGHNESS, RockKind, RockShape, RockTile};
+pub use rock::{
+    MAXIMUM_ROCK_GRAIN, MAXIMUM_ROCK_GROUNDS, MAXIMUM_ROCK_ROUGHNESS, RockKind, RockShape, RockTile,
+};
 
 /// Most squares a mound has along each side of its tile.
 pub const MAXIMUM_MOUND_STEPS: u8 = 8;

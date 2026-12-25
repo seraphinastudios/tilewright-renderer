@@ -653,16 +653,16 @@
       "maximum_rgba_channel_difference": 1,
       "performance": {
         "maximum_cpu_micros": 500000,
-        "quad_count": 259,
+        "quad_count": 271,
         "resource_requests": 4,
         "uploaded_bytes": 12416,
-        "vertex_count": 1554,
-        "vertex_allocation_bytes": 211344,
+        "vertex_count": 1626,
+        "vertex_allocation_bytes": 221136,
         "target_allocation_bytes": 540672
       },
       "digests": {
-        "rgba8": "55a6782218a93570de0ea8b43514f2263d1af49bc8af458647f3371c419c6422",
-        "semantic_u32le": "7cd7b29546c4fe730928feb73c76714d5e81a02bf980ace5fbd7cc68aed76c3f",
+        "rgba8": "66386a89eff3b74555222194f4eae262460e5d527b80d4a649fd390150568da7",
+        "semantic_u32le": "7e92ca3166328321c3704544acad65e3acadd1b2b89dcd2d16a0257ce3811820",
         "depth_i16le": "ddf3d950d8141649638f246627c3fb90589960379824cf0a030880524485007d",
         "coverage_u8": "411abf592a562565048e7fe09d72ecc39ec44564713d7f53bedf95326030cb78"
       }
@@ -683,8 +683,8 @@
         "target_allocation_bytes": 540672
       },
       "digests": {
-        "rgba8": "6513c2f7fb5a69be162ad7238dbc140e2948748c0ded2ceee3290f6327129e5a",
-        "semantic_u32le": "3fad927426dae7c8d6c61b8a6a49864d68ba942bb03a726b0f0c2a9f38b74143",
+        "rgba8": "ebf29b8aa5c3697355a9ea6422320757c9dc5c70ed8809da35115eede8155104",
+        "semantic_u32le": "39d94e8df8a6dd9382fdba00aadb845290b65c89a86a24e1d796f2171b238377",
         "depth_i16le": "0f7dba0fc5b9353b571b35a65706f50ea8d2f3bfb4a288487af0c80cb6fab37c",
         "coverage_u8": "d1e9b883674709f48e299355e2fb8180343a0145980ef73f251c01b884adf8d7"
       }

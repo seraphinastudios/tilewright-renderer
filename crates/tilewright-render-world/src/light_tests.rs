@@ -11,9 +11,9 @@
 use super::{
     AmbientField, Anchor, Camera, Cap, Error, Flicker, FogField, HeightField, Level, Light,
     Lighting, MAXIMUM_LEVELS, MAXIMUM_LIGHTS, Material, ObjectFace, Projection, RetainedWorld,
-    Shadow, Shape, ShapeArt, ShapePlace, Side, Sky, SkyLight, Stretch, TextureRef, Visibility,
-    Wall, WallField, WallShape, WallSide, WorldObject, WorldUpdate, WorldView, compile,
-    shape_faces,
+    RockKind, RockShape, RockTile, Shadow, Shape, ShapeArt, ShapePlace, Side, Sky, SkyLight,
+    Stretch, TextureRef, Visibility, Wall, WallField, WallShape, WallSide, WorldObject,
+    WorldUpdate, WorldView, compile, shape_faces,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{
@@ -2936,5 +2936,217 @@ fn a_blocked_tile_is_lit_the_same_without_those_ahead_in_view() {
         let near = |object: &WorldObject| object.tile.iter().all(|side| *side < 8);
         view.objects.retain(near);
         assert_eq!(whole(&scene(&view), [7, 7]), all, "{lamp:?}");
+    }
+}
+
+/// The faces of natural rock on one of these tiles, `ISOMETRIC`, with a picture
+/// of the ground.
+fn craggy(tiles: &[[i64; 2]], tile: [i64; 2]) -> Vec<ObjectFace> {
+    let art = ShapeArt {
+        texture: texture(16, 8),
+        rect: None,
+    };
+    let rock = RockShape {
+        around: std::array::from_fn(|index| {
+            let index = i64::try_from(index).unwrap();
+            let [x, y] = [index % 3 - 1, index / 3 - 1];
+            let there = tiles.contains(&[tile[0] + x, tile[1] + y]);
+            RockTile {
+                kind: if there {
+                    RockKind::Rock
+                } else {
+                    RockKind::Open
+                },
+                top: 20.0,
+                ..RockTile::default()
+            }
+        }),
+        grain: 2,
+        roughness: 1.0,
+        base: 0.0,
+        soften: 0.0,
+        top_shade: 1.0,
+        art,
+        repeat: [64.0; 2],
+        margin: [32.0; 2],
+        dye: [1.0; 3],
+        limit: 2.0,
+        ground: vec![art],
+    };
+    let projection = ISOMETRIC;
+    shape_faces(
+        &ShapePlace { tile, projection },
+        &[Shape::Rock(Box::new(rock))],
+    )
+    .unwrap()
+}
+
+/// Of the faces of a rock on a tile that `chosen` picks: their corners in the
+/// world, with the light each shows on the ground's plane.
+fn on_rock(
+    view: &WorldView,
+    tiles: &[[i64; 2]],
+    tile: [i64; 2],
+    facing: bool,
+    chosen: impl Fn(&ObjectFace) -> bool,
+) -> Vec<([f32; 3], [f32; 4])> {
+    let faces = craggy(tiles, tile);
+    let mut view = view.clone();
+    stand(&mut view, tile, faces.clone());
+    let lit = if facing { faced(&view) } else { scene(&view) };
+    let faces = (0..).zip(&faces).filter(|(_, face)| chosen(face));
+    faces
+        .flat_map(|(part, face)| {
+            let place = |[x, y, up]: [f32; 3]| [x + tile[0] as f32, y + tile[1] as f32, up];
+            face.corners
+                .map(place)
+                .into_iter()
+                .zip(on_face(&lit, part, 0))
+        })
+        .collect()
+}
+
+fn strip(face: &ObjectFace) -> bool {
+    face.side.is_some() && face.normals == [[0.0, 0.0, 1.0]; 4]
+}
+
+fn upright(face: &ObjectFace, side: Side) -> bool {
+    face.side == Some(side) && !strip(face)
+}
+
+#[test]
+fn a_lamp_behind_natural_rock_with_a_door_beside_it_does_not_light_its_outside() {
+    // The gap from x = 6 to 8 is the door.
+    let tiles: Vec<_> = (2..=9)
+        .filter(|x| ![6, 7].contains(x))
+        .map(|x| [x, 5])
+        .collect();
+    let lit = |lamp| {
+        let view = rocks(ISOMETRIC, &tiles, lamp, 5.0);
+        [[5, 5], [8, 5]].map(|tile| {
+            let south = |face: &ObjectFace| upright(face, Side::South);
+            let lights = on_rock(&view, &tiles, tile, true, south);
+            assert!(lights.len() > 8);
+            lights.iter().map(|(_, light)| light[0]).collect::<Vec<_>>()
+        })
+    };
+    for behind in lit([7.0, 4.5]) {
+        assert!(behind.iter().all(|light| *light == 0.0), "{behind:?}");
+    }
+    for ahead in lit([7.0, 7.5]) {
+        assert!(ahead.iter().all(|light| *light > 0.2), "{ahead:?}");
+    }
+}
+
+/// Rocks in one line stand back by different amounts, and those of a staircase
+/// far more. Where two meet, both show the same light.
+#[test]
+fn rocks_that_stand_back_differently_are_lit_alike_where_they_meet() {
+    let line: Vec<_> = (3..=8).map(|x| [x, 5]).collect();
+    let stairs: Vec<_> = (2..=8)
+        .flat_map(|y| (2..=10 - y).map(move |x| [x, y]))
+        .collect();
+    for (tiles, side) in [
+        (&line, Side::South),
+        (&stairs, Side::South),
+        (&stairs, Side::East),
+    ] {
+        let view = rocks(ISOMETRIC, tiles, [7.25, 7.5], 5.0);
+        for facing in [false, true] {
+            let mut meet = BTreeMap::<[u32; 3], [f32; 4]>::new();
+            let (mut shared, mut bright) = (0, 0.0_f32);
+            for tile in tiles {
+                let mut own = on_rock(&view, tiles, *tile, facing, |face| upright(face, side));
+                own.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                own.dedup();
+                for (at, light) in own {
+                    bright = bright.max(light[0]);
+                    let key = at.map(f32::to_bits);
+                    if let Some(other) = meet.insert(key, light) {
+                        assert_eq!(other, light, "{at:?}");
+                        shared += 1;
+                    }
+                }
+            }
+            // The sides of a staircase end where the next tile's other side starts.
+            assert!(shared >= if tiles.len() == 6 { 15 } else { 0 }, "{shared}");
+            assert!(bright > 0.2);
+        }
+    }
+}
+
+/// In a cut corner, ground shows that belongs to the rock's tile. It has the
+/// light and the shadow of the ground in front.
+#[test]
+fn ground_in_a_cut_corner_has_the_shadow_in_front_of_it() {
+    let stairs: Vec<_> = (2..=8)
+        .flat_map(|y| (2..=10 - y).map(move |x| [x, y]))
+        .collect();
+    // A pillar between the lamp and the tiles in front of one step.
+    let mut tiles = stairs.clone();
+    tiles.push([7, 7]);
+    let view = rocks(ISOMETRIC, &tiles, [8.5, 8.5], 7.0);
+    let bare = scene(&view);
+    let steps = bare.light().unwrap().steps();
+    let mut seen = [0; 2];
+    for tile in [[3, 7], [4, 6], [5, 5], [6, 4], [7, 3]] {
+        let [x, y] = tile;
+        for facing in [false, true] {
+            for (side, front) in [(Side::South, [x, y + 1]), (Side::East, [x + 1, y])] {
+                let own = |face: &ObjectFace| strip(face) && face.side == Some(side);
+                let lights = on_rock(&view, &tiles, tile, facing, own);
+                assert_eq!(lights.len(), 4);
+                for (at, light) in lights {
+                    let along = if side == Side::South {
+                        at[0] - x as f32
+                    } else {
+                        at[1] - y as f32
+                    };
+                    let along = along as u32 * (steps - 1);
+                    let edge = if side == Side::South {
+                        [along, 0]
+                    } else {
+                        [0, along]
+                    };
+                    assert_eq!(light, sample(&bare, front, edge, 0), "{tile:?} {side:?}");
+                    seen[usize::from(light[0] > 0.1)] += 1;
+                }
+            }
+        }
+    }
+    assert!(seen[0] > 4 && seen[1] > 4, "{seen:?}");
+}
+
+/// The tops of a mass of rock show the lamplight in front of it, back to its
+/// edge, and as far as it goes that of a lamp behind; its sides do not show that.
+#[test]
+fn tops_of_natural_rock_are_lit_from_the_front_to_the_back() {
+    let tiles: Vec<_> = (5..=7).flat_map(|y| (5..=7).map(move |x| [x, y])).collect();
+    let top = |face: &ObjectFace| face.wall_top;
+    let view = rocks(ISOMETRIC, &tiles, [8.75, 8.5], 6.0);
+    for facing in [false, true] {
+        let light = |tile| {
+            let lights = on_rock(&view, &tiles, tile, facing, top);
+            assert_eq!(lights.len(), 16);
+            lights.iter().map(|(_, light)| light[0]).collect::<Vec<_>>()
+        };
+        let [front, back] = [[7, 7], [5, 5]].map(light);
+        assert!(back.iter().all(|light| *light > 0.2), "{back:?}");
+        let corner = |lights: &[f32]| lights.iter().copied().fold(0.0, f32::max);
+        near(corner(&front), corner(&back));
+    }
+    let deep: Vec<_> = (0..12).flat_map(|y| (6..12).map(move |x| [x, y])).collect();
+    let view = rocks(ISOMETRIC, &deep, [5.25, 6.5], 3.0);
+    for facing in [false, true] {
+        let lights = on_rock(&view, &deep, [6, 6], facing, top);
+        assert!(lights.iter().all(|(_, light)| light[0] > 0.0), "{lights:?}");
+    }
+    let view = rocks(ISOMETRIC, &tiles, [4.25, 6.5], 3.0);
+    for side in [Side::South, Side::East] {
+        let lights = on_rock(&view, &tiles, [7, 7], true, |face| upright(face, side));
+        assert!(
+            lights.iter().all(|(_, light)| light[0] == 0.0),
+            "{lights:?}"
+        );
     }
 }

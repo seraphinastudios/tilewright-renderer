@@ -602,16 +602,32 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   costs a face more, so art that covers several tiles is cheaper than small art,
   and looks less regular. The art of `mound` and `rock` lies flat on the screen
   instead, so that it never stretches.
-  a block of masonry, or a thin wall or door on an edge, with their heights above
-  its own object's base. Neighbours meet exactly if they are told the same, and
-  have the same `grain` and `roughness`. So when a tile changes, `update` the
-  rocks on the nine tiles around it. Rock never reaches over the ground
-  beside it; it draws back, so put ground under it too. Where rock runs
+
+  A `rock` is told what stands on the nine tiles `around` it: open ground, rock,
+  a block of masonry, or a thin wall or door on an edge, with their heights
+  above its own object's base. Neighbours meet exactly if they are told the
+  same, and have the same `grain` and `roughness`. So when a tile changes,
+  `update` the rocks on the nine tiles around it. Rock never reaches over the
+  ground beside it; it draws back, so put ground under it too. Where rock runs
   diagonally over the tiles, corners are cut, up to nearly half a tile, and that
-  ground shows; the tile still blocks the way and the sight as a whole. Give
-  rocks on raised ground or in a higher storey the height of their object as
-  `base`. A rock's bumps and cuts are only drawn: give its tile a full body in
-  `setWalls`, as for a block.
+  ground shows; the tile still blocks the way and the sight as a whole.
+
+  That strip belongs to the rock's tile and has its light, so a shadow in front
+  would end at the tile's edge. Give the rock the pictures of its own tile's
+  ground as `ground`, and it shows them there in the light of the ground in
+  front: the same `texture` and `frame` as the ground object under it, so art
+  over several tiles runs on. Where two kinds of ground meet, that is the kind
+  of the rock's tile, and with a second ground object on it, such as an edge,
+  both, the lower one first. Leave it out where that ground slopes, moves as
+  water, or has a pivot or a tint. `pick` then finds the rock on the strip as
+  `object`, and still the tile as `ground`. A rock takes a material's `dye` and
+  `limit` too.
+
+  Give rocks on raised ground or in a higher storey the height of their object
+  as `base`. A rock's bumps and cuts are only drawn: give its tile a full body
+  in `setWalls`, as for a block.
+
+  One picture can serve all sides and many buildings: `dye` multiplies it by a
   colour, `brightness` makes up for how differently `slopeLight` shades the south
   side, the east side and the top, both up to 2, and `limit` keeps pale art from
   turning white where the slope light is weaker. `turn` lays it the other way, so
@@ -636,6 +652,7 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   far ends is for `ends` to say. A cap costs a face for its top and one for each
   edge that shows, its shade two more for each side, and what sticks out past a
   repeat of its art more again.
+
   An opening belongs to one tile: at the tile's edge the wall still shows its
   thickness, so openings of two tiles do not join into one. One submit builds at
   most 1,048,576 faces from shapes (`limit-exceeded`). `setProjection` with other
@@ -724,7 +741,7 @@ material.
 | block | 2; 4 heights; 2 south, 2 east; base; 4 shades; soften; flag for a top lit as a wall's; flag for sides; flag for a cap, and the cap, if any; material; sides, if any |
 | eave | 3; side (0 north, 1 east, 2 south, 3 west); height, over, fall, 2 ends, shade, trim height; flag for trim; material; trim, if any |
 | mound | 4; steps (`u32`); relief; 2 repeats; flag for shades; art; `(steps + 3)²` heights; `(steps + 1)²` shades, if any |
-| rock | 5; grain (`u32`); roughness, base, soften, top shade; 2 repeats; 2 margins; art; for each of the nine tiles a word (0 open, 1 rock, 2 block, 3 south, 4 east, 5 corner; bit 8 above, bit 9 below), its floor and its top |
+| rock | 5; grain (`u32`); roughness, base, soften, top shade; 2 repeats; 2 margins; dye (3); limit; number of pictures of ground (`u32`); art; those pictures; for each of the nine tiles a word (0 open, 1 rock, 2 block, 3 south, 4 east, 5 corner; bit 8 above, bit 9 below), its floor and its top |
 
 ## Page helpers
 

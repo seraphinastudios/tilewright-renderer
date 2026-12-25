@@ -186,7 +186,14 @@ never depends on the order of earlier updates.
   to the line between the inward corners beside it. That corner and the points
   near it touch no other rock, so its tile may decide it alone. A cut tile is
   still a whole tile to everything else: it blocks the way and the sight, and
-  the ground that shows in front of it is its own, in its light. Light, sight and picking keep to tiles.
+  the ground that shows in front of it is its own. The rock can draw that
+  ground's pictures itself, as two level triangles that name the side they lie
+  at and so take the light in front. Level faces with a side move onto the
+  pixel grid as the ground art of their tile does, so they cover it texel for
+  texel. All faces of its sides name their side, and its top is a wall top, so
+  light does not depend on bumps. Of a far side, which shows only in a cut
+  corner, the light is that of the side beside it. Light, sight and picking keep
+  to tiles.
 - **Fog.** A level's fog marks tiles unseen, remembered or visible; tiles
   outside it are visible. Objects whose front tile is unseen are not drawn or
   picked. Remembered ones take the view's fog style, a tint and a least

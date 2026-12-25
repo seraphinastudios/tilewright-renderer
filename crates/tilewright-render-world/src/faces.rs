@@ -84,8 +84,9 @@ pub struct ObjectFace {
     /// back or sticking out. It shows the light at the near edge of its
     /// `light_tile`, and under [`crate::Lighting::facing`] only that in front of
     /// that side, unless it is level: ground that shows below a wall that stands
-    /// back is lit as that in front of it. `None` tells it from the geometry, as
-    /// there. Not together with `wall_top`.
+    /// back is lit as that in front of it, and lies on the same pixels as level
+    /// ground art of that size on the object's head tile. `None` tells it from
+    /// the geometry, as there. Not together with `wall_top`.
     pub side: Option<Side>,
 }
 
@@ -117,23 +118,23 @@ impl ObjectFace {
         })
     }
 
+    /// Whether it looks straight up.
+    #[allow(clippy::float_cmp)]
+    fn level(&self) -> bool {
+        self.normals
+            .iter()
+            .all(|[x, y, up]| *up > 0.0 && *x == 0.0 && *y == 0.0)
+    }
+
     /// Says which of its tile's light it shows, and where along an edge if it
     /// is on a side.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::float_cmp
-    )]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn show(&self, light: &mut QuadLight, facing: bool) {
         if self.wall_top {
             light.level += Part::Tops as u16;
             return;
         }
-        let level = self
-            .normals
-            .iter()
-            .all(|[x, y, up]| *up > 0.0 && *x == 0.0 && *y == 0.0);
-        let facing = facing && !level;
+        let facing = facing && !self.level();
         let axis = match self.side {
             None if facing => self.outward(),
             side => side.map(|side| usize::from(side == Side::South)),
@@ -270,6 +271,17 @@ impl Projector {
         for (part, face) in (0_u16..).zip(&object.faces) {
             let base = self.base_quad(object, face.frame(), painter_order, repeat, sight);
             let points = face.corners.map(|corner| corner.map(f64::from));
+            // Ground that shows below a wall lies on the pixels its tile's own
+            // ground art does.
+            let shift = if whole && face.side.is_some() && face.level() {
+                let edge = self.ground_edge(object.tile, face.frame().size());
+                let rise = ground * f64::from(self.stretch.pixels_per_unit) + points[0][2];
+                std::array::from_fn(|axis| {
+                    self.ground_shift(axis, edge[axis], rise) - FACE_TIE_OFFSET_PX[axis]
+                })
+            } else {
+                shift
+            };
             let corners = points.map(|[x, y, z]| {
                 let [across, down] = self.world(head[0] + x, head[1] + y, ground);
                 let [across, down] = self.screen([across, down - z]);

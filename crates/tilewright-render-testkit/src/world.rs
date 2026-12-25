@@ -1053,6 +1053,20 @@ pub fn rock_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrig
 }
 
 fn rock_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scene::Error> {
+    // As `lit_world_view` puts it there.
+    rock_view(width, height, |y| {
+        vec![ShapeArt {
+            texture: world_texture(if y == 0 { STONE } else { GRASS }),
+            rect: None,
+        }]
+    })
+}
+
+fn rock_view(
+    width: u32,
+    height: u32,
+    ground: impl Fn(i64) -> Vec<ShapeArt>,
+) -> Result<WorldView, tilewright_scene::Error> {
     let mut view = lit_world_view(width, height);
     view.slope_light.strength = 0.75;
     let art = ShapeArt {
@@ -1070,7 +1084,7 @@ fn rock_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scen
         east: art,
         top: art,
         tiles: [1.5, 0.75],
-        rise: 21.0,
+        ..Material::new(art, 21.0)
     };
     let at = |x: i64, y: i64| {
         let row = usize::try_from(y).ok().and_then(|y| ROCKS.get(y));
@@ -1102,6 +1116,9 @@ fn rock_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scen
                 // 4 and 3 px a texel, so no pixel centre is on a texel border.
                 repeat: [60.0, 48.0],
                 margin: [0.0; 2],
+                dye: [1.25, 1.0, 0.875],
+                limit: 1.125,
+                ground: ground(y),
             })),
             RockKind::Block => Shape::Block(BlockShape {
                 heights: [30.0; 4],
@@ -1111,6 +1128,9 @@ fn rock_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scen
                 material,
                 sides: None,
                 shades: [1.0; 4],
+                soften: 0.0,
+                wall_top: false,
+                cap: None,
             }),
             RockKind::South => Shape::Wall(WallShape {
                 south: WallSide::Solid,
@@ -1120,6 +1140,7 @@ fn rock_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scen
                 thickness: 0.25,
                 material,
                 coping: None,
+                cap: None,
                 soften: 0.25,
             }),
             _ => continue,
@@ -1979,6 +2000,73 @@ mod tests {
             seen[usize::from(covered)] += usize::from(alone.semantic_ids[index] == 500);
         }
         assert!(seen[0] > 40 && seen[1] > 40, "{seen:?}");
+    }
+
+    /// The strip of ground below a rock is drawn right over the tile's own ground,
+    /// so without light it shows the same, wherever the camera is.
+    #[test]
+    fn ground_below_rock_lies_exactly_on_the_ground() {
+        let piece = |texture| ShapeArt {
+            texture: world_texture(texture),
+            rect: None,
+        };
+        // A second ground on the first, narrower than its tile.
+        let mut view = rock_view(256, 192, |_| vec![piece(GRASS), piece(ORB)]).unwrap();
+        view.lighting = None;
+        view.lights.clear();
+        view.ground_layer_ranks = 3;
+        let rocks = view.objects.iter().filter(|rock| rock.semantic_id.0 >= 300);
+        let rocks: Vec<_> = rocks.map(|rock| rock.tile).collect();
+        for object in &mut view.objects {
+            if object.semantic_id.0 < 300 && rocks.contains(&object.tile) {
+                object.animation.frames[0].texture = world_texture(GRASS);
+            }
+        }
+        for (id, tile) in (600..).zip(rocks) {
+            let texture = world_texture(ORB);
+            let orb = WorldObject::new(SemanticId(id), tile, 2, Anchor::Ground, texture);
+            view.objects.push(orb);
+        }
+        let mut bare = view.clone();
+        let mut strips = 0;
+        for object in &mut bare.objects {
+            let before = object.faces.len();
+            object.faces.retain(|face| {
+                let level = face.normals == [[0.0, 0.0, 1.0]; 4];
+                !(level && face.side.is_some())
+            });
+            strips += before - object.faces.len();
+        }
+        assert!(strips > 20, "{strips}");
+        let mut shown = 0;
+        for (zoom, [x, y]) in [
+            (1.0, [0.0, 0.0]),
+            (1.0, [0.3, 0.1]),
+            (1.0, [0.02, 0.07]),
+            (2.0, [0.41, 0.77]),
+            (3.0, [-1.13, -0.6]),
+            (1.5, [0.0, 0.0]),
+            (0.75, [0.37, 0.21]),
+            (1.37, [0.11, -0.45]),
+        ] {
+            let [with, without] = [&view, &bare].map(|view| {
+                let mut view = view.clone();
+                view.camera.zoom = zoom;
+                view.camera.center[0] += x;
+                view.camera.center[1] += y;
+                drawn(&view)
+            });
+            let wrong = (0..with.semantic_ids.len())
+                .filter(|index| pixel(&with, *index) != pixel(&without, *index));
+            // The foot of the rock behind reaches a pixel down onto this tile.
+            let (feet, ground): (Vec<_>, Vec<_>) =
+                wrong.partition(|index| (300..600).contains(&without.semantic_ids[*index]));
+            assert!(ground.is_empty(), "at {zoom} {x} {y}: {ground:?}");
+            assert!(feet.len() <= 2, "at {zoom} {x} {y}: {feet:?}");
+            let ids = with.semantic_ids.iter().zip(&without.semantic_ids);
+            shown += ids.filter(|(with, without)| with != without).count();
+        }
+        assert!(shown > 500, "{shown}");
     }
 
     /// Art below half opacity leaves what is behind it in sight, so nothing

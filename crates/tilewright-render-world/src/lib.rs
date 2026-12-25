@@ -41,8 +41,8 @@ pub use retained::{GroundTile, RetainedWorld, UpdateError, WorldUpdate};
 pub use round_fog::{MAXIMUM_ROUND_FOG_REACH, RoundFog};
 pub use shapes::{
     BlockShape, Cap, EaveShape, Frame, MAXIMUM_MOUND_STEPS, MAXIMUM_PANES, MAXIMUM_ROCK_GRAIN,
-    MAXIMUM_ROCK_ROUGHNESS, Material, MoundShape, Opening, Pane, RockKind, RockShape, RockTile,
-    Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
+    MAXIMUM_ROCK_GROUNDS, MAXIMUM_ROCK_ROUGHNESS, Material, MoundShape, Opening, Pane, RockKind,
+    RockShape, RockTile, Shape, ShapeArt, ShapePlace, Side, WallShape, WallSide, shape_faces,
 };
 pub use sky::{MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Sky, SkyLight};
 pub use surfaces::MAXIMUM_SURFACES;
@@ -1677,6 +1677,22 @@ impl Projector {
             [[left, top], [right, top], [right, bottom], [left, bottom]],
             [[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
         )
+    }
+
+    /// The first corner of a level ground object's art of a size, without a pivot,
+    /// in world pixels before its rise.
+    #[allow(clippy::cast_precision_loss)]
+    fn ground_edge(&self, [x, y]: [i64; 2], (width, height): (u32, u32)) -> [f64; 2] {
+        match self.projection {
+            Projection::Isometric {
+                tile_width,
+                tile_height,
+            } => [
+                ((x - y) as f64 * f64::from(tile_width) - f64::from(width)) / 2.0,
+                ((x + y + 2) as f64 * f64::from(tile_height) - 1.0) / 2.0 - f64::from(height),
+            ],
+            Projection::TopDown { .. } => self.world(x as f64, y as f64, 0.0),
+        }
     }
 
     /// How far [`Self::ground_quad`] moves ground along an axis whose first
