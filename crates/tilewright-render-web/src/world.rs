@@ -316,15 +316,16 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
 }
 
 /// A face: 12 numbers of corners, 8 of texture coordinates, 12 of normals, 4
-/// of shade, its alpha, the way to its light's tile, then its art as a frame.
+/// of shade, its alpha, the way to its light's tile, whether it is the top of a
+/// wall, a 0, then its art as a frame.
 fn decode_face(face: &[u8], textures: &WebTextures) -> Result<ObjectFace, CodedError> {
     let words = Words(face);
     let art = decode_frame(
         &Words(&face[OBJECT_FACE_BYTES - OBJECT_FRAME_BYTES..]),
         textures,
     )?;
-    let [east, south, rest @ ..] = words.bytes::<4>(37 * 4).map(u8::cast_signed);
-    if rest != [0; 2] || art.millis != 0 {
+    let [east, south, wall_top, rest] = words.bytes::<4>(37 * 4).map(u8::cast_signed);
+    if !(0..=1).contains(&wall_top) || rest != 0 || art.millis != 0 {
         return Err(malformed("a face holds unknown values"));
     }
     Ok(ObjectFace {
@@ -336,6 +337,7 @@ fn decode_face(face: &[u8], textures: &WebTextures) -> Result<ObjectFace, CodedE
         shade: words.floats(32),
         alpha: words.float(36),
         light_tile: [east, south],
+        wall_top: wall_top == 1,
     })
 }
 
@@ -707,7 +709,7 @@ fn encode_face(bytes: &mut Vec<u8>, face: &ObjectFace) {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     let [east, south] = face.light_tile.map(i8::cast_unsigned);
-    bytes.extend_from_slice(&[east, south, 0, 0]);
+    bytes.extend_from_slice(&[east, south, u8::from(face.wall_top), 0]);
     let art = AnimationFrame {
         texture: face.texture,
         rect: face.rect,
@@ -854,6 +856,7 @@ mod tests {
             shade: [0.25, 0.5, 1.0, 2.0],
             alpha: 0.75,
             light_tile: [-128, 127],
+            wall_top: true,
         }
     }
 
@@ -873,6 +876,7 @@ mod tests {
                 face(texture),
                 ObjectFace {
                     rect: None,
+                    wall_top: false,
                     ..face(texture)
                 },
             ],
@@ -934,8 +938,10 @@ mod tests {
         assert!(refused(160, 2).contains("ends inside a face"));
         let many = u32::try_from(MAXIMUM_OBJECT_FACES).unwrap() + 1;
         assert!(refused(160, many).contains("too many faces"));
-        // Bytes after the light's tile, a duration, and another texture.
-        assert!(refused(start + 37 * 4, 1 << 16).contains("unknown values"));
+        // The mark of a wall's top, the byte after it, a duration, and another texture.
+        assert!(refused(start + 37 * 4, 2 << 16).contains("unknown values"));
+        assert!(refused(start + 37 * 4, 255 << 16).contains("unknown values"));
+        assert!(refused(start + 37 * 4, 1 << 24).contains("unknown values"));
         assert!(refused(start + 46 * 4, 1).contains("unknown values"));
         assert!(refused(start + 38 * 4, 1).contains("is not uploaded"));
     }
