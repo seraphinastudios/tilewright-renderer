@@ -1,0 +1,374 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Relief maps: pictures that say which way each point of an art faces.
+
+use crate::{DEFAULT_MAXIMUM_RESOURCE_BYTES, Error, Rgba8Image};
+
+/// The byte a relief map has for a point that leans neither way.
+pub const RELIEF_LEVEL: u8 = 128;
+
+/// Steps a relief map has for a lean of 1 to one side.
+const LEAN_STEPS: f64 = 127.0;
+
+/// How [`relief_from_heights`] reads heights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeightRelief {
+    /// Whether the art repeats across and down, so that its edges take their
+    /// slope from the other side as well.
+    pub wrap: [bool; 2],
+    /// Multiplies the heights. Below 0, hills become hollows.
+    pub strength: f32,
+    /// How long a pixel is on the surface, across and up the picture, in the
+    /// unit of the heights. Level ground drawn as a diamond twice as wide as
+    /// high has `[1.0, 2.0]`.
+    pub rise: [f32; 2],
+}
+
+impl Default for HeightRelief {
+    fn default() -> Self {
+        Self {
+            wrap: [false; 2],
+            strength: 1.0,
+            rise: [1.0; 2],
+        }
+    }
+}
+
+/// Makes a relief map from one height for each pixel, row by row from the top
+/// left. A height of 1 stands out as far as a pixel is long.
+///
+/// It uses only arithmetic that is exact to the last bit everywhere, so the
+/// same heights give the same bytes on every machine.
+///
+/// # Errors
+/// Returns [`Error::InvalidFormat`] for an empty side, heights that are not
+/// `width × height` finite numbers, a strength that is not finite or a rise
+/// that is not above 0, and [`Error::LimitExceeded`] for a map above
+/// [`DEFAULT_MAXIMUM_RESOURCE_BYTES`].
+pub fn relief_from_heights(
+    heights: &[f32],
+    width: u32,
+    height: u32,
+    options: HeightRelief,
+) -> Result<Rgba8Image, Error> {
+    let [columns, rows] = sides(width, height)?;
+    let rise_ok = |rise: f32| rise.is_finite() && rise > 0.0;
+    if heights.len() != columns * rows
+        || !heights.iter().all(|height| height.is_finite())
+        || !options.strength.is_finite()
+        || !options.rise.into_iter().all(rise_ok)
+    {
+        return Err(Error::InvalidFormat);
+    }
+    let strength = f64::from(options.strength);
+    let [across, up] = options.rise.map(f64::from);
+    let mut pixels = Vec::with_capacity(heights.len() * 4);
+    for y in 0..rows {
+        let (above, below, tall) = neighbours(y, rows, options.wrap[1]);
+        for x in 0..columns {
+            let (left, right, wide) = neighbours(x, columns, options.wrap[0]);
+            let at = |x: usize, y: usize| f64::from(heights[y * columns + x]);
+            let slope_right = (at(right, y) - at(left, y)) * strength / (wide * across);
+            let slope_up = (at(x, above) - at(x, below)) * strength / (tall * up);
+            // The way out of a slope leans away from where it climbs.
+            let long = (slope_right * slope_right + slope_up * slope_up + 1.0).sqrt();
+            pixels.extend_from_slice(&[lean(-slope_right / long), lean(-slope_up / long), 0, 255]);
+        }
+    }
+    Ok(Rgba8Image {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// How [`relief_from_normals`] reads a normal map.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NormalRelief {
+    /// Whether green points down the picture in the map, and not up as in
+    /// relief maps, Blender and glTF.
+    pub flip: bool,
+    /// Whether blue is shine, as in relief maps. Ordinary normal maps have
+    /// the way towards the viewer there, which is left out.
+    pub shine: bool,
+}
+
+/// Makes a relief map from the RGBA8 pixels of a normal map, row by row from
+/// the top left. Clear pixels become level: what they hold is not meant to be
+/// seen, but blends into their neighbours.
+///
+/// # Errors
+/// Returns [`Error::InvalidFormat`] for an empty side or bytes that are not
+/// `width × height × 4`, and [`Error::LimitExceeded`] for a map above
+/// [`DEFAULT_MAXIMUM_RESOURCE_BYTES`].
+pub fn relief_from_normals(
+    normals: &[u8],
+    width: u32,
+    height: u32,
+    options: NormalRelief,
+) -> Result<Rgba8Image, Error> {
+    let [columns, rows] = sides(width, height)?;
+    if normals.len() != columns * rows * 4 {
+        return Err(Error::InvalidFormat);
+    }
+    let mut pixels = Vec::with_capacity(normals.len());
+    for normal in normals.chunks_exact(4) {
+        let [right, up, shine, alpha] = [normal[0], normal[1], normal[2], normal[3]];
+        if alpha == 0 {
+            pixels.extend_from_slice(&[RELIEF_LEVEL, RELIEF_LEVEL, 0, 255]);
+            continue;
+        }
+        // 0 would lean a little further than 1 to a side.
+        let [right, up] = [right, up].map(|byte| byte.max(1));
+        pixels.extend_from_slice(&[
+            right,
+            if options.flip { up.wrapping_neg() } else { up },
+            if options.shine { shine } else { 0 },
+            255,
+        ]);
+    }
+    Ok(Rgba8Image {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// The sides of a map, if it may be that large.
+fn sides(width: u32, height: u32) -> Result<[usize; 2], Error> {
+    if width == 0 || height == 0 {
+        return Err(Error::InvalidFormat);
+    }
+    let bytes = (u64::from(width) * u64::from(height))
+        .checked_mul(4)
+        .and_then(|bytes| bytes.checked_add(12));
+    if bytes.is_none_or(|bytes| bytes > DEFAULT_MAXIMUM_RESOURCE_BYTES as u64) {
+        return Err(Error::LimitExceeded);
+    }
+    Ok([width as usize, height as usize])
+}
+
+/// The points before and after one of `count`, and how far apart they are. At
+/// an edge that does not wrap, the point itself stands in for the missing one.
+fn neighbours(at: usize, count: usize, wrap: bool) -> (usize, usize, f64) {
+    if wrap {
+        return ((at + count - 1) % count, (at + 1) % count, 2.0);
+    }
+    let (before, after) = (at.saturating_sub(1), (at + 1).min(count - 1));
+    // A single point has no slope: any distance but 0 does.
+    let apart = if after - before == 2 { 2.0 } else { 1.0 };
+    (before, after, apart)
+}
+
+/// A lean from -1 to 1 as a relief map stores it, as far from
+/// [`RELIEF_LEVEL`] to either side.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn lean(value: f64) -> u8 {
+    ((value * LEAN_STEPS).round() + f64::from(RELIEF_LEVEL)) as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeightRelief, NormalRelief, relief_from_heights, relief_from_normals};
+    use crate::{Error, ResourceBlob, ResourceRequest, Rgba8Image};
+    use sha2::{Digest, Sha256};
+    use tilewright_scene::{Digest256, ResourceId};
+
+    fn leans(map: &Rgba8Image) -> Vec<[u8; 2]> {
+        assert!(map.pixels().chunks(4).all(|pixel| pixel[2..] == [0, 255]));
+        map.pixels()
+            .chunks(4)
+            .map(|pixel| [pixel[0], pixel[1]])
+            .collect()
+    }
+
+    #[test]
+    fn slopes_lean_away_from_where_they_climb() {
+        let made = |heights: &[f32], width, height, options| {
+            leans(&relief_from_heights(heights, width, height, options).unwrap())
+        };
+        let plain = HeightRelief::default();
+        assert_eq!(made(&[7.0; 6], 3, 2, plain), [[128; 2]; 6]);
+        // An even climb to the right by 1 a pixel leans left by 45 degrees,
+        // at both edges too: 128 - 127 / sqrt(2).
+        assert_eq!(made(&[0.0, 1.0, 2.0], 3, 1, plain), [[38, 128]; 3]);
+        // Rows run down, and up is green: this climbs down the picture.
+        assert_eq!(made(&[0.0, 1.0, 2.0], 1, 3, plain), [[128, 218]; 3]);
+        // Half as steep where a pixel is twice as long.
+        let long = HeightRelief {
+            rise: [1.0, 2.0],
+            ..plain
+        };
+        assert_eq!(made(&[0.0, 2.0, 4.0], 1, 3, long), [[128, 218]; 3]);
+        let hollow = HeightRelief {
+            strength: -1.0,
+            ..plain
+        };
+        assert_eq!(made(&[0.0, 1.0, 2.0], 3, 1, hollow), [[218, 128]; 3]);
+        let wrap = HeightRelief {
+            wrap: [true, false],
+            ..plain
+        };
+        assert_eq!(
+            made(&[0.0, 1.0, 2.0], 3, 1, wrap),
+            [[185, 128], [38, 128], [185, 128]]
+        );
+        // The steepest cliffs stay in range.
+        assert_eq!(
+            made(&[f32::MIN, f32::MAX], 2, 1, plain),
+            [[1, 128], [1, 128]]
+        );
+    }
+
+    /// Repeating art has a map that repeats: cut elsewhere, it is the same.
+    #[test]
+    fn wrapped_maps_have_no_seam() {
+        let height = |x: u16, y: u16| {
+            let (x, y) = (x % 5, y % 4);
+            f32::from(x * 3 + y * 7 + x * y) * 0.17
+        };
+        let heights = |shift: u16| -> Vec<f32> {
+            (0..20)
+                .map(|i| height(i % 5 + shift, i / 5 + shift))
+                .collect()
+        };
+        let options = HeightRelief {
+            wrap: [true; 2],
+            ..HeightRelief::default()
+        };
+        let made = |shift| leans(&relief_from_heights(&heights(shift), 5, 4, options).unwrap());
+        let (first, moved) = (made(0), made(1));
+        for y in 0..4 {
+            for x in 0..5 {
+                assert_eq!(moved[y * 5 + x], first[(y + 1) % 4 * 5 + (x + 1) % 5]);
+            }
+        }
+    }
+
+    /// The digest stands for "the same bytes on every machine".
+    #[test]
+    fn heights_give_the_same_bytes_everywhere() {
+        let mut state = 7_u32;
+        let heights: Vec<f32> = (0..64 * 48)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                f32::from(u16::try_from(state >> 16).unwrap()) / 9_000.0
+            })
+            .collect();
+        let options = HeightRelief {
+            wrap: [true, false],
+            strength: 0.7,
+            rise: [1.0, 1.3],
+        };
+        let map = relief_from_heights(&heights, 64, 48, options).unwrap();
+        let digest = Sha256::digest(map.envelope())
+            .iter()
+            .fold(String::new(), |text, byte| format!("{text}{byte:02x}"));
+        assert_eq!(
+            digest,
+            "433f15c367fff6dce036df68fbb32edfe4e2b5796c5411e8efaf31ad0a829c4c"
+        );
+    }
+
+    #[test]
+    fn normal_maps_keep_their_leans() {
+        let normals = [
+            [10, 20, 250, 255],
+            [0, 1, 255, 9],
+            [128, 128, 255, 255],
+            [255, 255, 0, 255],
+            [3, 4, 5, 0],
+        ];
+        let made = |options| -> Vec<[u8; 4]> {
+            relief_from_normals(&normals.concat(), 5, 1, options)
+                .unwrap()
+                .pixels()
+                .chunks(4)
+                .map(|pixel| pixel.try_into().unwrap())
+                .collect()
+        };
+        let clear = [128, 128, 0, 255];
+        assert_eq!(
+            made(NormalRelief::default()),
+            [
+                [10, 20, 0, 255],
+                [1, 1, 0, 255],
+                clear,
+                [255, 255, 0, 255],
+                clear
+            ]
+        );
+        let other = NormalRelief {
+            flip: true,
+            shine: true,
+        };
+        assert_eq!(
+            made(other),
+            [
+                [10, 236, 250, 255],
+                [1, 255, 255, 255],
+                [128, 128, 255, 255],
+                [255, 1, 0, 255],
+                clear
+            ]
+        );
+    }
+
+    #[test]
+    fn maps_load_as_any_texture_does() {
+        let map = relief_from_heights(&[0.0, 1.0], 2, 1, HeightRelief::default()).unwrap();
+        let bytes = map.envelope();
+        let request = ResourceRequest {
+            id: ResourceId(1),
+            revision: 1,
+            digest: Digest256(Sha256::digest(&bytes).into()),
+            maximum_bytes: bytes.len(),
+        };
+        let blob = ResourceBlob::for_request(request, bytes).unwrap();
+        assert_eq!(Rgba8Image::decode(&blob, 2, 2), Ok(map));
+    }
+
+    #[test]
+    fn unusable_input_is_refused() {
+        let plain = HeightRelief::default();
+        let heights = |heights: &[f32], width, height, options| {
+            relief_from_heights(heights, width, height, options).map(|_| ())
+        };
+        let cases = [
+            heights(&[], 0, 1, plain),
+            heights(&[0.0; 3], 2, 2, plain),
+            heights(&[0.0, f32::NAN], 2, 1, plain),
+            heights(&[0.0, f32::INFINITY], 2, 1, plain),
+            relief_from_normals(&[0; 7], 2, 1, NormalRelief::default()).map(|_| ()),
+            relief_from_normals(&[], 1, 0, NormalRelief::default()).map(|_| ()),
+        ];
+        assert!(cases.iter().all(|case| *case == Err(Error::InvalidFormat)));
+        for options in [
+            HeightRelief {
+                strength: f32::NAN,
+                ..plain
+            },
+            HeightRelief {
+                rise: [1.0, 0.0],
+                ..plain
+            },
+            HeightRelief {
+                rise: [-1.0, 1.0],
+                ..plain
+            },
+            HeightRelief {
+                rise: [f32::INFINITY, 1.0],
+                ..plain
+            },
+        ] {
+            assert_eq!(heights(&[0.0], 1, 1, options), Err(Error::InvalidFormat));
+        }
+        // 2,048 x 2,048 pixels are 16 MiB, and the header comes on top.
+        assert_eq!(heights(&[], 2_048, 2_048, plain), Err(Error::LimitExceeded));
+        assert_eq!(
+            heights(&[], u32::MAX, u32::MAX, plain),
+            Err(Error::LimitExceeded)
+        );
+    }
+}
