@@ -125,11 +125,13 @@ surface.
   which is behind everybody on the tile. The second copy of a `double_draw`
   object covers particles on its tile, as it covers other objects.
 - Two effects on one tile keep their order whether somebody stands there or
-  not: by rank, then the one farther back first. Each draws whole.
+  not, and however wide their particles are: by rank, then the one farther back
+  first. Each draws whole, unless something of its rank stands there.
 - Ground that rises in front of it, such as a bank, covers it as far as it is
-  lower. A deck, or the floor of another level, covers what is under it. What
-  rises to a deck or a floor from below ends there, and so does what was born
-  above it and sinks to it, such as snow.
+  lower, whatever its rank. A deck, or the floor of another level, covers what
+  is under it. What rises to a deck or a floor from below ends there, unless a
+  cutaway opened it, and so does what comes from above it and sinks to it, such
+  as snow.
 - `flat` particles are under everything that stands on their tile, standing
   particles too.
 
@@ -163,10 +165,19 @@ Limits to know:
 - Particles do not notice walls. A blast beside one can show on the other side,
   if that side is in sight.
 - In isometric views, ground further in front draws over what stands behind it.
-  A particle low over the ground goes past it, but not past somebody who
-  stands on its own tile or in front. A wide `flat` ring around somebody's feet
-  is therefore cut off a tile ahead. Make wide rings of many small spots.
-- Ground more than eight tiles in front covers nothing by its height.
+  Particles low over the ground go past it, all over one tile as far as the
+  widest of them, but not past somebody who stands on that tile, or in front
+  where they touch. A wide `flat` ring around somebody's feet is therefore cut off
+  a tile ahead. Make wide rings of many small spots.
+- The order by rank, and `flat` under standing ones, holds over one tile. In
+  isometric views a particle wider than a tile can draw over a small one on the
+  next tile in front as long as nobody stands there, and one wider than two
+  tiles often does.
+- Ground more than eight tiles in front covers nothing by its height. In
+  isometric views a standing particle wider than two tiles can draw over a bank
+  right beside it, and any wider than three over one farther aside.
+- A particle is left out only while it is over the deck or the floor it came to.
+  One that drifts past the edge shows again beside it.
 
 ## Working one out
 

@@ -267,6 +267,20 @@ fn a_burst_is_born_at_once_and_dies() {
 }
 
 #[test]
+fn no_amount_shows_not_even_the_first_of_a_burst() {
+    let births = Births::Burst { count: 3, after: 0 };
+    let effect = effect(vec![EmitterSpec::new(births, [500, 500], 4.0)]);
+    let some = |amount| {
+        let moment = EffectMoment { amount, ..at(10) };
+        !shown(&effect, &moment).is_empty()
+    };
+    assert_eq!(
+        [0.0, -1.0, f64::NAN, 0.001].map(some),
+        [false, false, false, true]
+    );
+}
+
+#[test]
 fn only_an_effect_that_stops_has_a_length() {
     let lasting = |lasts| {
         EmitterSpec::new(

@@ -349,7 +349,10 @@ pub struct EffectParticle<'a> {
     pub lit: bool,
     /// See [`EmitterSpec::flat`].
     pub flat: bool,
-    /// Its height at birth, or where that has gone with the effect.
+    /// The height it comes from, for its whole life: that of its birth, or
+    /// where that has gone with the effect. One that first goes up counts from
+    /// its emitter, without the line it starts on, and one that never comes
+    /// down from below everything.
     pub(crate) born: f64,
 }
 
@@ -609,7 +612,13 @@ impl Effect {
                     look: emitter.look(&luck, &from, (at, rests), old, life),
                     lit: spec.lit,
                     flat: spec.flat,
-                    born: (from.middle.height + from.height).max(0.0),
+                    born: if emitter.never_lands() {
+                        f64::NEG_INFINITY
+                    } else if luck.between(RISE, spec.rise) > 0.0 {
+                        from.middle.height + spec.height
+                    } else {
+                        (from.middle.height + from.height).max(0.0)
+                    },
                 });
             }
         }

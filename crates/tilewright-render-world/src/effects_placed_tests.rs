@@ -4,7 +4,7 @@
 //! Effects in a world: [`WorldView::effects`].
 
 use super::{
-    AmbientField, Anchor, Births, Camera, CornerRule, Cutaway, Effect, EffectArt, EffectPoint,
+    Aim, AmbientField, Anchor, Births, Camera, CornerRule, Cutaway, Effect, EffectArt, EffectPoint,
     EffectSource, EffectSpec, EffectStyle, EmitterShape, EmitterSpec, Error, FogField, HeightField,
     Landing, Level, Light, Lighting, MAXIMUM_WORLD_EFFECTS, PlacedEffect, Projection,
     RetainedWorld, Stretch, Sway, TextureRef, UpdateError, Visibility, WorldObject, WorldUpdate,
@@ -132,6 +132,23 @@ fn on_its_tile_a_particle_goes_by_rank_and_then_by_side() {
 }
 
 #[test]
+fn from_above_a_particle_goes_by_rank_in_its_whole_row() {
+    // In the open, and all of it under a deck.
+    for mut view in [field(TOP_DOWN), bridge(TOP_DOWN)] {
+        view.objects.push(person(900, [5, 4]));
+        let at = |layer_rank, y| {
+            let wide = PlacedEffect {
+                layer_rank,
+                ..placed(spot(60.0), [4.8, y], 0.0)
+            };
+            over(&with(&view, [wide]), 900)
+        };
+        assert_eq!([at(2, 4.8), at(3, 4.2)], [false, false]);
+        assert_eq!([at(3, 4.8), at(4, 4.2)], [true, true]);
+    }
+}
+
+#[test]
 fn what_stands_on_more_tiles_is_under_a_higher_rank_on_each_of_them() {
     for projection in [ISOMETRIC, TOP_DOWN] {
         let mut view = field(projection);
@@ -171,11 +188,16 @@ fn a_low_particle_lies_on_the_ground_before_it_but_not_on_who_stands_there() {
     // The tile in front of the front corner starts right there.
     assert!(over(&with(&view, [effect()]), ground_id([5, 5])));
     // A small one far above the ground does not need to.
-    let high = placed(spot(4.0), [4.9, 4.9], 60.0);
-    assert!(!over(&with(&view, [high]), ground_id([5, 5])));
+    for size in [4.0, 40.0] {
+        let high = placed(spot(size), [4.9, 4.9], 60.0);
+        assert!(!over(&with(&view, [high]), ground_id([5, 5])), "{size}");
+    }
     let mut view = view;
     view.objects.push(person(900, [5, 4]));
     assert!(!over(&with(&view, [effect()]), 900));
+    // Whoever is that near is no matter of some pixels.
+    let beside = placed(spot(47.0), [4.1, 4.95], 0.0);
+    assert!(!over(&with(&view, [beside]), 900));
 }
 
 #[test]
@@ -207,6 +229,17 @@ fn ground_that_rises_covers_what_is_low_behind_it() {
     let below = scene(&with(&view, [at([4.5, 4.5], 60.0)]));
     let height = |scene: &SceneBundle| scene.particles()[0].center[1];
     assert_eq!(height(&top), height(&below) + 12 * 8);
+
+    // A wide one stops at a rise beside the middle of its way too.
+    view.heights.heights = (0..81)
+        .map(|at| Some(if at == 4 * 9 + 6 { 60 } else { 0 }))
+        .collect();
+    let pool = EmitterSpec {
+        flat: true,
+        ..spot(128.0)
+    };
+    let pool = with(&view, [placed(pool, [4.5, 4.5], 0.0)]);
+    assert!(over(&pool, ground_id([5, 4])) && !over(&pool, ground_id([6, 4])));
 }
 
 /// The field with a deck 48 above it on two columns.
@@ -315,9 +348,141 @@ fn effects_on_one_tile_keep_their_order_whoever_stands_there() {
         };
         let both = with(&view, [rank(5, 4.7, 5.0), rank(2, 4.75, 2.0)]);
         assert_eq!(sizes(&both), [2, 5], "{projection:?} {people}");
+        let layer = |sub_layer, y, size| PlacedEffect {
+            sub_layer,
+            ..placed(spot(size), [4.5, y], 6.0)
+        };
+        let both = with(&view, [layer(5, 4.7, 5.0), layer(2, 4.75, 2.0)]);
+        assert_eq!(sizes(&both), [2, 5], "{projection:?} {people}");
         // But one a tile behind is behind.
         let both = with(&view, [rank(2, 4.7, 2.0), rank(5, 3.7, 5.0)]);
         assert_eq!(sizes(&both), [5, 2], "{projection:?} {people}");
+    }
+}
+
+#[test]
+fn wide_and_small_particles_over_one_tile_keep_their_order() {
+    for (projection, people) in [
+        (ISOMETRIC, false),
+        (ISOMETRIC, true),
+        (TOP_DOWN, false),
+        (TOP_DOWN, true),
+    ] {
+        let mut view = field(projection);
+        if people {
+            view.objects.push(person(900, [3, 3]));
+        }
+        // Near the front corner a small one goes past it already.
+        for at in [[3.5, 3.5], [3.8, 3.8], [3.9, 3.9]] {
+            for size in [24.0, 40.0, 56.0, 64.0, 96.0, 128.0, 200.0] {
+                let case = format!("{projection:?} {people} {at:?} {size}");
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let right = [size as u16, 12];
+                let pool = EmitterSpec {
+                    flat: true,
+                    ..spot(size)
+                };
+                let flame = |layer_rank| PlacedEffect {
+                    layer_rank,
+                    ..placed(spot(12.0), at, 6.0)
+                };
+                let pools = [flame(3), placed(pool.clone(), at, 0.0)];
+                assert_eq!(sizes(&with(&view, pools)), right, "{case}");
+                for height in [0.0, 6.0] {
+                    let cloud = PlacedEffect {
+                        layer_rank: 2,
+                        ..placed(spot(size), at, height)
+                    };
+                    let ranks = [flame(5), cloud];
+                    assert_eq!(sizes(&with(&view, ranks)), right, "{case} {height}");
+                }
+
+                let mut one = placed(pool.clone(), at, 0.0);
+                let flame = EmitterSpec {
+                    height: 6.0,
+                    ..spot(12.0)
+                };
+                let spec = EffectSpec {
+                    emitters: vec![pool, flame],
+                    still_millis: 0,
+                };
+                let alone = scene(&with(&view, [one.clone()]));
+                one.effect = Arc::new(Effect::new(&spec).unwrap());
+                let both = with(&view, [one]);
+                assert_eq!(sizes(&both), right, "{case}, one effect");
+                // The small one does not keep the pool from the ground ahead.
+                let first = |scene: &SceneBundle| scene.particle_runs()[0].quads;
+                assert_eq!(first(&scene(&both)), first(&alone), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wide_particle_goes_past_who_stands_beside_it() {
+    let mut view = field(ISOMETRIC);
+    // Their art begins some pixels beyond the edge of the pool.
+    view.objects.push(person(900, [6, 2]));
+    let at = |emitter| PlacedEffect {
+        layer_rank: 0,
+        ..placed(emitter, [4.7, 4.7], 0.0)
+    };
+    for flat in [true, false] {
+        let pool = EmitterSpec {
+            flat,
+            ..spot(128.0)
+        };
+        assert!(over(&with(&view, [at(pool)]), ground_id([6, 6])), "{flat}");
+    }
+    // Somebody it touches still stops it, and so does a wide tree far aside.
+    assert!(!over(&with(&view, [at(spot(200.0))]), 900));
+    let art = texture(3, 90, 46);
+    let tree = WorldObject::new(SemanticId(901), [7, 2], 3, Anchor::Standing, art);
+    let mut view = field(ISOMETRIC);
+    view.objects.push(tree);
+    let pool = PlacedEffect {
+        layer_rank: 0,
+        ..placed(spot(160.0), [4.5, 4.5], 0.0)
+    };
+    assert!(!over(&with(&view, [pool]), 901));
+}
+
+#[test]
+fn a_wide_particle_changes_nothing_for_a_small_one_elsewhere() {
+    let mut view = field(ISOMETRIC);
+    view.objects.push(person(900, [7, 2]));
+    let small = placed(spot(60.0), [4.9, 4.9], 0.0);
+    let wide = PlacedEffect {
+        layer_rank: 0,
+        ..placed(spot(200.0), [1.5, 1.5], 0.0)
+    };
+    let scene = scene(&with(&view, [small, wide]));
+    assert_eq!(scene.particles().last().unwrap().half[0], 60 * 4);
+    let ahead = |quad: &tilewright_scene::Quad| quad.semantic_id.0 == ground_id([5, 6]);
+    let ahead = scene.quads().iter().position(ahead).unwrap();
+    assert!(ahead < scene.particle_runs().last().unwrap().quads);
+}
+
+#[test]
+fn a_streak_across_the_view_is_behind_all_who_stand_in_front() {
+    // It is 200 pixels wide and 50 high.
+    let across = EmitterSpec {
+        shape: EmitterShape::Streak { long: 4.0 },
+        out: [1.0; 2],
+        aim: Some(Aim {
+            toward: [1.0, -1.0],
+            spread: 0.0,
+        }),
+        ..spot(200.0)
+    };
+    for off in [[2, -1], [-1, 2]] {
+        let mut view = field(ISOMETRIC);
+        view.objects.push(person(900, off.map(|by| 4 + by)));
+        let streak = PlacedEffect {
+            start_millis: 999,
+            ..placed(across.clone(), [4.5, 4.5], 0.0)
+        };
+        assert!(!over(&with(&view, [streak]), 900), "{off:?}");
     }
 }
 
@@ -331,7 +496,9 @@ fn a_wide_particle_is_behind_all_who_stand_in_front() {
                 flat,
                 ..spot(200.0)
             };
-            let view = with(&view, [placed(wide, [4.5, 4.5], height)]);
+            // The small one there does not go on alone.
+            let small = placed(spot(4.0), [4.5, 4.5], 0.0);
+            let view = with(&view, [placed(wide, [4.5, 4.5], height), small]);
             assert!(!over(&view, 900), "{off:?} {flat}");
             // It lies on the ground there all the same.
             assert!(over(&view, ground_id([5, 5])), "{off:?} {flat}");
@@ -389,6 +556,95 @@ fn what_falls_lands_on_a_deck_or_a_floor() {
 }
 
 #[test]
+fn what_starts_above_a_deck_comes_from_above_for_its_whole_life() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let shown = |emitter: &EmitterSpec, x, height, age: u64| {
+            let effect = PlacedEffect {
+                start_millis: 10_000 - age,
+                ..placed(emitter.clone(), [x, 4.5], height)
+            };
+            let mut view = with(&bridge(projection), [effect]);
+            view.clock_millis = 10_000;
+            scene(&view).particles().to_vec()
+        };
+        // Sparks that go up first and down onto the deck, from beside it and
+        // over it, with the height in the emitter or in the effect's place.
+        for (x, place) in [(3.5, 0.0), (4.5, 0.0), (3.5, 80.0), (4.5, 80.0)] {
+            let sparks = EmitterSpec {
+                height: 80.0 - place,
+                rise: [100.0; 2],
+                pull: 200.0,
+                out: [0.8; 2],
+                aim: Some(Aim {
+                    toward: [1.0, 0.0],
+                    spread: 0.0,
+                }),
+                ..spot(4.0)
+            };
+            let seen = [0, 400, 640, 800, 1_000, 1_200, 1_400, 1_500]
+                .map(|age| shown(&sparks, x, place, age).len());
+            let right = [1, 1, 1, 1, 1, 1, 0, 0];
+            assert_eq!(seen, right, "{projection:?} from {x}, {place}");
+        }
+
+        // Embers of a flame under it that is taller than the deck is high.
+        let many = |count, up, rise, pull| EmitterSpec {
+            from: EffectSource::Line([0.0, 0.0, up]),
+            rise,
+            pull,
+            ..EmitterSpec::new(Births::Burst { count, after: 0 }, [9_000, 9_000], 4.0)
+        };
+        let embers = many(200, 70.0, [20.0, 60.0], 120.0);
+        let foot = shown(&spot(4.0), 3.5, 0.0, 0)[0].center[1];
+        let half = i32::from(projection == ISOMETRIC) * 12 * 8;
+        for age in [0, 200, 400, 600, 800, 1_000] {
+            let all = shown(&embers, 4.5, 0.0, age);
+            assert!(all.len() > 50, "{projection:?} {age}");
+            let highest = all.iter().map(|one| one.center[1]).min().unwrap();
+            assert!(highest >= foot + half - 50 * 8, "{projection:?} {age}");
+        }
+
+        // Snow that fills the air from the ground up falls on it.
+        let snow = many(300, 300.0, [-60.0, -40.0], 0.0);
+        let seen = [0, 1_000, 2_000].map(|age| shown(&snow, 4.5, 0.0, age).len());
+        assert!(seen[0] > 230 && seen[1] > 180 && seen[2] > 140, "{seen:?}");
+        // Without a deck some of it is still in the air.
+        let mut open = with(&field(projection), [placed(snow, [4.5, 4.5], 0.0)]);
+        open.effects.values_mut().for_each(|effect| {
+            Arc::make_mut(effect).start_millis = 0;
+        });
+        assert!(scene(&open).particles().len() > seen[1]);
+    }
+}
+
+#[test]
+fn smoke_goes_up_through_what_the_cutaway_opened() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let mut deck = bridge(projection);
+        for object in &mut deck.objects {
+            object.overhead = object.surface == 1;
+        }
+        for (mut view, height) in [(deck, 80.0), (house(projection), 120.0)] {
+            let smoke = EmitterSpec {
+                rise: [height; 2],
+                ..spot(4.0)
+            };
+            view = with(&view, [placed(smoke, [4.5, 4.5], 0.0)]);
+            assert_eq!(scene(&view).particles().len(), 0);
+            for opacity in [0.0, 0.5] {
+                view.cutaway = Some(Cutaway {
+                    tile: [4, 4],
+                    level: 0,
+                    opacity,
+                });
+                let shown = scene(&view).particles().len();
+                assert_eq!(shown, 1, "{projection:?} {height} {opacity}");
+            }
+        }
+    }
+}
+
+#[test]
 fn smoke_ends_at_the_floor_of_the_next_level() {
     for projection in [ISOMETRIC, TOP_DOWN] {
         let view = house(projection);
@@ -434,6 +690,37 @@ fn from_above_only_the_surface_over_a_particle_covers_it() {
     assert!(over(&under, 514) && !over(&under, 524));
     let above = with(&view, [placed(spot(4.0), [4.5, 4.2], 70.0)]);
     assert!(over(&above, 514) && over(&above, 524));
+}
+
+#[test]
+fn from_above_the_lowest_surface_over_a_particle_covers_it() {
+    let mut view = field(TOP_DOWN);
+    for (surface, height) in [(1, 32), (2, 96)] {
+        let deck = HeightField {
+            origin: [4, 4],
+            width: 1,
+            height: 1,
+            heights: vec![Some(height)],
+        };
+        view.surfaces.insert((0, surface), Arc::new(deck));
+        view.objects.push(WorldObject {
+            surface,
+            ..ground(500 + u32::from(surface), [4, 4])
+        });
+    }
+    let above = |surface, height| {
+        let effect = PlacedEffect {
+            surface,
+            ..placed(spot(4.0), [4.5, 4.5], height)
+        };
+        let view = with(&view, [effect]);
+        [501, 502].map(|deck| over(&view, deck))
+    };
+    assert_eq!(above(0, 10.0), [false, false]);
+    assert_eq!(above(0, 60.0), [true, false]);
+    assert_eq!(above(0, 110.0), [true, true]);
+    assert_eq!(above(1, 10.0), [true, false]);
+    assert_eq!(above(1, 80.0), [true, true]);
 }
 
 /// The field with a floor 96 above it on 3 × 3 tiles in the middle.
@@ -676,6 +963,25 @@ fn an_effect_that_ends_before_its_first_birth_never_shows() {
         assert_eq!(shown(500, 600, 300, still), 0);
         assert_eq!(shown(500, 800, 300, still), 0);
         assert_eq!(shown(500, 801, 300, still), 5);
+    }
+}
+
+#[test]
+fn an_effect_starts_with_the_first_of_its_emitters() {
+    let births = |after| Births::Burst { count: 1, after };
+    let one = |after| EmitterSpec::new(births(after), [5_000, 5_000], 4.0);
+    for emitters in [vec![one(0), one(600)], vec![one(600), one(0)]] {
+        let spec = EffectSpec {
+            emitters,
+            still_millis: 0,
+        };
+        let effect = PlacedEffect {
+            effect: Arc::new(Effect::new(&spec).unwrap()),
+            end_millis: Some(300),
+            ..placed(one(0), [4.5, 4.5], 0.0)
+        };
+        let view = with(&field(ISOMETRIC), [effect]);
+        assert_eq!(scene(&view).particles().len(), 1);
     }
 }
 
