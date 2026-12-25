@@ -602,15 +602,15 @@ impl<'a> Walls<'a> {
         around
     }
 
-    /// How much light a floor right over the top of a storey stops, whichever
-    /// level it belongs to. More than one may begin at that height.
-    fn covered(&self, floor: usize, tile: [i64; 2]) -> u8 {
+    /// The share of light that a floor right over the top of a storey stops,
+    /// whichever level it belongs to. More than one may begin at that height.
+    fn covered(&self, floor: usize, tile: [i64; 2]) -> f32 {
         let top = self.space.floors[floor].top;
-        (floor + 1..self.fields.len())
+        let opacity = (floor + 1..self.fields.len())
             .take_while(|above| self.space.floors[*above].bottom <= top)
             .map(|above| self.get(above, tile).floor)
-            .max()
-            .unwrap_or(0)
+            .max();
+        f32::from(opacity.unwrap_or(0)) / f32::from(u8::MAX)
     }
 
     /// Whether any walls are near enough to a chunk to matter to these ways.
@@ -646,7 +646,11 @@ impl<'a> Walls<'a> {
             TRACED.set(TRACED.get() + 1);
             let [column, row] = [index % CHUNK_SIDE, index / CHUNK_SIDE];
             let tile = [first[0] + column as i64, first[1] + row as i64];
-            let covered = kept.planes > 2 && self.covered(floor, tile) > 0;
+            let covered = if kept.planes > 2 {
+                self.covered(floor, tile)
+            } else {
+                0.0
+            };
             // A solid tile looks at those beside it and at its own top.
             let mut known: Vec<([i64; 2], usize, Needs)> = Vec::new();
             let mut seen = |tile: [i64; 2], at: [f32; 2], height: usize| {
@@ -674,9 +678,11 @@ impl<'a> Walls<'a> {
                 let mut value = brightest.unwrap_or_else(|| seen(tile, at, 2));
                 let place = (plane * side + row * points + y) * side + column * points + x;
                 // Right below a floor it is dark, however much light comes in from
-                // the side. A top there keeps the light on the ground.
-                if plane == 2 && covered {
-                    value = value.max(kept.values[place - 2 * side * side]);
+                // the side. A top there gets the light on the ground, or as much
+                // of the way to it as the floor stops.
+                if plane == 2 && covered > 0.0 {
+                    let ground = kept.values[place - 2 * side * side];
+                    value += (ground - value).max(0.0) * covered;
                 }
                 let before = std::mem::replace(&mut kept.values[place], value);
                 changed |= before.to_bits() != value.to_bits();

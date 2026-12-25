@@ -1705,6 +1705,38 @@ fn a_level_without_a_floor_between_a_wall_top_and_one_changes_nothing() {
     }
 }
 
+/// Under a floor on (5, 5), beside a solid tile upstairs that takes the sun from
+/// the storey's top but not from the ground.
+fn under(floor: u8) -> WorldView {
+    let mut view = slanted(
+        [5, 5],
+        vec![flat(48.0, true), flat(0.0, false)],
+        [1.0, 0.0, 0.3],
+    );
+    let floor = Wall {
+        floor,
+        ..Wall::default()
+    };
+    let solid = Wall {
+        body: OPAQUE,
+        ..Wall::default()
+    };
+    view.walls = walls(&[([5, 5], floor), ([8, 5], solid)]);
+    let upstairs = view.walls.remove(&0).unwrap();
+    view.walls.insert(1, upstairs);
+    view
+}
+
+#[test]
+fn a_floor_that_fades_leaves_a_wall_top_step_by_step() {
+    for floor in [255, 200, 128, 64, 16, 2, 1, 0] {
+        let lit = scene(&under(floor));
+        assert_near(shown(&lit, 1), [1.0; 4], "ground");
+        let share = (f32::from(floor) / 255.0).sqrt();
+        assert_near(shown(&lit, 0), [share; 4], &format!("floor {floor}"));
+    }
+}
+
 #[test]
 fn only_taller_objects_shade_the_top_of_a_wall() {
     // Off the diagonal, so that x and y cannot be mixed up.
