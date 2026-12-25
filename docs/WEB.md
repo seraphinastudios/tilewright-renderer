@@ -353,7 +353,7 @@ person.figure = library.figure(
     dyes: [0x7a4a2a],
     parts: [{ place: 'weapon', shape: 'sword_long', dyes: [null, 0x263e96] }],
   },
-  person.figure, // shown until the new look is ready
+  person.figure, // shown until the new look is ready; of the same library
 );
 
 // Every frame:
@@ -410,7 +410,8 @@ renderer.submitWorld(world, { clockMillis });
   of other sizes: single pixels at zooms with many decimals, and 2 of 255 steps of
   colour with linear sampling.
 - **When the texture store is full**, the library makes do with what it holds
-  and tries for more after ten seconds.
+  and tries for more after ten seconds. A sheet that does not fit clears pictures
+  that nobody shows, and is tried again like any that fails.
 - **Sheets** stay in the texture store, where they and the pictures share its
   256 MiB. Those not loaded by `loadSheets` load when first needed. All must be
   PNG files, which `decodeSheet` reads, so soft edges keep their colour. A sheet
@@ -420,13 +421,17 @@ renderer.submitWorld(world, { clockMillis });
 - **Many people.** Walls and floors in the same detail need a part of the store as
   well. Then there is room for about 200 people in sight at double detail. Above
   that, change to a second set of art at half the size, with a library of its own,
-  and lower `maximumBytes` of the first before the change.
+  and lower `maximumBytes` of the first before the change. Make each new figure
+  without the one before, which is of another library and would be refused with
+  `invalid-argument`. Keep asking the old figure and drawing its strip until the
+  new one gives a strip.
 - **Errors.** `onError` is told once for each cause, not for each picture or try.
 - **Actions.** For an action the body does not have, `strip` gives the file's
   `rest`; `strip.action` tells.
 - **The end.** `library.destroy()` removes all its pictures and sheets and stops
   loading. Take the people out of the world first. A second library on the same
-  renderer steps over IDs that are taken.
+  renderer steps over IDs that are taken, also for equal sheets, so a page may
+  load the same file anew and then destroy the old library.
 - **Points.** `strip.points` has the file's points for each frame, and whether
   each is in front of the body: the body's own by name, such as `hand`, and those
   of what it wears by place and name, such as `weapon.tip`. They count from the

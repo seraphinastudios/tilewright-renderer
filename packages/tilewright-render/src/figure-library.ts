@@ -34,6 +34,14 @@ const FULL_MILLIS = 2 * RETRY_MILLIS;
 /** How soon a sheet is offered again to a renderer that is busy. */
 const BUSY_MILLIS = 50;
 const MAXIMUM_REMEMBERED = 4_096;
+/** What a picture of any size costs, in pixels of a layer. */
+const FIXED_EFFORT = 20_000;
+/**
+ * The texture IDs that the libraries of each renderer hold. The renderer itself
+ * takes equal pixels under a taken ID, and then two libraries would share a
+ * texture that either may remove.
+ */
+const HELD_IDS = new WeakMap<TilewrightRenderer, Set<number>>();
 
 export interface FigureLibraryOptions {
   /**
@@ -163,6 +171,9 @@ export class Figure {
 
   /** Use `FigureLibrary.figure`. */
   constructor(library: FigureLibrary, look: Resolved, before?: Figure) {
+    if (before && before.#library !== library) {
+      throw new TilewrightError('invalid-argument', 'before is a figure of another library');
+    }
     this.#library = library;
     const { shown, wish, since } = before
       ? before.#person
@@ -203,7 +214,10 @@ export class FigureLibrary {
   #workMillis: number;
   /** What the texture store had room for when it was full, and until when. */
   #full = { bytes: Infinity, until: 0 };
+  readonly #heldIds: Set<number>;
   #nextId: number;
+  /** Bytes of sheets that the store has refused since the last `work`. */
+  #wanted = 0;
   #bytes = 0;
   #sheetBytes = 0;
   #turn = 0;
@@ -218,6 +232,8 @@ export class FigureLibrary {
     this.#file = readFigureFile(file);
     this.#options = options;
     this.#nextId = integer(options.firstId, 'firstId', 1, Number.MAX_SAFE_INTEGER);
+    this.#heldIds = HELD_IDS.get(renderer) ?? new Set();
+    HELD_IDS.set(renderer, this.#heldIds);
     this.#maximumBytes = checkedBytes(options.maximumBytes ?? MAXIMUM_BYTES);
     this.#workMillis = checkedMillis(options.workMillis ?? WORK_MILLIS);
     const [width, height] = this.#file.frame;
@@ -260,7 +276,7 @@ export class FigureLibrary {
    * A look to draw, or `undefined` if the file does not have its body. Make it
    * when a look arrives or changes. After a change pass the figure `before`,
    * which the new one replaces: its picture shows until the new one is ready,
-   * and it keeps its place in the line.
+   * and it keeps its place in the line. It must be of this library.
    */
   figure(look: LookInput, before?: Figure): Figure | undefined {
     const layers = resolveLook(this.#file, look);
@@ -388,6 +404,7 @@ export class FigureLibrary {
     const line = [];
     for (const person of this.#asked) {
       const { shown, wish } = person;
+      person.noRoom = false;
       if (shown && !shown.gone) {
         shown.next = shown.users === 0 || shown.next === wish?.key ? wish?.key : undefined;
         this.#use(shown);
@@ -413,7 +430,6 @@ export class FigureLibrary {
         this.#give(person, there);
         continue;
       }
-      person.noRoom = false;
       if (this.#held(wish, start)) {
         continue;
       }
@@ -426,7 +442,7 @@ export class FigureLibrary {
         continue;
       }
       // Clearing and hashing the picture costs about as much as three layers.
-      const effort = ((wish.bytes / 4) * (ready.layers.length + 3)) / 1e6;
+      const effort = ((wish.bytes / 4) * (ready.layers.length + 3) + FIXED_EFFORT) / 1e6;
       const before = performance.now();
       if (made > 0 && before - start + effort * this.#pace > millis) {
         break;
@@ -486,9 +502,13 @@ export class FigureLibrary {
     return Math.min(full, this.#maximumBytes);
   }
 
-  /** Removes what nobody shows while there is more than there may be. */
+  /**
+   * Removes what nobody shows while there is more than there may be, or while a
+   * refused sheet, which is tried again later, needs the room.
+   */
   #trim(): void {
-    const limit = this.#limit();
+    const limit = Math.min(this.#limit(), this.#bytes - this.#wanted);
+    this.#wanted = 0;
     for (const picture of this.#pictures) {
       if (this.#bytes <= limit || picture.users > 0) {
         break;
@@ -681,21 +701,18 @@ export class FigureLibrary {
         }
         return texture;
       } catch (error) {
-        this.#storeFull(TilewrightError.from(error), 0);
+        this.#storeFull(TilewrightError.from(error));
       }
     }
     return undefined;
   }
 
-  /** Remembers that the store is full, or throws any other error. */
-  #storeFull(failure: TilewrightError, wanted: number): void {
+  /** Remembers that the store is full for pictures, or throws any other error. */
+  #storeFull(failure: TilewrightError): void {
     if (failure.code !== 'limit-exceeded') {
       throw failure;
     }
-    this.#full = {
-      bytes: Math.max(0, this.#bytes - wanted),
-      until: performance.now() + FULL_MILLIS,
-    };
+    this.#full = { bytes: this.#bytes, until: performance.now() + FULL_MILLIS };
     this.#tell(failure);
   }
 
@@ -704,7 +721,11 @@ export class FigureLibrary {
     for (let step = 1; ; step *= 2) {
       const id = this.#nextId;
       try {
+        if (this.#heldIds.has(id)) {
+          throw new TilewrightError('invalid-texture', `another library holds texture ${id}`);
+        }
         const handle = store(id);
+        this.#heldIds.add(id);
         this.#nextId += 1;
         return handle;
       } catch (error) {
@@ -751,6 +772,7 @@ export class FigureLibrary {
         throw failure;
       }
     }
+    this.#heldIds.delete(texture.id);
   }
 
   #tell(failure: TilewrightError): void {
@@ -802,10 +824,9 @@ export class FigureLibrary {
         sheet.retryAt = performance.now() + RETRY_MILLIS;
         const failure = TilewrightError.from(error);
         if (failure.code === 'limit-exceeded') {
-          this.#storeFull(failure, size[0] * size[1] * 4 * kept.length);
-        } else {
-          this.#tell(failure);
+          this.#wanted += size[0] * size[1] * 4 * kept.length;
         }
+        this.#tell(failure);
       }
     }
   }

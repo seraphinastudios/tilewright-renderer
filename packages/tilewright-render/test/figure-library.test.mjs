@@ -371,7 +371,8 @@ const ONE = 6 * 10 * 4;
 
 /**
  * A library whose pictures take `cost` milliseconds each, on a renderer that
- * holds `store` bytes of pictures and fails with `fail`.
+ * holds `store` bytes of pictures and fails with `fail`. As the real one, it takes
+ * equal pixels under a taken ID.
  */
 async function subject(context, options = {}, { json = file(), taken = [] } = {}) {
   const state = {
@@ -383,6 +384,10 @@ async function subject(context, options = {}, { json = file(), taken = [] } = {}
     removed: [],
     errors: [],
     held: new Map(taken.map((id) => [id, 0])),
+    pixels: new Map(),
+    /** What a sheet takes of the store. */
+    sheetBytes: 0,
+    clearCost: 0,
   };
   context.mock.method(performance, 'now', () => state.clock);
   const before = globalThis.DecompressionStream;
@@ -390,28 +395,38 @@ async function subject(context, options = {}, { json = file(), taken = [] } = {}
   context.after(() => {
     globalThis.DecompressionStream = before;
   });
-  const hold = (id, bytes) => {
+  const hold = (id, bytes, pixels) => {
     if (state.fail) {
       throw state.fail;
     }
+    const handle = { id, revision: 1, width: 16, height: 16, digest: 'ab'.repeat(32) };
     if (state.held.has(id)) {
+      if (state.pixels.get(id) === pixels) {
+        return handle;
+      }
       throw new Error('invalid-texture: other pixels');
     }
     if ([...state.held.values()].reduce((sum, one) => sum + one, bytes) > state.store) {
       throw new Error('limit-exceeded: the store is full');
     }
     state.held.set(id, bytes);
-    return { id, revision: 1, width: 16, height: 16, digest: 'ab'.repeat(32) };
+    state.pixels.set(id, pixels);
+    return handle;
   };
   const renderer = {
     maximumTextureSide: 64,
     // Of what is uploaded only pictures count.
-    uploadTexture: ({ id, rgba }) => hold(id, rgba.length > 4 ? 0 : 4),
+    uploadTexture({ id, rgba }) {
+      const sheet = rgba.length > 4;
+      state.clock += sheet ? 0 : state.clearCost;
+      return hold(id, sheet ? state.sheetBytes : 4, rgba.join());
+    },
     composeTexture(figure) {
       state.clock += state.cost;
       const [{ parts }] = figure.layers;
       const [width, height] = figure.frame;
-      const handle = hold(figure.id, parts.length * width * height * 4);
+      const { id, ...picture } = figure;
+      const handle = hold(id, parts.length * width * height * 4, JSON.stringify(picture));
       state.made.push(figure);
       return handle;
     },
@@ -424,13 +439,15 @@ async function subject(context, options = {}, { json = file(), taken = [] } = {}
     },
   };
   state.fetchSheet = async () => blobOf(PNG);
-  state.library = new FigureLibrary(renderer, json, {
-    firstId: 100,
-    base: 'https://art.example/figures/people.json',
-    fetchSheet: (address, signal) => state.fetchSheet(address, signal),
-    onError: (error) => state.errors.push(error.code),
-    ...options,
-  });
+  state.another = () =>
+    new FigureLibrary(renderer, json, {
+      firstId: 100,
+      base: 'https://art.example/figures/people.json',
+      fetchSheet: (address, signal) => state.fetchSheet(address, signal),
+      onError: (error) => state.errors.push(error.code),
+      ...options,
+    });
+  state.library = state.another();
   if (options.load !== false) {
     await state.library.loadSheets();
   }
@@ -1150,6 +1167,116 @@ test('taken IDs are stepped over', async (context) => {
   const strips = state.frame(people, 99);
   assert.ok(strips.every((strip) => strip.texture.id >= 5_100));
   assert.deepEqual([state.errors, state.library.state().sheets], [[], 3]);
+});
+
+test('two libraries of one file never hold the same texture', async (context) => {
+  const state = await subject(context);
+  const showing = (library) => {
+    const figure = library.figure({ body: 'man', dyes: [7] });
+    figure.strip('stand', 4);
+    library.work(99);
+    return figure.strip('stand', 4);
+  };
+  const old = state.library;
+  const before = showing(old);
+  const next = state.another();
+  await next.loadSheets();
+  const after = showing(next);
+  assert.notEqual(after.texture.id, before.texture.id);
+  assert.equal(state.held.size, 8);
+  // As a page does that loads its figures anew.
+  old.destroy();
+  assert.equal(state.held.size, 4);
+  assert.ok(state.held.has(after.texture.id));
+  const other = next.figure({ body: 'man', dyes: [8] });
+  other.strip('stand', 1);
+  next.work(99);
+  assert.ok(other.strip('stand', 1));
+  next.destroy();
+  assert.deepEqual([state.held.size, state.errors], [0, []]);
+  // What nobody holds any more may be used again.
+  assert.equal(showing(state.another()), undefined, 'its sheets are not there yet');
+  await settle();
+  assert.ok(state.held.has(100));
+});
+
+test('a figure of another library is refused', async (context) => {
+  const state = await subject(context);
+  const [person] = state.people(1);
+  const next = state.another();
+  assert.throws(() => next.figure({ body: 'man' }, person), coded('invalid-argument'));
+  assert.ok(state.library.figure({ body: 'man' }, person));
+});
+
+test('a sheet that does not fit keeps nobody else away', async (context) => {
+  const state = await subject(context, { load: false });
+  const people = state.people(5);
+  state.facing(people, 4);
+  state.facing(people, 4);
+  await settle();
+  assert.equal(state.facing(people, 4), 5);
+  const gone = state.people(3, 20);
+  state.facing(gone, 4);
+  state.facing([...people, ...gone], 4);
+  // The ring's sheet does not fit, but forty more pictures do.
+  state.sheetBytes = 100 * ONE;
+  state.store = 50 * ONE;
+  const wearer = state.library.figure({ body: 'man', parts: [{ shape: 'left_ring' }] });
+  const crowd = [...people, wearer];
+  state.frame(crowd, 99);
+  state.frame(crowd, 99);
+  await settle();
+  for (let frame = 0; frame < 3; frame += 1) {
+    state.frame(crowd, 99);
+  }
+  assert.ok(wearer.strip('stand', 4), 'shown without the ring');
+  // Pictures that nobody shows went, once, to make room for it.
+  assert.equal(state.library.state().strips, 6);
+  assert.deepEqual(state.errors, ['limit-exceeded']);
+  state.facing(crowd, 5);
+  state.facing(crowd, 5);
+  state.facing(crowd, 5);
+  assert.equal(state.library.state().strips, 12, 'those facing the older way are kept');
+  for (let round = 0; round < 5; round += 1) {
+    state.clock += 5_000;
+    state.frame(crowd, 99);
+    await settle();
+  }
+  crowd.push(...state.people(5, 40));
+  state.frame(crowd, 99);
+  assert.equal(state.facing(crowd, 4), 11);
+  assert.equal(state.library.state().waitingForRoom, 0);
+  // It comes once there is room.
+  state.store = Infinity;
+  state.clock += 5_000;
+  state.frame(crowd, 99);
+  await settle();
+  state.frame(crowd, 99);
+  assert.ok(state.frame(crowd, 99).at(-6).points.has('left_ring.tip'));
+});
+
+test('only those are counted as waiting for room who do now', async (context) => {
+  const state = await subject(context, { maximumBytes: 5 * ONE });
+  const people = state.people(20);
+  state.facing(people, 4);
+  state.facing(people, 4);
+  assert.equal(state.library.state().waitingForRoom, 15);
+  state.library.maximumBytes = 100 * ONE;
+  state.frame(people, 1);
+  assert.deepEqual([state.count, state.library.state().waitingForRoom], [1, 0]);
+});
+
+test('a clear picture says little of how long others take', async (context) => {
+  const state = await subject(context);
+  state.clearCost = 0.1;
+  const ox = state.library.figure({ body: 'ox' });
+  ox.strip('stand', 1);
+  state.library.work(99);
+  assert.ok(ox.strip('stand', 1));
+  const people = state.people(30);
+  state.frame(people, 10);
+  state.frame(people, 10);
+  assert.ok(state.count >= 9, `made ${state.count}`);
 });
 
 test('destroying a library removes all it made and stops loading', async (context) => {
