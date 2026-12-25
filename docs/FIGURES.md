@@ -24,6 +24,9 @@ sheet of the same size:
 | Blue | How much the texel shines by itself. Not used yet |
 | Alpha | 255. Not used, but a clear texel can lose its colour in storage |
 
+The guide counts wherever the colour sheet's alpha is above 0, also on the faint
+rim of a soft edge.
+
 Guide sheets hold numbers, not colours. Decode them without colour
 correction, or areas and depths shift; a dye area above 4 is refused.
 
@@ -41,8 +44,9 @@ outline treats the sheet as one picture.
 
 ## Which layer shows
 
-At each pixel the layer with the largest depth plus `lift` shows. Of equal
-ones the last listed shows.
+At each pixel the layer with the largest depth plus `lift` is the nearest. Of
+equal ones the last listed is. What is nearer covers what is farther, as far as
+it is solid: see [soft edges](#soft-edges).
 
 - With depth, one layer can be both behind and in front, as a cloak is that
   hangs down the back and closes at the neck. Small lifts keep clothes over
@@ -62,33 +66,66 @@ ones the last listed shows.
 Hiding is up to the caller. Depth hides hair inside a helmet but not hair
 below it: leave the hair layer out.
 
-A texel less than half solid never covers one at least half solid. Where all
-are less than half solid, the most solid one shows, and the nearest only of
-equally solid ones. A pixel is as solid as the most solid texel there. So a
-soft edge over another layer leaves no hole in the figure, and a figure that is
-half clear throughout stays evenly clear.
+## Soft edges
+
+A pixel at the rim of a piece is covered only in part, and its alpha says how
+much. At each pixel the layers are dyed and then laid over each other from the
+farthest to the nearest, each covering its alpha's share of what is behind it.
+Art without soft edges is the simple case: the nearest layer shows.
+
+Make soft sheets so:
+
+- **Colour**: the mean colour of what covers the pixel, without the background,
+  and alpha the share that is covered.
+- **Guide**: the depth and dye area of something that covers the pixel. Never a
+  mean: a depth between two pieces belongs to neither, and an area between 1 and
+  3 is another area. A rim without its depth and area falls behind the piece below
+  it, or keeps the grey of undyed art.
+- **Where areas of one layer meet**, a pixel can name only one. Name the area
+  that covers most of it, 0 included, and take depth and colour from that area
+  alone; the alpha still counts everything. Mixed with it, the grey of cloth yet to
+  be dyed would stay visible around a golden clasp.
+- **A lower layer runs on under the upper one.** Where the upper layer's alpha
+  is between 1 and 254, the layer below it should be opaque. A rim is one pixel
+  wide, and two along an edge that is nearly level or upright, so let the lower
+  layer go on for two pixels past the last opaque pixel of the upper one, and
+  its own soft rim come after that. Two rims that only meet do not fill the
+  pixel: two halves cover three quarters, and the ground shines through, or the
+  line shows. Two pixels are enough however large the figure is drawn, because
+  the layers are put together before the picture is enlarged. Art of another
+  size, such as a half-size set, needs them at its own size.
+
+A figure that is to look half clear as a whole, such as a ghost, is put together
+solid and then drawn with less opacity. Layers of half clear art would show each
+other.
 
 A clear pixel that touches the figure, corners included, takes the mean colour
-of what it touches there, and of the line alone if it touches the line, because
-smooth sampling mixes it into the edge. So neither a figure without an outline
-nor one with a light line gets a dark rim, even where the sheets lost the colours
-of their clear texels. Farther away a clear pixel keeps the colour of the nearest
-layer that has one there.
+of what it touches there, each pixel counted by its alpha, and of the line alone
+if it touches the line, because smooth sampling mixes it into the edge. So
+neither a figure without an outline nor one with a light line gets a dark rim,
+even where the sheets lost the colours of their clear texels. Farther away a clear
+pixel keeps the colour of the nearest layer that has one there.
+
+A click hits every pixel with an alpha above 0, so also a soft rim and its line.
+
+## The line
 
 `outline` is `None` for a figure without a line, or draws one, a pixel wide,
-around the part of the whole figure that is at least half solid. A soft edge
-lies over the line, not between it and the figure. What is fainter than half
-gets no line. The line is one of two:
+around the whole figure. The line is as soft as the edge it follows: each pixel
+is filled up to the alpha of the most solid pixel beside, above or below it.
+So the line also lies under a soft rim, between it and the ground, and the pixel
+after a rim that is a quarter solid gets a quarter of a line. Inside art that is
+evenly clear, such as a veil, there is none. The line is one of two:
 
 - `Outline::Color`: one colour, such as `Outline::Color([16, 12, 20, 255])`.
-- `Outline::Shade`: at each pixel a share of the mean of the pixels at least half
-  solid that it touches, so red cloth gets a dark red line and skin a brown one.
-  The share is in 256ths, from 1 to 255: `Outline::Shade(165)` gives a faint line,
-  `Outline::Shade(115)` a clear one.
+- `Outline::Shade`: at each pixel a share of the mean colour of the pixels it
+  touches, each counted by its alpha, so red cloth gets a dark red line and skin
+  a brown one. The share is in 256ths, from 1 to 255: `Outline::Shade(165)` gives
+  a faint line, `Outline::Shade(115)` a clear one.
 
 The line stays inside the frame. Leave a clear pixel at the edges of a frame for
 smooth sampling, and one more for a line.
-`ComposedFigure::winners` tells which layer shows at each pixel.
+`ComposedFigure::winners` tells which layer gives most to each pixel.
 
 ## Dyes
 

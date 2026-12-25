@@ -6,7 +6,7 @@
 //! `docs/FIGURES.md`.
 
 use crate::{DEFAULT_MAXIMUM_RESOURCE_BYTES, Texels};
-use std::fmt;
+use std::{cmp::Reverse, fmt};
 
 /// Most layers one figure may have.
 pub const MAXIMUM_FIGURE_LAYERS: usize = 32;
@@ -21,13 +21,13 @@ pub const NO_LAYER: u8 = 255;
 /// [`ComposedFigure::winners`] on the outline.
 pub const OUTLINE_LAYER: u8 = 254;
 
-/// Texels at least this solid make up the figure and get its line; the rest is
-/// its soft edge.
-const SOLID: u8 = 128;
-/// More than depths and lifts differ, so that solidity ranks above both.
-const RANK_STEP: i32 = 1_024;
-/// The rank from which on a texel is solid.
-const SOLID_RANK: i32 = SOLID as i32 * RANK_STEP - RANK_STEP / 2;
+/// More than depths, lifts and layers make together, so that an opaque texel
+/// ranks above every clear one.
+const OPAQUE: i32 = 1 << 20;
+/// How many layers may be equally near: [`MAXIMUM_FIGURE_LAYERS`].
+const NEARNESS_STEP: i32 = 32;
+/// The whole of a pixel, which layers share by weight.
+const WHOLE: u32 = 1 << 16;
 /// Dyes are kept between these, so that black still has shadows to show and
 /// white still has lights.
 const DARKEST_DYE: u8 = 36;
@@ -135,9 +135,9 @@ pub struct FigureLayer<'a> {
 pub enum Outline {
     /// One RGBA8 colour.
     Color([u8; 4]),
-    /// Solid, in a shade of what each pixel of the line touches: this many
-    /// 256ths, from 1 to 255, of the mean of the pixels at least half solid
-    /// beside, above and below. A small number gives a dark line.
+    /// A shade of what each pixel of the line touches: this many 256ths, from 1
+    /// to 255, of the mean colour of the figure beside, above and below. A small
+    /// number gives a dark line.
     Shade(u8),
 }
 
@@ -149,8 +149,8 @@ pub struct Figure<'a> {
     pub frames: u32,
     /// Of layers equally near at a pixel, the last listed shows.
     pub layers: &'a [FigureLayer<'a>],
-    /// The RGBA8 colour of a one-pixel outline around what is at least half
-    /// solid of each frame's figure. A soft edge lies over the line.
+    /// A line around each frame's figure. It lies under a soft edge, and is as
+    /// solid as the most solid pixel it touches.
     pub outline: Option<Outline>,
 }
 
@@ -164,8 +164,8 @@ pub struct ComposedFigure {
 }
 
 impl ComposedFigure {
-    /// The index of the layer that shows at each pixel, [`OUTLINE_LAYER`] or
-    /// [`NO_LAYER`].
+    /// The index of the layer that gives most to each pixel, [`OUTLINE_LAYER`]
+    /// or [`NO_LAYER`].
     #[must_use]
     pub fn winners(&self) -> &[u8] {
         &self.winners
@@ -230,11 +230,9 @@ impl fmt::Display for FigureError {
 
 impl std::error::Error for FigureError {}
 
-/// Puts a figure together: at each pixel the nearest layer at least half solid
-/// shows, dyed. Without one the most solid texel shows, and the nearest of
-/// equally solid ones. A pixel is as solid as the most solid texel there, so
-/// soft edges between layers leave no holes. Clear pixels take the colour of
-/// what shows beside them, for sampling between texels.
+/// Puts a figure together: at each pixel the layers, dyed, lie over each other
+/// from the farthest to the nearest. Clear pixels take the colour of what shows
+/// beside them, for sampling between texels.
 ///
 /// # Errors
 /// Returns a [`FigureError`] for a figure that is empty, too large or holds
@@ -267,12 +265,9 @@ pub fn compose_figure(figure: &Figure<'_>) -> Result<ComposedFigure, FigureError
         width: width as usize,
         frame_width: frame_width as usize,
         pixels: vec![0; count * 4],
-        ranks: vec![i32::MIN; count],
         winners: vec![NO_LAYER; count],
     };
-    for (index, layer) in (0_u8..).zip(figure.layers) {
-        canvas.draw(index, layer)?;
-    }
+    canvas.draw(figure.layers)?;
     if let Some(outline) = figure.outline {
         canvas.outline(outline);
     }
@@ -309,80 +304,174 @@ fn fits(layer: &FigureLayer<'_>, figure: &Figure<'_>) -> bool {
         })
 }
 
+/// The ramp of each dye area that is dyed.
+type Ramps = [Option<[[u8; 3]; 256]>; DYE_AREAS];
+
+/// A texel neither clear nor opaque.
+struct Soft {
+    /// Its place in the row.
+    column: usize,
+    /// How near it is. No two in one place are equally near.
+    nearness: i32,
+    layer: u8,
+    color: [u8; 4],
+}
+
 struct Canvas {
     width: usize,
     frame_width: usize,
     pixels: Vec<u8>,
-    /// How solid the texel shown at each pixel is, then how near.
-    ranks: Vec<i32>,
     winners: Vec<u8>,
 }
 
 impl Canvas {
-    fn draw(&mut self, index: u8, layer: &FigureLayer<'_>) -> Result<(), FigureError> {
-        let ramps = layer.dyes.map(|dye| dye.map(Dye::ramp));
+    fn draw(&mut self, layers: &[FigureLayer<'_>]) -> Result<(), FigureError> {
+        let ramps: Vec<_> = layers
+            .iter()
+            .map(|layer| layer.dyes.map(|dye| dye.map(Dye::ramp)))
+            .collect();
+        // For one row at a time: how near the texel kept for each pixel is, and
+        // the soft ones to lay over it.
+        let mut nearest = vec![i32::MIN; self.width];
+        let mut soft = Vec::new();
+        for start in (0..self.winners.len()).step_by(self.width) {
+            nearest.fill(i32::MIN);
+            soft.clear();
+            for ((index, layer), ramps) in (0_u8..).zip(layers).zip(&ramps) {
+                self.draw_row(start, (index, layer, ramps), &mut nearest, &mut soft)?;
+            }
+            // Behind an opaque texel nothing shows.
+            soft.retain(|texel| texel.nearness + OPAQUE > nearest[texel.column]);
+            soft.sort_unstable_by_key(|texel| (texel.column, Reverse(texel.nearness)));
+            for texels in soft.chunk_by(|one, next| one.column == next.column) {
+                self.blend(start + texels[0].column, texels);
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws one layer's opaque texels in the row of pixels from `start` on, and
+    /// the colours of its clear ones, and gathers its soft ones.
+    fn draw_row(
+        &mut self,
+        start: usize,
+        (index, layer, ramps): (u8, &FigureLayer<'_>, &Ramps),
+        nearest: &mut [i32],
+        soft: &mut Vec<Soft>,
+    ) -> Result<(), FigureError> {
         let sheet_width = layer.color.width() as usize;
         for (frame, part) in layer.parts.iter().enumerate() {
             let Some(part) = part else { continue };
             let [left, top] = part.source.map(|value| value as usize);
             let [columns, rows] = part.size.map(|value| value as usize);
             let [x, y] = part.at.map(|value| value as usize);
-            for row in 0..rows {
-                let from = (top + row) * sheet_width + left;
-                let to = (y + row) * self.width + frame * self.frame_width + x;
-                let color = &layer.color.pixels()[from * 4..(from + columns) * 4];
-                let guide = layer
-                    .guide
-                    .map(|guide| &guide.pixels()[from * 4..(from + columns) * 4]);
-                let out = self.pixels[to * 4..(to + columns) * 4].chunks_exact_mut(4);
-                let near = self.ranks[to..to + columns]
-                    .iter_mut()
-                    .zip(&mut self.winners[to..to + columns]);
-                for (column, ((texel, out), (rank, winner))) in
-                    color.chunks_exact(4).zip(out).zip(near).enumerate()
-                {
-                    let alpha = texel[3];
-                    if texel == [0; 4] {
-                        continue;
-                    }
-                    let (area, depth) = guide.map_or((0, FEET_DEPTH), |guide| {
-                        (guide[column * 4], guide[column * 4 + 1])
+            let Some(row) = (start / self.width)
+                .checked_sub(y)
+                .filter(|row| *row < rows)
+            else {
+                continue;
+            };
+            let from = (top + row) * sheet_width + left;
+            let first = frame * self.frame_width + x;
+            let to = start + first;
+            let color = &layer.color.pixels()[from * 4..(from + columns) * 4];
+            let guide = layer
+                .guide
+                .map(|guide| &guide.pixels()[from * 4..(from + columns) * 4]);
+            let out = self.pixels[to * 4..(to + columns) * 4].chunks_exact_mut(4);
+            let near = nearest[first..first + columns]
+                .iter_mut()
+                .zip(&mut self.winners[to..to + columns]);
+            for (column, ((texel, out), (nearest, winner))) in
+                color.chunks_exact(4).zip(out).zip(near).enumerate()
+            {
+                let alpha = texel[3];
+                if texel == [0; 4] {
+                    continue;
+                }
+                let (area, depth) = guide.map_or((0, FEET_DEPTH), |guide| {
+                    (guide[column * 4], guide[column * 4 + 1])
+                });
+                if usize::from(area) > DYE_AREAS && alpha > 0 {
+                    return Err(FigureError::UnknownArea {
+                        layer: usize::from(index),
+                        area,
                     });
-                    if usize::from(area) > DYE_AREAS && alpha > 0 {
-                        return Err(FigureError::UnknownArea {
-                            layer: usize::from(index),
-                            area,
-                        });
-                    }
-                    out[3] = out[3].max(alpha);
-                    let solidity = i32::from(alpha.min(SOLID)) * RANK_STEP;
-                    let nearness = solidity + i32::from(depth) + i32::from(layer.lift);
-                    if nearness < *rank {
-                        continue;
-                    }
-                    *rank = nearness;
-                    if alpha > 0 {
-                        *winner = index;
-                    }
-                    let ramp = usize::from(area)
-                        .checked_sub(1)
-                        .and_then(|area| ramps.get(area)?.as_ref());
-                    match ramp {
-                        Some(ramp) => out[..3].copy_from_slice(&ramp[lightness(texel)]),
-                        None => out[..3].copy_from_slice(&texel[..3]),
-                    }
+                }
+                // Of equally near layers the last listed is nearer.
+                let mut nearness =
+                    (i32::from(depth) + i32::from(layer.lift)) * NEARNESS_STEP + i32::from(index);
+                if alpha == u8::MAX {
+                    nearness += OPAQUE;
+                }
+                let shows = (1..u8::MAX).contains(&alpha);
+                if !shows && nearness < *nearest {
+                    continue;
+                }
+                let [red, green, blue] = usize::from(area)
+                    .checked_sub(1)
+                    .and_then(|area| ramps.get(area)?.as_ref())
+                    .map_or([texel[0], texel[1], texel[2]], |ramp| {
+                        ramp[lightness(texel)]
+                    });
+                let color = [red, green, blue, alpha];
+                if shows {
+                    soft.push(Soft {
+                        column: first + column,
+                        nearness,
+                        layer: index,
+                        color,
+                    });
+                    continue;
+                }
+                *nearest = nearness;
+                out.copy_from_slice(&color);
+                if alpha > 0 {
+                    *winner = index;
                 }
             }
         }
         Ok(())
     }
 
-    /// Draws a line on every pixel beside, above or below a solid one, never
-    /// across the edge of a frame. What shows there faintly lies over the line.
+    /// Lays soft texels, the nearest first, over an opaque or clear pixel.
+    fn blend(&mut self, index: usize, texels: &[Soft]) {
+        let below: [u8; 4] = std::array::from_fn(|channel| self.pixels[index * 4 + channel]);
+        // How much of the pixel is still free, and the sums of what lies there.
+        let mut free = WHOLE;
+        let mut sums = [0_u32; 3];
+        let mut most = 0;
+        let layers = texels
+            .iter()
+            .map(|texel| (texel.layer, texel.color))
+            .chain([(self.winners[index], below)]);
+        for (layer, color) in layers {
+            let share = (free * u32::from(color[3]) + 127) / 255;
+            free -= share;
+            for (sum, channel) in sums.iter_mut().zip(color) {
+                *sum += share * u32::from(channel);
+            }
+            if share > most {
+                most = share;
+                self.winners[index] = layer;
+            }
+        }
+        let taken = WHOLE - free;
+        let [red, green, blue] = sums.map(|sum| byte((sum + taken / 2) / taken));
+        let alpha = byte((taken * 255 + WHOLE / 2) / WHOLE);
+        self.pixels[index * 4..index * 4 + 4].copy_from_slice(&[red, green, blue, alpha]);
+    }
+
+    /// Draws the line, never across the edge of a frame: where a pixel touches a
+    /// more solid one beside, above or below, the line fills it up to that one's
+    /// alpha, under what shows there.
     fn outline(&mut self, outline: Outline) {
-        let solid = |rank: Option<&i32>| rank.is_some_and(|rank| *rank >= SOLID_RANK);
-        for index in 0..self.ranks.len() {
-            if solid(self.ranks.get(index)) {
+        // The line touches the figure, not itself.
+        let figure = self.pixels.clone();
+        let alpha = |index: usize| figure.get(index * 4 + 3).copied().unwrap_or(0);
+        for index in 0..self.winners.len() {
+            let own = alpha(index);
+            if own == u8::MAX {
                 continue;
             }
             let column = index % self.frame_width;
@@ -392,25 +481,42 @@ impl Canvas {
                 index.checked_sub(self.width),
                 Some(index + self.width),
             ]
-            .map(|near| near.filter(|near| solid(self.ranks.get(*near))));
-            if near == [None; 4] {
+            .map(|near| near.filter(|near| alpha(*near) > 0));
+            let solid = near.into_iter().flatten().map(alpha).max().unwrap_or(0);
+            if solid <= own {
                 continue;
             }
-            let line = match outline {
+            let [red, green, blue, strength] = match outline {
                 Outline::Color(color) => color,
                 Outline::Shade(share) => {
-                    let [red, green, blue] = self.mean(near.into_iter().flatten(), share.into());
+                    let [red, green, blue] =
+                        mean(&figure, near.into_iter().flatten(), share.into());
                     [red, green, blue, 255]
                 }
             };
-            self.winners[index] = OUTLINE_LAYER;
+            let [own, solid] = [own, solid].map(u32::from);
+            // In 255ths of a 255th.
+            let line = (solid - own) * u32::from(strength);
+            let both = own * 255 + line;
+            if line == 0 {
+                continue;
+            }
+            if line > own * 255 {
+                self.winners[index] = OUTLINE_LAYER;
+            }
             let pixel = &mut self.pixels[index * 4..index * 4 + 4];
-            pixel.copy_from_slice(&over([pixel[0], pixel[1], pixel[2], pixel[3]], line));
+            for (channel, line_channel) in pixel.iter_mut().zip([red, green, blue]) {
+                *channel = byte(
+                    (u32::from(*channel) * own * 255 + u32::from(line_channel) * line + both / 2)
+                        / both,
+                );
+            }
+            pixel[3] = byte((both + 127) / 255);
         }
     }
 
     /// Gives every clear pixel that touches the figure or its line, also at a
-    /// corner, the mean colour of what it touches, the line first, because
+    /// corner, the mean colour of what it touches, the line alone if any, because
     /// smooth sampling mixes it into the edge.
     fn surround(&mut self) {
         // Whether anything shows in the three pixels of a column.
@@ -454,42 +560,33 @@ impl Canvas {
                 });
                 let line = |near: &usize| self.winners[*near] == OUTLINE_LAYER;
                 let color = if beside.clone().any(|near| line(&near)) {
-                    self.mean(beside.filter(line), 256)
+                    mean(&self.pixels, beside.filter(line), 256)
                 } else {
-                    self.mean(beside, 256)
+                    mean(&self.pixels, beside, 256)
                 };
                 self.pixels[index * 4..index * 4 + 3].copy_from_slice(&color);
             }
         }
     }
-
-    /// `share`/256 of the mean colour of some pixels.
-    fn mean(&self, near: impl Iterator<Item = usize>, share: u32) -> [u8; 3] {
-        let mut count = 0;
-        let mut sums = [0_u32; 3];
-        for index in near {
-            count += 1;
-            for (sum, channel) in sums.iter_mut().zip(&self.pixels[index * 4..]) {
-                *sum += u32::from(*channel);
-            }
-        }
-        let whole = (count * 256).max(1);
-        sums.map(|sum| u8::try_from((sum * share + whole / 2) / whole).unwrap_or(u8::MAX))
-    }
 }
 
-/// One unpremultiplied colour over another.
-fn over(front: [u8; 4], back: [u8; 4]) -> [u8; 4] {
-    if front[3] == 0 {
-        return back;
+/// `share`/256 of the mean colour of some pixels, each counted by its alpha.
+fn mean(pixels: &[u8], near: impl Iterator<Item = usize>, share: u32) -> [u8; 3] {
+    let mut weights = 0;
+    let mut sums = [0_u32; 3];
+    for index in near {
+        let weight = u32::from(pixels[index * 4 + 3]);
+        weights += weight;
+        for (sum, channel) in sums.iter_mut().zip(&pixels[index * 4..]) {
+            *sum += u32::from(*channel) * weight;
+        }
     }
-    let near = u32::from(front[3]) * 255;
-    let far = u32::from(back[3]) * (255 - u32::from(front[3]));
-    let both = near + far;
-    let mix = |channel: usize| {
-        (u32::from(front[channel]) * near + u32::from(back[channel]) * far + both / 2) / both
-    };
-    [mix(0), mix(1), mix(2), (both + 127) / 255].map(|value| u8::try_from(value).unwrap_or(u8::MAX))
+    let whole = (weights * 256).max(1);
+    sums.map(|sum| byte((sum * share + whole / 2) / whole))
+}
+
+fn byte(value: u32) -> u8 {
+    u8::try_from(value).unwrap_or(u8::MAX)
 }
 
 /// How light a texel is, from 0 to 255.

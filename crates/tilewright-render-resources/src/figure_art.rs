@@ -86,19 +86,20 @@ pub const SHIELD: &[Blob] = &[
 
 /// Draws a layer facing all eight ways, side by side: facing 1 is up and to
 /// the right on screen, and the others follow clockwise, so 4 faces the
-/// viewer. Returns the colour sheet and the guide sheet.
+/// viewer. Returns the colour sheet and the guide sheet, `detail` times as large
+/// as a frame.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn draw(blobs: &[Blob]) -> [Sheet; 2] {
-    let [width, height] = [FRAME[0] * 8, FRAME[1]];
+pub fn draw_large(blobs: &[Blob], detail: u32) -> [Sheet; 2] {
+    let [width, height] = [FRAME[0] * 8 * detail, FRAME[1] * detail];
     let mut color = Vec::new();
     let mut guide = Vec::new();
     for y in 0..height {
         for x in 0..width {
-            let turn = f64::from(3 - (x / FRAME[0]).cast_signed()) * std::f64::consts::FRAC_PI_4;
-            let point = [
-                f64::from(x % FRAME[0]) + 0.5 - FEET[0],
-                FEET[1] - f64::from(y) - 0.5,
-            ];
+            let facing = x / (FRAME[0] * detail);
+            let turn = f64::from(3 - facing.cast_signed()) * std::f64::consts::FRAC_PI_4;
+            let [across, down] = [x % (FRAME[0] * detail), y]
+                .map(|side| (f64::from(side) + 0.5) / f64::from(detail));
+            let point = [across - FEET[0], FEET[1] - down];
             let nearest = blobs
                 .iter()
                 .filter_map(|blob| hit(blob, turn, point).map(|(near, light)| (near, light, blob)))
@@ -121,6 +122,92 @@ pub fn draw(blobs: &[Blob]) -> [Sheet; 2] {
         height,
         rgba,
     })
+}
+
+/// A layer with hard edges.
+pub fn draw(blobs: &[Blob]) -> [Sheet; 2] {
+    draw_large(blobs, 1)
+}
+
+/// Samples along each side of a pixel of soft art.
+pub const DETAIL: u32 = 4;
+
+/// A layer with soft edges, made as `docs/FIGURES.md` tells the makers of art:
+/// each pixel shows the one dye area that covers most of it.
+pub fn draw_soft(blobs: &[Blob]) -> [Sheet; 2] {
+    let [color, guide] = draw_large(blobs, DETAIL);
+    let covers = |at: &usize| color.rgba[at + 3] > 0;
+    let most = |samples: &[usize]| {
+        (0..=4).max_by_key(|area| {
+            let of_area = |at: &&usize| covers(at) && guide.rgba[**at] == *area;
+            samples.iter().filter(of_area).count()
+        })
+    };
+    let numbers = shrink(&color, |samples| {
+        let area = most(samples);
+        samples
+            .iter()
+            .filter(|at| covers(at) && Some(guide.rgba[**at]) == area)
+            .max_by_key(|at| guide.rgba[**at + 1])
+            .map_or([0, 0, 0, 255], |at| {
+                std::array::from_fn(|channel| guide.rgba[at + channel])
+            })
+    });
+    let art = shrink(&color, |samples| {
+        let area = most(samples);
+        let shown: Vec<_> = samples
+            .iter()
+            .copied()
+            .filter(|at| Some(guide.rgba[*at]) == area)
+            .collect();
+        let [red, green, blue, _] = mean(&color, &shown);
+        [red, green, blue, mean(&color, samples)[3]]
+    });
+    [art, numbers]
+}
+
+/// Shrinks art `DETAIL` times: the mean colour of what covers a pixel, and how
+/// much of the pixel that is.
+pub fn soften(color: &Sheet) -> Sheet {
+    shrink(color, |samples| mean(color, samples))
+}
+
+/// The mean colour of samples by alpha, and their mean alpha.
+#[allow(clippy::cast_possible_truncation)]
+fn mean(color: &Sheet, samples: &[usize]) -> [u8; 4] {
+    let mut sums = [0_u32; 4];
+    for at in samples {
+        let alpha = u32::from(color.rgba[at + 3]);
+        for (sum, channel) in sums.iter_mut().zip(&color.rgba[*at..at + 3]) {
+            *sum += u32::from(*channel) * alpha;
+        }
+        sums[3] += alpha;
+    }
+    let (alpha, count) = (sums[3].max(1), samples.len().max(1) as u32);
+    let [red, green, blue, _] = sums.map(|sum| ((sum + alpha / 2) / alpha) as u8);
+    [red, green, blue, ((sums[3] + count / 2) / count) as u8]
+}
+
+/// A sheet `DETAIL` times smaller, each texel made of the places of its samples.
+fn shrink(sheet: &Sheet, texel: impl Fn(&[usize]) -> [u8; 4]) -> Sheet {
+    let [width, height] = [sheet.width, sheet.height].map(|side| side / DETAIL);
+    let rgba = (0..width * height)
+        .flat_map(|index| {
+            let [left, top] = [index % width, index / width].map(|side| side * DETAIL);
+            let samples: Vec<_> = (0..DETAIL * DETAIL)
+                .map(|sample| {
+                    let [x, y] = [left + sample % DETAIL, top + sample / DETAIL];
+                    (y * sheet.width + x) as usize * 4
+                })
+                .collect();
+            texel(&samples)
+        })
+        .collect();
+    Sheet {
+        width,
+        height,
+        rgba,
+    }
 }
 
 /// How near an ellipsoid is at a point of the screen, and how lit.

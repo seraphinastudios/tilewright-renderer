@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 use crate::figure_art::{
-    BODY, BOOTS, CLOAK, FRAME, HAIR, HELMET, SHIELD, SWORD, Sheet, TUNIC, draw,
+    BODY, BOOTS, CLOAK, DETAIL, FRAME, HAIR, HELMET, SHIELD, SWORD, Sheet, TUNIC, draw, draw_large,
+    draw_soft, soften,
 };
 use crate::{
     ComposedFigure, Dye, DyeMaterial, Figure, FigureError, FigureLayer, FigurePart, NO_LAYER,
@@ -203,37 +204,151 @@ fn lift_alone_orders_art_without_depth() {
 }
 
 #[test]
-fn soft_edges_leave_no_holes() {
-    let solid = sheet(3, &[[10, 0, 0, 255], [10, 0, 0, 255], [0; 4]]);
-    let soft = sheet(3, &[[20, 0, 0, 200], [20, 0, 0, 100], [20, 0, 0, 100]]);
-    let parts = [part([0, 0], [3, 1], [0, 0])];
-    let layers = [&solid, &soft].map(|color| plain(color, &parts));
-    let expected = [[20, 0, 0, 255], [10, 0, 0, 255], [20, 0, 0, 100]].concat();
-    assert_eq!(row(&layers, 3).unwrap().pixels(), expected);
-    // The order the layers arrive in changes nothing but ties.
-    let lifted = FigureLayer {
-        lift: 1,
-        ..layers[1]
-    };
-    assert_eq!(row(&[lifted, layers[0]], 3).unwrap().pixels(), expected);
+fn soft_layers_lie_over_each_other_from_far_to_near() {
+    let [far, middle, near] = [
+        [[200, 0, 0, 255], [200, 0, 0, 255], [0; 4], [200, 0, 0, 51]],
+        [[0, 200, 0, 255], [0, 200, 0, 51], [0, 200, 0, 51], [0; 4]],
+        [[0, 0, 200, 51], [0, 0, 200, 51], [0, 0, 200, 51], [0; 4]],
+    ]
+    .map(|texels| sheet(4, &texels));
+    let parts = [part([0, 0], [4, 1], [0, 0])];
+    let [far, middle, near] = [(&far, 0), (&middle, 1), (&near, 2)].map(|(color, lift)| {
+        let layer = plain(color, &parts);
+        FigureLayer { lift, ..layer }
+    });
+    // Whatever the order they are listed in.
+    for layers in [
+        [far, middle, near],
+        [near, middle, far],
+        [middle, near, far],
+    ] {
+        let figure = row(&layers, 4).unwrap();
+        assert_eq!(
+            figure.pixels(),
+            [
+                [0, 160, 40, 255],
+                [128, 32, 40, 255],
+                [0, 89, 111, 92],
+                [200, 0, 0, 51]
+            ]
+            .concat()
+        );
+        // The one that gives most.
+        let winner = |lift| layers.iter().position(|layer| layer.lift == lift);
+        let expected = [1, 0, 2, 0].map(|lift| u8::try_from(winner(lift).unwrap()).unwrap());
+        assert_eq!(figure.winners(), expected);
+    }
 }
 
 #[test]
-fn the_most_solid_of_faint_texels_gives_the_color() {
-    let behind = sheet(3, &[[10, 0, 0, 120], [10, 0, 0, 90], [10, 0, 0, 127]]);
-    let front = sheet(3, &[[20, 0, 0, 2], [20, 0, 0, 90], [20, 0, 0, 128]]);
-    let parts = [part([0, 0], [3, 1], [0, 0])];
-    let front = FigureLayer {
-        lift: 255,
-        ..plain(&front, &parts)
+fn one_layer_alone_keeps_its_soft_texels() {
+    let texels: Vec<_> = (0..=255).map(|alpha| [255, 131, alpha, alpha]).collect();
+    let soft = sheet(256, &texels);
+    let parts = [part([0, 0], [256, 1], [0, 0])];
+    // Clear ones take the colour beside them.
+    assert_eq!(
+        row(&[plain(&soft, &parts)], 256).unwrap().pixels()[4..],
+        soft.rgba[4..]
+    );
+    // Also below an opaque layer that is farther away, but for what it covers.
+    let floor = sheet(256, &[[9, 9, 9, 255]; 256]);
+    let farther = FigureLayer {
+        lift: -1,
+        ..plain(&floor, &parts)
     };
-    let behind = plain(&behind, &parts);
-    for layers in [[behind, front], [front, behind]] {
-        assert_eq!(
-            row(&layers, 3).unwrap().pixels(),
-            [[10, 0, 0, 120], [20, 0, 0, 90], [20, 0, 0, 128]].concat()
-        );
+    let both = row(&[plain(&soft, &parts), farther], 256).unwrap();
+    assert!(both.pixels().chunks_exact(4).all(|pixel| pixel[3] == 255));
+    // Thirty-two faint layers lose nothing to rounding on the way.
+    let faint = sheet(1, &[[200, 100, 50, 10]]);
+    let parts = [part([0, 0], [1, 1], [0, 0])];
+    let share = 1.0 - (1.0 - 10.0 / 255.0_f64).powi(32);
+    let pixel = row(&[plain(&faint, &parts); 32], 1).unwrap();
+    assert_eq!(pixel.pixels()[..3], [200, 100, 50]);
+    assert!((f64::from(pixel.pixels()[3]) - share * 255.0).abs() < 0.6);
+}
+
+#[test]
+fn a_soft_hem_is_dyed_before_it_is_blended() {
+    let grey = [128, 128, 128, 255];
+    let legs = sheet(1, &[grey]);
+    let hem = sheet(1, &[[128, 128, 128, 153]]);
+    let guides = [(1, 128), (2, 130)].map(|(area, depth)| sheet(1, &[[area, depth, 0, 255]]));
+    let parts = [part([0, 0], [1, 1], [0, 0])];
+    let layers = [&legs, &hem].map(|color| plain(color, &parts));
+    let layers = [
+        FigureLayer {
+            guide: Some(&guides[0]),
+            dyes: [Some(BLUE), None, None, None],
+            ..layers[0]
+        },
+        FigureLayer {
+            guide: Some(&guides[1]),
+            dyes: [None, Some(RED), None, None],
+            ..layers[1]
+        },
+    ];
+    // 0.6 of the red and 0.4 of the blue.
+    assert_eq!(row(&layers, 1).unwrap().pixels(), [117, 44, 82, 255]);
+}
+
+/// Every layer drawn soft and put together, against the whole figure drawn at
+/// once in fine detail and shrunk: the body with hair and boots, a tunic over
+/// it, a cloak over both, a sword arm and a shield in front.
+#[test]
+fn soft_layers_make_the_figure_that_was_drawn_at_once() {
+    let blobs = [BODY, HAIR, BOOTS, TUNIC, CLOAK, SHIELD, SWORD];
+    let compose = |layers: &[[Sheet; 2]], detail: u32| {
+        let frame = FRAME.map(|side| side * detail);
+        let parts: Vec<_> = (0..8)
+            .map(|facing| part([facing * frame[0], 0], frame, [0, 0]))
+            .collect();
+        let layers: Vec<_> = layers
+            .iter()
+            .map(|[color, guide]| FigureLayer {
+                guide: Some(guide),
+                dyes: [Some(RED), Some(BLUE), None, None],
+                ..plain(color, &parts)
+            })
+            .collect();
+        compose_figure(&Figure {
+            frame,
+            frames: 8,
+            layers: &layers,
+            outline: None,
+        })
+        .unwrap()
+    };
+    let soft = compose(&blobs.map(draw_soft), 1);
+    let large = compose(&blobs.map(|blobs| draw_large(blobs, DETAIL)), DETAIL);
+    let expected = soften(&Sheet {
+        width: large.width(),
+        height: large.height(),
+        rgba: large.pixels().to_vec(),
+    });
+    let mut worst = 0;
+    let mut inside = [0_u32; 2];
+    let mut sum = 0;
+    for (made, drawn) in soft
+        .pixels()
+        .chunks_exact(4)
+        .zip(expected.rgba.chunks_exact(4))
+    {
+        worst = worst.max(made[3].abs_diff(drawn[3]));
+        if drawn[3] == 255 {
+            inside[usize::from(made[3] < 255)] += 1;
+            sum += (0..3)
+                .map(|channel| u32::from(made[channel].abs_diff(drawn[channel])))
+                .sum::<u32>();
+        }
     }
+    // Where the rims of two layers meet over nothing, a little shines through:
+    // here in a dozen pixels, in which no layer runs on under another.
+    let [full, thin] = inside;
+    assert!(
+        full > 4_000 && thin <= 12 && worst <= 64,
+        "{inside:?} {worst}"
+    );
+    assert!(sum < full * 3 * 3, "{sum} for {full} pixels");
 }
 
 #[test]
@@ -254,10 +369,11 @@ fn clear_pixels_take_the_color_beside_them() {
     .unwrap();
     let one = [200, 100, 40, 0];
     let faint = [0, 200, 80, 0];
-    let both = [100, 150, 60, 0];
+    // The faint pixel counts for one part in 256.
+    let both = [199, 100, 40, 0];
     let far = [7, 7, 7, 0];
     let shown = [texels[0], texels[1]];
-    // A faint pixel counts like any other, and nothing crosses to the next frame.
+    // Nothing crosses to the next frame.
     let rows = [
         [
             one, both, both, faint, far, texels[0], one, [0; 4], [0; 4], [0; 4],
@@ -315,47 +431,68 @@ fn clear_pixels_keep_their_color() {
 }
 
 #[test]
-fn a_soft_edge_lies_over_the_outline() {
-    let soft = sheet(
-        6,
-        &[
-            [200, 0, 0, 1],
-            [0; 4],
-            [200, 100, 0, 100],
-            [200, 100, 0, 128],
-            [200, 100, 0, 127],
-            [200, 100, 0, 40],
-        ],
-    );
-    let parts = [part([0, 0], [6, 1], [0, 0])];
-    let outlined = |line| {
-        compose_figure(&Figure {
-            frame: [6, 1],
-            frames: 1,
-            layers: &[plain(&soft, &parts)],
-            outline: Some(Outline::Color(line)),
-        })
-        .unwrap()
-    };
-    let figure = outlined([0, 0, 0, 255]);
-    // The line touches the solid part, and a stray faint texel gets none.
-    assert_eq!(
-        figure.pixels(),
-        [
-            [200, 0, 0, 1],
-            // Clear, and takes the colour of the line it touches.
-            [78, 39, 0, 0],
-            [78, 39, 0, 255],
-            [200, 100, 0, 128],
-            [100, 50, 0, 255],
-            [200, 100, 0, 40],
-        ]
-        .concat()
-    );
-    let line = OUTLINE_LAYER;
-    assert_eq!(figure.winners(), [0, NO_LAYER, line, 0, line, 0]);
-    // Over a line that is half clear, the edge counts for more.
-    assert_eq!(outlined([0, 0, 0, 128]).pixels()[8..12], [112, 56, 0, 178]);
+fn the_outline_lies_under_a_soft_edge_and_is_as_soft() {
+    let solid = [200, 100, 0, 255];
+    for (alpha, under, beside) in [
+        // The mean of the edge and the black line below it, and the line beside.
+        (64, [50, 25, 0, 255], 64),
+        (128, [100, 50, 0, 255], 128),
+        (191, [150, 75, 0, 255], 191),
+        (255, solid, 255),
+        (0, [0, 0, 0, 255], 0),
+    ] {
+        let edge = [200, 100, 0, alpha];
+        let art = sheet(4, &[solid, edge, [0; 4], [0; 4]]);
+        let parts = [part([0, 0], [4, 1], [0, 0])];
+        let outlined = |outline| {
+            compose_figure(&Figure {
+                frame: [4, 1],
+                frames: 1,
+                layers: &[plain(&art, &parts)],
+                outline: Some(outline),
+            })
+            .unwrap()
+        };
+        let figure = outlined(Outline::Color([0, 0, 0, 255]));
+        let pixels: Vec<_> = figure.pixels().chunks_exact(4).collect();
+        assert_eq!(pixels[..2], [solid, under], "{alpha}");
+        assert_eq!(pixels[2], [0, 0, 0, beside], "{alpha}");
+        let line = |shows| if shows { OUTLINE_LAYER } else { 0 };
+        assert_eq!(figure.winners()[1], line(alpha < 128), "{alpha}");
+        // A shade of the edge's own colour, however faint the edge is.
+        let shaded = outlined(Outline::Shade(128));
+        if alpha > 0 {
+            assert_eq!(shaded.pixels()[8..12], [100, 50, 0, beside], "{alpha}");
+        }
+        // A line that is half clear fills half of what is free.
+        let half = outlined(Outline::Color([0, 0, 0, 128]));
+        let free = 255 - u32::from(alpha);
+        let filled = u32::from(alpha) + (free * 128 + 127) / 255;
+        assert_eq!(u32::from(half.pixels()[7]), filled, "{alpha}");
+    }
+}
+
+#[test]
+fn what_is_evenly_faint_gets_no_line_inside() {
+    let faint = [200, 100, 0, 100];
+    let art = sheet(3, &[faint; 9]);
+    let parts = [part([0, 0], [3, 3], [1, 1])];
+    let figure = compose_figure(&Figure {
+        frame: [5, 5],
+        frames: 1,
+        layers: &[plain(&art, &parts)],
+        outline: Some(Outline::Shade(128)),
+    })
+    .unwrap();
+    for (index, pixel) in figure.pixels().chunks_exact(4).enumerate() {
+        let [x, y] = [index % 5, index / 5].map(|side| side == 0 || side == 4);
+        let expected = match (x, y) {
+            (false, false) => faint,
+            (true, true) => [100, 50, 0, 0],
+            _ => [100, 50, 0, 100],
+        };
+        assert_eq!(pixel, expected, "{index}");
+    }
 }
 
 #[test]
@@ -427,45 +564,30 @@ fn a_shaded_outline_takes_a_dark_shade_of_what_it_touches() {
     let texels = [
         [200, 100, 40, 255],
         [0; 4],
-        [100, 50, 20, 128],
-        // Too faint to count, and it lies over the line.
-        [0, 0, 250, 127],
+        [100, 50, 20, 51],
         [0; 4],
         [0; 4],
     ];
-    let art = sheet(6, &texels);
-    let parts = [part([0, 0], [6, 1], [0, 1])];
+    let art = sheet(5, &texels);
+    let parts = [part([0, 0], [5, 1], [0, 1])];
     let figure = compose_figure(&Figure {
-        frame: [6, 3],
+        frame: [5, 3],
         frames: 1,
         layers: &[plain(&art, &parts)],
         outline: Some(Outline::Shade(165)),
     })
     .unwrap();
-    // 165/256 of one pixel, of the mean of two, and of the half solid one.
-    let [one, both, half] = [[129, 64, 26], [97, 48, 19], [64, 32, 13]];
-    let solid = |[red, green, blue]: [u8; 3]| [red, green, blue, 255];
-    // Clear pixels carry the mean of the line they touch.
-    let beside = [97, 48, 19, 0];
-    assert_eq!(
-        figure.pixels()[..24],
-        [
-            solid(one),
-            beside,
-            solid(half),
-            [48, 24, 72, 0],
-            [32, 16, 131, 0],
-            [0; 4]
-        ]
-        .concat()
-    );
-    assert_eq!(figure.pixels()[28..32], solid(both));
-    assert_eq!(figure.pixels()[36..40], [32, 16, 131, 255]);
+    // 165/256 of the solid pixel, of the faint one, and of both, in which the
+    // solid one counts for five times as much.
+    let [one, faint, both] = [[129, 64, 26], [64, 32, 13], [118, 59, 24]];
+    let line = |[red, green, blue]: [u8; 3], alpha| [red, green, blue, alpha];
+    // Clear pixels take the colour of the lines they touch, by alpha as well.
+    let above = [line(one, 255), line([118, 59, 24], 0), line(faint, 51)];
+    assert_eq!(figure.pixels()[..12], above.concat());
+    let middle = [texels[0], line(both, 255), texels[2], line(faint, 51)];
+    assert_eq!(figure.pixels()[20..36], middle.concat());
     let line = OUTLINE_LAYER;
-    assert_eq!(
-        figure.winners()[6..12],
-        [0, line, 0, line, NO_LAYER, NO_LAYER]
-    );
+    assert_eq!(figure.winners()[5..10], [0, line, 0, line, NO_LAYER]);
 }
 
 #[test]
@@ -557,6 +679,16 @@ fn invalid_figures_are_refused() {
         row(&[layer, marked], 2),
         Err(FigureError::UnknownArea { layer: 1, area: 5 })
     );
+    // However faint: a soft edge needs the area of what it is the edge of.
+    let faint = sheet(2, &[[1, 2, 3, 1]; 4]);
+    let faint = FigureLayer {
+        color: &faint,
+        ..marked
+    };
+    assert_eq!(
+        row(&[layer, faint], 2),
+        Err(FigureError::UnknownArea { layer: 1, area: 5 })
+    );
     let refused = compose_figure(&Figure {
         frame: [1, 1],
         frames: 1,
@@ -566,10 +698,11 @@ fn invalid_figures_are_refused() {
     assert_eq!(refused, Err(FigureError::InvalidShade));
 }
 
-/// Four layers of noise in two frames. The browser package's tests make the
-/// same figure and expect the same digest.
-#[test]
-fn every_machine_makes_the_same_bytes() {
+/// The digests, as a texture store keeps them, of four layers of noise in two
+/// frames: without a line, with one colour and with a shade. `alphas` are the
+/// ones the noise takes. The browser package's tests make the same figures and
+/// expect the same digests.
+fn digests(alphas: [u8; 4]) -> [String; 3] {
     let mut seed = 1_u32;
     let mut noise = || {
         seed ^= seed << 13;
@@ -583,7 +716,7 @@ fn every_machine_makes_the_same_bytes() {
                 let [red, green, blue, _] = noise().to_le_bytes();
                 let more = noise();
                 let [area, depth, alpha, _] = more.to_le_bytes();
-                let alpha = [0, 90, 255, 255][usize::from(alpha & 3)];
+                let alpha = alphas[usize::from(alpha & 3)];
                 ([red, green, blue, alpha], [area % 5, depth, 0, 255])
             })
             .collect();
@@ -610,7 +743,12 @@ fn every_machine_makes_the_same_bytes() {
             ..plain(color, &parts)
         })
         .collect();
-    let digest = |outline| {
+    [
+        None,
+        Some(Outline::Color([9, 8, 7, 255])),
+        Some(Outline::Shade(165)),
+    ]
+    .map(|outline| {
         let figure = compose_figure(&Figure {
             frame: [20, 18],
             frames: 2,
@@ -618,23 +756,31 @@ fn every_machine_makes_the_same_bytes() {
             outline,
         })
         .unwrap();
-        // As a texture store keeps it.
         let sides = [figure.width(), figure.height()].map(u32::to_le_bytes);
         let envelope = [b"ATX1", &sides[0][..], &sides[1], figure.pixels()].concat();
         Sha256::digest(envelope)
             .iter()
             .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
-    };
+    })
+}
+
+#[test]
+fn every_machine_makes_the_same_bytes() {
+    // Art without soft edges, then with them.
     assert_eq!(
-        digest(None),
-        "54db2cec9870752946236cfbed1b1968e2727fd5250f2e844638ee04179a1c0c"
+        digests([0, 255, 255, 255]),
+        [
+            "425f27fdbaac4c1100613404015195282b9ec8e0f4c37358ab4b4f094884ca31",
+            "72deb6380ab9947dfbd33f0c0c9e255b29d1deda843a39bd02cc4dc8860ab10c",
+            "ad7698a17110c53126513ca6ec61bd56b35733e00d35279e345fb38b31b95e50",
+        ]
     );
     assert_eq!(
-        digest(Some(Outline::Color([9, 8, 7, 255]))),
-        "9de23986ddf67b016fdefef7756558088312bc7136a0ef13ef956b6d3f1b02db"
-    );
-    assert_eq!(
-        digest(Some(Outline::Shade(165))),
-        "9cfdc550a1f052f31dc3edbbb89e3514e8d3c5baa833e43755e9d62732a597fc"
+        digests([0, 90, 200, 255]),
+        [
+            "61326c32bdc69a9f770df45b7d6a681b17252eb5888238ed47c3c518e6f692a9",
+            "03ffaa08c1d5972dd21bb7310a1554efb6f9fa2163fc9bfe07920358c774c912",
+            "b5a834de50eb1fdb6fdb9da9f74fa161ad1e3f9f08627b21bbce41b18630b716",
+        ]
     );
 }
