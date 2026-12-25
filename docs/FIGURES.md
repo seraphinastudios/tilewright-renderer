@@ -160,3 +160,6 @@ lose their shadows or lights.
 A figure has at most 32 layers with 4 dye areas each, and the picture must fit
 one 16 MiB resource and be at most 32,768 pixels wide, all frames together. The
 device may allow less: see its largest texture side.
+
+Soft texels take longer than opaque ones. That hardly matters where only the rims
+are soft, but a picture that is soft all over takes several times as long.

@@ -6,7 +6,7 @@
 //! `docs/FIGURES.md`.
 
 use crate::{DEFAULT_MAXIMUM_RESOURCE_BYTES, Texels};
-use std::{cmp::Reverse, fmt, ops::Range};
+use std::{fmt, ops::Range};
 
 /// Most layers one figure may have.
 pub const MAXIMUM_FIGURE_LAYERS: usize = 32;
@@ -339,12 +339,25 @@ impl<'a> Sheets<'a> {
     }
 }
 
-/// A texel neither clear nor opaque.
-struct Soft {
-    /// Its place in the row.
-    column: usize,
-    /// How near it is. No two in one place are equally near.
-    nearness: i32,
+/// A texel neither clear nor opaque: its place in the row, then how near it is,
+/// the nearest first. One number, because that sorts faster than two.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct Soft(u64);
+
+impl Soft {
+    /// No two texels in one place are equally near.
+    fn new(column: usize, nearness: i32) -> Self {
+        Self((column as u64) << 32 | u64::from((OPAQUE - nearness).cast_unsigned()))
+    }
+
+    fn column(self) -> usize {
+        (self.0 >> 32) as usize
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn nearness(self) -> i32 {
+        OPAQUE - (self.0 as u32).cast_signed()
+    }
 }
 
 /// The layer that a nearness names: its place in the list is the last thing
@@ -418,15 +431,15 @@ impl Canvas {
                 }
             }
             // Behind an opaque texel nothing shows.
-            soft.retain(|texel| texel.nearness + OPAQUE > nearest[texel.column]);
-            soft.sort_unstable_by_key(|texel| (texel.column, Reverse(texel.nearness)));
-            for texels in soft.chunk_by(|one, next| one.column == next.column) {
-                let column = texels[0].column;
+            soft.retain(|texel| texel.nearness() + OPAQUE > nearest[texel.column()]);
+            soft.sort_unstable();
+            for texels in soft.chunk_by(|one, next| one.column() == next.column()) {
+                let column = texels[0].column();
                 let below = (winners[column], pixels[column]);
                 let origins = &origins[column / self.frame_width * layers.len()..];
                 let texels = texels
                     .iter()
-                    .map(|soft| texel(origins, column, soft.nearness));
+                    .map(|soft| texel(origins, column, soft.nearness()));
                 (winners[column], pixels[column]) = blend(texels.chain([below]));
             }
         }
@@ -585,7 +598,7 @@ fn rank(
         match alpha {
             0 => *nearest = nearness.max(*nearest),
             u8::MAX => *nearest = (nearness + OPAQUE).max(*nearest),
-            _ => soft.push(Soft { column, nearness }),
+            _ => soft.push(Soft::new(column, nearness)),
         }
     }
     Ok(())
@@ -599,6 +612,9 @@ fn blend(texels: impl Iterator<Item = (u8, [u8; 4])>) -> (u8, [u8; 4]) {
     let mut sums = [0_u32; 3];
     let mut most = (0, NO_LAYER);
     for (layer, color) in texels {
+        if free == 0 {
+            break;
+        }
         let share = (free * u32::from(color[3]) + 127) / 255;
         free -= share;
         for (sum, channel) in sums.iter_mut().zip(color) {
