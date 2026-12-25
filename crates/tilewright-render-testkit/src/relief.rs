@@ -331,9 +331,12 @@ pub fn relief_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LIGHT_VERTEX_BYTES, RELIEF_VERTEX_BYTES, ReferenceRenderer, VERTEX_BYTES};
+    use crate::{
+        LIGHT_VERTEX_BYTES, PARTICLE_BYTES, RELIEF_VERTEX_BYTES, ReferenceRenderer, VERTEX_BYTES,
+    };
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_resources::{NormalRelief, relief_from_normals};
+    use tilewright_scene::{Particle, ParticleRun, ParticleShape};
 
     fn render(
         scene: &SceneBundle,
@@ -432,6 +435,26 @@ mod tests {
         assert_eq!(
             frame.metrics.vertex_allocation_bytes,
             10 * 6 * (VERTEX_BYTES + LIGHT_VERTEX_BYTES) + 9 * 6 * RELIEF_VERTEX_BYTES
+        );
+        let spot = Particle {
+            center: [60, 60],
+            half: [60, 60],
+            turn: Particle::UPRIGHT,
+            color: [255; 4],
+            shine: 0,
+            shape: ParticleShape::Spot,
+        };
+        let run = ParticleRun {
+            quads: 1,
+            count: 1,
+            texture: None,
+        };
+        let with = scene
+            .clone()
+            .with_particles(vec![spot], vec![run], SceneLimits::default());
+        assert_eq!(
+            picture(&with.unwrap()).metrics.vertex_allocation_bytes,
+            frame.metrics.vertex_allocation_bytes + PARTICLE_BYTES
         );
         let unlit = picture(&alone(1));
         assert_eq!(
