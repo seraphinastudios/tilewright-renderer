@@ -167,7 +167,9 @@ requestAnimationFrame(frame);
 - `create(canvas, { backend, bundle, wasm, width, height })`. `backend` is
   `auto` (default), `webgpu` or `webgl2`. An explicit backend never falls
   back. A canvas keeps the first context type it gets, so a WebGPU failure
-  after `auto` chose WebGPU cannot switch that canvas to WebGL2. With the
+  after `auto` chose WebGPU cannot switch that canvas to WebGL2;
+  [`createRenderer`](#creating-a-renderer-with-a-fallback) tries the next
+  backend on a new one. With the
   `webgpu` bundle, `auto` on a browser without WebGPU fails with
   `backend-unavailable`.
 - `uploadTexture({ id, revision, width, height, rgba })` stores unpremultiplied
@@ -590,6 +592,140 @@ down, its rise, and its art for south, east and top.
 | eave | 3; side (0 north, 1 east, 2 south, 3 west); height, over, fall, 2 ends, shade, trim height; flag for trim; material; trim, if any |
 | mound | 4; steps (`u32`); relief; 2 repeats; flag for shades; art; `(steps + 3)²` heights; `(steps + 1)²` shades, if any |
 
+## Page helpers
+
+Small modules for what most pages that draw a world need. The renderer does not
+use them, and bundlers leave out those that a page does not import.
+
+### Creating a renderer with a fallback
+
+A browser may offer a backend that then does not work, and a canvas that one
+backend has begun with is of no use to the other. `createRenderer` takes a
+function that makes canvases, and tries each backend on a new one:
+
+```ts
+const { renderer, canvas, failures } = await createRenderer(() => document.createElement('canvas'), {
+  width: 1280,
+  height: 720,
+});
+document.body.append(canvas);
+for (const { backend, error } of failures) console.warn(`${backend} does not work: ${error.message}`);
+console.log(`drawing with ${renderer.backend}`);
+```
+
+- `backends` is the order, `['webgpu', 'webgl2']` by default. Put the backend a
+  viewer chose first. If one stops drawing (`device-lost`, `internal`), call
+  `createRenderer` again with that one last.
+- Each backend loads its own bundle. WebGPU without an adapter counts as failed
+  before its bundle is loaded or a canvas made.
+- If no backend works, it rejects with the code of the first and a message with
+  every reason; `cause` is an `AggregateError` of them all. `invalid-argument`
+  rejects at once, as another backend would not mend it.
+
+### Sending only what changed
+
+Heights, walls, ambient light and fog go to the renderer as rectangles, and a
+change of any works out light again. A `TileWindow` is the part of a large map
+around a point, moves in steps, and sends a list only if it differs from the last:
+
+```ts
+const tiles = new TileWindow(world, { width: 64, height: 48, step: 8, center: player });
+const fog = new Uint8Array(tiles.size);
+
+function update() {
+  tiles.follow(player); // true when it moved
+  fog.fill(0);
+  for (const [x, y] of seen) {
+    const at = tiles.index(x, y);
+    if (at >= 0) fog[at] = 2; // -1: outside the window
+  }
+  tiles.setFog(0, fog); // true when it was sent
+}
+```
+
+- `setHeights`, `setLevel`, `setFog`, `setWalls` and `setAmbient` take what the
+  world's setters take, for the whole window row by row. They copy what they
+  send, so lists can be filled again. `null` takes a level, its fog, walls or
+  ambient light away.
+- When `follow` returns true, the places in every list belong to other tiles: fill
+  and send all of them again.
+- Outside the window the world has its defaults: height 0, no walls, all ambient
+  light, and *visible* fog. The point stays at least half a side less `step` from
+  each edge, so make a side the tiles in view, with what reaches into it, and two
+  steps more.
+- An `area` as the last argument sends only that rectangle of the window, for
+  levels with few tiles. The defaults then begin at its edge.
+- Set these things through the window only. If `submitWorld` refuses the changes,
+  call `forget()` and send everything again; after `busy` that is not needed. Do the
+  same for another map: `forget()` takes away all levels, fog, walls and ambient light
+  that the window sent, so objects on those levels have to go too.
+
+### Fades
+
+`Fades` lets objects appear and go over a time. `show` and `hide` replace `put`
+and `remove`:
+
+```ts
+const fades = new Fades(world, { millis: 250 });
+fades.show({ id: 900, tile: [12, 9], anchor: 'standing', texture: wolf }, now);
+fades.hide(901, now);
+// …then, each frame:
+const fading = fades.frame(now); // false once nothing fades any more
+renderer.submitWorld(world, { clockMillis: Math.floor(now) });
+```
+
+- `show` changes an object that is there already without a fade, and one that is
+  on its way out comes back from as far as it is. Its third argument is the part
+  that shows at once: 1 for no fade, or what `remove` returned for an object with
+  another ID that this one replaces.
+- `pick` does not report an object on its way out as `object`; ground still counts as
+  `ground`, with its old ID. It stays in the world until `frame` removes it.
+  `remove` and `removeGhosts` do so at once.
+- If a submit is refused while objects are on their way out, for example because
+  their ground, level or texture is gone, it is made without them: all of them
+  are gone at once. To keep the others, remove the ghosts of a level before it.
+- Shadows fade in `shadowSteps`, 4 by default, since each step works out the
+  light around the object again. `contact` shadows fade with the art.
+- `World.update` may change an object that fades, but not its `alpha`, `shadow`,
+  `pickable` or `doubleDraw`; `show` it again for those. `doubleDraw` is off meanwhile.
+- `millis: 0` turns fading off, for viewers who prefer reduced motion.
+- Whenever you call `world.clear()`, call `fades.clear()` too, or an old fade goes on
+  with a new object of the same ID. After a submit that is refused all the same, call
+  both and show everything again.
+
+### Outlines
+
+`outline` makes the outline of a picture from its pixels, as a texture to draw
+over it, for example under the pointer:
+
+```ts
+const line = outline({ width, height, rgba }, {
+  lines: [{ color: [1, 0.85, 0.35, 1] }, { color: [0, 0, 0, 0.8] }], // from the inside out
+});
+const texture = renderer.uploadTexture({ id: 50, ...line });
+world.put({ id: 1900, tile: [12, 9], anchor: 'standing', rank: 6, pickable: false, texture, offset: [0, line.edge] });
+```
+
+It is `edge` pixels larger than the picture on each side. Standing art hangs from
+its bottom centre, so add `edge` to the picture's own vertical `offset`, times its
+`scale`. `minimumAlpha`, 128 by default, is what counts as part of the picture.
+
+### Checking a PNG
+
+A small file can claim a huge picture, which the browser makes room for when it
+decodes it. `checkPng` reads the size it states, from a `Blob` or bytes, and
+refuses what is not a PNG (`invalid-texture`) or too large (`limit-exceeded`):
+
+```ts
+await checkPng(blob, { maximumSide: 1024 });
+renderer.uploadImage(1, await createImageBitmap(blob));
+```
+
+With `maximumSide` that is the only limit. A picture of 2,048 × 2,048 passes here, but
+is a few bytes too large for one texture. Without it the picture must fit a
+texture: 8,192 pixels a side and 16 MiB. Only the first bytes are read, so
+decoding can still fail.
+
 ## Packed scenes
 
 A scene crosses into WebAssembly as one buffer of 188-byte little-endian
@@ -658,9 +794,11 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   and checks them the same way, changes one and compares it with a world built
   afresh, and checks that a refused change leaves the world and scene as they
   were. In bent terrain a pixel may match a neighbouring pixel of the
-  reference instead.
+  reference instead;
+- draws a small world with the [page helpers](#page-helpers), and lets
+  `createRenderer` fall back from this backend to the other.
 
-A third test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
+Another test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;
 and with the loss hidden from the renderer, where only `destroy` ends the
 waiting readback, with `destroyed`. It checks that `create` on a lost canvas
