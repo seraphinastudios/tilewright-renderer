@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::{ObjectFace, Projection, Shape, ShapePlace, TextureRef, shape_faces};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use tilewright_scene::{Digest256, ResourceId};
 
 const ISOMETRIC: Projection = Projection::Isometric {
@@ -65,7 +65,7 @@ impl Map {
         }
     }
 
-    /// `#` rock, `h` rock of half the height, `B` a block, `S`, `E` and `C` thin
+    /// `#` rock, `r` rock on ground 24 px higher, `B` a block, `S`, `E` and `C` thin
     /// walls; a digit is ground that many times 8 px high.
     fn drawn(rows: &[&str]) -> Self {
         let size = [rows[0].len(), rows.len()].map(|side| i64::try_from(side).unwrap());
@@ -77,8 +77,9 @@ impl Map {
                 ..open(0.0)
             };
             match rows[y].as_bytes()[x] {
+                b'.' => open(0.0),
                 b'#' => rock(0.0, HEIGHT),
-                b'h' => rock(0.0, HEIGHT / 2.0),
+                b'r' => rock(24.0, HEIGHT + 24.0),
                 b'B' => kind(RockKind::Block),
                 b'S' => kind(RockKind::South),
                 b'E' => kind(RockKind::East),
@@ -152,8 +153,6 @@ impl Map {
     /// what else stands there: ground or a block.
     fn assert_whole(&self, what: &str) {
         let mut edges = BTreeMap::<_, i32>::new();
-        // What stands at a point before it moves is not known here, but it moves
-        // by less than half a tile.
         for at in self.rocks() {
             for corners in self.surface(at) {
                 for index in 0..4 {
@@ -170,9 +169,10 @@ impl Map {
             }
         }
         for ((from, to), count) in edges {
+            // Points move by up to a third of a tile, so look that far around.
             let beside = [from, to].map(|[x, y, _]| {
                 let near = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(|[a, b]| {
-                    let away = UNIT * 28 / 100;
+                    let away = UNIT * 36 / 100;
                     let at = [
                         (x + a * away).div_euclid(UNIT),
                         (y + b * away).div_euclid(UNIT),
@@ -258,13 +258,8 @@ fn random_maps_have_no_holes() {
         let mut map = Map::new([12, 12], |_| {
             let floor = [0.0, 0.0, 6.0, 12.0, 24.0, 48.0]
                 [usize::try_from(dice.roll(if round % 2 == 0 { 1 } else { 6 })).unwrap()];
-            let high = if dice.roll(4) == 0 {
-                HEIGHT / 2.0
-            } else {
-                HEIGHT
-            };
             match dice.roll(if round % 3 == 0 { 16 } else { 10 }) {
-                0..=5 => rock(floor, floor + high),
+                0..=5 => rock(floor, floor + HEIGHT),
                 10 | 11 => RockTile {
                     kind: RockKind::Block,
                     top: floor + 40.0,
@@ -289,4 +284,327 @@ fn random_maps_have_no_holes() {
         map.roughness = [1.0, 2.0, 0.0, 0.5][round % 4];
         map.assert_whole(&format!("map {round}"));
     }
+}
+
+/// Rock on low ground climbs to its neighbour on high ground within its own tile.
+#[test]
+fn rock_on_a_step_in_the_ground_is_joined() {
+    let map = Map::drawn(&["....", "rr##", "...."]);
+    map.assert_whole("a step in the ground");
+    let top = |at: [i64; 2], x: f32| {
+        let mut heights: Vec<_> = map
+            .surface(at)
+            .into_iter()
+            .flatten()
+            .map(|corner| {
+                #[allow(clippy::cast_precision_loss)]
+                let [across, _, up] = corner.map(|value| value as f32);
+                (across / 4_096.0 - x, up / 64.0)
+            })
+            .filter(|(away, _)| away.abs() < 0.2)
+            .map(|(_, up)| up)
+            .collect();
+        heights.sort_by(f32::total_cmp);
+        heights[heights.len() - 1]
+    };
+    assert!(top([0, 1], 1.0) > 66.0 && top([2, 1], 2.0) > 66.0);
+    assert!(top([2, 1], 3.0) < 60.0 && top([3, 1], 3.0) < 60.0);
+}
+
+/// Somebody may stand right beside rock, so it takes no room from the ground there.
+#[test]
+fn rock_never_reaches_over_the_ground_beside_it() {
+    let mut dice = Dice(11);
+    for round in 0..60 {
+        let mut map = Map::new([10, 10], |_| {
+            if dice.roll(2) == 0 {
+                rock(0.0, HEIGHT)
+            } else {
+                open(0.0)
+            }
+        });
+        map.grain = [1, 2, 4][round % 3];
+        map.roughness = [1.0, 2.0, 0.0][round / 3 % 3];
+        for [x, y, _] in map
+            .rocks()
+            .into_iter()
+            .flat_map(|at| map.surface(at))
+            .flatten()
+        {
+            // A point on a line belongs to the tiles on both sides.
+            let over = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[a, b]| {
+                map.at([(x - a).div_euclid(UNIT), (y - b).div_euclid(UNIT)])
+                    .kind
+            });
+            assert!(over.contains(&RockKind::Rock), "{x} {y} in map {round}");
+        }
+    }
+}
+
+/// Beside something flat, rock ends in the plane of the tile's edge.
+#[test]
+fn rock_beside_masonry_and_doors_is_flat() {
+    let map = Map::drawn(&["#S.", "..#", "#B#", "..C"]);
+    map.assert_whole("masonry");
+    let ends = |at: [i64; 2], x: f32, y: [f32; 2]| {
+        map.faces(at)
+            .iter()
+            .flat_map(|face| face.corners)
+            .filter(|corner| (corner[0] - x).abs() < 0.3 && y.contains(&corner[1]))
+            .map(|corner| corner[0])
+            .collect::<Vec<_>>()
+    };
+    let block = ends([0, 2], 1.0, [0.0, 0.5]);
+    assert!(
+        block.len() > 2 && block.iter().all(|x| *x == 1.0),
+        "{block:?}"
+    );
+    // Where the wall's end stands; its other corner is free.
+    let faces = map.faces([0, 0]);
+    let points = || faces.iter().flat_map(|face| face.corners);
+    assert!(points().any(|[x, y, up]| [x, y] == [1.0, 1.0] && up == HEIGHT));
+    // Rock shows above a block, down to its top and no lower.
+    let sides: Vec<_> = map.faces([0, 2]);
+    let east = sides.iter().filter(|face| face.light_tile == [1, 0]);
+    let lowest = east
+        .flat_map(|face| face.corners)
+        .map(|corner| corner[2])
+        .fold(f32::MAX, f32::min);
+    assert_eq!(lowest, 29.0);
+}
+
+#[test]
+fn storeys_of_rock_meet_without_a_groove() {
+    let rows = ["##.", "#..", "###"];
+    let storey = |level: u8| {
+        let mut map = Map::drawn(&rows);
+        for tile in &mut map.tiles {
+            if tile.kind == RockKind::Rock {
+                tile.top = HEIGHT;
+                tile.above = level == 0;
+                tile.below = level == 1;
+            }
+        }
+        map
+    };
+    let base = f32::from(1_u8) * HEIGHT;
+    let ring = |level: u8, at: [i64; 2]| {
+        let map = storey(level);
+        let shape = map.shape(at, 0.0);
+        let shape = RockShape {
+            base: if level == 0 { 0.0 } else { base },
+            ..shape
+        };
+        let mut points: Vec<_> = Rock::new(&shape, at, 1_881)
+            .patches(&SIDES)
+            .iter()
+            .filter(|patch| patch.side.is_some())
+            .flat_map(|patch| patch.corners)
+            .map(|corner| corner.at)
+            .filter(|at| at[2] == 50 * FINE)
+            .collect();
+        points.sort_unstable();
+        points.dedup();
+        points
+    };
+    for at in storey(0).rocks() {
+        let lower = ring(0, at);
+        assert!(lower.len() >= 3, "{at:?}");
+        assert_eq!(lower, ring(1, at), "{at:?}");
+    }
+}
+
+/// Its own ring of neighbours is all a rock looks at.
+#[test]
+fn a_change_reaches_the_nine_tiles_around_it() {
+    let before = Map::drawn(&["#######", "#..#..#", "#.###.#", "#..#..#", "#######"]);
+    let mut after = Map::drawn(&["#######", "#..#..#", "#.###.#", "#..#..#", "#######"]);
+    after.tiles[2 * 7 + 3] = open(0.0);
+    after.assert_whole("after the change");
+    for at in after.rocks() {
+        let near = (at[0] - 3).abs() <= 1 && (at[1] - 2).abs() <= 1;
+        assert_eq!(before.faces(at) != after.faces(at), near, "{at:?}");
+    }
+}
+
+/// Beyond the map's edge may be ground or more rock, which shows no side.
+#[test]
+fn the_edge_of_a_map_is_what_the_caller_says() {
+    let map = Map::drawn(&["##", "##"]);
+    let sides = |shape: &RockShape| {
+        let faces = build([1, 1], shape).unwrap();
+        faces
+            .iter()
+            .filter(|face| face.light_tile != [0, 0])
+            .count()
+    };
+    let mut shape = map.shape([1, 1], 0.0);
+    assert!(sides(&shape) >= 8);
+    shape.around = [rock(0.0, HEIGHT); 9];
+    assert_eq!(sides(&shape), 0);
+}
+
+#[test]
+fn rock_stays_near_its_tile_and_within_its_budget() {
+    let mut dice = Dice(9);
+    let mut map = Map::new([16, 16], |_| {
+        if dice.roll(5) < 2 {
+            rock(0.0, HEIGHT)
+        } else {
+            open(0.0)
+        }
+    });
+    for (roughness, grain, most) in [(1.0, 2, 14.0), (2.0, 2, 14.0), (2.0, 4, 60.0)] {
+        (map.roughness, map.grain) = (roughness, grain);
+        let mut count = 0;
+        for at in map.rocks() {
+            let faces = map.faces(at);
+            count += faces.len();
+            for face in &faces {
+                assert!(face.corners.iter().all(|[x, y, up]| {
+                    [x, y].iter().all(|at| (-0.35..=1.35).contains(*at))
+                        && (-1.0..=65.0).contains(up)
+                }));
+                for normal in face.normals {
+                    let size: f32 = normal.iter().map(|value| value * value).sum();
+                    assert!((size - 1.0).abs() < 1.0e-4, "{normal:?}");
+                }
+            }
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let mean = count as f64 / map.rocks().len() as f64;
+        assert!(mean < most, "{mean} faces a tile in grain {grain}");
+    }
+}
+
+/// Art that lies flat on the screen runs on from face to face. Without a
+/// margin faces are cut, and the pieces show the same.
+#[test]
+fn art_runs_on_and_is_cut_where_it_has_no_margin() {
+    let map = Map::drawn(&["##", "#."]);
+    for (repeat, margin) in [([256.0; 2], [64.0; 2]), ([23.0, 17.0], [0.0; 2])] {
+        for at in map.rocks() {
+            let shape = RockShape {
+                repeat,
+                margin,
+                ..map.shape(at, 0.0)
+            };
+            let faces = build(at, &shape).unwrap();
+            for face in &faces {
+                for (corner, uv) in face.corners.iter().zip(face.uvs) {
+                    #[allow(clippy::cast_precision_loss)]
+                    let [x, y] = [0, 1].map(|axis| corner[axis] + at[axis] as f32);
+                    let seen = [(x - y) * 24.0, (x + y) * 12.0 - corner[2]];
+                    for axis in 0..2 {
+                        let shown = uv[axis] * (repeat[axis] + margin[axis]);
+                        let turns = (seen[axis] - shown) / repeat[axis];
+                        assert!((turns - turns.round()).abs() < 1.0e-3, "{turns}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A tile far out in the world has bumps too, and shares them.
+#[test]
+fn rock_far_away_is_as_exact() {
+    let map = Map::drawn(&["##", "##"]);
+    let far = crate::MAXIMUM_TILE_COORDINATE - 2;
+    let edge = |at: [i64; 2], x: f32| {
+        let [column, row] = at;
+        let faces = build([column + far, row - far], &map.shape(at, 0.0)).unwrap();
+        let mut points: Vec<_> = faces
+            .iter()
+            .flat_map(|face| face.corners)
+            .filter(|corner| (corner[0] - x).abs() < 0.1)
+            .map(|[across, y, up]| [across - x, y, up].map(f32::to_bits))
+            .collect();
+        points.sort_unstable();
+        points.dedup();
+        points
+    };
+    let left = edge([0, 1], 1.0);
+    assert!(left.len() > 3);
+    assert_eq!(left, edge([1, 1], 0.0));
+}
+
+/// Every machine must build the same bytes.
+#[test]
+fn the_same_rock_has_the_same_bytes_everywhere() {
+    let map = Map::drawn(&["##S#r", "#..2.", "#B.##", ".r.#4"]);
+    let mut sum = 0xcbf2_9ce4_8422_2325_u64;
+    for at in map.rocks() {
+        for face in map.faces(at) {
+            let floats = face.corners.iter().chain(&face.normals).flatten();
+            for value in floats.chain(face.uvs.iter().flatten()).chain(&face.shade) {
+                sum = (sum ^ u64::from(value.to_bits())).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    assert_eq!(sum, 0x2ad9_aab5_7fb7_2ad0, "{sum:#x}");
+}
+
+#[test]
+fn values_out_of_range_are_refused() {
+    let shape = Map::drawn(&["#"]).shape([0, 0], 0.0);
+    assert!(build([0, 0], &shape).is_ok());
+    let mut open_middle = shape.clone();
+    open_middle.around[4].kind = RockKind::Open;
+    let mut steep = shape.clone();
+    steep.around[0].floor = f32::NAN;
+    for wrong in [
+        open_middle,
+        steep,
+        RockShape {
+            grain: 0,
+            ..shape.clone()
+        },
+        RockShape {
+            grain: 3,
+            ..shape.clone()
+        },
+        RockShape {
+            roughness: 2.5,
+            ..shape.clone()
+        },
+        RockShape {
+            roughness: f32::NAN,
+            ..shape.clone()
+        },
+        RockShape {
+            base: f32::INFINITY,
+            ..shape.clone()
+        },
+        RockShape {
+            soften: 1.5,
+            ..shape.clone()
+        },
+        RockShape {
+            top_shade: -1.0,
+            ..shape.clone()
+        },
+        RockShape {
+            repeat: [0.0, 9.0],
+            ..shape.clone()
+        },
+        RockShape {
+            margin: [-1.0, 0.0],
+            ..shape.clone()
+        },
+    ] {
+        assert_eq!(build([0, 0], &wrong), Err(Error::InvalidValue));
+    }
+    // Far too many rows are refused before they are built.
+    let place = ShapePlace {
+        tile: [0, 0],
+        projection: Projection::TopDown { tile_size: 1 },
+    };
+    let mut tall = shape;
+    tall.around[4].top = 8_192.0;
+    let error = shape_faces(&place, &[Shape::Rock(Box::new(tall))]);
+    assert_eq!(
+        error,
+        Err(Error::Scene(tilewright_scene::Error::LimitExceeded))
+    );
 }

@@ -13,8 +13,8 @@
 //! and square roots, which every machine rounds alike.
 
 use super::{
-    Builder, Error, Look, MAXIMUM_OBJECT_FACES, Point, SEAM_BLEED_PX, SLACK, ShapeArt, Side,
-    heights_ok, positive, shades_ok,
+    Builder, Error, Look, MAXIMUM_OBJECT_FACES, Point, SLACK, ShapeArt, Side, heights_ok, positive,
+    shades_ok,
 };
 
 /// Most squares a rock has along each side of its tile.
@@ -30,11 +30,17 @@ const MAXIMUM_BASE: f32 = 1_048_576.0;
 const UNIT: i64 = 4_096;
 /// Steps an art pixel up.
 const FINE: i64 = 64;
+/// How far rock stands back from the edge of its tiles on average, so that its
+/// bumps have room.
+const BACK: i64 = 500;
+const SLOWS: i64 = 600;
+/// How far a foot reaches below its ground, as [`super::SEAM_BLEED_PX`].
+const BLEED: i64 = FINE;
 /// What surrounds a point is looked at in quarters of a tile, this many away.
 const QUARTERS: i64 = 4;
 const REACH: i64 = 3;
 /// How much a quarter counts, by how far away it is.
-const WEIGHTS: [i64; REACH as usize] = [59, 51, 35];
+const WEIGHTS: [i64; 3] = [59, 51, 35];
 /// All weights around a point together.
 const WHOLE: i64 = 4 * (59 + 51 + 35) * (59 + 51 + 35);
 
@@ -76,9 +82,9 @@ pub struct RockTile {
 /// Natural rock that fills its tile: a wall of a cave, a cliff or a pillar. It
 /// shows its top and its sides towards the viewer, each beside something lower.
 ///
-/// It bulges past its tile by at most a quarter of one. Where it bulges, and
-/// where it draws back, follows from its place in the world, so it repeats
-/// nowhere, and neighbours of the same grain and roughness make one surface.
+/// It draws back from the ground beside it, by up to a third of a tile, and never
+/// reaches over that ground. How far follows from its place in the world, so it
+/// repeats nowhere, and neighbours of the same grain and roughness make one surface.
 ///
 /// Only the tiles around a changed one change with it.
 #[derive(Clone, Debug, PartialEq)]
@@ -200,8 +206,23 @@ struct Spot {
     /// rock's own ground counts for the highest.
     foot: i64,
     ground: i64,
+    /// The lowest ground there, the rock's own too.
+    under: i64,
     above: bool,
     below: bool,
+}
+
+impl Spot {
+    #[allow(clippy::cast_precision_loss)] // Far below 2^52.
+    fn outward(&self) -> [f64; 2] {
+        self.way.map(|way| {
+            if self.length == 0 {
+                0.0
+            } else {
+                way as f64 / self.length as f64
+            }
+        })
+    }
 }
 
 /// A point of the surface: [`UNIT`]s from the tile's first corner, then
@@ -247,7 +268,7 @@ struct Rock {
 }
 
 impl Rock {
-    #[allow(clippy::cast_possible_truncation)] // Checked before.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)] // Checked before.
     fn new(shape: &RockShape, tile: [i64; 2], tall: i64) -> Self {
         let height =
             |value: f32| ((f64::from(shape.base) + f64::from(value)) * FINE as f64).round() as i64;
@@ -373,6 +394,7 @@ impl Rock {
             deep,
             top: self.height(at),
             foot: foot.unwrap_or(self.floors[4]),
+            under: floors.clone().min().unwrap_or(self.floors[4]),
             ground: floors.chain(around).max().unwrap_or(self.floors[4]),
             above: rocks(|tile| tile.above),
             below: rocks(|tile| tile.below),
@@ -395,14 +417,15 @@ impl Rock {
         let far = (self.tall * 17 / 10).min(spot.top - spot.foot).max(1);
         let near = |away: i64| UNIT - away.clamp(0, far) * UNIT / far;
         let place = [0, 1].map(|axis| spot.at[axis] * UNIT / QUARTERS + aside[axis]);
+        let part = |product: i64| product >> 12;
         let mut out = self.bumps(place, height);
         if !spot.below {
             let near = near(height - spot.foot);
-            out += (((near * near) >> 12) * near >> 12) * 410 >> 12;
+            out += part(part(near * near) * near) / 10;
         }
         if !spot.above {
             let near = near(spot.top - height);
-            out -= ((near * near) >> 12) * 205 >> 12;
+            out -= part(near * near) / 20;
         }
         out * self.rough / 256
     }
@@ -410,13 +433,20 @@ impl Rock {
     /// Where the outline lies at a height above a spot, from the tile.
     fn outline(&self, spot: &Spot, height: i64) -> [i64; 2] {
         let small = scatter([spot.at[0], spot.at[1], height], 3) * 115 / 4_096;
-        let out = self.out(spot, [0; 2], height) + small * self.rough / 256 + spot.round;
-        let mut out = out.clamp(-1_106, 983) * spot.free / 4_096;
-        // Beside a step in the ground, rock that drew back would open a gap at
-        // the step's end.
-        if spot.ground > spot.foot + self.tall / 8 && height <= spot.ground + FINE && spot.free > 0
-        {
-            out = out.max(123);
+        let out = self.out(spot, [0; 2], height) + (small - BACK) * self.rough / 256 + spot.round;
+        // Never over the ground beside it, which somebody may stand on: up to
+        // there it slows down, so that it does not end in a plane.
+        let left = (SLOWS - out).max(0);
+        let out = if left > 2 * SLOWS {
+            out
+        } else {
+            -(left * left) / (4 * SLOWS)
+        };
+        let mut out = out.max(-1_400) * spot.free / 4_096;
+        // Rock that drew back from ground higher than what is under it, or from
+        // the end of a step, would open a gap there.
+        if spot.ground > spot.under && height <= spot.ground + FINE {
+            out = 0;
         }
         self.moved(spot, out)
     }
@@ -438,16 +468,17 @@ impl Rock {
         let place = spot.at.map(|at| at * UNIT / QUARTERS);
         let lump = |[x, y]: [i64; 2]| noise([x * 83 / 64, y * 83 / 64, UNIT / 2], 5) * 488;
         let [x, y] = spot.at;
-        let scaled = |value: i64| (value * self.tall >> 24) * self.rough / 256 * spot.free / 4_096;
+        let scaled =
+            |value: i64| ((value * self.tall) >> 24) * self.rough / 256 * spot.free / 4_096;
         let ([across, down], up) = if spot.deep == 0 {
             let drop = 418 * 4_096 + noise([place[0] * 2, place[1] * 2, 2 * UNIT], 7) * 348;
             (self.outline(spot, spot.top), -scaled(drop))
         } else {
             let own = lump(place) + scatter([x, y, 1], 6) * 174;
-            let out = self.out(spot, [0; 2], spot.top) * [0, 2, 1, 0][spot.deep as usize & 3] / 4;
+            let out = self.out(spot, [0; 2], spot.top) * (3 - spot.deep) / 4;
             let mut at = self.moved(spot, out * spot.free / 4_096);
-            for (axis, at) in at.iter_mut().enumerate() {
-                let jitter = scatter([x, y, 2 + axis as i64], 8) * 123 / 4_096;
+            for (salt, at) in [8, 9].into_iter().zip(&mut at) {
+                let jitter = scatter([x, y, 2], salt) * 123 / 4_096;
                 *at += jitter * self.rough / 256 * spot.free / 4_096;
             }
             (at, scaled(own))
@@ -463,7 +494,7 @@ impl Rock {
             (ends[0] - ends[1]) as f64 / self.tall as f64 * 4.0
         });
         let lean = if spot.deep == 0 { 0.7 } else { 0.0 };
-        let way = self.way(spot).map(|way| way * lean);
+        let way = spot.outward().map(|way| way * lean);
         Vertex {
             at: [across, down, height],
             normal: unit([way[0] + slope[0], way[1] + slope[1], 1.0]),
@@ -471,22 +502,11 @@ impl Rock {
         }
     }
 
-    #[allow(clippy::cast_precision_loss)] // Far below 2^52.
-    fn way(&self, spot: &Spot) -> [f64; 2] {
-        spot.way.map(|way| {
-            if spot.length == 0 {
-                0.0
-            } else {
-                way as f64 / spot.length as f64
-            }
-        })
-    }
-
     /// The point of the rock's side at a height above a spot.
     #[allow(clippy::cast_precision_loss)] // Far below 2^52.
     fn side(&self, spot: &Spot, height: i64) -> Vertex {
         let [across, down] = self.outline(spot, height);
-        let way = self.way(spot);
+        let way = spot.outward();
         let free = spot.free as f64 / 4_096.0;
         // An eighth of a tile to both sides, along the outline and up.
         let along = [-way[1], way[0]];
@@ -517,12 +537,7 @@ impl Rock {
         floors.sort_unstable();
         floors.dedup();
         let apart = self.row / 4;
-        #[allow(clippy::cast_possible_truncation)]
-        let bleed = if spot.below {
-            0
-        } else {
-            (SEAM_BLEED_PX * FINE as f64) as i64
-        };
+        let bleed = if spot.below { 0 } else { BLEED };
         let mut knots: Vec<_> = floors
             .iter()
             .map(|floor| {
