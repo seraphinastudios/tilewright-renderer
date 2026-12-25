@@ -493,7 +493,11 @@ world.update(player, { tile: [4, 9], surface: 1 }); // steps onto the bridge
   `linkedCorners`: `world.setStretch({ rule: 'max', cliffThreshold: 8, linkedCorners: true })`.
   Isometric standing art then stands on the bent ground at the front corner of
   its tile instead of at the tile's own height. Between two tiles, move `z` by
-  the difference of those corners' heights.
+  the difference of those corners' heights. A `z` below 0 lowers the picture,
+  but the tile's ground no longer covers the feet; clip the art instead.
+- Bridges want `max`: with `mean` or `min`, a bank within the threshold of the
+  water bends down at the corner beside it, and the deck then covers a little of
+  who stands there.
 
 ### Levels, cutaways and fog
 

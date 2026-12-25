@@ -179,6 +179,9 @@ linked therefore always meet along their whole edge:
   threshold. There the cliff runs out, and its faces narrow to nothing.
 - The slope light counts slopes between linked neighbours, not the cliffs
   between tiles that are linked only through others.
+- Isometric standing art without `faces` stands on the bent ground at the front
+  corner of its tile, not at the tile's own height: on a slope it moves by up
+  to one step.
 
 ## Animation
 

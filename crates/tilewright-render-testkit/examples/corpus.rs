@@ -70,7 +70,7 @@ fn print_resources() {
 type Case = (&'static str, SceneBundle, u64, Resources);
 
 #[allow(clippy::too_many_lines)] // A list.
-fn cases() -> Result<[Case; 24], tilewright_scene::Error> {
+fn cases() -> Result<[Case; 25], tilewright_scene::Error> {
     Ok([
         (
             "overlap-square",

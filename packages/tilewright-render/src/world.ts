@@ -64,7 +64,8 @@ export interface StretchInput {
    * Whether tiles that differ by at most `cliffThreshold` always meet along
    * their whole edge, however the ground lies around them; false by default.
    * Set it with a `cliffThreshold` lower than a slope's fall over two tiles,
-   * where neighbours can otherwise tear apart.
+   * where neighbours can otherwise tear apart. Isometric standing art without
+   * `faces` then stands on the bent ground at the front corner of its tile.
    */
   readonly linkedCorners?: boolean;
   /** Screen pixels per height unit at zoom 1; 1 by default. */
