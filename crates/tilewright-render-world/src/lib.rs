@@ -112,7 +112,9 @@ pub enum Anchor {
     Ground,
     /// Art standing on the tile: its bottom centre, or the frame's
     /// [`pivot`](AnimationFrame::pivot), sits at the front of the object's
-    /// footprint, raised by the tile's height and the object's `z`.
+    /// footprint, raised by the tile's height and the object's `z`. With
+    /// [`Stretch::linked_corners`], isometric art without faces is raised by the
+    /// height of the bent ground there instead.
     Standing,
 }
 
@@ -1277,8 +1279,8 @@ fn check_emission(
 struct OrderKey {
     /// The level, in top-down views, which draw level by level.
     storey: i16,
-    /// In top-down views: the ground of a surface, then what it lies under a
-    /// higher one, surface by surface, then everything else row by row.
+    /// In top-down views: per surface, what it is the lowest one to lie above,
+    /// then its ground; and last everything else row by row.
     group: u32,
     primary: i64,
     /// The level, in isometric views, which draw a slot level by level.
@@ -1706,8 +1708,8 @@ impl Projector {
     /// under it, and nobody on it or on the bank it starts from.
     ///
     /// Seen from above, ground never covers what stands on it: each surface's
-    /// ground draws whole, then what stands there under a higher surface, then
-    /// the next surface. All other art follows row by row.
+    /// ground draws whole, and right before it the art that it is the lowest
+    /// surface to lie above. All other art follows row by row.
     fn order_key(
         &self,
         view: &WorldView,
@@ -1764,11 +1766,8 @@ impl Projector {
             },
             Projection::TopDown { .. } => OrderKey {
                 storey: object.level,
-                group: if surfaces::covered(view, object) {
-                    2 * u32::from(object.surface) + 1
-                } else {
-                    u32::MAX
-                },
+                group: surfaces::cover(view, object)
+                    .map_or(u32::MAX, |above| 2 * u32::from(above) - 1),
                 primary: front_y + bump,
                 level: 0,
                 after: 0,
@@ -1818,7 +1817,8 @@ impl Projector {
     ///
     /// Those rules hold within a level, for ground of any of its surfaces and
     /// art on any other. Ground held back draws after the art of the highest
-    /// surface that holds it back. Within a slot, a level draws after every
+    /// surface that holds it back. On one tile, what lies under ground that draws
+    /// first draws first too, so what a deck covers never shows over it. Within a slot, a level draws after every
     /// level below it, so upper ground covers lower art on the diagonals behind
     /// it.
     fn ground_after(&self, view: &WorldView, objects: &[&WorldObject]) -> Vec<Option<u16>> {
@@ -2761,8 +2761,9 @@ impl Projector {
         let head = object.tile.map(|value| value as f64);
         let middle = object.footprint.map(|side| f64::from(side) / 2.0);
         let radius = f64::from(contact.radius);
-        let ground = Self::tile_height(view, object);
-        // Only isometric ground of one tile follows its corners.
+        // Only isometric ground of one tile follows its corners; any other
+        // shadow is level, as high as the art stands.
+        let ground = self.standing_height(view, object);
         let heights = match self.projection {
             Projection::Isometric { .. } if object.footprint == [1, 1] => {
                 self.ground_corners(view, object)
@@ -2976,8 +2977,8 @@ fn holds_back(
             } else {
                 i32::MIN
             };
-            let lift = f64::from(object.z.max(sunk));
-            let base = (projector.standing_height(view, object) + lift) * ppu;
+            let foot = projector.standing_height(view, object) + f64::from(object.z.max(sunk));
+            let base = foot * ppu;
             let (centre, reach, low) = faces_reach(object, half).map_or(
                 (f64::midpoint(left, right), (right - left) / 2.0, 0.0),
                 |(reach, low)| (0.0, reach, low),
@@ -3055,9 +3056,11 @@ struct GroundMarks {
     slots: Vec<Option<(u32, u32)>>,
 }
 
-/// The ground of one tile.
+/// The ground of one tile and surface.
 struct Ground {
-    /// Pixels of lift of its left and right corners and of its highest.
+    /// Pixels of lift of its left and right corners and of its highest, each
+    /// the least of this ground and of all above it on the tile: lower ground
+    /// never draws after higher ground that covers it.
     left: f64,
     right: f64,
     highest: f64,
@@ -3104,6 +3107,19 @@ impl GroundMarks {
                 marks.diagonals.len() as u32 - 1,
             );
             marks.slots[index as usize] = Some(slot);
+        }
+        // From the uppermost ground of each tile down.
+        for index in (1..marks.columns.len()).rev() {
+            let (lower, upper) = marks.columns.split_at_mut(index);
+            let (Some((below, ground)), Some((key, above))) = (lower.last_mut(), upper.first())
+            else {
+                continue;
+            };
+            if (below.0, below.1) == (key.0, key.1) {
+                ground.left = ground.left.min(above.left);
+                ground.right = ground.right.min(above.right);
+                ground.highest = ground.highest.min(above.highest);
+            }
         }
         marks
     }
