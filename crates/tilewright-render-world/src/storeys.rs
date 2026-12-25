@@ -516,6 +516,7 @@ impl Projector {
             last: self.last_pixel(),
             shown,
             charges: false,
+            turned: object.rotation_degrees != 0.0 && self.bends(object),
             pieces: 0,
             parts: Vec::new(),
             next: 0,
@@ -862,14 +863,23 @@ impl Projector {
         // Checked as a whole, wherever it is cut.
         let whole = self.push(None, quad, corners, span, skewed)?;
         if cutter.charges {
-            return Ok(self.charge_cut(
-                cutter,
-                whole,
-                &off_ties(quad, corners),
-                corners,
-                skewed,
-                half,
-            ));
+            let quad = off_ties(quad, corners);
+            let here = [halves(&quad, corners)];
+            let ways: &[Halves] = if cutter.turned && quad.light.is_some() {
+                &[ONE_PICTURE, TWO_TRIANGLES]
+            } else {
+                &here
+            };
+            let before = cutter.pieces;
+            let (mut cost, mut pieces) = (0, 0);
+            for halves in ways {
+                cutter.pieces = before;
+                let way = self.charge_cut(cutter, whole, &quad, (corners, halves), skewed, half);
+                cost = cost.max(way);
+                pieces = pieces.max(cutter.pieces);
+            }
+            cutter.pieces = pieces;
+            return Ok(cost);
         }
         let [[low, top], [high, bottom]] = bounds(corners);
         // Nothing of it is in view, but for what rounding may bring there.
@@ -941,7 +951,7 @@ impl Projector {
         cutter: &mut Cutter<'_>,
         whole: u64,
         quad: &Quad,
-        corners: [[f64; 2]; 4],
+        (corners, halves): ([[f64; 2]; 4], Halves),
         skewed: bool,
         half: f64,
     ) -> u64 {
@@ -971,12 +981,13 @@ impl Projector {
         // corner may add a piece. The third is a margin that no test holds: with
         // two, 1 of some 100,000 random worlds took one quad more than charged.
         // Below a zoom of 1 what every strip adds makes up for it. Both ends of
-        // large art may reach into one more strip each, which takes several.
-        cutter.pieces += if split { 5 } else { 3 - spare };
+        // large art may reach into one more strip each, which takes several of
+        // each triangle.
+        cutter.pieces += if split { 5 * halves.len() } else { 3 - spare };
         let sorted = split.then_some(cutter.last);
         let mut cost = 0_u64;
         for strip in &strips {
-            for half in halves(quad, corners) {
+            for half in halves {
                 let mut shape = shape(corners, half);
                 strip.keep_between(&mut shape);
                 // The most each part takes wherever the lines end up.
@@ -1041,13 +1052,18 @@ fn bounds(corners: [[f64; 2]; 4]) -> [[f64; 2]; 2] {
         })
 }
 
-/// The corners of each shape that a quad is cut in: all of it if it is one flat
-/// picture, or its two triangles.
-fn halves(quad: &Quad, corners: [[f64; 2]; 4]) -> &'static [&'static [usize]] {
+/// The corners of each shape that a quad is cut in.
+type Halves = &'static [&'static [usize]];
+
+const ONE_PICTURE: Halves = &[&[0, 1, 2, 3]];
+const TWO_TRIANGLES: Halves = &[&[0, 1, 2], &[0, 2, 3]];
+
+/// All of a quad if it is one flat picture, or its two triangles.
+fn halves(quad: &Quad, corners: [[f64; 2]; 4]) -> Halves {
     if flat(quad, corners) {
-        &[&[0, 1, 2, 3]]
+        ONE_PICTURE
     } else {
-        &[&[0, 1, 2], &[0, 2, 3]]
+        TWO_TRIANGLES
     }
 }
 
@@ -1087,6 +1103,10 @@ pub(crate) struct Cutter<'a> {
     shown: Part,
     /// Whether to work out what the pieces count and not the pieces.
     charges: bool,
+    /// Whether it is turned art over several tiles in light. Where that light
+    /// bends lies on a corner here and beside it there, as corners move to whole
+    /// pixels, so the art is one flat picture or two triangles by its place.
+    turned: bool,
     /// How many quads this draw takes at most, wherever the object lies. Known
     /// only if it charges.
     pieces: usize,

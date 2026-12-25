@@ -1557,6 +1557,56 @@ fn what_fits_at_one_place_fits_wherever_the_camera_is() {
 }
 
 #[test]
+fn large_art_in_two_triangles_fits_wherever_the_camera_is() {
+    // Its edges lie on those of tiles, where moving it takes one strip more.
+    let uneven = WorldObject {
+        footprint: [1, 2],
+        faces: vec![super::ObjectFace {
+            corners: [[0.0, 70.0], [2.0, 70.0], [2.0, 0.0], [0.0, 0.0]].map(|[x, z]| [x, 1.0, z]),
+            shade: [1.0, 1.0, 1.0, 0.5],
+            ..south(0.0)
+        }],
+        ..art(1, 1)
+    };
+    // One flat picture here and two triangles there, as its light bends.
+    let turned = WorldObject {
+        footprint: [4, 1],
+        rotation_degrees: 105.0,
+        scale: [0.77, 2.0],
+        offset_px: [22.58, 9.36],
+        z: -11,
+        ..art(59, 196)
+    };
+    let mut numbers = Numbers(5);
+    for (index, art) in [uneven, turned].into_iter().enumerate() {
+        for (zoom, tile_width, tile_height) in [(1.37, 48, 24), (1.85, 48, 24), (1.85, 10, 6)] {
+            let mut view = view(vec![art.clone()]);
+            view.lighting = Some(Lighting::default());
+            view.camera = Camera {
+                projection: Projection::Isometric {
+                    tile_width,
+                    tile_height,
+                },
+                zoom,
+                width: 1_500,
+                height: 1_200,
+                ..view.camera
+            };
+            let limits = SceneLimits {
+                maximum_quads: least_quads(&view),
+                maximum_raster_samples: charge(&view),
+                ..SceneLimits::default()
+            };
+            for _ in 0..100 {
+                view.camera.center = [0; 2].map(|_| f64::from(numbers.below(6_000)) / 1_000.0);
+                let place = view.camera.center;
+                assert!(compile(&view, limits).is_ok(), "{index}, {zoom}, {place:?}");
+            }
+        }
+    }
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn a_kept_town_is_a_fresh_one_whatever_changes() {
     let mut numbers = Numbers(11);
