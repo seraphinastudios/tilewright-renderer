@@ -10,8 +10,8 @@
 use crate::{
     Anchor, Draw, Effect, EffectMoment, EffectParticle, EffectPlace, EffectPoint, Error,
     MAXIMUM_PARTICLE_CLIMB, MAXIMUM_TILE_COORDINATE, OrderKey, ParticleLook, Projection, Projector,
-    SPAN_MARGIN_PX, TextureRef, Visibility, WorldObject, WorldView, effects::circle, levels::tiles,
-    surfaces::Terrain,
+    SPAN_MARGIN_PX, Sight, TextureRef, Visibility, WorldObject, WorldView, effects::circle,
+    holds_back, levels::tiles, surfaces::Terrain,
 };
 use std::{
     cell::OnceCell,
@@ -352,7 +352,7 @@ impl Particles {
             let Active { placed, ground, .. } = &active[one.rank as usize];
             let tile = &mut tiles[number];
             let rank = SpotRank::new(projector.projection, placed, one);
-            let spot = tile.spot(around, &quads[..first], rank);
+            let spot = tile.spot(around, rank);
             let inside = one.at.map(|value| value - value.floor());
             let from = ground + placed.place.at.height;
             let Some(draw) = tile.draw(around, spot, inside, from, one) else {
@@ -894,6 +894,9 @@ struct Around<'view> {
     /// For each of the places, the corners of its ground in art pixels, once
     /// somebody asked.
     corners: Vec<OnceCell<[f64; 4]>>,
+    /// How far aside of its front tile the widest standing art reaches, in art
+    /// pixels.
+    widest: f64,
 }
 
 /// A tile with particles over it, and the ground around it.
@@ -944,9 +947,12 @@ struct Rise {
     solid: bool,
     /// The ground the effect itself is on.
     own: bool,
+    /// Of a higher level or surface than the effect's.
+    above: bool,
 }
 
 impl<'view> Around<'view> {
+    #[allow(clippy::cast_precision_loss)]
     fn new(
         (view, objects): (&'view WorldView, &'view [&'view WorldObject]),
         projector: &'view Projector,
@@ -972,11 +978,16 @@ impl<'view> Around<'view> {
         let effects = view.effects.values();
         let lowest = effects.map(|placed| (placed.level, placed.surface)).min();
         let mut places = Vec::new();
+        let mut widest = 0.0_f64;
         for (index, draw) in (0_u32..).zip(draws) {
             let object = objects[draw.object as usize];
-            // What the cutaway took away covers nothing.
+            // What the cutaway took away covers nothing, nor does somebody in
+            // the fog.
+            let hidden =
+                object.anchor == Anchor::Standing && Sight::of(view, object, false).opacity <= 0.0;
             let on = Some((object.level, object.surface));
             if draw.repeat
+                || hidden
                 || (object.anchor == Anchor::Ground && !isometric && on <= lowest)
                 || cut.get(draw.object as usize) == Some(&true)
             {
@@ -991,6 +1002,16 @@ impl<'view> Around<'view> {
             if (to[0] - from[0] + 1).saturating_mul(to[1] - from[1] + 1) > MOST_TILES {
                 from = to;
             }
+            if let Projection::Isometric { tile_width, .. } = projector.projection
+                && object.anchor == Anchor::Standing
+            {
+                let half = f64::from(tile_width) * 0.5;
+                let [column, _] = projector.world(end[0] as f64, end[1] as f64, 0.0);
+                let held = holds_back(projector, view, object, false, half, 1.0, 1.0);
+                if let Some((_, _, middle, reach)) = held {
+                    widest = widest.max((middle - column).abs() + reach);
+                }
+            }
             for y in from[1]..=to[1] {
                 places.extend((from[0]..=to[0]).map(|x| ([x, y], index)));
             }
@@ -1004,6 +1025,7 @@ impl<'view> Around<'view> {
             draws,
             places,
             corners,
+            widest,
         }
     }
 
@@ -1121,6 +1143,7 @@ impl<'view> Around<'view> {
                         highest,
                         solid: object.level == level && object.surface == 0,
                         own: on == [0, 0] && is_ground(object) && is_own(object),
+                        above: (object.level, object.surface) > (level, surface),
                     });
                 }
             }
@@ -1147,7 +1170,7 @@ impl<'view> Around<'view> {
             .collect();
     }
 
-    fn spot(&self, tile: &Tile, quads: &[Quad], rank: SpotRank) -> Spot {
+    fn spot(&self, tile: &Tile, rank: SpotRank) -> Spot {
         let (level, surface, [x, y]) = tile.key;
         let mut least = 0;
         for (_, _, draw, object) in self.on([x, y], y) {
@@ -1164,7 +1187,7 @@ impl<'view> Around<'view> {
         let standing = self.standing(tile.key, rank);
         let natural = self.before(&standing);
         let stop = if tile.rows >= 2.0 {
-            self.stop(tile, quads, natural)
+            self.stop(tile, natural)
         } else {
             u32::MAX
         };
@@ -1206,9 +1229,13 @@ impl<'view> Around<'view> {
     /// The first draw from `natural` on of standing art that the particles over
     /// a tile may touch: what is at most half a tile aside of the way to the
     /// viewer, and what they meet from left to right.
-    fn stop(&self, tile: &Tile, quads: &[Quad], natural: u32) -> u32 {
+    fn stop(&self, tile: &Tile, natural: u32) -> u32 {
+        let Projection::Isometric { tile_width, .. } = self.projector.projection else {
+            return u32::MAX;
+        };
+        let half = f64::from(tile_width) * 0.5;
         let (_, _, [x, y]) = tile.key;
-        let aside = self.aside(tile);
+        let aside = self.aside(tile, half);
         let [left, right] = tile.sides;
         let mut stop = u32::MAX;
         for i in -aside..=REACH {
@@ -1217,14 +1244,14 @@ impl<'view> Around<'view> {
                 if object.anchor != Anchor::Standing || !(natural..stop).contains(&draw) {
                     continue;
                 }
+                // By all of its frames, in view or not, so that neither the
+                // camera nor an animation changes the order.
                 let meets = || {
-                    let first = quads.partition_point(|quad| quad.painter_order < draw);
-                    let mut own = quads[first..]
-                        .iter()
-                        .take_while(|quad| quad.painter_order == draw);
-                    own.any(|quad| {
-                        let mut across = quad.positions.iter().map(|[x, _]| f64::from(*x));
-                        across.clone().any(|x| x > left) && across.any(|x| x < right)
+                    let held = holds_back(self.projector, self.view, object, false, half, 1.0, 1.0);
+                    held.is_some_and(|(_, _, middle, reach)| {
+                        let [from, to] = [middle - reach, middle + reach]
+                            .map(|across| self.projector.screen([across, 0.0])[0]);
+                        from < right && to > left
                     })
                 };
                 if (at - y - i).abs() <= 1 || meets() {
@@ -1238,17 +1265,13 @@ impl<'view> Around<'view> {
     /// How many half tiles aside the particles over a tile can touch what
     /// stands there.
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    fn aside(&self, tile: &Tile) -> i64 {
-        let Projection::Isometric { tile_width, .. } = self.projector.projection else {
-            return 0;
-        };
+    fn aside(&self, tile: &Tile, half: f64) -> i64 {
         let (_, _, [x, y]) = tile.key;
         let middle = self.projector.world(x as f64 + 0.5, y as f64 + 0.5, 0.0);
         let [middle, _] = self.projector.screen(middle);
         let [left, right] = tile.sides;
-        let half = f64::from(tile_width) * 0.5 * self.projector.zoom;
-        // What stands there may be wider than its own tile.
-        let aside = ((middle - left).max(right - middle) / half).ceil() as i64 + 1;
+        let reach = (middle - left).max(right - middle) / self.projector.zoom + self.widest;
+        let aside = (reach / half).ceil() as i64;
         aside.min(REACH)
     }
 }
@@ -1269,10 +1292,10 @@ impl Tile {
     }
 
     /// The place of a rank, once all particles over the tile are taken.
-    fn spot(&mut self, around: &Around<'_>, quads: &[Quad], rank: SpotRank) -> usize {
+    fn spot(&mut self, around: &Around<'_>, rank: SpotRank) -> usize {
         let spot = self.spots.binary_search_by_key(&rank, |(rank, _)| *rank);
         spot.unwrap_or_else(|at| {
-            let spot = around.spot(self, quads, rank);
+            let spot = around.spot(self, rank);
             self.spots.insert(at, (rank, spot));
             at
         })
@@ -1324,12 +1347,12 @@ impl Tile {
                 return None;
             }
             let covers = spot.roofs.iter().find(|(roof, _)| *roof > height);
-            let place = covers.map_or(spot.natural, |(_, draw)| *draw);
-            return Some(place.max(spot.least));
+            let roof = covers.map_or(u32::MAX, |(_, draw)| *draw);
+            return Some(spot.natural.max(spot.least).min(roof));
         };
         let own = self.rises.iter().filter(|rise| rise.on == [0, 0]);
         let mut roof = f64::INFINITY;
-        for rise in own.filter(|rise| !rise.solid && !rise.own) {
+        for rise in own.filter(|rise| rise.above) {
             let own = blend(&rise.corners, inside);
             if through(own) {
                 return None;
