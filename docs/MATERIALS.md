@@ -47,13 +47,16 @@ The same heights give the same bytes on every machine, and so the same digest.
 
 Heights have no alpha, so nothing is filled in around cut-out art. Let its heights
 go on falling for two pixels past the outline, corners included: ground at one
-height is level, and blends into the outline when the art is drawn larger.
+height is level, and blends into the outline when the art is drawn larger. In a
+sheet, both of those pixels must lie inside the picture's own frame, as slopes are
+read across the edges of frames.
 
 `relief_from_normals` takes the RGBA8 pixels of a normal map from another tool.
 It expects one with three channels, as most tools write them: right, up and
 towards the viewer, where a byte of 0 is −1 and 255 is 1. Each normal is brought
-to a length of 1. Points that face away from the viewer become level, such as a
-black background, and so do grey points without a direction, where red, green and
+to a length of 1. Points that face clearly away from the viewer become level, such as a
+black background; those a little past sideways, as along the outline of a coarse
+model, count as sideways. Level, too, are grey points without a direction, where red, green and
 blue are each 127 or 128.
 
 Art drawn larger with linear sampling blends the map across the outline. So a
