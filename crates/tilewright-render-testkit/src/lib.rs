@@ -15,6 +15,7 @@ mod pivots;
 mod seams;
 #[cfg(test)]
 mod sheet_frames;
+mod surfaces;
 mod ui;
 mod world;
 pub use atlas::{
@@ -27,6 +28,7 @@ pub use crowd::{
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
 };
 pub use particles::{art_and_quad_scenes, particles_scene};
+pub use surfaces::surfaces_world_scene;
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
 pub use world::{
     GroundArt, bloom_world_scene, contact_world_scene, faces_world_scene, facing_world_scene,

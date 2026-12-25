@@ -338,6 +338,28 @@
       }
     },
     {
+      "name": "world-surfaces",
+      "width": 288,
+      "height": 224,
+      "clock_millis": 0,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 352,
+        "resource_requests": 4,
+        "uploaded_bytes": 11792,
+        "vertex_count": 2112,
+        "vertex_allocation_bytes": 236544,
+        "target_allocation_bytes": 709632
+      },
+      "digests": {
+        "rgba8": "24be0d78d967177d5c06448bc88372e90d889c393f38cdd41cb47bfed67f2ccf",
+        "semantic_u32le": "0ad1e32ac65aacb2efbb3d2897eca054bc9c24aefc2f538e17e84393250cbde4",
+        "depth_i16le": "dbb6e7f7bfe125f92b8524118352a89f1902feab6f32033cc54aeefd6531384d",
+        "coverage_u8": "f4990cfbfdb3bfa09434f4328fdb1b43d147bf70c45a093ae980fe05e37b9d63"
+      }
+    },
+    {
       "name": "world-light",
       "width": 256,
       "height": 192,

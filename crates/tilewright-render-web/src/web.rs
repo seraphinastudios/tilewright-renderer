@@ -654,8 +654,8 @@ impl WebRenderer {
     }
 
     /// What the current scene shows at a pixel of it: the topmost pickable
-    /// object's ID, then the topmost ground's object ID, tile x, tile y and
-    /// level. An ID of 0 means none; only a world's scene has ground.
+    /// object's ID, then the topmost ground's object ID, tile x, tile y,
+    /// level and surface. An ID of 0 means none; only a world's scene has ground.
     ///
     /// # Errors
     /// Throws `invalid-target` without a scene of the canvas's size, as
@@ -674,15 +674,17 @@ impl WebRenderer {
         let world = inner.world.as_ref().map(|world| world.borrow());
         let picked = pick(scene, world.as_deref(), &self.textures, [x, y]).map_err(js_error)?;
         let object = picked.object.map_or(0, |id| id.0);
-        let (id, [tile_x, tile_y], level) = picked.ground.map_or((0, [0; 2], 0), |(id, ground)| {
-            (id.0, ground.tile, ground.level)
-        });
+        let (id, [tile_x, tile_y], level, surface) =
+            picked.ground.map_or((0, [0; 2], 0, 0), |(id, ground)| {
+                (id.0, ground.tile, ground.level, ground.surface)
+            });
         Ok(vec![
             f64::from(object),
             f64::from(id),
             tile_x as f64,
             tile_y as f64,
             f64::from(level),
+            f64::from(surface),
         ])
     }
 
@@ -804,6 +806,40 @@ impl WebWorld {
     #[wasm_bindgen(js_name = removeLevel)]
     pub fn remove_level(&self, level: i16) {
         self.staged.borrow_mut().levels.insert(level, None);
+    }
+
+    /// Stages a further surface of a level, by its number from 1 up: its
+    /// heights as [`Self::set_heights`] takes them.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`.
+    #[wasm_bindgen(js_name = setSurface)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_surface(
+        &self,
+        level: i16,
+        surface: u16,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+        heights: &[i32],
+    ) -> Result<(), JsError> {
+        let heights = decode_heights([x, y], width, height, heights).map_err(js_error)?;
+        self.staged
+            .borrow_mut()
+            .surfaces
+            .insert((level, surface), Some(Arc::new(heights)));
+        Ok(())
+    }
+
+    /// Stages removing a further surface of a level.
+    #[wasm_bindgen(js_name = removeSurface)]
+    pub fn remove_surface(&self, level: i16, surface: u16) {
+        self.staged
+            .borrow_mut()
+            .surfaces
+            .insert((level, surface), None);
     }
 
     /// Stages a level's fog: row-major tiles, 0 unseen, 1 remembered and 2

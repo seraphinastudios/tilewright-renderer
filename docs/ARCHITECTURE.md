@@ -96,6 +96,23 @@ never depends on the order of earlier updates.
   its own height field, relative to that elevation; elevations never fall from
   one level to the next one up. A level only lifts what is on it and orders
   it (below), so tiles keep their x and y on every level. At most 64 levels.
+- **Surfaces.** A level can have more ground on the same tiles, such as a
+  bridge over water: `surfaces`, by level and by number from 1 up, each with
+  its own height field relative to the level's elevation. An object names its
+  `surface`; 0, the default, is the level's own ground. Ground art, bending,
+  corners, slope light, cliffs, contact shadows, standing height and picked
+  ground use the object's surface, and surfaces never join each other. Fog,
+  light, walls and cutaways stay the level's.
+  - A surface lies only where it has a height. Ground on its other tiles is
+    refused, inside the field or out, and its edge has no side faces. Art may
+    stand there, at height 0.
+  - Where two surfaces tie in the order (below) the higher number draws later,
+    so it should lie higher. Nothing checks that.
+  - Light stays the level's, and so do cast shadows: a `shadow` falls on every
+    surface it reaches, on a deck and again on the water below. Give art on a
+    deck a contact shadow only.
+  - At most 256 surfaces, whose tiles count with the levels' towards the
+    height fields' limit (see Validation).
 - **Cutaways.** Objects on higher levels, and `overhead` objects on the same
   level, cover the tiles below. A view's cutaway names a tile and its level.
   If ground or overhead art covers that tile, the whole surface connected to
@@ -368,6 +385,28 @@ never depends on the order of earlier updates.
   to one storey high show no such seams. Double-drawn isometric art draws once
   if the view has any level above its own, even an empty one, since the repeat
   would cover that level's floors.
+
+  The surfaces of a level share its part of the slot. What stands there draws
+  surface by surface, and ground of any surface goes first unless it rises above
+  the base of somebody it can reach, as within one surface; it then draws right
+  after the art of the highest surface it does so for. A deck therefore covers
+  whoever stands under it, but nobody on a bank as high as its start, and a hill
+  that rises in front of a deck covers who is on it. As with storeys, the part
+  of somebody's art that is taller than the gap to the deck right above them
+  shows over it. Double-drawn isometric art draws once if a higher surface of
+  its level lies anywhere.
+
+  With `linked_corners`, isometric standing art without faces stands on the
+  drawn ground at the front corner of its footprint, not at its tile's own
+  height, so its feet neither sink into a slope nor hang over it. Ground then
+  counts as rising above it by the corner nearest to its feet instead of by its
+  highest. The next tile of a slope is floor, which never cuts who stands
+  before it, and the next tile past a cliff's edge still hides their feet. A
+  `z` below 0 lowers the picture but not that comparison.
+
+  Seen from above, the ground of a surface draws whole, then what stands on it
+  under a higher surface, then the next surface; everything else on the level
+  follows row by row. Ground there never covers anybody on it.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches
