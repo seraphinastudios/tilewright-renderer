@@ -1046,6 +1046,7 @@ pub(crate) fn load_within(
                 .map_or(Some(true), Value::as_bool)
                 .ok_or_else(|| format!("{context}: pickable must be a boolean"))?,
             level: 0,
+            surface: 0,
             overhead: false,
             emissive: false,
             shadow: None,
@@ -1073,6 +1074,7 @@ pub(crate) fn load_within(
             ground_layer_ranks: optional(root, "ground_layer_ranks")
                 .map_or(Ok(0), |value| bounded(value, "ground_layer_ranks"))?,
             levels: std::collections::BTreeMap::new(),
+            surfaces: std::collections::BTreeMap::new(),
             cutaway: None,
             fog: std::collections::BTreeMap::new(),
             fog_style: tilewright_render_world::FogStyle::default(),
