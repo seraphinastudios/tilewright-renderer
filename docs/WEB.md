@@ -309,6 +309,29 @@ renderer.render();
   of the pixels of a hilly view. Which object covers each pixel is not
   affected, nor is flat ground or standing art.
 
+### Smooth edges
+
+```ts
+const renderer = await TilewrightRenderer.create(canvas, { smoothEdges: true });
+renderer.smoothEdges; // false where the browser cannot draw them
+// …or later, say from a settings page:
+const on = renderer.setSmoothEdges(true);
+renderer.submitWorld(world, { clockMillis });
+renderer.render();
+```
+
+Smooth edges draw the world with four samples a pixel, on WebGPU and WebGL2.
+They are off by default. `setSmoothEdges` returns whether they are on, and so
+false where the browser cannot draw them. Shapes and faces move up a quarter
+pixel with the world's next `submitWorld`, so submit it again after a change;
+`pick` answers for the world as it was last submitted. The interface layer of a
+scene stays as it is.
+
+They take 32 to 48 bytes of GPU memory for each pixel of the drawing buffer, 265
+to 400 MB at 3840 × 2160, and about twice the time on a browser that draws
+without a GPU. See [the architecture](ARCHITECTURE.md#smooth-edges) for what they
+do to each part of a picture.
+
 ### Picking
 
 ```ts

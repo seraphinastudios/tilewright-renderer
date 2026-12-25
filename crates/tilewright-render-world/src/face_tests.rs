@@ -580,7 +580,9 @@ fn smooth_edges_raise_faces_alone_by_a_quarter_pixel() {
             smooth_edges,
             ..WorldUpdate::default()
         };
-        objects.into_iter().for_each(|object| update.put(object));
+        for object in objects {
+            update.put(object);
+        }
         world.frame(update, view.camera, 0).unwrap().quads()[0].positions[0][1]
     };
     let low = frame(None, vec![wall]);

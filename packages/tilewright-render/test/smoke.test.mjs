@@ -197,6 +197,15 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.equal(badShape, 'invalid-world');
     assert.deepEqual(facing.digests, corpusCase('world-facing').digests);
     assert.ok(facing.rgbaDifference <= 1, `RGBA differs by ${facing.rgbaDifference}`);
+    const { smooth } = result;
+    for (const [name, frame] of Object.entries(smooth.frames)) {
+      const { rgbaDifference, presentedDifference, shifted, unmatched } = frame;
+      context.diagnostic(
+        `smooth ${name}: ${rgbaDifference} (${presentedDifference}), ${shifted}, ${unmatched}`,
+      );
+      assert.ok(frame.semanticEqual && frame.depthEqual && frame.coverageEqual, name);
+    }
+    context.diagnostic(JSON.stringify({ ...smooth, frames: undefined }));
     // The grey of (200, 100, 50) is 124.2. Half as colourful, that is
     // (162.1, 112.1, 87.1); with less contrast, (155.2, 115.2, 95.2).
     assert.deepEqual(mood, [78, 115, 143, 255]);

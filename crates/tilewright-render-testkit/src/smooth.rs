@@ -243,7 +243,7 @@ mod tests {
         };
         let (mut inner, mut doubtful) = (0, 0);
         for map in 0..16_u8 {
-            let thickness = [0.25, 0.5, 1.0][random(3) as usize];
+            let thickness = [0.25, 0.5, 1.0][usize::try_from(random(3)).unwrap()];
             let mut tiles = Vec::new();
             for slot in 0..49 {
                 // Runs and corners, some with a piece missing.
@@ -260,15 +260,11 @@ mod tests {
             for (drawn, exact) in covered(&mut view, &SMOOTH_SAMPLES).iter().zip(exact) {
                 if exact >= 247 {
                     inner += 1;
-                    if *drawn < 255 {
-                        println!("map {map} zoom {zoom} exact {exact} drawn {drawn}");
-                    }
                     assert!(exact < 255 || *drawn == 255, "a seam on map {map}");
                     doubtful += u32::from(*drawn < 255);
                 }
             }
         }
-        println!("{doubtful} of {inner}");
         assert!(inner > 100_000);
         assert!(doubtful <= 1, "{doubtful} of {inner}");
     }

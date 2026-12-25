@@ -74,6 +74,55 @@ art's alpha (a zero radius samples only the centre); it is never pickable,
 and scene validation rejects a pickable glow quad. Greyscale uses Rec. 601 luma
 weights before the legacy effect swap.
 
+### Smooth edges
+
+A renderer can draw the world with four samples a pixel and show their mean:
+`WgpuRenderer::set_smooth_edges`, or `setSmoothEdges` in the
+[browser package](WEB.md#smooth-edges). It is off at first, and off means the
+bytes a renderer without the option gives. It smooths the edges of quads. Edges
+inside a picture, such as those drawn into ground art or cut out by its alpha,
+stay as they are drawn.
+
+A shape's edge that falls one pixel in two often lies exactly on two of the
+four samples in every pixel, and would still look stepped. So a world compiled
+with `WorldView::smooth_edges` has the quads of faces, and so of shapes, a
+quarter pixel higher. The flag belongs to the view, not the scene: set it to
+what `WgpuRenderer::smooth_edges` returns each frame, and leave it off for
+scenes that no smooth renderer draws.
+
+With smooth edges on:
+
+| Part | What happens |
+| --- | --- |
+| Semantic, depth and coverage planes, picking | One sample at the pixel's centre, as ever. The quads carry the quarter pixel, so a click finds what is seen there; a pixel an edge crosses belongs to what covers its centre. |
+| Art | Read once a pixel, at its centre. Where the centre lies outside the quad, art whose coordinates stay within 0 to 1 is held at its edge, so neither a clear pixel nor the next frame of a sheet shows. |
+| Light, relief, contact shadows, water | Worked out once a pixel too, for the samples the quad covers. |
+| Glow, spots | Fade out within their quads, whose edges are clear. |
+| Showing through, cutaways, fog | The marks that say what covers a thing are kept for every sample, so its outline is smooth where a wall cuts it. |
+| Bloom, vignettes, grading | Work on the mean, once a pixel. |
+| Interface | Drawn afterwards with one sample a pixel: text and widgets keep their bytes. |
+
+The CPU reference draws the same with
+`ReferenceRenderer::set_smooth_edges`, at the sample places that Vulkan, Metal,
+Direct3D and WebGPU share. WebGL2 and OpenGL do not promise those places, so a
+device there may shade an edge a little differently. The visual corpus holds no
+smooth case, and the command line has no switch for it.
+
+An adapter needs colour targets of four samples that it can resolve, and depth
+of as many. Where it has not, `set_smooth_edges(true)` returns `false` and
+frames stay as they are without. A surface whose format cannot be resolved
+turns the option off at its first frame, so read `smooth_edges` again each
+frame.
+
+The samples take 32 bytes a pixel: four of colour, and four of depth with its
+marks. Cards that keep marks apart from depth take up to 48. That is 66 MB at
+1920 × 1080, 118 MB at 2560 × 1440 and 265 MB at 3840 × 2160, or up to 400 MB
+there; at that size an RTX 3090 used 269 MB more. A resize or turning
+the option off frees them. A trial of this design on that card drew a frame in 0.25 ms rather than
+0.22 at 1920 × 1080 and 0.23 rather than 0.21 at 3840 × 2160, or 0.43 rather
+than 0.30 with bloom and grading. A software renderer takes 1.3 to 2.2 times as
+long, so leave it off there. No laptop or phone has been measured.
+
 ## World compiler
 
 `tilewright-render-world` turns a world view (camera, height field, stretch

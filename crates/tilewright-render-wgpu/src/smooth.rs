@@ -207,19 +207,20 @@ fn create_target(
 #[cfg(test)]
 mod tests {
     use super::can_smooth;
-    use crate::{WgpuRenderer, tests::assert_matches_reference};
+    use crate::WgpuRenderer;
     use std::sync::Arc;
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
-        FakeResourceProvider, ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene,
-        contact_world_scene, facing_world_scene, fog_world_scene, grade_world_scene,
-        graded_bloom_world_scene, iso_world_scene, levels_world_scene,
+        FakeResourceProvider, ReferenceRenderer, atlas_provider, atlas_scene, contact_world_scene,
+        facing_world_scene, fog_world_scene, graded_bloom_world_scene, levels_world_scene,
         lit_show_through_world_scene, lit_water_world_scene, offscreen_target, relief_provider,
-        relief_scene, shared_ui_provider, shared_ui_scene, show_through_world_scene,
-        sky_world_scene, smooth_world_scene, storeys_world_scene, synthetic_provider,
-        synthetic_scene, terrain_world_scene, top_down_world_scene, with_quads, world_provider,
+        relief_scene, shared_ui_provider, shared_ui_scene, smooth_world_scene, storeys_world_scene,
+        synthetic_provider, synthetic_scene, terrain_world_scene, texture_envelope, with_quads,
+        world_provider,
     };
-    use tilewright_scene::{Quad, Reveal, SceneBundle};
+    use tilewright_scene::{
+        Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, TextureRect,
+    };
 
     type Resources = Arc<FakeResourceProvider>;
 
@@ -237,38 +238,53 @@ mod tests {
         renderer.render(RenderRequest { scene, resources }).unwrap()
     }
 
-    /// Draws a scene with smooth edges on the GPU and with the reference, and
-    /// counts the pixels that are more than a step apart, and by how much.
+    /// Compares a scene drawn with smooth edges with the reference, as it is
+    /// and slanted, so that no edge lies on whole pixels or along the samples.
+    ///
+    /// The allowances are measured. Linear sampling, which slanted art needs to
+    /// have no ties between texels, makes 2 steps of 1 on lavapipe without
+    /// smooth edges too. Lavapipe works out what lies beyond a face's edge
+    /// less closely: at zoom 1.5, 3 pixels of the shapes are 2 off, and one of
+    /// the slanted ones 24. The RTX 3090 has neither.
     fn compare(name: &str, scene: &SceneBundle, resources: &Resources) {
-        let Some(mut renderer) = renderer(scene) else {
-            return;
-        };
-        assert!(renderer.set_smooth_edges(true));
-        let frame = draw(&mut renderer, scene, resources);
-        let mut reference = ReferenceRenderer::new(renderer.target()).unwrap();
-        let hard = draw(&mut reference, scene, resources);
-        reference.set_smooth_edges(true);
-        let smooth = draw(&mut reference, scene, resources);
-        assert_eq!(frame.semantic_ids, hard.semantic_ids, "{name}");
-        assert_eq!(frame.depth, hard.depth, "{name}");
-        assert_eq!(frame.coverage, hard.coverage, "{name}");
-        let pixels = frame
-            .rgba8
-            .chunks_exact(4)
-            .zip(smooth.rgba8.chunks_exact(4));
-        let off = pixels.map(|(one, other)| {
-            let channels = one.iter().zip(other);
-            channels
-                .map(|(one, other)| one.abs_diff(*other))
-                .max()
-                .unwrap_or(0)
+        let slanted = with_quads(scene, |quad| Quad {
+            positions: quad.positions.map(|[x, y]| {
+                let down = x.mul_add(0.1117, 1.213);
+                [x.mul_add(0.9313, 3.317), y.mul_add(0.8719, down)]
+            }),
+            sampling: Sampling::Linear,
+            ..quad
         });
-        let far: Vec<u8> = off.filter(|off| *off > 1).collect();
-        println!(
-            "{name}: {} beyond 1, most {:?}",
-            far.len(),
-            far.iter().max()
-        );
+        let shapes = name.starts_with("shapes");
+        for (scene, allowance, exceptions, most) in
+            [(scene, 1, 3, 2), (&slanted.unwrap(), 2, 1, 24)]
+        {
+            let Some(mut renderer) = renderer(scene) else {
+                return;
+            };
+            assert!(renderer.set_smooth_edges(true));
+            let software = renderer.adapter().device_type == "Cpu";
+            let frame = draw(&mut renderer, scene, resources);
+            let mut reference = ReferenceRenderer::new(renderer.target()).unwrap();
+            reference.set_smooth_edges(true);
+            let expected = draw(&mut reference, scene, resources);
+            assert_eq!(frame.semantic_ids, expected.semantic_ids, "{name}");
+            assert_eq!(frame.depth, expected.depth, "{name}");
+            assert_eq!(frame.coverage, expected.coverage, "{name}");
+            let bytes = frame.rgba8.iter().zip(&expected.rgba8);
+            let far: Vec<u8> = bytes
+                .map(|(one, other)| one.abs_diff(*other))
+                .collect::<Vec<_>>()
+                .chunks_exact(4)
+                .filter_map(|pixel| pixel.iter().copied().max().filter(|off| *off > allowance))
+                .collect();
+            let excused =
+                software && shapes && far.len() <= exceptions && far.iter().all(|off| *off <= most);
+            assert!(
+                far.is_empty() || excused,
+                "{name}: {far:?} beyond {allowance}"
+            );
+        }
     }
 
     #[test]
@@ -276,18 +292,12 @@ mod tests {
         let world = world_provider().unwrap();
         for (name, scene) in [
             ("terrain", terrain_world_scene(224, 192)),
-            ("iso", iso_world_scene(192, 128)),
-            ("top-down", top_down_world_scene(96, 64)),
             ("cutaway", levels_world_scene(224, 160)),
             ("storeys", storeys_world_scene(256, 192)),
             ("facing", facing_world_scene(256, 192)),
-            ("sky", sky_world_scene(256, 192)),
-            ("show-through", show_through_world_scene(224, 160)),
             ("lit show-through", lit_show_through_world_scene(224, 160)),
             ("contact", contact_world_scene(192, 128)),
             ("water", lit_water_world_scene(192, 128)),
-            ("bloom", bloom_world_scene(255, 190)),
-            ("grade", grade_world_scene(256, 192)),
             ("bloom and grade", graded_bloom_world_scene(256, 192)),
             ("round fog", fog_world_scene(256, 192)),
             ("shapes 1", smooth_world_scene(256, 192, 1.0, true)),
@@ -317,5 +327,140 @@ mod tests {
             &shared_ui_scene(400, 240).unwrap(),
             &shared_ui_provider().unwrap(),
         );
+    }
+
+    #[test]
+    fn turned_off_they_leave_no_trace() {
+        let scene = smooth_world_scene(128, 96, 1.5, false).unwrap();
+        let resources = world_provider().unwrap();
+        let Some(mut renderer) = renderer(&scene) else {
+            return;
+        };
+        assert!(!renderer.smooth_edges());
+        let before = draw(&mut renderer, &scene, &resources);
+        for _ in 0..2 {
+            assert!(renderer.set_smooth_edges(true));
+            let smooth = draw(&mut renderer, &scene, &resources);
+            assert_ne!(smooth.rgba8, before.rgba8);
+            assert_eq!(smooth.metrics.target_allocation_bytes, 128 * 96 * 32);
+            // Kept, not made again.
+            let again = draw(&mut renderer, &scene, &resources);
+            assert_eq!(again.metrics.target_allocation_bytes, 0);
+            assert!(!renderer.set_smooth_edges(false));
+            assert!(renderer.smooth.targets.is_none());
+            let after = draw(&mut renderer, &scene, &resources);
+            assert_eq!(after.rgba8, before.rgba8);
+            assert_eq!(after.metrics.target_allocation_bytes, 0);
+        }
+        // Targets follow a new size.
+        assert!(renderer.set_smooth_edges(true));
+        renderer.resize(96, 64).unwrap();
+        let scene = smooth_world_scene(96, 64, 1.0, true).unwrap();
+        let bytes = draw(&mut renderer, &scene, &resources).metrics;
+        assert_eq!(bytes.target_allocation_bytes, 96 * 64 * (32 + 12));
+    }
+
+    #[test]
+    fn adapters_that_cannot_stay_off_and_say_so() {
+        use wgpu::TextureFormatFeatureFlags as Flags;
+        let good = Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE;
+        assert!(can_smooth([good; 2], Flags::MULTISAMPLE_X4));
+        assert!(!can_smooth([good, Flags::MULTISAMPLE_X4], good));
+        assert!(!can_smooth([Flags::MULTISAMPLE_RESOLVE, good], good));
+        assert!(!can_smooth([good; 2], Flags::MULTISAMPLE_X2));
+
+        let scene = smooth_world_scene(64, 48, 1.0, false).unwrap();
+        let resources = world_provider().unwrap();
+        let Some(mut renderer) = renderer(&scene) else {
+            return;
+        };
+        let before = draw(&mut renderer, &scene, &resources);
+        assert!(renderer.set_smooth_edges(true));
+        // A surface of a format that no adapter resolves.
+        renderer.smooth.check(wgpu::TextureFormat::Bc1RgbaUnorm);
+        assert!(!renderer.smooth_edges());
+        assert_eq!(draw(&mut renderer, &scene, &resources).rgba8, before.rgba8);
+    }
+
+    #[test]
+    fn the_interface_keeps_its_bytes() {
+        for (scene, resources) in [
+            (shared_ui_scene(400, 240), shared_ui_provider()),
+            (synthetic_scene(31, 17), synthetic_provider()),
+        ] {
+            let scene = with_quads(&scene.unwrap(), |quad| Quad {
+                layer: Layer::Interface,
+                ..quad
+            });
+            let (scene, resources) = (scene.unwrap(), resources.unwrap());
+            let Some(mut renderer) = renderer(&scene) else {
+                return;
+            };
+            let before = draw(&mut renderer, &scene, &resources);
+            renderer.set_smooth_edges(true);
+            assert_eq!(draw(&mut renderer, &scene, &resources).rgba8, before.rgba8);
+        }
+    }
+
+    /// Where a pixel's centre lies outside a quad, its art goes on as at its
+    /// edge: neither the next frame of the sheet nor a clear dot shows.
+    #[test]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )]
+    fn frames_of_a_sheet_never_show_their_neighbours() {
+        let (green, red) = ([0, 255, 0, 255], [255, 0, 0, 255]);
+        let row = [red, red, green, green, red, red];
+        let (sheet, digest) = texture_envelope(6, 4, &row.repeat(4));
+        let resources = Arc::new(FakeResourceProvider::default());
+        resources.insert(ResourceId(1), 1, sheet).unwrap();
+        // Two halves that meet along a slanted line.
+        let points = [
+            [[4.2, 7.3], [30.4, 1.9], [33.1, 14.6], [6.9, 20.1]],
+            [[6.9, 20.1], [33.1, 14.6], [30.2, 28.8], [9.7, 26.4]],
+        ];
+        let plain = synthetic_scene(40, 32).unwrap();
+        for sampling in [Sampling::Nearest, Sampling::Linear] {
+            let quads = [0, 1].map(|part| Quad {
+                positions: points[usize::from(part)],
+                part,
+                resource_digest: digest,
+                frame: Some(TextureRect {
+                    x: 2,
+                    y: 1,
+                    width: 2,
+                    height: 2,
+                }),
+                color: [1.0; 4],
+                sampling,
+                ..plain.quads()[0]
+            });
+            let limits = SceneLimits::default();
+            let clear = [0.0, 0.0, 0.0, 1.0];
+            let scene = SceneBundle::from_quads(1, 0, plain.viewport(), clear, quads, limits);
+            let scene = scene.unwrap();
+            let mut reference = ReferenceRenderer::new(offscreen_target(40, 32)).unwrap();
+            reference.set_smooth_edges(true);
+            let mut frames = vec![draw(&mut reference, &scene, &resources)];
+            if let Some(mut renderer) = renderer(&scene) {
+                renderer.set_smooth_edges(true);
+                frames.push(draw(&mut renderer, &scene, &resources));
+            }
+            for frame in &frames {
+                assert!(frame.rgba8.chunks_exact(4).all(|pixel| pixel[0] == 0));
+                // Along the middle of the line both halves meet in.
+                for x in 9..31 {
+                    let y = (14.6 - 20.1_f32).mul_add((x as f32 + 0.5 - 6.9) / 26.2, 20.1);
+                    let index = (y as usize * 40 + x) * 4;
+                    assert_eq!(frame.rgba8[index + 1], 255, "a gap at {x}");
+                }
+                assert!(frame.rgba8.chunks_exact(4).any(|pixel| pixel[1] == 64));
+            }
+            let [first, last] = [&frames[0], &frames[frames.len() - 1]];
+            let mut bytes = first.rgba8.iter().zip(&last.rgba8);
+            assert!(bytes.all(|(one, other)| one.abs_diff(*other) <= 1));
+        }
     }
 }

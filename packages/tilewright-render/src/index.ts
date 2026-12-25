@@ -103,6 +103,8 @@ export interface RendererOptions {
   /** Drawing-buffer size; the canvas's current size by default. */
   readonly width?: number;
   readonly height?: number;
+  /** Whether to start with smooth edges; see `setSmoothEdges`. Off by default. */
+  readonly smoothEdges?: boolean;
 }
 
 export interface TextureUpload extends Partial<Pick<TextureIdentity, 'revision'>> {
@@ -468,7 +470,12 @@ export class TilewrightRenderer {
     return untilTrapped(
       bundle,
       () => bindings.WebRenderer.create(canvas, width, height, backend),
-      (inner) => new TilewrightRenderer(inner, bundle, width, height),
+      (inner) => {
+        if (options.smoothEdges) {
+          inner.setSmoothEdges(true);
+        }
+        return new TilewrightRenderer(inner, bundle, width, height);
+      },
     );
   }
 
@@ -480,6 +487,29 @@ export class TilewrightRenderer {
   /** The drawing-buffer height in pixels. */
   get height(): number {
     return this.#height;
+  }
+
+  /**
+   * Draws the world, but not the interface, with four samples a pixel, which
+   * smooths the edges of shapes and pictures, or stops doing so. Returns
+   * whether edges are smooth now: they stay off where the browser cannot draw
+   * them.
+   *
+   * Shapes are drawn a quarter pixel higher while it is on, from the world's
+   * next submit, so submit it again after a change. The samples take 32 to 48
+   * bytes of GPU memory for each pixel of the canvas, up to 400 MB at 4K;
+   * turning it off frees them.
+   */
+  setSmoothEdges(on: boolean): boolean {
+    if (typeof on !== 'boolean') {
+      throw new TilewrightError('invalid-argument', 'smooth edges must be on or off');
+    }
+    return this.#call((inner) => inner.setSmoothEdges(on));
+  }
+
+  /** Whether edges are smooth now. Throws `busy` during `readFrame`. */
+  get smoothEdges(): boolean {
+    return this.#call((inner) => inner.smoothEdges());
   }
 
   /** A scene builder sized to this renderer's canvas. */
