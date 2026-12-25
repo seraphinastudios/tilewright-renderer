@@ -447,10 +447,14 @@ never depends on the order of earlier updates.
 
   Pieces count against the scene's quads, as many as the art may take in view
   and some to spare: a wall picture under a floor draws about 6 and counts 13.
-  Moving the camera alone never makes a world that was accepted fail. How much
-  is counted can differ a little with the place of the camera in the first
-  frame, though. With the default limits, a town of houses of 9 × 7 tiles, with
-  tiles of 48 × 24 and only what a screen shows of it, fits as far as this:
+  The spare ones are there so that moving the camera alone does not make a world
+  that was accepted fail; only one very close to a limit still may, with
+  unevenly shaded, turned or very wide art. How much is counted differs a little
+  with the place of the camera in the first frame, and below a zoom of 1 up to
+  about a third more is counted for the same objects, so a world close to the
+  limit can fail when zoomed out. With the default limits, a town of evenly
+  shaded houses of 9 × 7 tiles, with tiles of 48 × 24 and only what a screen
+  shows of it, fits as far as this:
 
   | Screen | Zoom | Fits | Refused |
   |---|---|---|---|

@@ -552,12 +552,13 @@ impl Projector {
         }
         // What the pieces show is worked out from the whole.
         let quad = off_ties(quad, corners);
+        // Below a zoom of 1 every strip's corners may add a piece.
+        let spare = usize::from(self.zoom < 1.0);
         // An edge right between two strips may lie in either of them, and a
         // corner may add a piece. The third is a margin that no test holds: with
         // two, 1 of some 100,000 random worlds took one quad more than charged.
-        cutter.pieces += 3;
-        // Below a zoom of 1 every strip's corners may.
-        let spare = usize::from(self.zoom < 1.0);
+        // Below a zoom of 1 what every strip adds makes up for it.
+        cutter.pieces += 3 - spare;
         let mut cost = 0_u64;
         let halves: &[&[usize]] = if flat(&quad, corners) {
             &[&[0, 1, 2, 3]]

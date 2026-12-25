@@ -521,7 +521,8 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   With it, split a wall that goes on past a floor over its own tile by storey,
   each part on its own level, and make a long wall one object a tile. Cut art
   counts as more quads: at zoom 1, a dense town of two storeys fits the limits
-  on a screen of 2560 × 1440, but not on one of 3840 × 2160 (see the table in
+  on a screen of 2560 × 1440, but not on one of 3840 × 2160, and below zoom 1
+  more is counted (see the table in
   [the architecture](ARCHITECTURE.md)).
 - `setCutaway` hides the roof or floor connected over a tile and the walls on
   it, or fades them with `opacity`. Moving it to a tile nothing covers costs
