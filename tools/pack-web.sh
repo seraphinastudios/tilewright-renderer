@@ -23,8 +23,9 @@ version=$2
 name=$(python3 tools/web_package.py name "${version}")
 package=packages/tilewright-render
 
-# Never ship the trap hooks, whatever the caller's environment says.
-TILEWRIGHT_WEB_TEST_HOOKS=0 tools/build-web.sh >&2
+# Never ship the trap hooks or the function names, whatever the caller's
+# environment says.
+TILEWRIGHT_WEB_TEST_HOOKS=0 TILEWRIGHT_WEB_NAMES=0 tools/build-web.sh >&2
 
 # Pack a copy, so the version stamp and notices never touch the tree.
 staging=$(mktemp -d "${TMPDIR:-/tmp}/tilewright-render-pack.XXXXXX")

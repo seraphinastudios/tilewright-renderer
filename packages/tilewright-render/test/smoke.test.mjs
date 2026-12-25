@@ -424,7 +424,7 @@ for (const point of ['submit', 'readback', 'create']) {
       return;
     }
     assert.equal(result.trapped, 'internal');
-    assert.match(result.message, new RegExp(`test panic at ${point}`));
+    assert.match(result.message, new RegExp(`web\\.rs:\\d+:\\d+:\\s+test panic at ${point}`));
     assert.deepEqual(result.after, ['internal', 'internal', 'internal']);
     assert.equal(result.destroyed, 'none');
     // The webgpu bundle is another module and keeps working, where the

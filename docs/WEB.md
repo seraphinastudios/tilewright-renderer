@@ -57,6 +57,13 @@ with the hooks for its tests and rebuilds without them on the way out, so
 the package directory never keeps the hook build. Without the hooks `npm
 test` skips the trap tests.
 
+The bundles hold no names of Rust functions, which would make them about a sixth
+larger to download. A stack trace shows `wasm-function[1034]:0x187c1b` instead;
+the message of a panic keeps its text, file and line. For debugging and
+profiling, `TILEWRIGHT_WEB_NAMES=1 tools/build-web.sh` keeps the names. It gives
+the same code, so built from the same tag it also tells which function a number
+in a report is. Packing for a release never keeps them.
+
 The build writes `packages/tilewright-render/wasm/{webgpu,full}/` and
 `packages/tilewright-render/dist/`; neither is committed. Bundlers that
 understand `new URL('…', import.meta.url)` find each `.wasm` file beside its
