@@ -144,10 +144,11 @@ A map counts as a texture in every limit, and a quad with one counts twice in
 water have none. Ways are kept in steps of 1/4,095 tile and 1/16,383 share.
 
 Renderers may differ by one step in the result with nearest sampling, as for any
-tint. Linear sampling rounds art to whole bytes, and on some cards a tie falls to
-the other side, on straight quads as on slanted ones. What makes art brighter
-multiplies that step: relief, `shade` and light by up to 2 each. So linear art can
-differ by 2 with relief alone, and by up to 8 with all three at 2.
+tint. Linear sampling rounds art to whole bytes twice, across and then down, and on
+some cards a tie falls to the other side each time, on straight quads as on slanted
+ones. So linear art can differ by 2 by itself. What makes art brighter multiplies
+that: relief, `shade` and light by up to 2 each. It can differ by 4 with relief
+alone, and by up to 16 with all three at 2.
 
 ## Showing through
 

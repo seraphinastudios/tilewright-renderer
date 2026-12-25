@@ -514,7 +514,8 @@ next power of two, capped at the device's largest buffer (larger streams are
 rejected before they are generated), and is reused by offscreen and surface
 presentation until a larger scene is submitted; per-texture nearest/linear bind
 groups are created only on cache misses, and consecutive quads of one texture
-with the same sampling and the same relief map, or none, such as layered characters drawn from one atlas, share
+with the same sampling, the same relief map, or none, and, in a scene with copies,
+the same effect on the marks, such as layered characters drawn from one atlas, share
 a draw call whether they draw the whole texture or different frames.
 
 The following historical fill-cost measurements describe the 0.3 sampling

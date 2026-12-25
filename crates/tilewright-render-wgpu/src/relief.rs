@@ -487,20 +487,28 @@ mod tests {
                 } else {
                     quad.positions
                 },
+                // Linear art may differ by more than a step.
+                sampling: Sampling::Nearest,
                 ..quad
             }
         });
         // Other lights at each corner, one of them behind the art.
-        let corners = [[2.0, 0.5], [-1.0, 1.0], [-2.0, -2.0], [0.5, -1.0]];
+        let corners = [
+            [2.0, 0.5, 0.5],
+            [-1.0, 1.0, 0.5],
+            [-2.0, -2.0, -0.5],
+            [0.5, -1.0, 0.5],
+        ];
         let slanted = with_reliefs(&slanted.unwrap(), |relief| QuadRelief {
-            ways: corners.map(|[right, up]| [[right, up, 0.5, 1.0]; 3]),
+            ways: corners.map(|[right, up, out]| [[right, up, out, 1.0]; 3]),
             ..relief
         });
         assert_matches_reference(&slanted.unwrap(), &relief_provider().unwrap());
     }
 
-    /// Linear art can round a texel to the next byte on some cards. Shade,
-    /// light and relief each multiply that step by up to 2.
+    /// Linear art is rounded across and then down, and each time a tie can go
+    /// to the next byte on some cards: 2 steps. Shade, light and relief each
+    /// multiply them by up to 2.
     #[test]
     fn straight_linear_art_stays_within_the_documented_steps() {
         let side = 48_u32;
@@ -509,8 +517,11 @@ mod tests {
         art.extend_from_slice(&side.to_le_bytes());
         art.extend_from_slice(&side.to_le_bytes());
         for index in 0..side * side {
-            // Dark, so that nothing is cut off at white.
-            art.extend((0..3).map(|channel| noise(index * 3 + channel) / 8));
+            // Neighbours differ by 2, which makes ties both ways where the
+            // art is drawn twice as large. Dark, so that nothing is cut off
+            // at white.
+            let ties = u8::from(index % 2 == 1) * 2 + u8::from(index / side % 2 == 1) * 2;
+            art.extend((0..3).map(|channel| noise(index * 3 + channel) / 32 * 4 + ties));
             art.push(255);
         }
         let heights = (0..side * side)
@@ -544,7 +555,7 @@ mod tests {
         // Light 2 everywhere.
         let light = LightField::new(1, 1, 1, 2, vec![[u16::MAX, u16::MAX, u16::MAX, 0]; 8]);
         let light = Arc::new(light.unwrap());
-        for (shade, lit, allowance) in [(1.0, false, 2), (2.0, false, 4), (2.0, true, 8)] {
+        for (shade, lit, allowance) in [(1.0, false, 4), (2.0, false, 8), (2.0, true, 16)] {
             let lamps = [[1.0, 0.25], [-0.5, 1.0], [-1.0, -0.75], [0.25, -1.0]];
             let quads = (0_u8..).zip(lamps).map(|(index, _)| {
                 let [left, top] = [index % 2, index / 2].map(|at| 8.0 + f32::from(at) * 96.0);
