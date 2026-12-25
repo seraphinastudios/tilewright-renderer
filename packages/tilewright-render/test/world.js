@@ -38,8 +38,12 @@ import {
 } from './world-fixture.js';
 
 /** Frames with smooth edges, then the same world without them again. */
-async function smoothEdges(renderer, canvas, textures) {
+async function smoothEdges(renderer, canvas, textures, backend) {
   const result = { atFirst: renderer.smoothEdges, frames: {} };
+  const options = { backend, smoothEdges: true };
+  const eager = await TilewrightRenderer.create(new OffscreenCanvas(8, 8), options);
+  result.option = eager.smoothEdges;
+  eager.destroy();
   result.invalid = await codeOf(() => renderer.setSmoothEdges(1));
   renderer.resize(256, 192);
   const built = litWorld(renderer, textures);
@@ -396,7 +400,7 @@ async function run() {
   );
   const mood = [...(await renderer.readFrame()).rgba.subarray(0, 4)];
 
-  const smooth = await smoothEdges(renderer, canvas, textures);
+  const smooth = await smoothEdges(renderer, canvas, textures, backend);
 
   renderer.resize(224, 192);
   renderer.submitWorld(terrainWorld(renderer, textures));
