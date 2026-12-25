@@ -375,6 +375,13 @@ async function run() {
   const mood = [...(await renderer.readFrame()).rgba.subarray(0, 4)];
 
   renderer.resize(224, 192);
+  const joined = [];
+  const slopes = terrainWorld(renderer, textures);
+  for (const linkedCorners of [false, true]) {
+    slopes.setStretch({ rule: 'max', cliffThreshold: 8, linkedCorners });
+    renderer.submitWorld(slopes);
+    joined.push(await comparison(renderer));
+  }
   renderer.submitWorld(terrainWorld(renderer, textures));
   const terrain = await comparison(renderer);
 
@@ -428,6 +435,7 @@ async function run() {
     facing,
     badShape,
     terrain,
+    joined,
     lit,
     storeys,
     sky,

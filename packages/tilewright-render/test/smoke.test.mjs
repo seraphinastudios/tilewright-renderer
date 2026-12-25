@@ -163,6 +163,11 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.notDeepEqual(litThrough.digests.rgba8, through.digests.rgba8);
     assert.equal(groundThrough, 'invalid-world');
     assert.deepEqual(terrain.digests, corpusCase('world-terrain').digests);
+    // Linking corners reaches the compiler, and changes these hills.
+    for (const { semanticEqual, depthEqual, coverageEqual } of result.joined) {
+      assert.ok(semanticEqual && depthEqual && coverageEqual);
+    }
+    assert.notDeepEqual(result.joined[0].digests, result.joined[1].digests);
     assert.deepEqual(lit.digests, corpusCase('world-light').digests);
     assert.deepEqual(storeys.digests, corpusCase('world-light-storeys').digests);
     assert.deepEqual(sky.digests, corpusCase('world-light-sky').digests);

@@ -60,6 +60,28 @@ fn land(width: u32, heights: &[Option<i32>], stretch: Stretch) -> WorldView {
     view
 }
 
+/// Slopes to every side look different in it.
+fn slope_light() -> SlopeLight {
+    SlopeLight {
+        strength: 0.5,
+        ..SlopeLight::default()
+    }
+}
+
+/// The shade of an even slope that climbs this much a tile along x and y.
+fn shade(along_x: i32, along_y: i32) -> f32 {
+    let slope = |tile| Some(tile % 3 * along_x + tile / 3 * along_y);
+    let mut view = land(
+        3,
+        &(0..9).map(slope).collect::<Vec<_>>(),
+        Stretch::default(),
+    );
+    view.slope_light = slope_light();
+    let projector = Projector::new(&view, SceneLimits::default());
+    let shades = projector.corner_shades(&view, &ground(1, [1, 1]));
+    shades.map_or(1.0, |shades| shades[0])
+}
+
 fn linked(rule: CornerRule, threshold: i32) -> Stretch {
     Stretch {
         rule,
@@ -203,13 +225,62 @@ fn a_cliff_runs_out_where_a_slope_leads_around_its_end() {
         0, 0, 24, 24,
         0, 8, 16, 24,
     ].map(Some);
-    let view = land(4, &heights, linked(CornerRule::Max, 8));
+    let mut view = land(4, &heights, linked(CornerRule::Max, 8));
+    view.slope_light = slope_light();
     let projector = Projector::new(&view, SceneLimits::default());
     let corners = |tile| projector.ground_corners(&view, &ground(1, tile));
     // Sharp at the back of the edge between them, closed at its front.
     assert_eq!(corners([1, 1]), [0.0, 0.0, 24.0, 8.0]);
     assert_eq!(corners([2, 1]), [24.0; 4]);
     assert_eq!(edges(&view).1, 0);
+    // At the cliff's end all four tiles see the slope in front, which climbs
+    // 8, and not the 24 of the cliff.
+    let shades = |tile| projector.corner_shades(&view, &ground(1, tile)).unwrap();
+    for (tile, corner) in [([1, 1], 2), ([2, 1], 3), ([2, 2], 0), ([1, 2], 1)] {
+        assert_eq!(shades(tile)[corner], shade(8, 0), "{tile:?}");
+    }
+    assert_ne!(shade(8, 0), shade(16, 0));
+}
+
+#[test]
+fn without_the_option_a_tile_sees_all_that_it_blends_with() {
+    assert!(!Stretch::default().linked_corners);
+    // In front of the first tile lie 0 and 16, which both blend with its 8
+    // but not with each other.
+    let stretch = Stretch {
+        linked_corners: false,
+        ..linked(CornerRule::Mean, 8)
+    };
+    let mut view = land(2, &[8, 8, 0, 16].map(Some), stretch);
+    view.slope_light = slope_light();
+    let shades = |view: &WorldView| {
+        let projector = Projector::new(view, SceneLimits::default());
+        projector.corner_shades(view, &ground(1, [0, 0])).unwrap()[2]
+    };
+    // Along x they climb 0 and 16; along y -8 and 8.
+    assert_eq!(shades(&view), shade(8, 0));
+    view.stretch.linked_corners = true;
+    assert_eq!(shades(&view), shade(0, 0));
+}
+
+#[test]
+fn a_wide_piece_is_shaded_as_the_tiles_it_covers() {
+    let ramp: Vec<Option<i32>> = (0..24).map(|tile| Some(tile % 6 * 4)).collect();
+    let mut view = land(6, &ramp, linked(CornerRule::Mean, 8));
+    view.camera.projection = Projection::TopDown { tile_size: 32 };
+    view.slope_light = slope_light();
+    let projector = Projector::new(&view, SceneLimits::default());
+    let shades = |tile, footprint| {
+        let object = WorldObject {
+            footprint,
+            ..ground(1, tile)
+        };
+        projector.corner_shades(&view, &object).unwrap()
+    };
+    let wide = shades([2, 1], [2, 1]);
+    let (first, last) = (shades([2, 1], [1, 1]), shades([3, 1], [1, 1]));
+    assert_eq!(wide, [first[0], last[1], last[2], first[3]]);
+    assert!(wide.iter().all(|shade| *shade != 1.0 && *shade == wide[0]));
 }
 
 #[test]

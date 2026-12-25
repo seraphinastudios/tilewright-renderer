@@ -669,6 +669,12 @@ mod tests {
             view_file::load(&path).map(|loaded| loaded.view.stretch.linked_corners)
         };
         assert_eq!(linked("{}"), Ok(false));
+        let bare = text.replace("  \"stretch\": {\"enabled\": false},\n", "");
+        assert_ne!(bare, text);
+        fs::write(&path, bare).unwrap();
+        let stretch = view_file::load(&path).unwrap().view.stretch;
+        assert_eq!(stretch, tilewright_render_world::Stretch::default());
+        assert!(!stretch.linked_corners);
         assert_eq!(linked("{\"linked_corners\": true}"), Ok(true));
         let error = linked("{\"linked_corners\": 1}").unwrap_err();
         assert!(
