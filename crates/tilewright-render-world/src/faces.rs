@@ -161,12 +161,16 @@ impl SlopeLight {
 }
 
 impl Projector {
-    /// How far up a corner at height `z` moves for smooth edges. Level edges of
-    /// top-down views lie between pixels as they are, and below zoom 1 the foot
-    /// is too thin to give any of it up.
-    fn smooth_rise(&self, z: f64) -> f64 {
+    /// How far up a corner moves for smooth edges. Level edges of top-down
+    /// views lie between pixels as they are, and below zoom 1 the foot of a
+    /// side is too thin to give any of it up: a corner below height 0 and right
+    /// below another. Tops and slopes there move like those they meet.
+    #[allow(clippy::float_cmp)]
+    fn smooth_rise(&self, points: &[[f64; 3]; 4], [x, y, z]: [f64; 3]) -> f64 {
         let isometric = matches!(self.projection, Projection::Isometric { .. });
-        if !self.smooth_edges || !isometric || (z < 0.0 && self.zoom < 1.0) {
+        let above = |point: &[f64; 3]| point[..2] == [x, y] && point[2] > z;
+        let foot = z < 0.0 && points.iter().any(above);
+        if !self.smooth_edges || !isometric || (foot && self.zoom < 1.0) {
             0.0
         } else {
             SMOOTH_RISE_PX
@@ -218,7 +222,7 @@ impl Projector {
                 let [across, down] = self.screen([across, down - z]);
                 [
                     across + shift[0] + offset[0],
-                    down + shift[1] + offset[1] - self.smooth_rise(z),
+                    down + shift[1] + offset[1] - self.smooth_rise(&points, [x, y, z]),
                 ]
             });
             // From their own geometry, so that it does not depend on the place.

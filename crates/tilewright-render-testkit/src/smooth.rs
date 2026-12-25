@@ -370,6 +370,72 @@ mod tests {
         }
     }
 
+    /// A closed surface of blocks: a ramp down to a lower row, whose own tiles
+    /// lie higher, or steps whose sides lie wholly below their tile's ground.
+    #[test]
+    fn the_quarter_pixel_opens_no_seam_below_the_ground() {
+        let art = ShapeArt {
+            texture: world_texture(106),
+            rect: None,
+        };
+        for (steps, zoom) in [(false, 0.5), (false, 0.75), (true, 0.5), (true, 0.75)] {
+            let mut view = walls(&[], zoom, [2.0, 2.0]);
+            view.stretch.enabled = false;
+            // The ground of a row, and the heights of a tile's corners.
+            let own = |y: i64| if !steps && y >= 2 { 8 } else { 0 };
+            let tops = |x: i64, y: i64| {
+                let edge = |y| if y >= 3 { 8.0 } else { 0.0 };
+                if steps {
+                    [[0.0, -8.0, -24.0][usize::try_from((x + 2 * y).rem_euclid(3)).unwrap()]; 4]
+                } else {
+                    [edge(y), edge(y), edge(y + 1), edge(y + 1)]
+                }
+            };
+            let tiles = (-10..18_i64).flat_map(|y| (-10..18_i64).map(move |x| [x, y]));
+            view.heights = HeightField {
+                origin: [-10, -10],
+                width: 28,
+                height: 28,
+                heights: tiles.clone().map(|[_, y]| Some(own(y))).collect(),
+            };
+            view.objects = (1..)
+                .zip(tiles)
+                .map(|(id, [x, y])| {
+                    let up = if own(y) == 0 { 0.0 } else { 8.0 };
+                    let [here, south, east] =
+                        [tops(x, y), tops(x, y + 1), tops(x + 1, y)].map(|at| at.map(|z| z - up));
+                    let block = Shape::Block(BlockShape {
+                        heights: here,
+                        south: [south[0], south[1]],
+                        east: [east[0], east[3]],
+                        base: 0.0,
+                        material: Material {
+                            south: art,
+                            east: art,
+                            top: art,
+                            tiles: [1.0, 1.0],
+                            rise: 16.0,
+                        },
+                        sides: None,
+                        shades: [1.0; 4],
+                    });
+                    let place = ShapePlace {
+                        tile: [x, y],
+                        projection: ISO,
+                    };
+                    WorldObject {
+                        faces: shape_faces(&place, &[block]).unwrap(),
+                        ..WorldObject::new(SemanticId(id), [x, y], 3, Anchor::Standing, art.texture)
+                    }
+                })
+                .collect();
+            view.smooth_edges = true;
+            let drawn = covered(&mut view, &SMOOTH_SAMPLES);
+            let open = drawn.iter().filter(|covered| **covered < 255).count();
+            assert_eq!(open, 0, "steps {steps} at zoom {zoom}");
+        }
+    }
+
     /// Art of tiles that follow the ground is read at pixel centres, but their
     /// edges cut between them.
     #[test]
