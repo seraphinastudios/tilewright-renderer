@@ -57,6 +57,8 @@ pub(crate) fn dark() -> WorldView {
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: crate::EffectStyle::default(),
         objects: (0..SIDE * SIDE)
             .map(|index| {
                 WorldObject::new(

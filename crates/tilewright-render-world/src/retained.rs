@@ -4,10 +4,10 @@
 //! A world kept between frames, so a frame costs only what changed.
 
 use crate::{
-    AmbientField, Anchor, Camera, Cutaway, Draw, Error, FogField, FogStyle, HeightField, Level,
-    Light, LightCache, Lighting, Projector, RoundFog, Sky, SlopeLight, Stretch, WallField,
-    WorldObject, WorldView, camera_ok, cut_away, draw_order, emit_scene, light_ok, object_ok,
-    sight_ok,
+    AmbientField, Anchor, Camera, Cutaway, Draw, EffectStyle, Error, FogField, FogStyle,
+    HeightField, Level, Light, LightCache, Lighting, PlacedEffect, Projector, RoundFog, Sky,
+    SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away, draw_order,
+    effects_ok, emit_scene, light_ok, object_ok, sight_ok,
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
 use tilewright_scene::{Bloom, Grade, SceneBundle, SceneLimits, SemanticId};
@@ -53,6 +53,9 @@ pub struct WorldUpdate {
     /// Per level number, its new share of ambient light, or `None` for all
     /// of it.
     pub ambient: BTreeMap<i16, Option<Arc<AmbientField>>>,
+    /// Per identity, the effect's new state, or `None` to remove it at once.
+    pub effects: BTreeMap<u32, Option<Arc<PlacedEffect>>>,
+    pub effect_style: Option<EffectStyle>,
 }
 
 impl WorldUpdate {
@@ -101,7 +104,7 @@ impl std::error::Error for UpdateError {}
 /// Each [`Self::frame`] applies one [`WorldUpdate`] and returns the scene
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
 /// nothing but the camera centre, the clock, the cutaway, the fog, the
-/// round fog, the light, the bloom or the grade changed, the kept draw order is
+/// round fog, the light, the bloom, the grade or the effects changed, the kept draw order is
 /// reused and objects are only projected again.
 ///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
@@ -148,6 +151,8 @@ impl RetainedWorld {
                 lights: BTreeMap::new(),
                 walls: BTreeMap::new(),
                 ambient: BTreeMap::new(),
+                effects: BTreeMap::new(),
+                effect_style: EffectStyle::default(),
                 objects: Vec::new(),
             },
             objects: Vec::new(),
@@ -263,6 +268,8 @@ impl RetainedWorld {
             lights: replaced(&self.settings.lights, update.lights),
             walls: replaced(&self.settings.walls, update.walls),
             ambient: replaced(&self.settings.ambient, update.ambient),
+            effects: replaced(&self.settings.effects, update.effects),
+            effect_style: update.effect_style.unwrap_or(self.settings.effect_style),
             objects: Vec::new(),
         };
         let opens = |view: &WorldView| view.cutaway.map(|cutaway| (cutaway.tile, cutaway.level));
@@ -327,6 +334,7 @@ impl RetainedWorld {
         let draws = if kept.is_some() {
             sight_ok(view)?;
             light_ok(view)?;
+            effects_ok(view, self.limits)?;
             if !camera_ok(view) {
                 return Err(Error::InvalidValue);
             }
@@ -355,8 +363,8 @@ impl RetainedWorld {
 
     /// Whether the kept draw order, and the checks made with it, still hold
     /// after `update` as `camera` sees it: only the camera centre, the
-    /// sampling, the clear colour, the clock, the cutaway, the fog and the
-    /// light may differ, but light may not begin or end.
+    /// sampling, the clear colour, the clock, the cutaway, the fog, the
+    /// effects and the light may differ, but light may not begin or end.
     fn keeps_order(&self, update: &WorldUpdate, camera: Camera) -> bool {
         let last = self.settings.camera;
         !update.clear

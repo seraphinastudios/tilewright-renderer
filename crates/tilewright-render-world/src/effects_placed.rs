@@ -1,0 +1,1246 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Effects in a world: which of them show, where their particles lie between
+//! the pictures, and what light, fog, cutaways and limits do to them.
+//!
+//! Particles never change the order of anything else. They look up their
+//! place in it. See `docs/EFFECTS.md`.
+
+use crate::{
+    Anchor, Draw, Effect, EffectMoment, EffectParticle, EffectPlace, EffectPoint, Error,
+    MAXIMUM_PARTICLE_CLIMB, MAXIMUM_TILE_COORDINATE, OrderKey, ParticleLook, Projection, Projector,
+    SPAN_MARGIN_PX, TextureRef, Visibility, WorldObject, WorldView, effects::circle, levels::tiles,
+    surfaces::Terrain,
+};
+use std::{
+    cell::OnceCell,
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
+use tilewright_scene::{
+    LIGHT_STEPS, LightField, MAXIMUM_PARTICLE_HALF, MAXIMUM_SCENE_PARTICLES,
+    MAXIMUM_SCENE_TEXTURES, PARTICLE_STEPS, PARTICLE_TURN_ONE, Particle, ParticleRun,
+    ParticleShape, ParticleTexture, Quad, QuadLight, SceneBundle, SceneLimits, TextureRect,
+};
+
+/// Most effects a view may have.
+pub const MAXIMUM_WORLD_EFFECTS: usize = 1_024;
+
+/// An [`Effect`] at a place in a world.
+///
+/// It belongs to a level and one of its surfaces, and starts from the ground
+/// drawn there. All of its particles move when its place does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedEffect {
+    pub effect: Arc<Effect>,
+    /// Heights are above the ground under `at`.
+    pub place: EffectPlace,
+    pub level: i16,
+    /// The surface of the level, as [`WorldObject::surface`].
+    pub surface: u16,
+    /// Part of a roof on its own level, as [`WorldObject::overhead`]: a
+    /// cutaway that opens the roof takes the effect with it.
+    pub overhead: bool,
+    /// Where it draws among what stands on the same tile, by the numbers of
+    /// [`WorldObject::layer_rank`] and [`WorldObject::sub_layer`]. Of things
+    /// with the same two, particles behind the middle of their tile draw
+    /// before and the others after.
+    pub layer_rank: u16,
+    pub sub_layer: i16,
+    /// The clock at which it starts.
+    pub start_millis: u64,
+    /// The clock from which nothing more is born; what is there lives out.
+    pub end_millis: Option<u64>,
+    /// Two effects with the same seed look alike.
+    pub seed: u64,
+    /// When there are too many particles, those of the least important effects
+    /// go first, and of equal ones those farthest from the camera's centre.
+    pub importance: u8,
+    /// The pictures of its emitters, by name.
+    pub art: Arc<BTreeMap<String, EffectArt>>,
+}
+
+impl PlacedEffect {
+    /// An effect on the base level that starts at clock 0, for setting the
+    /// rest with struct update syntax.
+    #[must_use]
+    pub fn new(effect: Arc<Effect>, at: EffectPoint) -> Self {
+        Self {
+            effect,
+            place: at.into(),
+            level: 0,
+            surface: 0,
+            overhead: false,
+            layer_rank: 0,
+            sub_layer: 0,
+            start_millis: 0,
+            end_millis: None,
+            seed: 0,
+            importance: 0,
+            art: Arc::default(),
+        }
+    }
+
+    fn valid(&self, view: &WorldView, limits: SceneLimits) -> bool {
+        #[allow(clippy::cast_precision_loss)]
+        let bound = MAXIMUM_TILE_COORDINATE as f64;
+        let on_map = |point: &EffectPoint| {
+            point.tile.iter().all(|value| value.abs() <= bound)
+                && (0.0..=MAXIMUM_PARTICLE_CLIMB).contains(&point.height)
+        };
+        on_map(&self.place.at)
+            && self.place.to.as_ref().is_none_or(on_map)
+            && (self.level == 0 || view.levels.contains_key(&self.level))
+            && (self.surface == 0 || view.surfaces.contains_key(&(self.level, self.surface)))
+            && self.effect.art().all(|(name, frames)| {
+                self.art
+                    .get(name)
+                    .is_some_and(|art| art.valid(frames, limits))
+            })
+    }
+}
+
+/// The frames of a picture that particles show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectArt {
+    pub texture: TextureRef,
+    /// At least as many as the emitter runs through.
+    pub frames: Vec<TextureRect>,
+}
+
+impl EffectArt {
+    fn valid(&self, frames: u16, limits: SceneLimits) -> bool {
+        self.texture.valid(limits)
+            && self.frames.len() >= usize::from(frames)
+            && self
+                .frames
+                .iter()
+                .all(|frame| frame.fits(self.texture.width, self.texture.height))
+    }
+}
+
+/// How a view shows all of its effects.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectStyle {
+    /// The part of the particles to show, 0 to 1. Those shown with less are
+    /// also shown with more, in the same places.
+    pub amount: f64,
+    /// For people who ask for less motion: every effect shows its
+    /// [`EffectSpec::still_millis`](crate::EffectSpec::still_millis) moment
+    /// without moving. One that ends by itself fades from there over its
+    /// length, and one that is told to end fades over the longest life of its
+    /// particles.
+    pub still: bool,
+}
+
+impl Default for EffectStyle {
+    fn default() -> Self {
+        Self {
+            amount: 1.0,
+            still: false,
+        }
+    }
+}
+
+/// Checks the effects, which change neither the draw order nor whether the
+/// rest of a view is valid.
+pub(crate) fn effects_ok(view: &WorldView, limits: SceneLimits) -> Result<(), Error> {
+    if view.effects.len() > MAXIMUM_WORLD_EFFECTS {
+        return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+    }
+    let valid = (0.0..=1.0).contains(&view.effect_style.amount)
+        && view
+            .effects
+            .values()
+            .all(|effect| effect.valid(view, limits));
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::InvalidValue)
+    }
+}
+
+/// A particle on its way into the scene.
+struct Drawn {
+    particle: Particle,
+    /// Its texture's place among the pictures.
+    picture: Option<u32>,
+    /// Its effect's place among those that show, the most important first.
+    rank: u32,
+}
+
+/// The particles of a view.
+#[derive(Default)]
+pub(crate) struct Particles {
+    drawn: Vec<Drawn>,
+    /// For each of them, how many of the world's draws come before it and its
+    /// effect's place from back to front, and then its place in the list.
+    order: Vec<([u32; 2], u32)>,
+    pictures: Vec<ParticleTexture>,
+    /// Those that take light: the particle, the probe that knows the light,
+    /// and where in that tile it is.
+    lit: Vec<(usize, usize, [f64; 3])>,
+    /// Pictures added to the end of the quads to learn the light of a tile.
+    probes: usize,
+}
+
+/// An effect that shows, with what all of its particles share.
+struct Active<'view> {
+    placed: &'view PlacedEffect,
+    id: u32,
+    moment: EffectMoment,
+    opacity: f64,
+    /// The height of the ground under it, in art pixels.
+    ground: f64,
+    /// Its distance from the camera's centre, squared.
+    away: f64,
+}
+
+impl Particles {
+    /// Works out the particles of a view and appends a probe to `quads` for
+    /// each tile whose light they take.
+    pub(crate) fn new(
+        view: &WorldView,
+        objects: &[&WorldObject],
+        projector: &Projector,
+        draws: &[Draw],
+        cut: &[bool],
+        quads: &mut Vec<Quad>,
+    ) -> Self {
+        if view.effects.is_empty() {
+            return Self::default();
+        }
+        let opened = cut_tiles(view, objects, cut);
+        let mut active: Vec<_> = view
+            .effects
+            .iter()
+            .filter_map(|(id, placed)| Active::new(view, projector, *id, placed, &opened))
+            .collect();
+        active.sort_by(|one, other| {
+            Reverse(one.placed.importance)
+                .cmp(&Reverse(other.placed.importance))
+                .then(one.away.total_cmp(&other.away))
+                .then(one.id.cmp(&other.id))
+        });
+        let mut found = Vec::new();
+        let mut pictures = Vec::new();
+        let mut left = MAXIMUM_SCENE_PARTICLES;
+        for (rank, active) in (0_u32..).zip(&mut active) {
+            // An effect that asks for more than there is room for gets thinner.
+            let asks = f64::from(active.placed.effect.most_particles()) * active.moment.amount;
+            #[allow(clippy::cast_precision_loss)]
+            let room = left as f64;
+            if asks > room {
+                active.moment.amount *= room / asks;
+            }
+            let before = found.len();
+            active.find(view, projector, pictures.len(), |mut one| {
+                if found.len() - before < left {
+                    one.rank = rank;
+                    found.push(one);
+                }
+            });
+            left -= found.len() - before;
+            pictures.extend(active.pictures());
+        }
+        let mut particles = Self {
+            pictures,
+            ..Self::default()
+        };
+        let around = Around::new((view, objects), projector, draws, cut, &found);
+        particles.place(&around, quads, &active, &found);
+        particles
+    }
+
+    /// Finds the particles' places in the order.
+    fn place(
+        &mut self,
+        around: &Around<'_>,
+        quads: &mut Vec<Quad>,
+        active: &[Active<'_>],
+        found: &[Found],
+    ) {
+        let (view, projector) = (around.view, around.projector);
+        // Effects draw whole, from the back to the front, wherever nothing
+        // lies between their particles.
+        let mut from_back: Vec<_> = (0_u32..).zip(active).collect();
+        from_back.sort_by(|(_, one), (_, other)| {
+            let [one_depth, other_depth] = [one, other].map(|active| {
+                let [x, y] = active.placed.place.at.tile;
+                match projector.projection {
+                    Projection::Isometric { .. } => x + y,
+                    Projection::TopDown { .. } => y,
+                }
+            });
+            one_depth
+                .total_cmp(&other_depth)
+                .then(one.id.cmp(&other.id))
+        });
+        let mut places = vec![0; active.len()];
+        for (place, (rank, _)) in (0_u32..).zip(from_back) {
+            places[rank as usize] = place;
+        }
+
+        let first = quads.len();
+        let high = view
+            .lighting
+            .map_or(1.0, |lighting| f64::from(lighting.fade_height).max(1.0));
+        // Any picture will do for a probe; only its light is looked at.
+        let probe = quads.first().copied().filter(|_| view.lighting.is_some());
+        let mut probes = HashMap::new();
+        let mut spots = HashMap::new();
+        let mut known: Vec<Spot> = Vec::new();
+        // An effect's particles are over few tiles, so the last ones are
+        // looked at first.
+        let mut last: Vec<(SpotKey, usize)> = Vec::new();
+        self.drawn.reserve(found.len());
+        self.order.reserve(found.len());
+        for one in found {
+            let Active { placed, ground, .. } = &active[one.rank as usize];
+            let key = SpotKey::new(projector.projection, placed, one);
+            let recent = last.iter().find(|(same, _)| *same == key);
+            let spot = if let Some((_, spot)) = recent {
+                *spot
+            } else {
+                let spot = *spots.entry(key).or_insert_with(|| {
+                    known.push(around.spot(&key));
+                    known.len() - 1
+                });
+                if last.len() == RECENT {
+                    last.clear();
+                }
+                last.push((key, spot));
+                spot
+            };
+            let inside = one.at.map(|value| value - value.floor());
+            let from = ground + placed.place.at.height;
+            let Some(draw) = known[spot].draw(around, inside, [from, one.height, one.low]) else {
+                continue;
+            };
+            let index = self.drawn.len();
+            // There are at most `MAXIMUM_SCENE_PARTICLES`.
+            let number = u32::try_from(index).unwrap_or(u32::MAX);
+            self.order.push(([draw, places[one.rank as usize]], number));
+            self.drawn.push(Drawn {
+                particle: one.particle,
+                picture: one.picture,
+                rank: one.rank,
+            });
+            let Some(probe) = probe.filter(|_| one.lit) else {
+                continue;
+            };
+            let at = known[spot].probe.unwrap_or_else(|| {
+                // The other half of the tile, or another rank, may have it.
+                *probes.entry((key.level, key.tile)).or_insert_with(|| {
+                    let light = projector.light_at(key.tile, [1, 1], key.level, false, PROBE);
+                    quads.push(Quad { light, ..probe });
+                    quads.len() - 1 - first
+                })
+            });
+            known[spot].probe = Some(at);
+            self.lit
+                .push((index, at, [inside[0], inside[1], one.above / high]));
+        }
+        self.order.sort_unstable();
+        self.probes = quads.len() - first;
+    }
+
+    /// Takes the probes out of `quads` again, once they know their light, and
+    /// lights the particles by them.
+    pub(crate) fn light(&mut self, quads: &mut Vec<Quad>, field: Option<&LightField>) {
+        let probes = quads.split_off(quads.len() - self.probes);
+        let Some(field) = field else {
+            return;
+        };
+        for (index, probe, at) in &self.lit {
+            if let Some(light) = probes[*probe].light {
+                let color = &mut self.drawn[*index].particle.color;
+                *color = shaded(*color, sample(field, &light, *at));
+            }
+        }
+    }
+
+    /// The scene with the particles in their places.
+    pub(crate) fn add_to(
+        self,
+        scene: SceneBundle,
+        limits: SceneLimits,
+    ) -> Result<SceneBundle, tilewright_scene::Error> {
+        if self.drawn.is_empty() {
+            return Ok(scene);
+        }
+        let fits = self.fit(&scene, limits);
+        // The world's quads are sorted by the draw they belong to.
+        let quads = scene.quads();
+        let mut runs: Vec<ParticleRun> = Vec::new();
+        let mut particles = Vec::with_capacity(self.drawn.len());
+        let mut last = None;
+        for ([draw, _], index) in &self.order {
+            let drawn = &self.drawn[*index as usize];
+            if !fits[drawn.rank as usize] {
+                continue;
+            }
+            let before = match last {
+                Some((same, before)) if same == *draw => before,
+                _ => quads.partition_point(|quad| quad.painter_order < *draw),
+            };
+            last = Some((*draw, before));
+            let texture = drawn.picture.map(|index| self.pictures[index as usize]);
+            particles.push(drawn.particle);
+            match runs.last_mut() {
+                // Only art looks at the texture.
+                Some(run)
+                    if run.quads == before
+                        && (texture.is_none()
+                            || run.texture.is_none()
+                            || run.texture == texture) =>
+                {
+                    run.count += 1;
+                    run.texture = run.texture.or(texture);
+                }
+                _ => runs.push(ParticleRun {
+                    quads: before,
+                    count: 1,
+                    texture,
+                }),
+            }
+        }
+        scene.with_particles(particles, runs, limits)
+    }
+
+    /// Which effects the scene has room for, the most important first: too
+    /// many of them never make a view fail.
+    fn fit(&self, scene: &SceneBundle, limits: SceneLimits) -> Vec<bool> {
+        let viewport = scene.viewport();
+        let ranks = self.drawn.iter().map(|drawn| drawn.rank as usize + 1);
+        let mut costs = vec![0_u64; ranks.max().unwrap_or(0)];
+        let mut pictures = Vec::new();
+        for drawn in &self.drawn {
+            let bounds = drawn.particle.pixel_bounds(viewport.width, viewport.height);
+            let [from, to] = bounds;
+            costs[drawn.rank as usize] += u64::from(to[0] - from[0]) * u64::from(to[1] - from[1]);
+            pictures.extend(drawn.picture.map(|picture| (drawn.rank, picture)));
+        }
+        let mut left = limits
+            .maximum_raster_samples
+            .saturating_sub(scene.raster_samples());
+        let mut fits = Vec::with_capacity(costs.len());
+        for cost in costs {
+            fits.push(cost <= left);
+            left -= if cost <= left { cost } else { 0 };
+        }
+        if pictures.is_empty() {
+            return fits;
+        }
+        pictures.sort_unstable();
+        pictures.dedup();
+        let of_quads = scene.quads().iter().map(|quad| ParticleTexture {
+            resource_id: quad.resource_id,
+            resource_revision: quad.resource_revision,
+            resource_digest: quad.resource_digest,
+        });
+        let mut textures: HashSet<_> = of_quads.collect();
+        for (rank, picture) in pictures {
+            textures.insert(self.pictures[picture as usize]);
+            if textures.len() > MAXIMUM_SCENE_TEXTURES {
+                textures.remove(&self.pictures[picture as usize]);
+                fits[rank as usize] = false;
+            }
+        }
+        fits
+    }
+}
+
+/// How many of the last tiles are kept at hand.
+const RECENT: usize = 16;
+
+/// A particle in sight, before its place in the order is known.
+struct Found {
+    particle: Particle,
+    /// Its texture's place among the pictures.
+    picture: Option<u32>,
+    /// Its effect, by its place among those that show.
+    rank: u32,
+    /// Over which point of the ground it is, and the tile that holds it.
+    at: [f64; 2],
+    tile: [i64; 2],
+    /// In art pixels, from height 0 of the base level.
+    height: f64,
+    /// In art pixels, from the ground under its effect.
+    above: f64,
+    /// How far its picture goes down from its middle, in art pixels.
+    low: f64,
+    lit: bool,
+    flat: bool,
+}
+
+impl<'view> Active<'view> {
+    /// An effect as it is now, or `None` if nothing of it can show.
+    #[allow(clippy::cast_precision_loss)]
+    fn new(
+        view: &WorldView,
+        projector: &Projector,
+        id: u32,
+        placed: &'view PlacedEffect,
+        cut: &[[i64; 2]],
+    ) -> Option<Self> {
+        let clock = view.clock_millis;
+        let age = clock.checked_sub(placed.start_millis)?;
+        let part_left =
+            |past: u64, length: u64| (past < length).then(|| 1.0 - past as f64 / length as f64);
+        // How much is left of it, if it ends at all.
+        let mut left = match placed.effect.length_millis() {
+            Some(length) => part_left(age, length)?,
+            None => 1.0,
+        };
+        if let Some(past) = placed.end_millis.and_then(|end| clock.checked_sub(end)) {
+            left *= part_left(past, u64::from(placed.effect.longest_life_millis()))?;
+        }
+        let mut moment = EffectMoment {
+            clock_millis: clock,
+            start_millis: placed.start_millis,
+            end_millis: placed.end_millis,
+            seed: placed.seed,
+            amount: view.effect_style.amount,
+        };
+        let mut opacity = 1.0;
+        if view.effect_style.still {
+            let still = u64::from(placed.effect.still_millis());
+            moment.clock_millis = placed.start_millis.saturating_add(still);
+            moment.end_millis = None;
+            opacity = left;
+        }
+        let tile = placed.place.at.tile.map(tile_of);
+        if let Some(cutaway) = view.cutaway {
+            let covers =
+                placed.level > cutaway.level || (placed.overhead && placed.level == cutaway.level);
+            let near = |[x, y]: [i64; 2]| {
+                (-1..=1).any(|dx| (-1..=1).any(|dy| cut.binary_search(&[x + dx, y + dy]).is_ok()))
+            };
+            if covers && near(tile) {
+                opacity *= f64::from(cutaway.opacity);
+            }
+        }
+        let terrain = Terrain::at(view, placed.level, placed.surface);
+        let height = match projector.projection {
+            Projection::Isometric { .. } => {
+                let inside = [0, 1].map(|axis| placed.place.at.tile[axis] - tile[axis] as f64);
+                blend(&projector.surface_corners(terrain, tile), inside)
+            }
+            // Seen from above, tiles are level.
+            Projection::TopDown { .. } => {
+                f64::from(terrain.heights.get(tile[0], tile[1]).unwrap_or(0)) + terrain.elevation
+            }
+        };
+        let ground = height * f64::from(projector.stretch.pixels_per_unit);
+        let camera = view.camera.center;
+        let [x, y] = [0, 1].map(|axis| placed.place.at.tile[axis] - camera[axis]);
+        let active = Self {
+            placed,
+            id,
+            moment,
+            opacity,
+            ground,
+            away: x * x + y * y,
+        };
+        (opacity > 0.0 && active.near_view(projector)).then_some(active)
+    }
+
+    /// Whether any of its particles could be in view, wherever chance puts
+    /// them.
+    fn near_view(&self, projector: &Projector) -> bool {
+        let reach = self.placed.effect.reach();
+        // The tallest picture for its width.
+        let tall = self
+            .placed
+            .art
+            .values()
+            .flat_map(|art| &art.frames)
+            .map(|frame| f64::from(frame.height) / f64::from(frame.width))
+            .fold(1.0, f64::max);
+        // Turned art reaches out by its diagonal at most.
+        let size = reach.size * (0.5 + 0.5 * tall) * projector.zoom + 2.0;
+        let [aside, down] = match projector.projection {
+            // The diagonal of a square around it, in half tiles.
+            Projection::Isometric {
+                tile_width,
+                tile_height,
+            } => [tile_width, tile_height].map(|side| reach.tiles * f64::from(side)),
+            Projection::TopDown { tile_size } => [reach.tiles * f64::from(tile_size); 2],
+        };
+        let [aside, down] = [aside, down].map(|side| side * projector.zoom + size);
+        let place = &self.placed.place;
+        let mut low = [f64::INFINITY; 2];
+        let mut high = [f64::NEG_INFINITY; 2];
+        for point in [Some(place.at), place.to].into_iter().flatten() {
+            let foot = self.screen(projector, point.tile, 0.0);
+            let top = foot[1] - (point.height + reach.up) * projector.zoom;
+            low = [low[0].min(foot[0] - aside), low[1].min(top - down)];
+            high = [high[0].max(foot[0] + aside), high[1].max(foot[1] + down)];
+        }
+        (0..2).all(|axis| high[axis] >= 0.0 && low[axis] <= projector.viewport[axis])
+    }
+
+    /// The pixel of a point this far above the ground under the effect.
+    fn screen(&self, projector: &Projector, [x, y]: [f64; 2], above: f64) -> [f64; 2] {
+        let [across, down] = projector.world(x, y, 0.0);
+        projector.screen([across, down - self.ground - above])
+    }
+
+    /// The textures of its emitters' pictures, one for each that has any.
+    fn pictures(&self) -> impl Iterator<Item = ParticleTexture> {
+        let names = self.placed.effect.art();
+        names.filter_map(|(name, _)| {
+            let art = self.placed.art.get(name)?;
+            Some(ParticleTexture {
+                resource_id: art.texture.id,
+                resource_revision: art.texture.revision,
+                resource_digest: art.texture.digest,
+            })
+        })
+    }
+
+    /// Gives `each` every particle of it that is in view and in sight. Its
+    /// first picture will have the place `pictures` among all.
+    fn find(
+        &self,
+        view: &WorldView,
+        projector: &Projector,
+        pictures: usize,
+        mut each: impl FnMut(Found),
+    ) {
+        let placed = self.placed;
+        let fog = view.fog.get(&placed.level);
+        placed.effect.particles(
+            &self.moment,
+            |_| placed.place,
+            |one| {
+                let tile = one.place.tile.map(tile_of);
+                if fog.is_some_and(|fog| fog.get(tile) != Visibility::Visible) {
+                    return;
+                }
+                let Some((particle, picture)) = self.picture(projector, &one) else {
+                    return;
+                };
+                each(Found {
+                    particle,
+                    picture: picture.and_then(|own| u32::try_from(pictures + own).ok()),
+                    rank: 0,
+                    at: one.place.tile,
+                    tile,
+                    height: self.ground + one.place.height,
+                    above: one.place.height,
+                    low: low(&particle) / projector.zoom,
+                    lit: one.lit,
+                    flat: one.flat,
+                });
+            },
+        );
+    }
+
+    /// A particle as the scene has it, and which of the effect's pictures it
+    /// shows, or `None` if it is not in view.
+    fn picture(
+        &self,
+        projector: &Projector,
+        one: &EffectParticle<'_>,
+    ) -> Option<(Particle, Option<usize>)> {
+        let steps = f64::from(PARTICLE_STEPS);
+        let screen = |point: EffectPoint| self.screen(projector, point.tile, point.height);
+        let at = screen(one.place);
+        let long = f64::from(one.size) * projector.zoom * 0.5;
+        // A circle on the ground is as much wider than high in the view as a
+        // tile is.
+        let lying = match projector.projection {
+            Projection::Isometric {
+                tile_width,
+                tile_height,
+            } if one.flat => f64::from(tile_height) / f64::from(tile_width),
+            _ => 1.0,
+        };
+        let mut picture = None;
+        let (half, turn, shape) = match one.look {
+            ParticleLook::Spot => ([long, long * lying], Particle::UPRIGHT, ParticleShape::Spot),
+            ParticleLook::Ring => ([long, long * lying], Particle::UPRIGHT, ParticleShape::Ring),
+            ParticleLook::Streak {
+                long: times,
+                toward,
+            } => {
+                let ahead = screen(toward);
+                let turn = Particle::turn_toward([ahead[0] - at[0], ahead[1] - at[1]]);
+                ([long, long / times], turn, ParticleShape::Streak)
+            }
+            ParticleLook::Flake { turn } => {
+                let turn = if one.flat {
+                    Particle::UPRIGHT
+                } else {
+                    Particle::turn_toward(circle(turn))
+                };
+                ([long, long * lying], turn, ParticleShape::Flake)
+            }
+            ParticleLook::Art { name, frame } => {
+                let art = self.placed.art.get(name)?;
+                let frame = *art.frames.get(usize::from(frame))?;
+                let mut names = self.placed.effect.art();
+                picture = names.position(|(other, _)| other == name);
+                let high = long * f64::from(frame.height) / f64::from(frame.width);
+                (
+                    [long, high * lying],
+                    Particle::UPRIGHT,
+                    ParticleShape::Art(frame),
+                )
+            }
+        };
+        let [red, green, blue, opacity] = one.color;
+        // The casts saturate, and what is far away is left out below.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let particle = Particle {
+            center: at.map(|value| (value * steps + 0.5).floor() as i32),
+            half: half.map(|value| {
+                ((value * steps + 0.5).floor() as u16).clamp(1, MAXIMUM_PARTICLE_HALF)
+            }),
+            turn,
+            color: [
+                red,
+                green,
+                blue,
+                (f64::from(opacity) * self.opacity + 0.5).floor() as u8,
+            ],
+            shine: one.shine,
+            shape,
+        };
+        // A scene takes no particle that is farther off, seen or not.
+        let far = (projector.maximum_span + SPAN_MARGIN_PX) * 2.0 * steps;
+        let near = particle
+            .center
+            .iter()
+            .all(|value| f64::from(*value).abs() <= far);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let [width, height] = projector.viewport.map(|side| side as u32);
+        let [from, to] = particle.pixel_bounds(width, height);
+        (near && particle.color[3] > 0 && from[0] < to[0] && from[1] < to[1])
+            .then_some((particle, picture))
+    }
+}
+
+/// How far a particle's picture goes down from its middle, in pixels.
+fn low(particle: &Particle) -> f64 {
+    let [across, down] = particle.turn.map(|axis| f64::from(axis).abs());
+    let [long, wide] = particle.half.map(f64::from);
+    (down * long + across * wide) / f64::from(PARTICLE_TURN_ONE) / f64::from(PARTICLE_STEPS)
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn tile_of(value: f64) -> i64 {
+    value.floor() as i64
+}
+
+/// The tiles whose ground or roof the cutaway cut, sorted, if any effect may
+/// go with them.
+fn cut_tiles(view: &WorldView, objects: &[&WorldObject], cut: &[bool]) -> Vec<[i64; 2]> {
+    let mut opened = Vec::new();
+    for (object, _) in objects.iter().zip(cut).filter(|(_, cut)| **cut) {
+        if object.overhead || object.anchor == Anchor::Ground {
+            opened.extend(tiles(object));
+        }
+    }
+    if view.cutaway.is_some() {
+        opened.sort_unstable();
+        opened.dedup();
+    }
+    opened
+}
+
+/// A tile's height at a point in it, from those of its corners.
+fn blend([back, right, front, left]: &[f64; 4], [east, south]: [f64; 2]) -> f64 {
+    let far = back + (right - back) * east;
+    let near = left + (front - left) * east;
+    far + (near - far) * south
+}
+
+/// Where particles over one tile, of effects with the same level and rank, go
+/// in the order.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct SpotKey {
+    tile: [i64; 2],
+    level: i16,
+    surface: u16,
+    rank: u16,
+    sub_layer: i16,
+    /// Nearer to the viewer than the middle of the tile.
+    front: bool,
+}
+
+impl SpotKey {
+    fn new(projection: Projection, placed: &PlacedEffect, one: &Found) -> Self {
+        let [x, y] = one.at.map(|value| value - value.floor());
+        let front = match projection {
+            Projection::Isometric { .. } => x + y >= 1.0,
+            Projection::TopDown { .. } => y >= 0.5,
+        };
+        Self {
+            tile: one.tile,
+            level: placed.level,
+            surface: placed.surface,
+            // What lies on the ground is under all that stands there.
+            rank: if one.flat { 0 } else { placed.layer_rank },
+            sub_layer: if one.flat { i16::MIN } else { placed.sub_layer },
+            front: front && !one.flat,
+        }
+    }
+}
+
+/// How many rows of tiles in front of a particle can cover it or be under it.
+const REACH: i64 = 8;
+
+/// [`REACH`] as a count.
+const ROWS: usize = 8;
+
+/// Most tiles of one object that are looked at one by one. Of a larger one
+/// only the front tile counts.
+const MOST_TILES: i64 = 4_096;
+
+/// What draws on the tiles around the particles.
+struct Around<'view> {
+    view: &'view WorldView,
+    objects: &'view [&'view WorldObject],
+    projector: &'view Projector,
+    draws: &'view [Draw],
+    /// Tiles and the draws on them, sorted.
+    places: Vec<([i64; 2], u32)>,
+    /// For each of the places, the corners of its ground in art pixels, once
+    /// somebody asked.
+    corners: Vec<OnceCell<[f64; 4]>>,
+}
+
+/// Where in the order particles over one half of a tile may go.
+struct Spot {
+    /// The height of a tile's diamond, or `None` in top-down views.
+    diamond: Option<f64>,
+    /// The first draw after what is behind them by its tile and rank; the
+    /// second is for those under a higher surface in top-down views.
+    natural: [u32; 2],
+    /// The heights of those surfaces.
+    roofs: Vec<f64>,
+    /// After what they must not be behind.
+    least: u32,
+    /// Their own place, in isometric views.
+    standing: Option<OrderKey>,
+    /// The first draw after the flat ground of the rows from the second one
+    /// in front on, once somebody asked.
+    ground: [OnceCell<u32>; ROWS],
+    /// The own ground.
+    floor: Option<[f64; 4]>,
+    /// The standing art near in front.
+    ahead: Vec<u32>,
+    /// The ground near in front that rises above the own ground anywhere.
+    rises: Vec<Rise>,
+    /// The probe of the tile, once somebody asked for its light.
+    probe: Option<usize>,
+}
+
+/// Ground that may be in front of a particle.
+struct Rise {
+    /// How many tiles on it is.
+    on: [i64; 2],
+    draw: u32,
+    corners: [f64; 4],
+    highest: f64,
+    /// Solid down to the bottom, as a level's own ground is. A deck, or the
+    /// floor of another level, has room under it.
+    solid: bool,
+    /// The ground the effect itself is on.
+    own: bool,
+}
+
+impl<'view> Around<'view> {
+    fn new(
+        (view, objects): (&'view WorldView, &'view [&'view WorldObject]),
+        projector: &'view Projector,
+        draws: &'view [Draw],
+        cut: &[bool],
+        found: &[Found],
+    ) -> Self {
+        let mut first = [i64::MAX; 2];
+        let mut last = [i64::MIN; 2];
+        for one in found {
+            for axis in 0..2 {
+                first[axis] = first[axis].min(one.tile[axis]);
+                last[axis] = last[axis].max(one.tile[axis].saturating_add(REACH));
+            }
+        }
+        let isometric = matches!(projector.projection, Projection::Isometric { .. });
+        let mut places = Vec::new();
+        for (index, draw) in (0_u32..).zip(draws) {
+            let object = objects[draw.object as usize];
+            // What the cutaway took away covers nothing.
+            if draw.repeat
+                || (object.anchor == Anchor::Ground && !isometric)
+                || cut.get(draw.object as usize) == Some(&true)
+            {
+                continue;
+            }
+            let end = [0, 1].map(|axis| object.tile[axis] + i64::from(object.footprint[axis]) - 1);
+            let mut from = [0, 1].map(|axis| object.tile[axis].max(first[axis]));
+            let to = [0, 1].map(|axis| end[axis].min(last[axis]));
+            if from[0] > to[0] || from[1] > to[1] {
+                continue;
+            }
+            if (to[0] - from[0] + 1).saturating_mul(to[1] - from[1] + 1) > MOST_TILES {
+                from = to;
+            }
+            for y in from[1]..=to[1] {
+                places.extend((from[0]..=to[0]).map(|x| ([x, y], index)));
+            }
+        }
+        places.sort_unstable();
+        let corners = places.iter().map(|_| OnceCell::new()).collect();
+        Self {
+            view,
+            objects,
+            projector,
+            draws,
+            places,
+            corners,
+        }
+    }
+
+    /// The draws on the tiles from `first` to `last` along y, with their tiles,
+    /// their objects and their places in the list.
+    fn on(
+        &self,
+        first: [i64; 2],
+        last: i64,
+    ) -> impl Iterator<Item = (usize, i64, u32, &'view WorldObject)> {
+        let start = self.places.partition_point(|(tile, _)| *tile < first);
+        let places = self.places[start..].iter().enumerate();
+        places
+            .take_while(move |(_, ([x, y], _))| *x == first[0] && *y <= last)
+            .map(move |(index, ([_, y], draw))| {
+                let object = self.draws[*draw as usize].object;
+                (start + index, *y, *draw, self.objects[object as usize])
+            })
+    }
+
+    /// The corners of the ground at a place in the list.
+    fn ground(&self, place: usize, object: &WorldObject) -> [f64; 4] {
+        *self.corners[place].get_or_init(|| {
+            let scale = f64::from(self.projector.stretch.pixels_per_unit);
+            let corners = self.projector.ground_corners(self.view, object);
+            corners.map(|height| height * scale)
+        })
+    }
+
+    /// How many draws come before a key.
+    fn before(&self, key: &OrderKey) -> u32 {
+        let count = self.draws.partition_point(|draw| {
+            let object = self.objects[draw.object as usize];
+            let own = self
+                .projector
+                .order_key(self.view, object, draw.repeat, draw.after);
+            own < *key
+        });
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+
+    fn spot(&self, key: &SpotKey) -> Spot {
+        let [x, y] = key.tile;
+        let is_own = |object: &WorldObject| {
+            object.anchor == Anchor::Ground
+                && (object.level, object.surface) == (key.level, key.surface)
+        };
+        let mut least = 0;
+        let mut floor = None;
+        for (place, _, draw, object) in self.on(key.tile, y) {
+            if object.anchor == Anchor::Standing
+                && (object.level, object.surface) == (key.level, key.surface)
+            {
+                let own = (object.layer_rank, object.sub_layer);
+                let rank = (key.rank, key.sub_layer);
+                if own < rank || (own == rank && key.front) {
+                    least = draw + 1;
+                }
+            } else if is_own(object) {
+                floor = floor.or(Some((place, object)));
+            }
+        }
+        // As standing art on the tile, before or after all others like it.
+        let standing = OrderKey {
+            storey: 0,
+            group: 1,
+            primary: x + y + 1,
+            level: key.level,
+            after: key.surface,
+            phase: 1,
+            surface: key.surface,
+            rank: u32::from(key.rank),
+            sub_layer: key.sub_layer,
+            row: 0,
+            column: if key.front { i64::MAX } else { i64::MIN },
+        };
+        let Projection::Isometric { tile_height, .. } = self.projector.projection else {
+            return self.spot_from_above(key, &standing, least);
+        };
+        let floor = floor.map(|(place, object)| self.ground(place, object));
+        let lowest = floor.map_or(f64::NEG_INFINITY, |floor| {
+            floor.into_iter().fold(f64::INFINITY, f64::min)
+        });
+        let mut ahead = Vec::new();
+        let mut rises = Vec::new();
+        for i in 0..=REACH {
+            let across = [x + i, y + (i - 2).max(0)];
+            for (place, at, draw, object) in self.on(across, y + (i + 2).min(REACH)) {
+                if object.anchor == Anchor::Standing {
+                    ahead.push(draw);
+                    continue;
+                }
+                let corners = self.ground(place, object);
+                let highest = corners.into_iter().fold(f64::NEG_INFINITY, f64::max);
+                if highest > lowest {
+                    let on = [i, at - y];
+                    rises.push(Rise {
+                        on,
+                        draw,
+                        corners,
+                        highest,
+                        solid: object.level == key.level && object.surface == 0,
+                        own: on == [0, 0] && is_own(object),
+                    });
+                }
+            }
+        }
+        Spot {
+            diamond: Some(f64::from(tile_height)),
+            natural: [self.before(&standing); 2],
+            roofs: Vec::new(),
+            least,
+            standing: Some(standing),
+            ground: [const { OnceCell::new() }; ROWS],
+            floor,
+            ahead,
+            rises,
+            probe: None,
+        }
+    }
+
+    /// A spot seen from above, where ground is under everything on its level.
+    fn spot_from_above(&self, key: &SpotKey, standing: &OrderKey, least: u32) -> Spot {
+        let [x, y] = key.tile;
+        let scale = f64::from(self.projector.stretch.pixels_per_unit);
+        let own = Terrain::at(self.view, key.level, key.surface);
+        let above = (key.level, key.surface.saturating_add(1))..=(key.level, u16::MAX);
+        let roofs = if key.surface == u16::MAX {
+            Vec::new()
+        } else {
+            let surfaces = self.view.surfaces.range(above);
+            surfaces
+                .filter_map(|(_, heights)| heights.get(x, y))
+                .map(|height| (f64::from(height) + own.elevation) * scale)
+                .collect()
+        };
+        let natural = [u32::MAX, 2 * u32::from(key.surface) + 1].map(|group| {
+            self.before(&OrderKey {
+                storey: key.level,
+                group,
+                primary: y,
+                level: 0,
+                after: 0,
+                phase: 0,
+                surface: 0,
+                ..*standing
+            })
+        });
+        Spot {
+            diamond: None,
+            natural,
+            roofs,
+            least,
+            standing: None,
+            ground: [const { OnceCell::new() }; ROWS],
+            floor: None,
+            ahead: Vec::new(),
+            rises: Vec::new(),
+            probe: None,
+        }
+    }
+}
+
+impl Spot {
+    /// The first draw after the flat ground of a row of tiles in front.
+    fn after_row(&self, around: &Around<'_>, row: usize) -> u32 {
+        *self.ground[row].get_or_init(|| {
+            self.standing.map_or(0, |standing| {
+                around.before(&OrderKey {
+                    // The first is one row past the one its own tile meets.
+                    primary: standing.primary + 1 + i64::try_from(row).unwrap_or(REACH),
+                    after: 0,
+                    phase: 0,
+                    rank: u32::MAX,
+                    sub_layer: i16::MAX,
+                    row: i64::MAX,
+                    column: i64::MAX,
+                    ..standing
+                })
+            })
+        })
+    }
+
+    /// How many draws come before a particle here, or `None` if it has
+    /// risen up to a deck or a floor. `inside` is its place in the tile, its
+    /// effect starts at the height `from`, and its picture goes `low` pixels
+    /// down from its middle.
+    fn draw(
+        &self,
+        around: &Around<'_>,
+        inside: [f64; 2],
+        [from, height, low]: [f64; 3],
+    ) -> Option<u32> {
+        // One that touches it shows on top already. A large one low under it
+        // may, or a blast under a bridge would show nothing.
+        let through = |roof: f64| from < roof && roof < height + low.min((roof - from) / 2.0);
+        let Some(diamond) = self.diamond else {
+            if self.roofs.iter().any(|roof| through(*roof)) {
+                return None;
+            }
+            let covered = self.roofs.iter().any(|roof| *roof > height);
+            return Some(self.natural[usize::from(covered)].max(self.least));
+        };
+        let own = self.rises.iter().filter(|rise| rise.on == [0, 0]);
+        let mut roof = f64::INFINITY;
+        for rise in own.filter(|rise| !rise.solid && !rise.own) {
+            let own = blend(&rise.corners, inside);
+            if through(own) {
+                return None;
+            }
+            if own > height {
+                roof = roof.min(own);
+            }
+        }
+        let [x, y] = inside;
+        // Never under the ground that is right below it.
+        let floor = self.floor.map(|floor| blend(&floor, inside));
+        let height = floor.map_or(height, |floor| height.max(floor));
+        let natural = self.natural[0];
+        let mut place = natural;
+
+        // Flat ground some rows in front draws later, but lies under the lower
+        // part of a particle near the ground: go on past it, up to what
+        // stands there or rises above the particle.
+        let lift = floor.map_or(0.0, |floor| height - floor);
+        let rows = (x + y + 2.0 * (low - lift) / diamond).ceil() - 1.0;
+        if rows >= 2.0 {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let row = (rows as usize - 2).min(self.ground.len() - 1);
+            let standing = self.ahead.iter().copied();
+            let above = self.rises.iter().filter(|rise| rise.highest > height + 1.0);
+            place = standing
+                .chain(above.map(|rise| rise.draw))
+                .filter(|draw| *draw >= natural)
+                .fold(self.after_row(around, row).max(natural), u32::min);
+        }
+
+        // The way to the viewer: along both axes alike, and up by the height
+        // of a tile for each tile.
+        let (ahead, behind) = (x.max(y), x.min(y));
+        // Under a deck, the upper edge must not show on it either.
+        let top = if roof.is_finite() {
+            (height + low).min(roof - 0.5).max(height)
+        } else {
+            height
+        };
+        for rise in &self.rises {
+            let [i, j] = rise.on;
+            #[allow(clippy::cast_precision_loss)]
+            let least = i.min(j) as f64;
+            let way = if i == j {
+                [(least - behind).max(0.0), least + 1.0 - ahead]
+            } else if i - j == if x >= y { 1 } else { -1 } {
+                [least + 1.0 - ahead, least + 1.0 - behind]
+            } else {
+                continue;
+            };
+            if rise.own || rise.highest - way[0] * diamond <= height {
+                continue;
+            }
+            // How high a particle here must be for the ground to be no higher
+            // than the way to the viewer, at both ends of the tile.
+            let [enters, leaves] = way.map(|far| {
+                #[allow(clippy::cast_precision_loss)]
+                let inside = [x + far - i as f64, y + far - j as f64];
+                blend(&rise.corners, inside) - far * diamond
+            });
+            let covers = if rise.solid {
+                enters.max(leaves) > height
+            } else {
+                let crosses = |from| enters.min(leaves) <= from && from < enters.max(leaves);
+                crosses(height) || crosses(top)
+            };
+            if covers {
+                place = place.min(rise.draw);
+            }
+        }
+        Some(place.max(self.least))
+    }
+}
+
+/// The corners of a tile, each at height 0.
+const PROBE: [[f64; 3]; 4] = [
+    [0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0],
+    [1.0, 1.0, 0.0],
+    [0.0, 1.0, 0.0],
+];
+
+/// The light at a point of the tile that a probe is on: red, green, blue and
+/// greyscale, as renderers blend it. `lift` goes from the ground, at 0, to
+/// high above it, at 1.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn sample(field: &LightField, probe: &QuadLight, [x, y, lift]: [f64; 3]) -> [f64; 4] {
+    let steps = field.steps() as usize;
+    let [tile_x, tile_y, ..] = probe.tiles.map(usize::from);
+    let along = |inside: f64| {
+        let point = inside.clamp(0.0, 1.0) * (steps - 1) as f64;
+        let low = point.floor().min((steps - 2) as f64);
+        (low as usize, point - low)
+    };
+    let ((column, right), (row, below)) = (along(x), along(y));
+    let [width, height] = field.size().map(|side| side as usize * steps);
+    let first = |plane: usize| {
+        ((usize::from(probe.level) * 2 + plane) * height + tile_y * steps + row) * width
+            + tile_x * steps
+            + column
+    };
+    let lift = lift.clamp(0.0, 1.0);
+    std::array::from_fn(|channel| {
+        let sample = |at: usize| f64::from(field.samples()[at][channel]);
+        let mix = |from: f64, to: f64, part: f64| from + (to - from) * part;
+        let [ground, raised] = [0, 1].map(|plane| {
+            let at = first(plane);
+            mix(
+                mix(sample(at), sample(at + 1), right),
+                mix(sample(at + width), sample(at + width + 1), right),
+                below,
+            )
+        });
+        mix(ground, raised, lift) / f64::from(LIGHT_STEPS)
+    })
+}
+
+/// A colour in a light.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn shaded([red, green, blue, opacity]: [u8; 4], [r, g, b, gray]: [f64; 4]) -> [u8; 4] {
+    let [red, green, blue] =
+        [(red, r), (green, g), (blue, b)].map(|(channel, light)| f64::from(channel) * light);
+    let luma = 0.299 * red + 0.587 * green + 0.114 * blue;
+    let [red, green, blue] = [red, green, blue].map(|channel| {
+        let channel = channel + (luma - channel) * gray.min(1.0);
+        (channel + 0.5).floor().clamp(0.0, 255.0) as u8
+    });
+    [red, green, blue, opacity]
+}

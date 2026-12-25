@@ -653,6 +653,13 @@ impl SceneBundle {
         self.quads.iter().any(|quad| quad.reveal == Reveal::Copy)
     }
 
+    /// How much of [`SceneLimits::maximum_raster_samples`] its quads take.
+    /// Particles are not in it.
+    #[must_use]
+    pub const fn raster_samples(&self) -> u64 {
+        self.raster_samples
+    }
+
     #[must_use]
     pub fn quads(&self) -> &[Quad] {
         &self.quads

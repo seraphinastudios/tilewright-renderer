@@ -5,8 +5,8 @@ behave alike, such as the flames, the smoke and the embers of one fire. The
 renderer has no list of effects and names none; consumers bring their own.
 
 `tilewright-render-world` holds the data (`EffectSpec`), checks it
-(`Effect::new`) and works out the particles of any moment
-(`Effect::particles`). It draws nothing yet and reads no files: a consumer
+(`Effect::new`), works out the particles of any moment (`Effect::particles`)
+and shows [effects in a world](#in-a-world). It reads no files: a consumer
 fills `EffectSpec`. The file format below is what the readers to come accept,
 and its rules are the ones `Effect::new` enforces.
 
@@ -89,7 +89,79 @@ An effect that breaks a rule is refused with the emitter and the field:
 `area`, `trail`, `then` and an effect's own `light` are planned and not in the
 data yet.
 
-## Using one
+## In a world
+
+`WorldView::effects` holds up to 1,024 `PlacedEffect`s, each under a number of
+its own. A kept world takes them in `WorldUpdate::effects`:
+
+```rust
+update.effects.insert(7, Some(Arc::new(PlacedEffect {
+    level: 1,
+    layer_rank: 3,
+    start_millis: clock,
+    seed: 7,
+    ..PlacedEffect::new(fire, EffectPoint { tile: [4.5, 4.5], height: 0.0 })
+})));
+```
+
+Setting `end_millis` ends one softly, and `None` for its number takes it away at
+once. Effects never make a kept world sort again. Particles cannot be picked,
+and leave the picking of what is behind them alone.
+
+**Height.** An effect starts from the drawn ground under its place. All its
+heights count from there, wherever its particles drift.
+
+**Order.** A particle belongs to the tile it is over, on its effect's level and
+surface.
+
+- What stands on the tiles behind is behind it, and what stands on the tiles in
+  front is in front of it, however high it flies.
+- On its own tile it goes by `layer_rank` and `sub_layer`, as objects do. Of
+  things with the same two, a particle behind the middle of the tile draws
+  before them and the others after. So a fire around somebody's feet is on both
+  sides of them if it has their rank. The rank of a new `PlacedEffect` is 0,
+  which is behind everybody on the tile.
+- Ground that rises in front of it, such as a bank, covers it as far as it is
+  lower. A deck, or the floor of another level, covers what is under it. What
+  rises to a deck or a floor from below ends there.
+- `flat` particles are under everything that stands on their tile.
+
+**Sight.** Particles show only over tiles that are `Visible` in the fog of
+their level. A cutaway takes the effects of the levels it opens along, and those
+marked `overhead` on its own, over what it cut and one tile around.
+
+**Light.** `lit` particles take the light of the point of the ground they are
+over, at their height. Others shine by themselves.
+
+**Too many.** A scene draws at most 32,768 particles. If the effects in view ask
+for more, those with the highest `importance` get theirs first, and of equal
+ones the nearest to the camera's centre. The one that does not fit whole gets
+thinner. An effect whose pixels or pictures are past the scene's limits is left
+out. Neither is an error, and the same view always gives the same picture.
+
+**Pictures.** `PlacedEffect::art` gives the texture and the frames for each
+name that `art` shapes use. A name without enough frames is an invalid view.
+
+`WorldView::effect_style` holds for all effects:
+
+- `amount` thins them, as below.
+- `still` is for people who ask for less motion. Each effect shows its `still`
+  moment and does not move. One that ends by itself fades from there over its
+  length; one that is told to end fades over its longest life. An effect that
+  should not show at all then, such as a flash, has a `still` at which it has no
+  particles, or is left out by the consumer.
+
+Limits to know:
+
+- Particles do not notice walls. A blast beside one can show on the other side,
+  if that side is in sight.
+- In isometric views, ground further in front draws over what stands behind it.
+  A particle low over the ground goes past it, but not past somebody who
+  stands on its own tile or in front. A wide `flat` ring around somebody's feet
+  is therefore cut off a tile ahead. Make wide rings of many small spots.
+- Ground more than eight tiles in front covers nothing by its height.
+
+## Working one out
 
 ```rust
 let effect = Effect::new(&spec)?;
@@ -129,7 +201,6 @@ Things to know when making effects:
   keep their colour.
 - A `flake` under about 6 pixels on the screen is drawn faint. Use `spot` for
   small snow.
-- Particles do not notice walls.
 - The moments of landing and of rest after a bounce are found to within a
   hundredth of a millisecond.
 - Births are exact up to 2^56 milliseconds after the start, two million years.

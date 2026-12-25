@@ -429,6 +429,9 @@ never depends on the order of earlier updates.
   click where tall art used to be cut by flat ground now picks the art.
 - **Effects.** Offset, scale, rotation, alpha, tint, greyscale, a pulsing glow,
   and clocked animation frames are compiled into the quad fields.
+- **Particle effects.** Fire, smoke and the like are worked out from their data
+  and the clock, and find their places in the painter order without changing
+  it. See [particle effects](EFFECTS.md#in-a-world).
 - **Animation.** Each frame is a texture, or one rectangle of it (a sprite
   sheet or atlas frame) that becomes the quad's texture frame, with its own
   duration. A frame is art of its rectangle's size wherever the compiler uses

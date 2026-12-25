@@ -408,6 +408,17 @@ struct Birth {
     millis: u64,
 }
 
+/// See [`Effect::reach`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Reach {
+    /// Along the ground from the effect's place, or from either end of it.
+    pub tiles: f64,
+    /// Upwards from there, in pixels.
+    pub up: f64,
+    /// The largest particle, in pixels across.
+    pub size: f64,
+}
+
 impl Effect {
     /// Checks an effect and works out its tables.
     ///
@@ -473,6 +484,39 @@ impl Effect {
             .map(|emitter| emitter.spec.life[1])
             .max()
             .unwrap_or(0)
+    }
+
+    /// The pictures its emitters show, with how many frames each needs.
+    pub(crate) fn art(&self) -> impl Iterator<Item = (&str, u16)> {
+        let shapes = self.emitters.iter().map(|emitter| &emitter.spec.shape);
+        shapes.filter_map(|shape| match shape {
+            EmitterShape::Art { name, frames, .. } => Some((name.as_str(), *frames)),
+            _ => None,
+        })
+    }
+
+    /// The farthest any of its particles can come, whatever chance gives.
+    pub(crate) fn reach(&self) -> Reach {
+        let mut reach = Reach::default();
+        for Emitter { spec, table, .. } in &self.emitters {
+            let far = |[least, most]: [f64; 2]| least.abs().max(most.abs());
+            let ([x, y], up) = match spec.from {
+                EffectSource::Point | EffectSource::Between => ([0.0; 2], 0.0),
+                EffectSource::Disc(radius) | EffectSource::Ring(radius) => ([radius, 0.0], 0.0),
+                EffectSource::Line([x, y, up]) => ([x, y], up),
+            };
+            let way = slowed(f64::from(spec.life[1]) / 1_000.0, spec.drag);
+            let sway = spec.sway.tiles * std::f64::consts::SQRT_2;
+            let tiles = (x * x + y * y).sqrt() + far(spec.out) * way + sway;
+            let up = spec.height + up.max(0.0) + spec.rise[1].max(0.0) * way;
+            let size = table.iter().map(|step| step[0]).fold(0.0, f64::max);
+            reach = Reach {
+                tiles: reach.tiles.max(tiles),
+                up: reach.up.max(up),
+                size: reach.size.max(size),
+            };
+        }
+        reach
     }
 
     /// A bound for the particles it has at any moment, all emitters taken
@@ -1107,7 +1151,7 @@ fn wave(at: f64) -> f64 {
 
 /// The unit vector after a part of a full turn. The parabolas are bent to
 /// within a thousandth of a sine, so directions spread evenly.
-fn circle(turn: f64) -> [f64; 2] {
+pub(crate) fn circle(turn: f64) -> [f64; 2] {
     let sine = |at: f64| {
         let wave = wave(at);
         wave + 0.225 * (wave * wave.abs() - wave)

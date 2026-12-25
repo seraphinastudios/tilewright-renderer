@@ -1,0 +1,846 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Effects in a world: [`WorldView::effects`].
+
+use super::{
+    AmbientField, Anchor, Births, Camera, CornerRule, Cutaway, Effect, EffectArt, EffectPoint,
+    EffectSource, EffectSpec, EffectStyle, EmitterShape, EmitterSpec, Error, FogField, HeightField,
+    Landing, Level, Light, Lighting, MAXIMUM_WORLD_EFFECTS, PlacedEffect, Projection,
+    RetainedWorld, Stretch, Sway, TextureRef, UpdateError, Visibility, WorldObject, WorldUpdate,
+    WorldView, compile,
+};
+use std::{collections::BTreeMap, sync::Arc};
+use tilewright_scene::{
+    Digest256, MAXIMUM_SCENE_PARTICLES, Particle, ParticleShape, ResourceId, Sampling, SceneBundle,
+    SceneLimits, SemanticId, TextureRect,
+};
+
+const ISOMETRIC: Projection = Projection::Isometric {
+    tile_width: 48,
+    tile_height: 24,
+};
+const TOP_DOWN: Projection = Projection::TopDown { tile_size: 32 };
+
+fn texture(id: u64, width: u32, height: u32) -> TextureRef {
+    TextureRef {
+        id: ResourceId(id),
+        revision: 1,
+        digest: Digest256([7; 32]),
+        width,
+        height,
+    }
+}
+
+fn person(id: u32, tile: [i64; 2]) -> WorldObject {
+    WorldObject::new(
+        SemanticId(id),
+        tile,
+        3,
+        Anchor::Standing,
+        texture(2, 30, 46),
+    )
+}
+
+fn ground_id([x, y]: [i64; 2]) -> u32 {
+    1 + u32::try_from(y * 9 + x).unwrap()
+}
+
+fn ground(id: u32, tile: [i64; 2]) -> WorldObject {
+    WorldObject::new(SemanticId(id), tile, 1, Anchor::Ground, texture(1, 48, 23))
+}
+
+/// Flat ground on 9 × 9 tiles, seen from its middle.
+fn field(projection: Projection) -> WorldView {
+    let camera = Camera {
+        projection,
+        center: [4.5, 4.5],
+        zoom: 1.0,
+        width: 640,
+        height: 480,
+        sampling: Sampling::Nearest,
+    };
+    let tiles = (0..9).flat_map(|y| (0..9).map(move |x| [x, y]));
+    WorldView {
+        revision: 1,
+        clock_millis: 1_000,
+        ground_layer_ranks: 2,
+        objects: tiles.map(|tile| ground(ground_id(tile), tile)).collect(),
+        ..RetainedWorld::new(camera, SceneLimits::default()).view()
+    }
+}
+
+fn effect(emitter: EmitterSpec) -> Arc<Effect> {
+    let spec = EffectSpec {
+        emitters: vec![emitter],
+        still_millis: 400,
+    };
+    Arc::new(Effect::new(&spec).unwrap())
+}
+
+/// One spot that rests where the effect is.
+fn spot(size: f64) -> EmitterSpec {
+    let births = Births::Burst { count: 1, after: 0 };
+    EmitterSpec::new(births, [20_000, 20_000], size)
+}
+
+fn placed(emitter: EmitterSpec, tile: [f64; 2], height: f64) -> PlacedEffect {
+    PlacedEffect {
+        layer_rank: 3,
+        ..PlacedEffect::new(effect(emitter), EffectPoint { tile, height })
+    }
+}
+
+fn with(view: &WorldView, effects: impl IntoIterator<Item = PlacedEffect>) -> WorldView {
+    WorldView {
+        effects: (1..).zip(effects.into_iter().map(Arc::new)).collect(),
+        ..view.clone()
+    }
+}
+
+fn scene(view: &WorldView) -> SceneBundle {
+    compile(view, SceneLimits::default()).unwrap()
+}
+
+/// Whether the only run of particles is drawn after an object.
+fn over(view: &WorldView, id: u32) -> bool {
+    let scene = scene(view);
+    let [run] = scene.particle_runs() else {
+        panic!("{:?}", scene.particle_runs());
+    };
+    let quads = scene.quads();
+    let first = quads.iter().position(|quad| quad.semantic_id.0 == id);
+    first.unwrap() < run.quads
+}
+
+#[test]
+fn on_its_tile_a_particle_goes_by_rank_and_then_by_side() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let mut view = field(projection);
+        view.objects.push(person(900, [4, 4]));
+        let at = |tile, rank| {
+            let effect = PlacedEffect {
+                layer_rank: rank,
+                ..placed(spot(4.0), tile, 20.0)
+            };
+            over(&with(&view, [effect]), 900)
+        };
+        let (behind, before) = ([4.5, 4.2], [4.5, 4.8]);
+        assert!(!at(behind, 3) && at(before, 3), "{projection:?}");
+        assert!(at(behind, 4) && !at(before, 2), "{projection:?}");
+    }
+}
+
+#[test]
+fn what_stands_on_other_tiles_is_behind_or_in_front() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let mut view = field(projection);
+        view.objects.push(person(900, [4, 3]));
+        view.objects.push(person(901, [4, 5]));
+        for height in [0.0, 30.0, 200.0] {
+            for y in [4.1, 4.9] {
+                let view = with(&view, [placed(spot(4.0), [4.5, y], height)]);
+                assert!(over(&view, 900) && !over(&view, 901), "{projection:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_low_particle_lies_on_the_ground_before_it_but_not_on_who_stands_there() {
+    let view = field(ISOMETRIC);
+    let effect = || placed(spot(40.0), [4.9, 4.9], 0.0);
+    // The tile in front of the front corner starts right there.
+    assert!(over(&with(&view, [effect()]), ground_id([5, 5])));
+    // A small one far above the ground does not need to.
+    let high = placed(spot(4.0), [4.9, 4.9], 60.0);
+    assert!(!over(&with(&view, [high]), ground_id([5, 5])));
+    let mut view = view;
+    view.objects.push(person(900, [5, 4]));
+    assert!(!over(&with(&view, [effect()]), 900));
+}
+
+#[test]
+fn ground_that_rises_covers_what_is_low_behind_it() {
+    let mut view = field(ISOMETRIC);
+    view.stretch = Stretch {
+        rule: CornerRule::Max,
+        cliff_threshold: Some(12),
+        ..Stretch::default()
+    };
+    // A wall of ground, 60 high, along one row.
+    view.heights = HeightField {
+        origin: [0, 0],
+        width: 9,
+        height: 9,
+        heights: (0..81)
+            .map(|at| Some(if at / 9 == 5 { 60 } else { 0 }))
+            .collect(),
+    };
+    let at = |tile, height| placed(spot(4.0), tile, height);
+    let wall = ground_id([4, 5]);
+    assert!(!over(&with(&view, [at([4.4, 4.6], 10.0)]), wall));
+    assert!(over(&with(&view, [at([4.4, 4.6], 70.0)]), wall));
+    // Farther behind, the wall hides less.
+    let far = ground_id([4, 5]);
+    assert!(!over(&with(&view, [at([2.5, 3.5], 10.0)]), far));
+    // On top of it nothing is in the way, and heights count from there.
+    let top = scene(&with(&view, [at([4.5, 5.5], 0.0)]));
+    let below = scene(&with(&view, [at([4.5, 4.5], 60.0)]));
+    let height = |scene: &SceneBundle| scene.particles()[0].center[1];
+    assert_eq!(height(&top), height(&below) + 12 * 8);
+}
+
+/// The field with a deck 48 above it on two columns.
+fn bridge(projection: Projection) -> WorldView {
+    let mut view = field(projection);
+    let deck = HeightField {
+        origin: [4, 0],
+        width: 2,
+        height: 9,
+        heights: vec![Some(48); 18],
+    };
+    view.surfaces.insert((0, 1), Arc::new(deck));
+    let tiles = (0..9).flat_map(|y| (4..6).map(move |x| [x, y]));
+    view.objects
+        .extend((500..).zip(tiles).map(|(id, tile)| WorldObject {
+            surface: 1,
+            ..ground(id, tile)
+        }));
+    view
+}
+
+fn deck_id([x, y]: [i64; 2]) -> u32 {
+    500 + u32::try_from(y * 2 + x - 4).unwrap()
+}
+
+#[test]
+fn a_deck_covers_what_burns_under_it_and_carries_what_burns_on_it() {
+    let view = bridge(ISOMETRIC);
+    let at = |height, surface| PlacedEffect {
+        surface,
+        ..placed(spot(16.0), [4.5, 4.5], height)
+    };
+    // The part of the deck that hangs in the way draws later.
+    for ahead in [[5, 5], [5, 6]] {
+        assert!(!over(&with(&view, [at(6.0, 0)]), deck_id(ahead)));
+    }
+    for own in [[4, 4], [5, 4], [4, 5]] {
+        assert!(over(&with(&view, [at(0.0, 1)]), deck_id(own)), "{own:?}");
+    }
+    // The same place in the view, but on the deck.
+    let low = scene(&with(&view, [at(48.0, 0)]));
+    let high = scene(&with(&view, [at(0.0, 1)]));
+    assert_eq!(low.particles(), high.particles());
+
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        // Smoke does not rise through a deck, but beside it.
+        let smoke = EmitterSpec {
+            rise: [80.0, 80.0],
+            ..spot(4.0)
+        };
+        let count = |x, surface| {
+            let smoke = PlacedEffect {
+                surface,
+                ..placed(smoke.clone(), [x, 4.5], 0.0)
+            };
+            scene(&with(&bridge(projection), [smoke])).particles().len()
+        };
+        assert_eq!([count(4.5, 0), count(3.5, 0), count(4.5, 1)], [0, 1, 1]);
+    }
+
+    let mut view = bridge(TOP_DOWN);
+    view.objects.push(WorldObject {
+        surface: 1,
+        ..person(900, [4, 4])
+    });
+    assert!(!over(&with(&view, [at(6.0, 0)]), deck_id([4, 4])));
+    assert!(over(&with(&view, [at(60.0, 0)]), deck_id([4, 4])));
+    assert!(over(&with(&view, [at(0.0, 1)]), deck_id([4, 4])));
+}
+
+/// The field with a floor 96 above it on 3 × 3 tiles in the middle.
+fn house(projection: Projection) -> WorldView {
+    let mut view = field(projection);
+    let level = Level {
+        heights: HeightField::empty(),
+        elevation: 96,
+    };
+    view.levels.insert(1, Arc::new(level));
+    let tiles = (3..6).flat_map(|y| (3..6).map(move |x| [x, y]));
+    view.objects
+        .extend((700..).zip(tiles).map(|(id, tile)| WorldObject {
+            level: 1,
+            ..ground(id, tile)
+        }));
+    view
+}
+
+#[test]
+fn an_effect_belongs_to_its_level_and_a_cutaway_takes_it_along() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let mut view = house(projection);
+        let on = |level, tile| PlacedEffect {
+            level,
+            ..placed(spot(4.0), tile, 0.0)
+        };
+        // The last tile of the floor above.
+        assert!(!over(&with(&view, [on(0, [3.5, 3.5])]), 708));
+        assert!(over(&with(&view, [on(1, [5.5, 5.5])]), 708));
+
+        let shown = |view: &WorldView, effect| {
+            let scene = scene(&with(view, [effect]));
+            scene.particles().first().map(|one| one.color[3])
+        };
+        assert_eq!(shown(&view, on(1, [4.5, 4.5])), Some(255));
+        view.cutaway = Some(Cutaway {
+            tile: [4, 4],
+            level: 0,
+            opacity: 0.25,
+        });
+        assert_eq!(shown(&view, on(1, [4.5, 4.5])), Some(64));
+        // Beside the floor too, as walls are, but not farther off.
+        assert_eq!(shown(&view, on(1, [6.5, 4.5])), Some(64));
+        assert_eq!(shown(&view, on(1, [7.5, 4.5])), Some(255));
+        assert_eq!(shown(&view, on(0, [4.5, 4.5])), Some(255));
+        if let Some(cutaway) = &mut view.cutaway {
+            cutaway.opacity = 0.0;
+        }
+        assert_eq!(shown(&view, on(1, [4.5, 4.5])), None);
+
+        // Part of a roof on the level itself.
+        let mut view = field(projection);
+        view.objects.push(WorldObject {
+            overhead: true,
+            ..person(900, [4, 4])
+        });
+        view.cutaway = Some(Cutaway {
+            tile: [4, 4],
+            level: 0,
+            opacity: 0.0,
+        });
+        let roof = PlacedEffect {
+            overhead: true,
+            ..on(0, [4.5, 4.5])
+        };
+        assert_eq!(shown(&view, roof), None);
+        assert_eq!(shown(&view, on(0, [4.5, 4.5])), Some(255));
+    }
+}
+
+#[test]
+fn particles_show_over_tiles_in_sight_only() {
+    let mut view = field(ISOMETRIC);
+    let row = [
+        Visibility::Unseen,
+        Visibility::Remembered,
+        Visibility::Visible,
+    ];
+    let fog = FogField {
+        origin: [3, 4],
+        width: 3,
+        height: 1,
+        tiles: row.to_vec(),
+    };
+    let count = |view: &WorldView, x| {
+        scene(&with(view, [placed(spot(4.0), [x, 4.5], 0.0)]))
+            .particles()
+            .len()
+    };
+    view.fog.insert(0, Arc::new(fog));
+    assert_eq!([3.5, 4.5, 5.5].map(|x| count(&view, x)), [0, 0, 1]);
+}
+
+fn fountain(count: u32) -> EmitterSpec {
+    EmitterSpec {
+        from: EffectSource::Disc(1.0),
+        out: [0.1, 1.0],
+        rise: [40.0, 90.0],
+        pull: 90.0,
+        ground: Landing::Bounce(0.4),
+        ..EmitterSpec::new(Births::Burst { count, after: 0 }, [20_000, 20_000], 3.0)
+    }
+}
+
+#[test]
+fn less_of_an_effect_is_a_part_of_all_of_it() {
+    let mut view = with(&field(ISOMETRIC), [placed(fountain(500), [4.5, 4.5], 0.0)]);
+    let all = scene(&view).particles().to_vec();
+    assert_eq!(all.len(), 500);
+    view.effect_style.amount = 0.3;
+    let few = scene(&view).particles().to_vec();
+    assert!((100..200).contains(&few.len()), "{}", few.len());
+    assert!(few.iter().all(|one| all.contains(one)));
+    view.effect_style.amount = 0.0;
+    assert!(scene(&view).particles().is_empty());
+}
+
+#[test]
+fn too_many_particles_get_fewer_and_never_an_error() {
+    let view = field(ISOMETRIC);
+    // Forty thousand are asked for; one important effect is far off.
+    let many = || placed(fountain(4_000), [4.5, 4.5], 0.0);
+    let important = PlacedEffect {
+        importance: 1,
+        seed: 7,
+        ..placed(fountain(4_000), [1.5, 4.5], 0.0)
+    };
+    let alone = scene(&with(&view, [important.clone()]));
+    let effects = (0..9).map(|_| many()).chain([important]);
+    let all = scene(&with(&view, effects));
+    assert!(all.particles().len() <= MAXIMUM_SCENE_PARTICLES);
+    assert!(all.particles().len() > MAXIMUM_SCENE_PARTICLES * 9 / 10);
+    let count = |one: &Particle| all.particles().iter().filter(|other| *other == one).count();
+    assert!(
+        alone
+            .particles()
+            .iter()
+            .step_by(37)
+            .all(|one| count(one) > 0)
+    );
+
+    // A scene without room for their samples does without them.
+    let limits = SceneLimits {
+        maximum_raster_samples: 150_000,
+        ..SceneLimits::default()
+    };
+    let large = |importance, size| PlacedEffect {
+        importance,
+        ..placed(spot(size), [4.5, 4.5], 0.0)
+    };
+    let view = with(&view, [large(0, 200.0), large(1, 230.0), large(0, 9.0)]);
+    let some = compile(&view, limits).unwrap();
+    let mut halves: Vec<_> = some.particles().iter().map(|one| one.half[0]).collect();
+    halves.sort_unstable();
+    assert_eq!(halves, [9 * 4, 230 * 4]);
+}
+
+#[test]
+fn still_effects_show_one_moment_and_fade() {
+    let mut view = field(ISOMETRIC);
+    view.effect_style.still = true;
+    let fire = EmitterSpec {
+        rise: [30.0, 60.0],
+        ..EmitterSpec::new(
+            Births::PerSecond {
+                rate: 50.0,
+                after: 0,
+                lasts: None,
+            },
+            [500, 900],
+            9.0,
+        )
+    };
+    let at = |view: &WorldView, clock| {
+        let view = WorldView {
+            clock_millis: clock,
+            ..view.clone()
+        };
+        scene(&view).particles().to_vec()
+    };
+    let lasting = with(&view, [placed(fire.clone(), [4.5, 4.5], 0.0)]);
+    let first = at(&lasting, 0);
+    assert!(first.len() > 10);
+    assert_eq!(first, at(&lasting, 77_777));
+
+    let ending = PlacedEffect {
+        end_millis: Some(5_000),
+        ..placed(fire, [4.5, 4.5], 0.0)
+    };
+    let ending = with(&view, [ending]);
+    assert_eq!(at(&ending, 5_000), first);
+    let half = at(&ending, 5_450);
+    assert_eq!(half.len(), first.len());
+    assert!(half.iter().zip(&first).all(|(half, full)| {
+        half.center == full.center && half.color[3] == u8::midpoint(full.color[3], 1)
+    }));
+    assert!(at(&ending, 5_900).is_empty());
+
+    // One that ends by itself fades over its length.
+    let short = EmitterSpec::new(Births::Burst { count: 9, after: 0 }, [1_000, 1_000], 9.0);
+    let short = with(&view, [placed(short, [4.5, 4.5], 0.0)]);
+    let shown = [0, 500, 999, 1_000].map(|clock| at(&short, clock).first().map(|one| one.color[3]));
+    assert_eq!(shown, [Some(255), Some(128), None, None]);
+}
+
+#[test]
+fn lit_particles_take_the_light_of_their_tile() {
+    let mut view = field(ISOMETRIC);
+    view.lighting = Some(Lighting {
+        ambient: [0.5, 0.25, 1.0],
+        ..Lighting::default()
+    });
+    let color = |view: &WorldView, lit| {
+        let emitter = EmitterSpec {
+            lit,
+            color: vec![(0.0, [200, 200, 100, 255])],
+            ..spot(4.0)
+        };
+        let effect = placed(emitter, [4.5, 4.5], 0.0);
+        let scene = scene(&with(view, [effect]));
+        // Nothing is left of what was added to ask for the light.
+        assert_eq!(scene.quads().len(), 81);
+        scene.particles()[0].color
+    };
+    assert_eq!(color(&view, true), [100, 50, 100, 255]);
+    assert_eq!(color(&view, false), [200, 200, 100, 255]);
+    view.lights
+        .insert(1, Light::new([4.5, 4.5], 3.0, [1.0, 0.0, 0.0]));
+    let near = color(&view, true);
+    assert!(near[0] > 150 && near[1] == 50, "{near:?}");
+    let dark = AmbientField {
+        origin: [3, 3],
+        width: 3,
+        height: 3,
+        tiles: vec![[0; 3]; 9],
+    };
+    view.lights.clear();
+    view.ambient.insert(0, Arc::new(dark));
+    assert_eq!(color(&view, true), [0, 0, 0, 255]);
+    view.lighting = None;
+    assert_eq!(color(&view, true), [200, 200, 100, 255]);
+}
+
+#[test]
+fn pictures_come_from_the_effect_and_change_nothing_else() {
+    let view = field(ISOMETRIC);
+    let emitter = EmitterSpec {
+        shape: EmitterShape::Art {
+            name: "leaf".into(),
+            frames: 2,
+            millis: Some(100),
+        },
+        ..spot(16.0)
+    };
+    let frame = |x| TextureRect {
+        x,
+        y: 0,
+        width: 16,
+        height: 8,
+    };
+    let art = |frames: Vec<TextureRect>| {
+        let art = EffectArt {
+            texture: texture(9, 32, 8),
+            frames,
+        };
+        PlacedEffect {
+            art: Arc::new(BTreeMap::from([("leaf".into(), art)])),
+            start_millis: 900,
+            ..placed(emitter.clone(), [4.5, 4.5], 0.0)
+        }
+    };
+    let seen = scene(&with(&view, [art(vec![frame(0), frame(16)])]));
+    assert_eq!(seen.particles()[0].shape, ParticleShape::Art(frame(16)));
+    assert_eq!(seen.particles()[0].half, [64, 32]);
+    let texture = seen.particle_runs()[0].texture.unwrap();
+    assert_eq!(texture.resource_id, ResourceId(9));
+    assert_eq!(seen.quads(), scene(&view).quads());
+    for frames in [vec![frame(0)], vec![frame(0), frame(17)]] {
+        let bad = compile(&with(&view, [art(frames)]), SceneLimits::default());
+        assert_eq!(bad, Err(Error::InvalidValue));
+    }
+}
+
+#[test]
+fn a_refused_effect_leaves_the_world_as_it_was() {
+    let view = field(ISOMETRIC);
+    let good = || placed(spot(4.0), [4.5, 4.5], 0.0);
+    let at = |tile, height| PlacedEffect {
+        place: EffectPoint { tile, height }.into(),
+        ..good()
+    };
+    let bad = [
+        at([f64::NAN, 0.0], 0.0),
+        at([0.0, f64::INFINITY], 0.0),
+        at([0.0; 2], -1.0),
+        at([0.0; 2], f64::NAN),
+        PlacedEffect { level: 1, ..good() },
+        PlacedEffect {
+            surface: 1,
+            ..good()
+        },
+    ];
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let update = || WorldUpdate {
+        effects: BTreeMap::from([(1, Some(Arc::new(good())))]),
+        ..WorldUpdate::default()
+    };
+    world.frame(update(), view.camera, 0).unwrap();
+    let before = world.view();
+    for effect in bad {
+        let update = WorldUpdate {
+            effects: BTreeMap::from([(2, Some(Arc::new(effect)))]),
+            ..WorldUpdate::default()
+        };
+        let refused = world.frame(update, view.camera, 0);
+        assert_eq!(refused, Err(UpdateError::World(Error::InvalidValue)));
+    }
+    for amount in [-0.1, 1.1, f64::NAN] {
+        let update = WorldUpdate {
+            effect_style: Some(EffectStyle {
+                amount,
+                still: false,
+            }),
+            ..WorldUpdate::default()
+        };
+        assert!(world.frame(update, view.camera, 0).is_err());
+    }
+    let one = Arc::new(good());
+    let many = 0..=u32::try_from(MAXIMUM_WORLD_EFFECTS).unwrap();
+    let update = WorldUpdate {
+        effects: many.map(|id| (id, Some(Arc::clone(&one)))).collect(),
+        ..WorldUpdate::default()
+    };
+    let refused = world.frame(update, view.camera, 0);
+    let limit = Error::Scene(tilewright_scene::Error::LimitExceeded);
+    assert_eq!(refused, Err(UpdateError::World(limit)));
+    assert_eq!(world.view(), before);
+}
+
+struct Random(u64);
+
+impl Random {
+    fn roll(&mut self, sides: u32) -> u32 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut value = self.0;
+        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        u32::try_from((value ^ (value >> 31)) % u64::from(sides)).unwrap()
+    }
+
+    fn part(&mut self) -> f64 {
+        f64::from(self.roll(1_000)) / 1_000.0
+    }
+
+    fn emitter(&mut self) -> EmitterSpec {
+        let life = 100 + self.roll(2_000);
+        let births = if self.roll(2) == 0 {
+            Births::Burst {
+                count: 1 + self.roll(40),
+                after: self.roll(300),
+            }
+        } else {
+            Births::PerSecond {
+                rate: 1.0 + self.part() * 60.0,
+                after: self.roll(300),
+                lasts: (self.roll(2) == 0).then_some(500),
+            }
+        };
+        let least = -self.part() * 2.0;
+        EmitterSpec {
+            from: match self.roll(5) {
+                0 => EffectSource::Point,
+                1 => EffectSource::Disc(self.part()),
+                2 => EffectSource::Ring(self.part()),
+                3 => EffectSource::Line([self.part() * 2.0, -self.part(), 40.0]),
+                _ => EffectSource::Between,
+            },
+            height: self.part() * 60.0,
+            out: [least, least + self.part() * 4.0],
+            rise: [-20.0, self.part() * 90.0],
+            pull: self.part() * 100.0,
+            drag: self.part() * 3.0,
+            sway: Sway {
+                tiles: self.part(),
+                per_second: self.part() * 2.0,
+            },
+            spin: [-self.part(), self.part()],
+            ground: [Landing::End, Landing::Stay, Landing::Bounce(0.5)][self.roll(3) as usize],
+            shape: match self.roll(4) {
+                0 => EmitterShape::Spot,
+                1 => EmitterShape::Ring,
+                2 => EmitterShape::Streak { long: 4.0 },
+                _ => EmitterShape::Flake,
+            },
+            shine: vec![(0.0, self.part())],
+            lit: self.roll(2) == 0,
+            flat: self.roll(4) == 0,
+            carried: self.roll(2) == 0,
+            ..EmitterSpec::new(births, [life / 2, life], 1.0 + self.part() * 40.0)
+        }
+    }
+
+    fn effect(&mut self) -> PlacedEffect {
+        let emitters = (0..=self.roll(3)).map(|_| self.emitter()).collect();
+        let spec = EffectSpec {
+            emitters,
+            still_millis: self.roll(900),
+        };
+        let mut point = || EffectPoint {
+            tile: [self.part() * 11.0 - 1.0, self.part() * 11.0 - 1.0],
+            height: self.part() * 50.0,
+        };
+        let (at, to) = (point(), point());
+        let mut effect = PlacedEffect::new(Arc::new(Effect::new(&spec).unwrap()), at);
+        effect.place.to = (self.roll(2) == 0).then_some(to);
+        effect.level = i16::from(self.roll(4) == 0);
+        effect.surface = u16::from(effect.level == 0 && self.roll(4) == 0);
+        effect.overhead = self.roll(4) == 0;
+        effect.layer_rank = u16::try_from(self.roll(5)).unwrap();
+        effect.start_millis = u64::from(self.roll(3_000));
+        effect.end_millis = (self.roll(2) == 0).then(|| u64::from(self.roll(4_000)));
+        effect.seed = u64::from(self.roll(100));
+        effect.importance = u8::try_from(self.roll(3)).unwrap();
+        effect
+    }
+}
+
+#[test]
+fn every_particle_is_within_the_reach_it_is_left_out_by() {
+    let mut random = Random(11);
+    // A view so large that only the reach could leave anything out, and one
+    // so small that it does.
+    for _ in 0..300 {
+        let mut view = field(ISOMETRIC);
+        view.clock_millis = u64::from(random.roll(4_000));
+        let effect = random.effect();
+        let effect = PlacedEffect {
+            level: 0,
+            surface: 0,
+            ..effect
+        };
+        view.camera.center = effect.place.at.tile;
+        let wide = scene(&with(&view, [effect.clone()]));
+        // Move it off by whole pixels, 100 to a side.
+        let tiles = [[4.0, 4.0], [-4.0, -4.0], [4.0, -4.0], [-4.0, 4.0]];
+        let away = tiles[random.roll(4) as usize];
+        view.camera.center = [0, 1].map(|axis| effect.place.at.tile[axis] + away[axis]);
+        view.camera.width = 200;
+        view.camera.height = 100;
+        let near = scene(&with(&view, [effect]));
+        let [x, y] = away;
+        #[allow(clippy::cast_possible_truncation)]
+        let shift = [(x - y) * 24.0 + 220.0, (x + y) * 12.0 + 190.0].map(|by| by as i32 * 8);
+        let expected = wide.particles().iter().filter(|one| {
+            let center = [0, 1].map(|axis| one.center[axis] - shift[axis]);
+            let moved = Particle { center, ..**one };
+            let [from, to] = moved.pixel_bounds(200, 100);
+            from[0] < to[0] && from[1] < to[1]
+        });
+        // The wide view may itself leave out what the near one shows.
+        assert!(near.particles().len() >= expected.count());
+    }
+}
+
+/// Every kind of view the order knows, with random effects.
+fn random_view(random: &mut Random, projection: Projection) -> WorldView {
+    let mut view = bridge(projection);
+    let upper = house(projection);
+    view.levels = upper.levels;
+    let floors = upper.objects.into_iter().filter(|object| object.level == 1);
+    view.objects.extend(floors);
+    view.stretch = Stretch {
+        rule: CornerRule::Max,
+        cliff_threshold: Some(12),
+        linked_corners: true,
+        ..Stretch::default()
+    };
+    let heights = (0..81).map(|_| Some(i32::try_from(random.roll(4) * 8).unwrap()));
+    view.heights = HeightField {
+        origin: [0, 0],
+        width: 9,
+        height: 9,
+        heights: heights.collect(),
+    };
+    for id in 0..8 {
+        let tile = [0, 1].map(|_| i64::from(random.roll(9)));
+        view.objects.push(person(900 + id, tile));
+    }
+    view.effects = (0..12).map(|id| (id, Arc::new(random.effect()))).collect();
+    view.objects.sort_by_key(|object| object.semantic_id);
+    view
+}
+
+#[test]
+fn a_kept_world_with_effects_is_a_fresh_one_bit_for_bit() {
+    for (seed, projection) in [(1, ISOMETRIC), (2, TOP_DOWN)] {
+        let mut random = Random(seed);
+        let view = random_view(&mut random, projection);
+        let mut camera = view.camera;
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        let mut update = WorldUpdate {
+            heights: Some(view.heights),
+            stretch: Some(view.stretch),
+            ground_layer_ranks: Some(view.ground_layer_ranks),
+            levels: view
+                .levels
+                .into_iter()
+                .map(|(id, one)| (id, Some(one)))
+                .collect(),
+            surfaces: view
+                .surfaces
+                .into_iter()
+                .map(|(id, one)| (id, Some(one)))
+                .collect(),
+            effects: view
+                .effects
+                .into_iter()
+                .map(|(id, one)| (id, Some(one)))
+                .collect(),
+            ..WorldUpdate::default()
+        };
+        for object in view.objects {
+            update.put(object);
+        }
+        let mut particles = 0;
+        for step in 0..150 {
+            let clock = u64::from(random.roll(5_000));
+            let kept = world.frame(update, camera, clock).unwrap();
+            assert_eq!(kept, scene(&world.view()), "{projection:?}, step {step}");
+            particles += kept.particles().len();
+            update = WorldUpdate::default();
+            match random.roll(8) {
+                0 | 1 => {
+                    let effect = random.effect();
+                    let change = (random.roll(3) > 0).then(|| Arc::new(effect));
+                    update.effects.insert(random.roll(12), change);
+                }
+                2 => camera.center = [0, 1].map(|_| random.part() * 9.0),
+                3 => {
+                    let tile = [0, 1].map(|_| i64::from(random.roll(9)));
+                    update.put(person(900 + random.roll(8), tile));
+                }
+                4 => {
+                    update.cutaway = Some((random.roll(3) > 0).then_some(Cutaway {
+                        tile: [4, 4],
+                        level: 0,
+                        opacity: 0.5,
+                    }));
+                }
+                5 => {
+                    let lighting = Lighting {
+                        ambient: [0.5, 0.4, 0.6],
+                        ..Lighting::default()
+                    };
+                    update.lighting = Some((random.roll(3) > 0).then_some(lighting));
+                    let light = Light::new([3.5, 4.5], 4.0, [1.0, 0.8, 0.4]);
+                    update.lights.insert(1, Some(light));
+                }
+                6 => {
+                    update.effect_style = Some(EffectStyle {
+                        amount: random.part().max(0.3),
+                        still: random.roll(4) == 0,
+                    });
+                }
+                _ => {
+                    let tiles = (0..81).map(|_| {
+                        if random.roll(4) == 0 {
+                            Visibility::Remembered
+                        } else {
+                            Visibility::Visible
+                        }
+                    });
+                    let fog = FogField {
+                        origin: [0, 0],
+                        width: 9,
+                        height: 9,
+                        tiles: tiles.collect(),
+                    };
+                    let fog = (random.roll(3) > 0).then(|| Arc::new(fog));
+                    update.fog.insert(0, fog);
+                }
+            }
+        }
+        assert!(particles > 3_000, "{particles}");
+    }
+}

@@ -6,6 +6,7 @@
 mod atlas;
 mod corpus;
 mod crowd;
+mod effects;
 #[cfg(test)]
 mod ground_first;
 mod particles;
@@ -27,6 +28,7 @@ pub use crowd::{
     CROWD_ATLAS_ID, CROWD_FRAME, CROWD_LAYER_IDS, CROWD_SHEET, CROWD_TILE, CROWD_TILES_ID, Crowd,
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
 };
+pub use effects::effects_world_scene;
 pub use particles::{art_and_quad_scenes, particles_scene};
 pub use surfaces::surfaces_world_scene;
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
