@@ -149,8 +149,8 @@ part of the world, under its bloom, vignette and grade.
 - `shine` at 255 adds the colour to what is behind it, and at 0 covers that.
   Between them it does some of both, so fire can turn into smoke.
 - `shape` is `Spot`, `Ring`, `Streak`, `Flake`, or `Art`: a rectangle of the run's
-  texture, sampled as `Nearest`. Art shows the pixels that a quad of the same
-  size in the same place would.
+  texture, sampled as `Nearest`. Art that is not turned shows the pixels that a
+  quad of the same size in the same place would.
 
 A shape is looked at in the middle of each pixel. A tiny one that moves would
 blink as it passes between them, so one with a half below the least for its shape
@@ -159,10 +159,13 @@ in all. `Particle::drawn` gives that form, which every renderer uses.
 
 | Shape | Least half, in eighths of a pixel | What it adds over the places in a pixel |
 | --- | --- | --- |
-| `Spot` | 8 | 0.85 to 1.15 of the mean |
-| `Streak` | 10 long, 8 wide | 0.8 to 1.25 |
-| `Ring` | 16 | 0.8 to 1.3 |
+| `Spot` | 8 | 0.8 to 1.2 of the mean |
+| `Streak` | 10 long, 8 wide | 0.7 to 1.3 |
+| `Ring` | 16 | 0.7 to 1.35 |
 | `Flake` | 24 | 0.5 to 2 |
+
+The table is for opaque particles and leaves rounding aside: the fainter and
+smaller one is, the coarser its steps are.
 
 So a flake under about 6 pixels across is drawn faint: use `Spot` for small snow.
 Art keeps its size, and art smaller than a pixel may blink as a quad does.
