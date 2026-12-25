@@ -413,7 +413,8 @@ never depends on the order of earlier updates.
   Seen from above, whatever lies under a higher surface draws right before the
   ground of the lowest one above it, and each surface's ground draws whole;
   everything else on the level follows row by row. A surface that only passes
-  beside somebody never covers them, nor does ground anybody on it.
+  beside somebody covers them only if a lower one lies above them, and ground
+  never covers anybody on it.
 
   Isometric ground here means ground-anchored art, whatever its layer rank;
   `ground_layer_ranks` still applies only to top-down. Some art still reaches
