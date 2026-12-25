@@ -41,6 +41,7 @@ pub(crate) fn dark() -> WorldView {
         ground_layer_ranks: 2,
         levels: BTreeMap::new(),
         surfaces: BTreeMap::new(),
+        cut_at_floors: false,
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: crate::FogStyle::default(),
@@ -824,20 +825,36 @@ fn wide_standing_art_takes_the_light_along_its_front() {
         ..WorldObject::new(id, [4, 4], 5, Anchor::Standing, texture(96, 80))
     });
     let scene = scene(&view);
-    let halves: Vec<&Quad> = scene
-        .quads()
-        .iter()
-        .filter(|quad| quad.semantic_id == id)
-        .collect();
-    let [left, right] = halves[..] else {
-        panic!("{} quads", halves.len());
+    let quads = scene.quads().iter();
+    let parts: Vec<&Quad> = quads.filter(|quad| quad.semantic_id == id).collect();
+    // The corner of the art at a place on screen, with its light there.
+    let corner = |at: [f32; 2]| {
+        let corners = parts.iter().flat_map(|quad| {
+            let light = quad.light.unwrap();
+            (0..4).map(move |corner| (quad.positions[corner], light.at[corner], light))
+        });
+        let (_, at, light) = corners.into_iter().find(|corner| corner.0 == at).unwrap();
+        (at, light)
     };
-    // They meet, and so do their art and light.
-    assert_eq!(left.positions[1], right.positions[0]);
-    assert_eq!(left.uvs[1], right.uvs[0]);
-    assert_eq!(left.positions[1][0] - left.positions[0][0], 48.0);
-    let (left, right) = (left.light.unwrap(), right.light.unwrap());
-    assert_eq!(left.at[1], right.at[0]);
+    let bound = |axis: usize, most: bool| {
+        let values = parts
+            .iter()
+            .flat_map(|quad| quad.positions)
+            .map(|at| at[axis]);
+        values
+            .reduce(|a, b| if (a > b) == most { a } else { b })
+            .unwrap()
+    };
+    let (left, right, foot) = (bound(0, false), bound(0, true), bound(1, true));
+    assert_eq!(right - left, 96.0);
+    // The two halves of the art meet at its middle and share the light there.
+    let ends = [left, left + 48.0, right].map(|x| corner([x, foot]));
+    let half = |from: usize| {
+        let mut light = ends[2 * from].1;
+        (light.at[3], light.at[2]) = (ends[from].0, ends[from + 1].0);
+        light
+    };
+    let (left, right) = (half(0), half(1));
     // All across the foot, light falls on it.
     let field = scene.light().unwrap();
     for light in [left, right] {

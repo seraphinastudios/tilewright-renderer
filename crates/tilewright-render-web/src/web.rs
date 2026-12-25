@@ -1192,6 +1192,12 @@ impl WebWorld {
         self.staged.borrow_mut().ground_layer_ranks = Some(ranks);
     }
 
+    /// Stages whether floors cut off what stands under them.
+    #[wasm_bindgen(js_name = setCutAtFloors)]
+    pub fn set_cut_at_floors(&self, on: bool) {
+        self.staged.borrow_mut().cut_at_floors = Some(on);
+    }
+
     /// Stages the background colour.
     #[wasm_bindgen(js_name = setClearColor)]
     pub fn set_clear_color(&self, red: f32, green: f32, blue: f32, alpha: f32) {

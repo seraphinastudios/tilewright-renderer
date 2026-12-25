@@ -33,6 +33,7 @@ import {
   lightFromSky,
   lightStoreys,
   litWorld,
+  storeyCutWorld,
   surfacesWorld,
   terrainWorld,
   topDownWorld,
@@ -397,6 +398,11 @@ async function run() {
   picking.road = renderer.pick(132, 112 - 48);
   picking.below = renderer.pick(144 - 12, 112 + 66);
 
+  renderer.resize(256, 192);
+  renderer.submitWorld(storeyCutWorld(renderer, textures));
+  const cut = await comparison(renderer);
+  picking.cut = picks(renderer);
+
   renderer.resize(224, 192);
   const joined = [];
   const slopes = hillside(renderer, textures.get(101));
@@ -462,6 +468,7 @@ async function run() {
     terrain,
     joined,
     surfaces,
+    cut,
     lit,
     storeys,
     sky,

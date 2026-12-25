@@ -1798,17 +1798,22 @@ pub(crate) const fn level_name(index: usize) -> u16 {
     index as u16 * 3
 }
 
-/// The level that [`level_name`] named, and which of its light counts, given how
-/// high its storeys are. A top of a wall above that of its storey is as any face.
-fn level_of(light: &QuadLight, storeys: &[(i16, f64)], tall: &[f32]) -> (i16, Part) {
-    let index = usize::from(light.level / 3);
-    let within = |at: &[f32; 3]| at[2] <= tall[index] * (1.0 + 1.0e-5);
+/// The level that [`level_name`] named, and which of its light counts.
+fn level_of(light: &QuadLight, storeys: &[(i16, f64)]) -> (i16, Part) {
     let part = match light.level % 3 {
         1 => Part::Faced,
-        2 if tall[index] > 0.0 && light.at.iter().all(within) => Part::Tops,
+        2 => Part::Tops,
         _ => Part::All,
     };
-    (storeys[index].0, part)
+    (storeys[usize::from(light.level / 3)].0, part)
+}
+
+/// Whether the light at a face's corners lies within its storey, given how high
+/// storeys are ([`tall`]). A top of a wall above that is as any face. This is for
+/// whole faces: the pieces of one that is cut show what all of it does.
+pub(crate) fn within_storey(light: &QuadLight, tall: &[f32]) -> bool {
+    let tall = tall[usize::from(light.level / 3)];
+    tall > 0.0 && light.at.iter().all(|at| at[2] <= tall * (1.0 + 1.0e-5))
 }
 
 /// How high the walls of each level reach, in units of the height at which
@@ -1816,9 +1821,13 @@ fn level_of(light: &QuadLight, storeys: &[(i16, f64)], tall: &[f32]) -> (i16, Pa
 /// nor with more levels than a field has layers for if all of them showed tops
 /// of walls: what is in view must not decide how those look.
 #[allow(clippy::cast_possible_truncation)]
-fn tall(view: &WorldView, storeys: &[(i16, f64)], fade_height: f32) -> Vec<f32> {
-    let full = f64::from(fade_height).max(1.0);
-    let parts = 2 + usize::from(view.lighting.is_some_and(|lighting| lighting.facing));
+pub(crate) fn tall(view: &WorldView) -> Vec<f32> {
+    let Some(lighting) = view.lighting else {
+        return Vec::new();
+    };
+    let storeys = storeys(view);
+    let full = f64::from(lighting.fade_height).max(1.0);
+    let parts = 2 + usize::from(lighting.facing);
     let room = storeys.len() * parts <= MAXIMUM_LIGHT_LEVELS as usize;
     let height = |index: usize| {
         let Some(sky) = view.sky.filter(|_| room) else {
@@ -1943,7 +1952,7 @@ struct Extent {
 }
 
 impl Extent {
-    fn new(quads: &[Quad], storeys: &[(i16, f64)], tall: &[f32]) -> Self {
+    fn new(quads: &[Quad], storeys: &[(i16, f64)]) -> Self {
         let mut extent = Self {
             levels: Vec::new(),
             faced: Vec::new(),
@@ -1957,7 +1966,7 @@ impl Extent {
             }
         };
         for light in quads.iter().filter_map(|quad| quad.light) {
-            let (number, part) = level_of(&light, storeys, tall);
+            let (number, part) = level_of(&light, storeys);
             add(&mut extent.levels, number);
             match part {
                 Part::All => {}
@@ -1996,14 +2005,14 @@ pub(crate) fn light_quads(
         return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
     }
     let storeys = storeys(view);
-    let tall = tall(view, &storeys, lighting.fade_height);
+    let tall = tall(view);
     let Extent {
         levels,
         faced,
         topped,
         mut first,
         mut end,
-    } = Extent::new(quads, &storeys, &tall);
+    } = Extent::new(quads, &storeys);
     if levels.is_empty() {
         return Ok(None);
     }
@@ -2042,7 +2051,7 @@ pub(crate) fn light_quads(
         let Some(light) = &mut quad.light else {
             continue;
         };
-        let (number, part) = level_of(light, &storeys, &tall);
+        let (number, part) = level_of(light, &storeys);
         let place = |levels: &[i16]| levels.binary_search(&number).unwrap_or(0);
         if part == Part::Tops {
             // From the ground's light to that above the walls, evenly.

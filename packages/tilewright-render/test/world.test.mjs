@@ -31,6 +31,7 @@ function subject(options = {}, bundle = 'world') {
       'setAmbient',
       'setCamera',
       'setClearColor',
+      'setCutAtFloors',
       'setFog',
       'setGroundRanks',
       'setHeights',
@@ -106,6 +107,17 @@ test('corners are linked only when asked to', () => {
   assert.deepEqual(sent(), ['setStretch', true, 0, 8, false, 1]);
 });
 
+test('cutting at floors reaches the bindings', () => {
+  const { world, submit } = subject({ cutAtFloors: true });
+  const sent = () => submit(0).filter(([name]) => name === 'setCutAtFloors');
+  assert.deepEqual(sent(), [['setCutAtFloors', true]]);
+  assert.deepEqual(sent(), []);
+  world.setCutAtFloors(true).setCutAtFloors(false);
+  assert.deepEqual(sent(), [['setCutAtFloors', false]]);
+  refused(() => world.setCutAtFloors(1), 'invalid-argument');
+  refused(() => subject({ cutAtFloors: 'yes' }), 'invalid-argument');
+});
+
 test('surfaces reach the bindings, and objects name theirs', () => {
   const { world, submit } = subject();
   const road = { origin: [1, -2], width: 2, height: 1, values: [8, null] };
@@ -178,6 +190,7 @@ test('a field updated to undefined goes back to its default', () => {
     pickable: false,
     level: 1,
     overhead: true,
+    underfoot: true,
     emissive: true,
     shadow: { height: 20 },
     contact: {},
@@ -187,6 +200,16 @@ test('a field updated to undefined goes back to its default', () => {
   assert.notDeepEqual(sent(), plain);
   world.update(1, Object.fromEntries(Object.keys(more).map((name) => [name, undefined])));
   assert.deepEqual(sent(), plain);
+});
+
+test('what others stand on is bit 13', () => {
+  const { world, submit } = subject();
+  const sent = () => submit(0).find(([name]) => name === 'change')[1].slice();
+  const flags = () => new DataView(sent().buffer).getUint32(4, true);
+  world.put(tree(1));
+  const plain = flags();
+  world.update(1, { underfoot: true });
+  assert.equal(flags() ^ plain, 1 << 13);
 });
 
 test('pivots follow the frames, and only where one is set', () => {
