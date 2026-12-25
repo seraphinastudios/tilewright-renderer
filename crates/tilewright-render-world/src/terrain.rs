@@ -65,6 +65,7 @@ impl CliffArt {
             texture: self.texture,
             rect: self.rect,
             millis: 0,
+            pivot: None,
         }
     }
 }

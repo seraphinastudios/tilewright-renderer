@@ -36,6 +36,7 @@ mod tests {
             "world-light-storeys",
             "world-light-sky",
             "world-contact",
+            "world-pivot",
             "world-bloom",
             "world-water",
             "world-grade",
