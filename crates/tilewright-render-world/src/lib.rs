@@ -1216,9 +1216,10 @@ type Pieces = (Vec<Part>, Vec<Quad>);
 /// Projects a view's draws into a scene.
 ///
 /// With `check`, every frame of every animation is checked and charged as if
-/// it were in view, as [`compile`] promises. A retained world passes `false`
-/// when only the camera centre or the clock has moved since a checked frame:
-/// neither changes what those checks see.
+/// it were in view, as [`compile`] promises, with what is kept there of the
+/// charges for cut art. A retained world passes `None` when only the camera
+/// centre or the clock has moved since a checked frame: neither changes what
+/// those checks see.
 #[allow(clippy::too_many_lines)]
 fn emit_scene(
     view: &WorldView,

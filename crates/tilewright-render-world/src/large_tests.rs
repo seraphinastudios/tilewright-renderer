@@ -149,8 +149,10 @@ fn strips_draw_after_the_ground_under_them_and_before_what_rises_in_front() {
     assert!(covers(&quads(&view), 100 + 11, 1)[0]);
     let all = quads(&view);
     let raised = all.iter().find(|quad| quad.semantic_id.0 == 111).unwrap();
-    for quad in all.iter().filter(|quad| quad.semantic_id.0 == 1) {
-        if (middle(quad)[0] - middle(raised)[0]).abs() < 13.0 && quad.part < 0x0802 {
+    let mut parts: Vec<_> = all.iter().filter(|quad| quad.semantic_id.0 == 1).collect();
+    parts.sort_by_key(|quad| quad.part);
+    for quad in &parts[..2] {
+        if (middle(quad)[0] - middle(raised)[0]).abs() < 13.0 {
             assert!(raised.painter_order > quad.painter_order);
         }
     }

@@ -1045,6 +1045,16 @@ mod tests {
             SceneBundle::from_quads(1, 0, viewport(), [0.0; 4], named(count + 1), limits),
             Err(super::Error::LimitExceeded)
         );
+        // Revisions of one resource are textures of their own.
+        let revisions = named(count + 1).map(|quad| Quad {
+            resource_id: ResourceId(1),
+            resource_revision: quad.resource_id.0,
+            ..quad
+        });
+        assert_eq!(
+            SceneBundle::from_quads(1, 0, viewport(), [0.0; 4], revisions, limits),
+            Err(super::Error::LimitExceeded)
+        );
         // Collection stops at the first identity past the bound, even for an
         // unbounded input under permissive limits.
         let open = SceneLimits {

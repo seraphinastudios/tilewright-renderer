@@ -3216,17 +3216,17 @@ mod tests {
             let stored: [(Vec<u8>, _); 2] =
                 [[250, 0, 0, 255], second].map(|color| texture_envelope(1, 1, &[color]));
             let digests = stored.each_ref().map(|(_, digest)| *digest);
-            for (id, (bytes, _)) in (1..).zip(stored) {
-                provider.insert(ResourceId(id), 1, bytes).unwrap();
+            for (revision, (bytes, _)) in (1..).zip(stored) {
+                provider.insert(ResourceId(1), revision, bytes).unwrap();
             }
-            // A pixel each, of the textures 1, 1, 2, 2 and so on down the rows.
+            // A pixel each, of the revisions 1, 1, 2, 2 and so on down the rows.
             let quads = (0..16_u16).map(|at| {
                 let texture = usize::from(at / 2 % 2);
                 let [x, y] = [at % 4, at / 4].map(f32::from);
                 tilewright_scene::Quad {
                     semantic_id: tilewright_scene::SemanticId(u32::from(at) + 1),
                     painter_order: at.into(),
-                    resource_id: ResourceId(texture as u64 + 1),
+                    resource_revision: texture as u64 + 1,
                     resource_digest: digests[texture],
                     frame: None,
                     positions: [[x, y], [x + 1.0, y], [x + 1.0, y + 1.0], [x, y + 1.0]],
@@ -3255,6 +3255,79 @@ mod tests {
         // Removed and stored again with other pixels.
         assert_eq!(draw([0, 0, 230, 255]), (1, 3));
         assert_eq!(draw([0, 240, 0, 255]), (0, 3));
+    }
+
+    #[test]
+    fn a_quad_beside_one_of_almost_the_same_texture_needs_its_own() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(4, 4)) else {
+            eprintln!("skipping GPU texture test: no supported adapter");
+            return;
+        };
+        let (bytes, digest) = tilewright_render_testkit::texture_envelope(1, 1, &[[9, 9, 9, 255]]);
+        let provider = tilewright_render_testkit::FakeResourceProvider::default();
+        let id = tilewright_scene::ResourceId(1);
+        provider.insert(id, 1, bytes).unwrap();
+        let provider = std::sync::Arc::new(provider);
+        let stored = tilewright_scene::Quad {
+            resource_digest: digest,
+            ..Large::new().quad(1, 0)
+        };
+        let next = tilewright_scene::Quad {
+            part: 1,
+            painter_order: 2,
+            ..stored
+        };
+        let mut draw = |next| {
+            let scene = tiny_scene(vec![stored, next]);
+            let resources = provider.clone();
+            renderer.render(RenderRequest {
+                scene: &scene,
+                resources,
+            })
+        };
+        assert!(draw(next).is_ok());
+        for other in [
+            tilewright_scene::Quad {
+                resource_revision: 2,
+                ..next
+            },
+            tilewright_scene::Quad {
+                resource_digest: tilewright_scene::Digest256([1; 32]),
+                ..next
+            },
+        ] {
+            let refused = draw(other);
+            assert!(matches!(
+                refused,
+                Err(tilewright_render_api::Error::Resource(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn neighbours_that_share_a_texture_leave_their_own_marks() {
+        use tilewright_scene::{Quad, Reveal};
+        let (bytes, digest) = tilewright_render_testkit::texture_envelope(1, 1, &[[9, 9, 9, 255]]);
+        let provider = tilewright_render_testkit::FakeResourceProvider::default();
+        let id = tilewright_scene::ResourceId(1);
+        provider.insert(id, 1, bytes).unwrap();
+        let first = Large::new().quad(1, 0);
+        // A copy shows on what covers its original, and not on the original.
+        let quads = [Reveal::Seen, Reveal::None, Reveal::Copy].into_iter();
+        let quads = (0_u16..).zip(quads).map(|(at, reveal)| {
+            let right = [4.0, 2.0, 4.0][usize::from(at)];
+            Quad {
+                part: at,
+                painter_order: at.into(),
+                resource_digest: digest,
+                positions: [[0.0, 0.0], [right, 0.0], [right, 4.0], [0.0, 4.0]],
+                color: [1.0, 1.0, 1.0, 0.5],
+                pickable: false,
+                reveal,
+                ..first
+            }
+        });
+        assert_matches_reference(&tiny_scene(quads.collect()), &std::sync::Arc::new(provider));
     }
 
     #[test]
