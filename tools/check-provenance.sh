@@ -46,13 +46,14 @@ jq -e --slurpfile font crates/tilewright-render-ui/assets/manifest.json '
       else .name == "ui-solid" and .width == 1 and .height == 1 and .license == "MIT" end)
     and all(["sha256", "source", "author", "license", "transformation", "notice"][];
       . as $key | $resource[$key] == $asset[$key]))
-  and (.cases | length == 23)
+  and (.cases | length == 24)
   and (.cases | map(.name) | length == (unique | length))
   and all(.cases[];
     .width > 0 and .height > 0
     and (.clock_millis | type == "number" and . >= 0 and . == floor)
     and .maximum_rgba_channel_difference ==
-      (if .name == "structural-fog-ui" or .name == "shared-ui-dpi-125" then 2 else 1 end)
+      (if .name == "structural-fog-ui" or .name == "shared-ui-dpi-125" then 2
+       elif .name == "particles" then 0 else 1 end)
     and .performance.maximum_cpu_micros > 0
     and .performance.quad_count > 0
     and .performance.resource_requests > 0

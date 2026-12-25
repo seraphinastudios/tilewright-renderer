@@ -8,9 +8,9 @@ use tilewright_render_testkit::{
     ATLAS_ID, ReferenceRenderer, atlas_digest, atlas_provider, atlas_scene, bloom_world_scene,
     contact_world_scene, corpus_maximum_rgba_channel_difference, dense_scene, faces_world_scene,
     facing_world_scene, fog_world_scene, grade_world_scene, iso_world_scene, levels_world_scene,
-    lit_world_scene, offscreen_target, shapes_world_scene, shared_ui_provider, shared_ui_scene,
-    show_through_world_scene, sky_world_scene, storeys_world_scene, structural_scene,
-    synthetic_digest, synthetic_provider, synthetic_scene, terrain_world_scene,
+    lit_world_scene, offscreen_target, particles_scene, shapes_world_scene, shared_ui_provider,
+    shared_ui_scene, show_through_world_scene, sky_world_scene, storeys_world_scene,
+    structural_scene, synthetic_digest, synthetic_provider, synthetic_scene, terrain_world_scene,
     top_down_world_scene, water_world_scene, world_provider, world_texture,
 };
 use tilewright_scene::{Digest256, SceneBundle};
@@ -70,7 +70,7 @@ fn print_resources() {
 type Case = (&'static str, SceneBundle, u64, Resources);
 
 #[allow(clippy::too_many_lines)] // A list.
-fn cases() -> Result<[Case; 23], tilewright_scene::Error> {
+fn cases() -> Result<[Case; 24], tilewright_scene::Error> {
     Ok([
         (
             "overlap-square",
@@ -196,6 +196,12 @@ fn cases() -> Result<[Case; 23], tilewright_scene::Error> {
             "atlas-layered-characters",
             atlas_scene(112, 64)?,
             200_000,
+            Resources::Atlas,
+        ),
+        (
+            "particles",
+            particles_scene(200, 120)?,
+            500_000,
             Resources::Atlas,
         ),
         (

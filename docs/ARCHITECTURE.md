@@ -36,7 +36,8 @@ up to the same 8,192 bound; targets and textures beyond the device's bound are
 rejected with a typed error. All float inputs must be finite; color channels are
 within 0–1; zero identities/revisions and all-zero digests are rejected. Each
 (semantic ID, part) pair is unique, so one object may own several quads, and a
-scene names at most 4,096 distinct textures. Sorting is stable by layer, depth,
+scene names at most 4,096 distinct textures and holds at most 32,768
+[particles](SCENE.md#particles), whose bounds count as raster samples too. Sorting is stable by layer, depth,
 painter order, semantic ID, then part.
 
 ## Quads, rasterisation and effects
@@ -514,6 +515,11 @@ groups are created only on cache misses, and consecutive quads of one texture
 with the same sampling, such as layered characters drawn from one atlas, share
 a draw call whether they draw the whole texture or different frames.
 
+Particles take 32 bytes each in a buffer of their own, and a draw call for each
+run. Their shader, pipeline and buffer are made when a scene first has some; a
+scene without any does no extra work. Runs split the batches of the quads around
+them.
+
 The following historical fill-cost measurements describe the 0.3 sampling
 implementation, before staged RGBA8 sampling and physical-coordinate UVs.
 Current performance evidence must be measured for the new implementation.
@@ -558,7 +564,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 10; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 11; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change
