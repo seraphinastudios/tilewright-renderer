@@ -9,15 +9,18 @@
 )]
 
 use super::{
-    Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, Error, FogField, GlowEffect,
-    HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection, RetainedWorld, Visibility,
-    WorldObject, WorldUpdate, WorldView, compile,
+    Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, EffectStyle, Error, FogField, FogStyle,
+    GlowEffect, HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection, RetainedWorld,
+    UpdateError, Visibility, WorldObject, WorldUpdate, WorldView, compile,
     face_tests::south,
     tests::{field, texture},
 };
-use crate::storeys::Charges;
+use crate::{
+    repair::{MOST, REPAIRED},
+    storeys::Charges,
+};
 use std::sync::Arc;
-use tilewright_scene::{Quad, Sampling, SceneLimits, SemanticId};
+use tilewright_scene::{MAXIMUM_SCENE_TEXTURES, Quad, Sampling, SceneLimits, SemanticId};
 
 const LIMIT: Error = Error::Scene(tilewright_scene::Error::LimitExceeded);
 const STOREY: i32 = 48;
@@ -1827,6 +1830,7 @@ fn a_kept_town_is_a_fresh_one_whatever_changes() {
             let view = world.view();
             let fresh = compile(&view, SceneLimits::default()).unwrap();
             assert!(scene == fresh, "{what}");
+            world.assert_order(&what);
             if view.cut_at_floors {
                 cut += usize::from(scene.quads() != uncut(&view));
             }
@@ -1836,6 +1840,297 @@ fn a_kept_town_is_a_fresh_one_whatever_changes() {
         }
     }
     assert!(cut > 1_000, "{cut}");
+}
+
+/// Somebody after a step: elsewhere, or with other art, frames, sorting or
+/// strength, but on the same surface.
+fn step(numbers: &mut Numbers, projection: Projection, known: &WorldObject) -> WorldObject {
+    let mut next = known.clone();
+    for axis in 0..2 {
+        next.tile[axis] = (next.tile[axis] + i64::from(numbers.below(3)) - 1).clamp(0, 6);
+    }
+    next.offset_px = [0; 2].map(|_| numbers.below(32) as f32 - 16.0);
+    match numbers.below(8) {
+        0 => next.sub_layer = i16::try_from(numbers.below(5)).unwrap() - 2,
+        1 => next.layer_rank = 1 + u16::try_from(numbers.below(4)).unwrap(),
+        2 => {
+            let id = 20 + u64::from(numbers.below(9));
+            let size = [20 + numbers.below(60), 40 + numbers.below(60)];
+            let art = texture(id, size[0], size[1]);
+            next.animation.frames = vec![AnimationFrame::whole(art, 100)];
+            if numbers.one_in(2) {
+                let art = texture(30, 90, 50);
+                next.animation.frames.push(AnimationFrame::whole(art, 100));
+            }
+        }
+        3 => next.z = 6 * i32::try_from(numbers.below(4)).unwrap(),
+        4 => next.double_draw = numbers.one_in(2),
+        5 => next.alpha = [0.4, 1.0][numbers.below(2) as usize],
+        6 => next.show_through = [0.0, 0.5][numbers.below(2) as usize],
+        _ => {}
+    }
+    // Not everything goes together with faces, or seen from above.
+    let ok = super::object_ok(&next, projection, SceneLimits::default());
+    if ok {
+        next
+    } else {
+        step(numbers, projection, known)
+    }
+}
+
+/// Uneven ground, some walls and people; and unless it is `flat`, a deck and
+/// floors.
+fn crowd(numbers: &mut Numbers, flat: bool, top_down: bool) -> WorldView {
+    let people = 1..40;
+    let mut objects: Vec<_> = people.map(|id| anything(numbers, id)).collect();
+    let tiles = (0..7).flat_map(|x| (0..7).map(move |y| [x, y]));
+    for (id, tile) in (100..).zip(tiles) {
+        let mut ground = floor(id, tile);
+        ground.level = 0;
+        ground.double_draw = numbers.one_in(6);
+        objects.push(ground);
+        if tile[0] < 5 && tile[1] < 5 && numbers.one_in(2) {
+            objects.push(WorldObject {
+                sub_layer: 1,
+                ..deck(id + 100, tile)
+            });
+        }
+    }
+    if flat {
+        // Where nothing lies above, art may draw twice.
+        objects.retain(|object| object.level == 0 && object.surface == 0);
+        for object in &mut objects {
+            if object.anchor == Anchor::Standing {
+                let whole = object.alpha >= 1.0 && object.faces.is_empty();
+                object.double_draw = whole && !object.overhead;
+            }
+        }
+    }
+    if top_down {
+        // Faces and shadows are for the other projection.
+        objects.retain(|object| object.faces.is_empty());
+    }
+    let mut view = view(objects);
+    let mut uneven = |size: usize, base: i32| -> Vec<_> {
+        let height = |_| Some(base + 5 * i32::try_from(numbers.below(5)).unwrap());
+        (0..size * size).map(height).collect()
+    };
+    let (ground, deck) = (uneven(9, 0), uneven(6, 8));
+    view.heights = field([0, 0], 9, 9, &ground);
+    let deck = field([0, 0], 6, 6, &deck);
+    let second = Level {
+        elevation: 2 * STOREY,
+        heights: HeightField::empty(),
+    };
+    if flat {
+        (view.levels, view.surfaces) = Default::default();
+    } else {
+        view.surfaces.insert((0, 1), Arc::new(deck));
+        view.levels.insert(2, Arc::new(second));
+    }
+    if top_down {
+        view.camera.projection = Projection::TopDown { tile_size: 32 };
+    }
+    view
+}
+
+/// All of a view as an update.
+fn all_of(view: &WorldView) -> WorldUpdate {
+    let surfaces = view.surfaces.iter();
+    WorldUpdate {
+        surfaces: surfaces
+            .map(|(at, field)| (*at, Some(field.clone())))
+            .collect(),
+        heights: Some(view.heights.clone()),
+        ..update(view)
+    }
+}
+
+/// Some that may be repaired, of a kept world.
+fn walkers(world: &RetainedWorld) -> Vec<WorldObject> {
+    let view = world.view();
+    let stands = |object: &&WorldObject| object.anchor == Anchor::Standing && !object.overhead;
+    view.objects.iter().filter(stands).cloned().collect()
+}
+
+#[test]
+fn the_order_after_steps_is_a_new_one() {
+    let mut numbers = Numbers(23);
+    let before = REPAIRED.get();
+    let mut frames = 0;
+    for town in 0..60 {
+        let start = crowd(&mut numbers, town % 3 == 2, town % 5 == 4);
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        for frame in 0..60 {
+            let mut update = WorldUpdate::default();
+            let people = walkers(&world);
+            for _ in 0..=numbers.below(3) {
+                let known = &people[numbers.below(people.len() as u32) as usize];
+                update.put(step(&mut numbers, start.camera.projection, known));
+            }
+            let mut camera = start.camera;
+            camera.center = [0; 2].map(|_| f64::from(numbers.below(7_000)) / 1_000.0);
+            let what = format!("{town}, {frame}");
+            let scene = world.frame(update, camera, frame * 37).unwrap();
+            let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+            assert!(scene == fresh, "{what}");
+            world.assert_order(&what);
+            frames += 1;
+        }
+    }
+    // Every one of them.
+    assert_eq!(REPAIRED.get() - before, frames);
+}
+
+#[test]
+fn steps_are_refused_like_a_new_world() {
+    let mut numbers = Numbers(29);
+    let mut refused = [0; 2];
+    for town in 0..120 {
+        let start = crowd(&mut numbers, false, false);
+        let most = least_quads(&start) + numbers.below(6) as usize;
+        let limits = SceneLimits {
+            maximum_quads: most,
+            ..SceneLimits::default()
+        };
+        let mut world = RetainedWorld::new(start.camera, limits);
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        for frame in 0..30 {
+            let people = walkers(&world);
+            let known = &people[numbers.below(people.len() as u32) as usize];
+            let next = step(&mut numbers, start.camera.projection, known);
+            let mut view = world.view();
+            view.revision += 1;
+            let at = view
+                .objects
+                .iter()
+                .position(|o| o.semantic_id == next.semantic_id);
+            view.objects[at.unwrap()] = next.clone();
+            let mut update = WorldUpdate::default();
+            update.put(next);
+            let kept = world.frame(update, start.camera, 0);
+            let fresh = compile(&view, limits);
+            refused[usize::from(fresh.is_err())] += 1;
+            match (kept, fresh) {
+                (Ok(kept), Ok(fresh)) => {
+                    assert!(kept == fresh, "{town}, {frame}");
+                    world.assert_order(&format!("{town}, {frame}"));
+                }
+                (Err(_), Err(_)) => {}
+                (kept, _) => panic!("{town}, {frame}: refused {}", kept.is_err()),
+            }
+        }
+    }
+    assert!(refused.iter().all(|count| *count > 300), "{refused:?}");
+}
+
+#[test]
+fn only_plain_steps_are_repaired() {
+    let mut numbers = Numbers(31);
+    let start = crowd(&mut numbers, false, false);
+    let somebody = WorldObject {
+        semantic_id: SemanticId(500),
+        ..art(20, 40)
+    };
+    let step = |change: fn(&mut WorldObject)| {
+        let mut next = somebody.clone();
+        change(&mut next);
+        let mut update = WorldUpdate::default();
+        update.put(next);
+        update
+    };
+    let mut leaves = WorldUpdate::default();
+    leaves.remove(SemanticId(500));
+    let mut comes = step(|_| {});
+    comes.put(WorldObject {
+        semantic_id: SemanticId(501),
+        ..somebody.clone()
+    });
+    let mut many = step(|next| next.tile = [3, 3]);
+    let crowd = (600..600 + MOST as u32).map(|id| WorldObject {
+        semantic_id: SemanticId(id),
+        ..somebody.clone()
+    });
+    crowd.clone().for_each(|object| many.put(object));
+    let raised = WorldUpdate {
+        heights: Some(HeightField::empty()),
+        ..step(|next| next.tile = [3, 3])
+    };
+    let alone = WorldUpdate {
+        clear: true,
+        ..step(|next| next.tile = [3, 3])
+    };
+    let cases = [
+        ("a step", step(|next| next.tile = [3, 3]), true),
+        ("a wider place", step(|next| next.footprint = [2, 1]), false),
+        ("another level", step(|next| next.level = 1), false),
+        ("another surface", step(|next| next.surface = 1), false),
+        ("overhead", step(|next| next.overhead = true), false),
+        ("ground", step(|next| next.anchor = Anchor::Ground), false),
+        ("somebody leaves", leaves, false),
+        ("somebody comes", comes, false),
+        ("too many", many, false),
+        ("other heights", raised, false),
+        ("all others leave", alone, false),
+    ];
+    for (what, update, repaired) in cases {
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        let mut first = all_of(&start);
+        first.put(somebody.clone());
+        crowd.clone().for_each(|object| first.put(object));
+        world.frame(first, start.camera, 0).unwrap();
+        let before = REPAIRED.get();
+        world.frame(update, start.camera, 0).unwrap();
+        assert_eq!(REPAIRED.get() - before, usize::from(repaired), "{what}");
+        world.assert_order(what);
+    }
+}
+
+#[test]
+fn a_step_past_a_limit_is_refused() {
+    let shown = |id: u32, textures: std::ops::Range<u64>| {
+        let mut object = art(4, 4);
+        object.semantic_id = SemanticId(id);
+        // Out of view, where only what is counted before can tell.
+        object.tile = [900, 900];
+        let frame = |id| AnimationFrame::whole(texture(id, 4, 4), 100);
+        object.animation.frames = textures.map(frame).collect();
+        object
+    };
+    let step = |object: WorldObject| {
+        let mut update = WorldUpdate::default();
+        update.put(object);
+        update
+    };
+    let most = MAXIMUM_SCENE_TEXTURES as u64;
+    let few = SceneLimits {
+        maximum_quads: 4,
+        ..SceneLimits::default()
+    };
+    // The first two show as many as they may; then one shows one more.
+    let cases = [
+        (SceneLimits::default(), most - 1, 1..2, 1..3, 2..3),
+        (few, 7, 1..2, 1..3, 3..4),
+    ];
+    for (limits, others, one, more, other) in cases {
+        let rest = (100..).zip((10..10 + others).step_by(50));
+        let mut objects: Vec<_> = rest
+            .map(|(id, from)| shown(id, from..(from + 50).min(10 + others)))
+            .collect();
+        objects.insert(0, shown(1, one));
+        let view = view(objects);
+        let mut world = RetainedWorld::new(view.camera, limits);
+        world.frame(update(&view), view.camera, 0).unwrap();
+        let too_many = world.frame(step(shown(1, more)), view.camera, 0);
+        assert!(too_many.is_err(), "{others}");
+        // Another instead of it is none more.
+        for _ in 0..2 {
+            let kept = world.frame(step(shown(1, other.clone())), view.camera, 0);
+            assert!(kept.is_ok(), "{others}");
+            world.assert_order("another");
+        }
+    }
 }
 
 /// The bars of a window lie over its panes, which reach higher.
@@ -1954,9 +2249,177 @@ fn whole_faces_have_numbers_beside_the_most_pieces() {
         // Refused before it is drawn, or not at all.
         let projector = super::Projector::new(&view, limits);
         let objects: Vec<_> = view.objects.iter().collect();
-        let counted = projector.cuts(&view, &objects, limits.maximum_quads);
+        let floors = projector.floors(&view, &objects).unwrap();
+        let counted = projector.cuts(&view, &objects, &floors, limits.maximum_quads);
         assert_eq!(compile(&view, limits).is_ok(), counted.is_ok(), "{cut}");
         fits += usize::from(counted.is_ok());
     }
     assert!(fits > 5, "{fits}");
+}
+
+/// Whether a kept world takes `next` in the place of who has its identity. A
+/// new one does the same, and else names the same error.
+fn takes(start: &WorldView, limits: SceneLimits, next: WorldObject) -> bool {
+    let mut world = RetainedWorld::new(start.camera, limits);
+    world.frame(all_of(start), start.camera, 0).unwrap();
+    let mut view = world.view();
+    view.revision += 1;
+    let known = |object: &&mut WorldObject| object.semantic_id == next.semantic_id;
+    *view.objects.iter_mut().find(known).unwrap() = next.clone();
+    let mut update = WorldUpdate::default();
+    update.put(next);
+    let kept = world.frame(update, start.camera, 0);
+    let fresh = compile(&view, limits);
+    let taken = fresh.is_ok();
+    assert_eq!(kept.err(), fresh.err().map(UpdateError::World));
+    taken
+}
+
+#[test]
+fn a_step_past_two_limits_names_the_same_one() {
+    // One quad for the floor and one for who stands beside it.
+    let limits = SceneLimits {
+        maximum_quads: 2,
+        ..SceneLimits::default()
+    };
+    let beside = WorldObject {
+        semantic_id: SemanticId(1),
+        tile: [5, 5],
+        ..art(600, 20)
+    };
+    // A shadow is one more.
+    let shaded = |scale: f32| WorldObject {
+        contact: Some(ContactShadow {
+            radius: 0.5,
+            strength: 1.0,
+        }),
+        tile: [1, 1],
+        scale: [scale; 2],
+        ..beside.clone()
+    };
+    let start = view(vec![beside.clone(), floor(100, [1, 1])]);
+    assert!(takes(&start, limits, beside.clone()));
+    assert!(!takes(&start, limits, shaded(1.0)));
+    // And under the floor, where its pieces are counted before all quads are,
+    // it is also larger than any quad may be.
+    assert!(!takes(&start, limits, shaded(16.0)));
+    assert!(!takes(&start, SceneLimits::default(), shaded(16.0)));
+}
+
+#[test]
+fn a_step_past_a_limit_hides_no_other_error() {
+    let limits = SceneLimits {
+        maximum_quads: 2,
+        ..SceneLimits::default()
+    };
+    let one = WorldObject {
+        semantic_id: SemanticId(1),
+        ..art(20, 90)
+    };
+    let twice = WorldObject {
+        double_draw: true,
+        ..one.clone()
+    };
+    let start = view(vec![one.clone(), floor(100, [5, 5])]);
+    let nowhere = camera([f64::NAN, 0.0]);
+    let gray = FogStyle {
+        grayscale: 3.0,
+        ..FogStyle::default()
+    };
+    let much = EffectStyle {
+        amount: 2.0,
+        still: false,
+    };
+    for (next, error) in [(twice, LIMIT), (one, Error::InvalidValue)] {
+        for (camera, style, effects) in [
+            (nowhere, None, None),
+            (start.camera, Some(gray), None),
+            (start.camera, None, Some(much)),
+        ] {
+            let mut world = RetainedWorld::new(start.camera, limits);
+            world.frame(all_of(&start), start.camera, 0).unwrap();
+            let mut update = WorldUpdate::default();
+            update.put(next.clone());
+            update.fog_style = style;
+            update.effect_style = effects;
+            let mut view = world.view();
+            view.camera = camera;
+            view.fog_style = style.unwrap_or(view.fog_style);
+            view.effect_style = effects.unwrap_or(view.effect_style);
+            view.objects[0] = next.clone();
+            assert_eq!(compile(&view, limits).err(), Some(error));
+            let kept = world.frame(update, camera, 0);
+            assert_eq!(kept.err(), Some(UpdateError::World(error)));
+        }
+    }
+}
+
+#[test]
+fn a_step_into_too_many_pieces_is_refused() {
+    // Over far more half tiles than there are part numbers for.
+    let wide = |tile: [i64; 2]| WorldObject {
+        semantic_id: SemanticId(1),
+        tile,
+        ..art(2_000, 90)
+    };
+    let mut start = view(vec![wide([5, 5]), floor(100, [1, 1])]);
+    start.camera.projection = Projection::Isometric {
+        tile_width: 4,
+        tile_height: 2,
+    };
+    assert!(takes(&start, SceneLimits::default(), wide([4, 4])));
+    assert!(!takes(&start, SceneLimits::default(), wide([1, 1])));
+}
+
+#[test]
+fn a_step_under_too_many_floors_is_refused() {
+    let limits = SceneLimits {
+        maximum_quads: 200,
+        ..SceneLimits::default()
+    };
+    // Each of them is a floor over the one tile, but only the lowest cuts.
+    let mut objects: Vec<_> = (100..160).map(|id| floor(id, [1, 1])).collect();
+    objects.extend((1..=5).map(|id| WorldObject {
+        semantic_id: SemanticId(id),
+        tile: if id <= 2 { [1, 1] } else { [5, 5] },
+        ..art(20, 90)
+    }));
+    let start = view(objects);
+    let step = |id: usize| WorldObject {
+        tile: [1, 1],
+        ..start.objects[59 + id].clone()
+    };
+    assert!(takes(&start, limits, step(3)));
+    let mut three = start.clone();
+    three.objects[62] = step(3);
+    assert!(!takes(&three, limits, step(4)));
+    // What is too short to reach a floor has no last pixels.
+    let low = |id: usize| WorldObject {
+        animation: art(20, 20).animation,
+        ..step(id)
+    };
+    let mut lows = three.clone();
+    lows.objects[63] = low(4);
+    assert!(takes(&lows, limits, low(5)));
+}
+
+#[test]
+fn a_step_into_too_many_strips_is_refused() {
+    let limits = SceneLimits {
+        maximum_quads: 60,
+        ..SceneLimits::default()
+    };
+    let wide = WorldObject {
+        semantic_id: SemanticId(1),
+        tile: [0, 0],
+        footprint: [64, 64],
+        ..art(4, 4)
+    };
+    let aside = |pixels: f32| WorldObject {
+        offset_px: [pixels, 0.0],
+        ..wide.clone()
+    };
+    let start = view(vec![wide.clone()]);
+    assert!(takes(&start, limits, aside(-600.0)));
+    assert!(!takes(&start, limits, aside(-3_000.0)));
 }

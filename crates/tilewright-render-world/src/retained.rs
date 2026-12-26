@@ -3,6 +3,7 @@
 
 //! A world kept between frames, so a frame costs only what changed.
 
+use crate::repair::{Changed, MOST, repairable};
 use crate::{
     AmbientField, Anchor, Camera, Charges, Cutaway, EffectMove, EffectStyle, Error, FogField,
     FogStyle, HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projector,
@@ -116,8 +117,10 @@ impl std::error::Error for UpdateError {}
 /// Each [`Self::frame`] applies one [`WorldUpdate`] and returns the scene
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
 /// nothing but the camera centre, the clock, the cutaway, the fog, the
-/// round fog, the light, the bloom, the grade or the effects changed, the kept draw order is
-/// reused and objects are only projected again.
+/// round fog, the light, the bloom, the grade or the effects changed, the kept
+/// draw order is reused and objects are only projected again. When besides a
+/// few standing objects changed, but not their footprint, level or surface, it
+/// is repaired.
 ///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
 /// on what the world holds and never on the order of past updates.
@@ -128,7 +131,7 @@ pub struct RetainedWorld {
     /// Sorted by semantic ID.
     objects: Vec<Arc<WorldObject>>,
     /// The last checked draw order, until a change invalidates it.
-    order: Option<Arc<Order>>,
+    order: Option<Order>,
     /// The objects the last frame's cutaway cut.
     cut: Vec<bool>,
     /// What cut and large art counts towards the limits.
@@ -252,6 +255,7 @@ impl RetainedWorld {
     /// on its own, and [`UpdateError::World`] wherever
     /// [`compile`](crate::compile) refuses the whole view. The world then
     /// stays exactly as it was: the entire update is dropped.
+    #[allow(clippy::too_many_lines)]
     pub fn frame(
         &mut self,
         mut update: WorldUpdate,
@@ -267,6 +271,9 @@ impl RetainedWorld {
         }
         let keeps_settings = self.keeps_settings(&update, camera);
         let keeps_order = keeps_settings && !update.clear && update.objects.is_empty();
+        let changed = (keeps_settings && !update.clear)
+            .then(|| self.changed(&update.objects))
+            .flatten();
         let (effects, leaving) = self.moved(&mut update, clock_millis);
         // They come back only from a frame that is not refused.
         let mut charges = std::mem::take(&mut self.charges);
@@ -321,6 +328,7 @@ impl RetainedWorld {
         };
         settings.heights = heights;
         let mut light = std::mem::take(&mut self.light);
+        let mut order = self.order.take();
         let result = {
             let list: Vec<&WorldObject> = objects
                 .as_ref()
@@ -331,29 +339,31 @@ impl RetainedWorld {
             self.compiled(
                 &settings,
                 &list,
-                [keeps_order, keeps_cut, keeps_cost],
+                &mut order,
+                changed.as_deref(),
+                [keeps_cut, keeps_cost],
                 &mut charges,
                 &mut light,
             )
         };
         self.light = light;
         match result {
-            Ok((scene, order, cut)) => {
+            Ok((scene, cut)) => {
                 self.settings = settings;
                 self.leaving = leaving;
                 self.charges = charges;
                 if let Some(objects) = objects {
                     self.objects = objects;
                 }
-                if order.is_some() {
-                    self.order = order;
-                }
+                self.order = order;
                 if let Some(cut) = cut {
                     self.cut = cut;
                 }
                 Ok(scene)
             }
             Err(error) => {
+                // What was repaired for this frame fits no other.
+                self.order = order.filter(|_| keeps_order);
                 self.settings.heights = if replaces_heights {
                     spare
                 } else {
@@ -409,49 +419,97 @@ impl RetainedWorld {
         (effects, leaving)
     }
 
-    /// The scene of `view`, with the draw order and the cut objects if they
-    /// were not kept.
-    #[allow(clippy::type_complexity)]
+    /// The scene of `view`, with the cut objects if they were not kept.
+    /// `order` becomes that of the view: kept or repaired if `changed` allows
+    /// it.
+    #[allow(clippy::too_many_arguments)]
     fn compiled(
         &self,
         view: &WorldView,
         objects: &[&WorldObject],
-        [keeps_order, keeps_cut, keeps_cost]: [bool; 3],
+        order: &mut Option<Order>,
+        changed: Option<&[Changed]>,
+        [keeps_cut, keeps_cost]: [bool; 2],
         charges: &mut Charges,
         light: &mut LightCache,
-    ) -> Result<(SceneBundle, Option<Arc<Order>>, Option<Vec<bool>>), Error> {
-        let kept = self.order.as_ref().filter(|_| keeps_order);
-        let order = if kept.is_some() {
-            sight_ok(view)?;
-            light_ok(view)?;
-            effects_ok(view, self.limits)?;
-            if !camera_ok(view) {
-                return Err(Error::InvalidValue);
-            }
-            None
-        } else {
+    ) -> Result<(SceneBundle, Option<Vec<bool>>), Error> {
+        let mut kept = false;
+        if let (Some(order), Some(changed)) = (&mut *order, changed) {
+            // If one is wrong, a new order names the error.
+            let valid = sight_ok(view).is_ok()
+                && light_ok(view).is_ok()
+                && camera_ok(view)
+                && effects_ok(view, self.limits).is_ok();
+            kept =
+                valid && (changed.is_empty() || order.repair(view, objects, changed, self.limits));
+        }
+        if !kept {
             // Each object was checked when it came, in the last projection.
             let known = view.camera.projection == self.settings.camera.projection;
-            Some(Arc::new(draw_order(view, objects, known, self.limits)?))
-        };
+            *order = Some(draw_order(view, objects, known, self.limits)?);
+        }
         let cut = if keeps_cut {
             None
         } else {
             Some(cut_away(view, objects)?)
         };
-        let empty = Arc::default();
-        let current = order.as_ref().or(kept).unwrap_or(&empty);
-        let check = order.is_some() || !(keeps_cost || current.cuts.is_empty());
+        let empty = Order::default();
+        let order = order.as_ref().unwrap_or(&empty);
+        let same = kept && changed.is_some_and(<[_]>::is_empty);
+        let check = !(same && (keeps_cost || order.cuts.is_empty()));
         let scene = emit_scene(
             view,
             objects,
-            current,
+            order,
             cut.as_deref().unwrap_or(&self.cut),
             check.then_some(charges),
             light,
             self.limits,
         )?;
-        Ok((scene, order, cut))
+        Ok((scene, cut))
+    }
+
+    /// Where the kept draw order lies in memory. That of a new one, which is
+    /// made while the last is there, is another.
+    #[cfg(test)]
+    pub(crate) fn order_place(&self) -> Option<*const crate::Entry> {
+        self.order.as_ref().map(|order| order.entries.as_ptr())
+    }
+
+    /// Checks that the kept draw order is what a new one would be.
+    #[cfg(test)]
+    pub(crate) fn assert_order(&self, what: &str) {
+        let kept = self.order.as_ref().expect("an order");
+        let objects: Vec<_> = self.objects.iter().map(|object| &**object).collect();
+        let new = draw_order(&self.settings, &objects, true, self.limits).unwrap();
+        let draws =
+            |order: &Order| -> Vec<_> { order.entries.iter().map(|(.., draw)| *draw).collect() };
+        assert_eq!(draws(kept), draws(&new), "{what}");
+        assert!(kept.entries == new.entries, "{what}: keys");
+        assert_eq!(kept.cuts, new.cuts, "{what}");
+        assert_eq!(kept.short, new.short, "{what}: short");
+        assert_eq!(kept.strips, new.strips, "{what}");
+        assert_eq!(kept.floors, new.floors, "{what}");
+        assert_eq!(kept.after, new.after, "{what}");
+        let numbers = |order: &Order| (order.ground_reach, order.quads);
+        assert_eq!(numbers(kept), numbers(&new), "{what}");
+        assert!(kept.textures.is_superset(&new.textures), "{what}");
+    }
+
+    /// Which objects these changes put in the place of others, with those, or
+    /// `None` if the draw order cannot be repaired after them.
+    fn changed(&self, changes: &BTreeMap<SemanticId, Option<WorldObject>>) -> Option<Vec<Changed>> {
+        if changes.len() > MOST {
+            return None;
+        }
+        let place = |(id, next): (&SemanticId, &Option<WorldObject>)| {
+            let known = |object: &Arc<WorldObject>| object.semantic_id;
+            let at = self.objects.binary_search_by_key(id, known).ok()?;
+            let before = &self.objects[at];
+            let same = repairable(before, next.as_ref()?);
+            same.then_some((u32::try_from(at).ok()?, Arc::clone(before)))
+        };
+        changes.iter().map(place).collect()
     }
 
     /// Whether the kept draw order, and the checks made with it, still hold

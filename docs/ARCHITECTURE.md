@@ -85,7 +85,11 @@ between frames instead: each `frame` applies a `WorldUpdate` (objects put or
 removed by semantic ID, heights, settings) and returns exactly the scene
 `compile` gives for the resulting view. An update applies whole or not at all.
 Draw order is kept while only the camera centre, sampling, clear colour,
-cutaway, fog, light and clock change. What an object cut into pieces counts
+cutaway, fog, light, effects and clock change. When besides only a few standing
+objects change, and each keeps its footprint, level and surface, as people who
+walk do, the kept order is repaired: their draws, and those of ground beside
+their old and new places, are taken out and put in anew (`repair.rs`). Any other
+change works the whole order out again. What an object cut into pieces counts
 towards the limits is kept until it or the floors that cut it change, or the
 heights, levels, surfaces, stretch, slope light, ground ranks, projection, zoom
 or viewport size, or light begins or ends. Objects count as listed in ascending
