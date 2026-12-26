@@ -21,6 +21,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 10 | An optional vignette: an ellipse in which the world is clear, with another look around it. |
 | 11 | Particles, in runs between the quads. |
 | 12 | Optional relief: a map over a quad's texture, and where the quad's light comes from. |
+| 13 | Copies that show only lines along the edge of their art, and quads that lie over others without covering them. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -33,8 +34,8 @@ version 5, with `spot: false`, version 6, as a scene has no bloom unless
 version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one,
 version 9, with `reveal: Reveal::None`, version 10, as a scene has no vignette
 unless `SceneBundle::with_vignette` gives it one, version 11, as a scene has no
-particles unless `SceneBundle::with_particles` gives it some, and version 12, with
-`relief: None`.
+particles unless `SceneBundle::with_particles` gives it some, version 12, with
+`relief: None`, and version 13, with `line: None`.
 
 ## Quads
 
@@ -172,6 +173,8 @@ pixels where it draws anything at all:
 - `Seen` sets them: the art can be seen there.
 - `Copy` draws only where the mark is clear, and sets it. It is a second quad
   of the same art, with less alpha, ordered after everything that may cover it.
+- `Aside` leaves them alone: the quad draws over what is behind it, but does not
+  count as a cover. Grass is an example.
 
 So a copy leaves the parts in sight exactly as they are. Copies drawn front ones
 first do not add up: a pixel shows one at most. A `None` quad whose colour alpha
@@ -183,6 +186,28 @@ cannot be `Seen` or `Copy`. A copy
 cannot be pickable, so picking stays as it is. Copies count as quads and in
 `maximum_raster_samples` like any other. A scene without copies costs nothing
 extra. In one with copies, the GPU keeps the marks in the stencil buffer.
+
+### Lines instead of the art
+
+A copy with a `line`, an `EdgeLine`, draws one or two lines along the edge of its
+art, and not the art. `step_uv` is how thick each is, in texture coordinates of the
+quad's frame. The art is there where its alpha is at least a half:
+
+- A point of the art is on the first line, in `color`, if the art is missing one
+  step to the left, right, above or below, and also two steps further that way.
+  A gap narrower than that counts as a flaw of the art and gets no line.
+- Another point is on the second line, in `inner`, if the same holds from two steps
+  away along an axis, or from one step along both. An `inner` without alpha means no
+  second line.
+- The rest of the art draws nothing but still sets the marks, so another copy
+  further back does not show inside the outline.
+
+The lines lie on the art, so nothing is drawn beyond its edge, and outside the
+frame there is no art, whatever the texture holds there. They keep their own colours: such
+a quad has a `color` and `shade` of 1 and no greyscale, water or relief. `light`
+says how much of the quad's light they take, from 0, where they shine, to 1. A pixel
+takes 9 texture samples, or 25 with an inner line, and counts as that many in
+`maximum_raster_samples`.
 
 ## Particles
 

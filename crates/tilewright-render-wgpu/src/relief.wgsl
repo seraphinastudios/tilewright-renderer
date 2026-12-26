@@ -115,5 +115,5 @@ fn fragment_relief(input: ReliefVertexOutput) -> @location(0) vec4<f32> {
     let lean = map_at(pixel_uv(plain), input.frame.zw, vec2<f32>(input.layer.zw)) / 127.0;
     let off = vec3<f32>(lean, sqrt(max(1.0 - (lean.x * lean.x + lean.y * lean.y), 0.0)) - 1.0);
     let bent = vec3<f32>(bend(off, input.red), bend(off, input.green), bend(off, input.blue));
-    return marked(colored(plain, vec4<f32>(light.rgb * bent, light.a)));
+    return marked(colored(plain, vec4<f32>(light.rgb * bent, light.a)), plain.flags);
 }

@@ -192,6 +192,10 @@ pub fn contact_world_scene(
 /// # Errors
 /// Returns a scene validation error for dimensions outside scene bounds.
 pub fn pivot_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_scene::Error> {
+    compiled(&pivot_world_view(width, height))
+}
+
+pub(crate) fn pivot_world_view(width: u32, height: u32) -> WorldView {
     let mut view = iso_world_view(width, height);
     let part = |texture, [x, y, width, height]: [u32; 4], millis, pivot| AnimationFrame {
         pivot: Some(pivot),
@@ -242,7 +246,7 @@ pub fn pivot_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewri
         ground.animation.frames = vec![part(texture, rect, 0, pivot)];
         view.objects.push(ground);
     }
-    compiled(&view)
+    view
 }
 
 /// [`iso_world_scene`] with all of its ground under flowing water, on slopes

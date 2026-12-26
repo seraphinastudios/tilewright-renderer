@@ -9,14 +9,14 @@
 use crate::{errors::CodedError, shapes::decode_shapes, textures::WebTextures};
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow,
-    Cutaway, FogField, GlowEffect, HeightField, MAXIMUM_ANIMATION_FRAMES,
+    Cutaway, FogField, GlowEffect, HeightField, HiddenLine, MAXIMUM_ANIMATION_FRAMES,
     MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_OBJECT_FACES, MAXIMUM_TILE_COORDINATE, ObjectFace, Shadow,
     Sky, SkyLight, TextureRef, Visibility, Wall, WallField, Water, WorldObject,
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
-/// Bytes of one object's head: 42 words.
-pub const OBJECT_HEAD_BYTES: usize = 168;
+/// Bytes of one object's head: 52 words.
+pub const OBJECT_HEAD_BYTES: usize = 208;
 /// Bytes of one face: 38 words and a frame.
 pub const OBJECT_FACE_BYTES: usize = 152 + OBJECT_FRAME_BYTES;
 /// Bytes of one animation frame: 9 words and the texture's digest.
@@ -53,6 +53,10 @@ pub const FLAG_WATER: u32 = 1 << 11;
 pub const FLAG_PIVOTS: u32 = 1 << 12;
 /// Others stand on the standing object.
 pub const FLAG_UNDERFOOT: u32 = 1 << 13;
+/// The object has the hidden line of words 42–51.
+pub const FLAG_HIDDEN_LINE: u32 = 1 << 14;
+/// The object does not count as a cover for what is behind it.
+pub const FLAG_HIDES_NOTHING: u32 = 1 << 15;
 const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_DOUBLE_DRAW
     | FLAG_GLOW
@@ -65,7 +69,9 @@ const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_CONTACT
     | FLAG_WATER
     | FLAG_PIVOTS
-    | FLAG_UNDERFOOT;
+    | FLAG_UNDERFOOT
+    | FLAG_HIDDEN_LINE
+    | FLAG_HIDES_NOTHING;
 
 pub(crate) fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
@@ -273,6 +279,19 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
             glint: head.float(38),
         })
     };
+    let hidden_line = if flags & FLAG_HIDDEN_LINE == 0 {
+        if (42..52).any(|index| head.word(index) != 0) {
+            return Err(malformed("line values without the hidden line flag"));
+        }
+        None
+    } else {
+        Some(HiddenLine {
+            color: head.floats(42),
+            inner: head.floats(46),
+            width: head.float(50),
+            light: head.float(51),
+        })
+    };
     let coordinate = |index| {
         tile_coordinate(f64::from_bits(head.long(index)))
             .ok_or_else(|| malformed("tile coordinates must be whole and in range"))
@@ -315,6 +334,8 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         contact,
         water,
         show_through: head.float(39),
+        hidden_line,
+        hides: flags & FLAG_HIDES_NOTHING == 0,
         faces: Vec::new(),
     })
 }
@@ -621,7 +642,9 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
             | flag(object.shadow.is_some(), FLAG_SHADOW)
             | flag(object.contact.is_some(), FLAG_CONTACT)
             | flag(object.water.is_some(), FLAG_WATER)
-            | flag(pivots, FLAG_PIVOTS),
+            | flag(pivots, FLAG_PIVOTS)
+            | flag(object.hidden_line.is_some(), FLAG_HIDDEN_LINE)
+            | flag(!object.hides, FLAG_HIDES_NOTHING),
     );
     word(halves(object.layer_rank, object.sub_layer.cast_unsigned()));
     word(halves(object.footprint[0], object.footprint[1]));
@@ -681,6 +704,13 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     word(u32::try_from(object.faces.len()).unwrap_or(u32::MAX));
     // Shapes are faces by now.
     word(0);
+    let line = object.hidden_line.map_or([0.0; 10], |line| {
+        let ([r, g, b, a], [ir, ig, ib, ia]) = (line.color, line.inner);
+        [r, g, b, a, ir, ig, ib, ia, line.width, line.light]
+    });
+    for value in line {
+        word(value.to_bits());
+    }
     let cliff = object.cliff.map(|art| AnimationFrame {
         texture: art.texture,
         rect: art.rect,
@@ -746,7 +776,8 @@ mod tests {
     use crate::textures::WebTextures;
     use tilewright_render_world::{
         Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow, GlowEffect,
-        MAXIMUM_OBJECT_FACES, ObjectFace, Shadow, TextureRef, Visibility, Water, WorldObject,
+        HiddenLine, MAXIMUM_OBJECT_FACES, ObjectFace, Shadow, TextureRef, Visibility, Water,
+        WorldObject,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -829,6 +860,13 @@ mod tests {
                 glint: 1.0,
             }),
             show_through: 0.375,
+            hidden_line: Some(HiddenLine {
+                color: [1.0, 0.75, 0.5, 0.25],
+                inner: [0.125, 0.25, 0.375, 0.5],
+                width: 1.5,
+                light: 0.625,
+            }),
+            hides: false,
             faces: Vec::new(),
             cliff: Some(CliffArt {
                 texture,
@@ -977,12 +1015,13 @@ mod tests {
                 .unwrap_err()
                 .contains("ends inside an animation")
         );
-        assert!(with_word(1, 1 << 14).contains("unknown object flag"));
+        assert!(with_word(1, 1 << 16).contains("unknown object flag"));
         assert!(with_word(1, 3 << 4).contains("unknown animation mode"));
         assert!(with_word(1, 8).contains("glow values without"));
         assert!(with_word(1, 4).contains("shadow values without"));
         assert!(with_word(1, 4 | 1 << 9).contains("contact values without"));
         assert!(with_word(1, 4 | 1 << 9 | 1 << 10).contains("water values without"));
+        assert!(with_word(1, 4 | 7 << 9).contains("line values without"));
         // The count is checked before frames are read or allocated.
         assert!(with_word(26, u32::MAX).starts_with("limit-exceeded"));
         let tile = |value: f64| {

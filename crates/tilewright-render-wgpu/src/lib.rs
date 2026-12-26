@@ -2245,6 +2245,7 @@ fn marks_of(quad: &Quad) -> (Marks, u32) {
         Reveal::None => (Marks::Write, 0),
         Reveal::Seen => (Marks::Write, 1),
         Reveal::Copy => (Marks::Copy, 1),
+        Reveal::Aside => (Marks::Keep, 0),
     }
 }
 
@@ -2665,7 +2666,8 @@ struct Vertex {
     glow_color: [f32; 4],
     glow_radius: [f32; 2],
     /// [`FLAG_GLOW`], [`FLAG_ALIGNED`], [`FLAG_SHADED`], [`FLAG_SPOT`] and
-    /// [`FLAG_WATER`], which takes over the two glow fields; the corner's shade fills the high half.
+    /// [`FLAG_WATER`], which takes over the two glow fields, or [`FLAG_LINE`], which takes over
+    /// those, the colour and the greyscale; the corner's shade fills the high half.
     flags: u32,
     /// The sampled frame's texel x, y, width and height.
     frame: [u16; 4],
@@ -2684,6 +2686,9 @@ const FLAG_WATER: u32 = 16;
 /// With several samples a pixel, the quad holds its texture coordinates
 /// within its art, as [`holds_uvs`] says.
 const FLAG_HELD: u32 = 32;
+/// The quad draws its [`tilewright_scene::EdgeLine`], whose values take the
+/// places of the glow, the colour and the greyscale.
+const FLAG_LINE: u32 = 64;
 
 impl Vertex {
     const ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
@@ -2746,15 +2751,19 @@ fn vertices(
     for (quad, prepared) in scene.quads().iter().zip(prepared) {
         let z = depth_value(quad);
         let effect = effect_amount(quad, scene.clock_millis());
-        let (glow_color, glow_radius, mut flags) = match (quad.glow, quad.water) {
-            (Some(glow), _) => (glow.color, [glow.radius_uv; 4], FLAG_GLOW),
-            (None, Some(water)) => (
+        let (glow_color, glow_radius, mut flags) = match (quad.glow, quad.water, quad.line) {
+            (Some(glow), ..) => (glow.color, [glow.radius_uv; 4], FLAG_GLOW),
+            (None, None, Some(line)) => (line.color, [line.step_uv; 4], FLAG_LINE),
+            (None, Some(water), _) => (
                 [water.time, water.ripple, water.glint, 0.0],
                 water.at,
                 FLAG_WATER,
             ),
-            (None, None) => ([0.0; 4], [[0.0; 2]; 4], 0),
+            (None, None, None) => ([0.0; 4], [[0.0; 2]; 4], 0),
         };
+        let (color, grayscale) = quad.line.map_or((quad.color, quad.grayscale), |line| {
+            (line.inner, line.light)
+        });
         // Frames lie inside textures no larger than the device's 2D limit,
         // which never exceeds 16 bits.
         let frame = [
@@ -2817,10 +2826,10 @@ fn vertices(
                     1.0 - y * 2.0 / viewport.height as f32,
                     z,
                 ],
-                color: quad.color,
+                color,
                 uv: bounds.unwrap_or(quad.uvs[corner]),
                 effect,
-                grayscale: quad.grayscale,
+                grayscale,
                 glow_color,
                 glow_radius: glow_radius[corner],
                 flags: flags | (shades[corner] << 16),
@@ -3111,11 +3120,12 @@ mod tests {
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
         effects_world_scene, fog_world_scene, grade_world_scene, graded_bloom_world_scene,
-        iso_world_scene, large_art_world_scene, levels_world_scene, lit_show_through_world_scene,
-        lit_water_world_scene, lit_world_scene, moving_effects_world_scene, offscreen_target,
-        pivot_world_scene, show_through_world_scene, sky_world_scene, storey_cut_world_scene,
-        storeys_world_scene, surfaces_world_scene, synthetic_provider, synthetic_scene,
-        terrain_world_scene, top_down_world_scene, water_world_scene, world_provider,
+        hidden_line_scenes, hidden_line_world_scene, iso_world_scene, large_art_world_scene,
+        levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
+        moving_effects_world_scene, offscreen_target, pivot_world_scene, show_through_world_scene,
+        sky_world_scene, storey_cut_world_scene, storeys_world_scene, surfaces_world_scene,
+        synthetic_provider, synthetic_scene, terrain_world_scene, top_down_world_scene,
+        water_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -3267,6 +3277,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3783,6 +3794,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3916,6 +3928,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling,
             layer: Layer::World,
@@ -3998,6 +4011,7 @@ mod tests {
                 water: None,
                 relief: None,
                 reveal: tilewright_scene::Reveal::None,
+                line: None,
                 pickable: true,
                 sampling: tilewright_scene::Sampling::Nearest,
                 layer: tilewright_scene::Layer::World,
@@ -4172,6 +4186,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -4277,10 +4292,22 @@ mod tests {
             water_world_scene(192, 128).unwrap(),
             lit_water_world_scene(255, 190).unwrap(),
             show_through_world_scene(224, 160).unwrap(),
+            hidden_line_world_scene(224, 160).unwrap(),
             grade_world_scene(256, 192).unwrap(),
             fog_world_scene(256, 192).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_lines_match_the_reference_when_a_gpu_adapter_is_available() {
+        let (resources, scenes) = hidden_line_scenes().unwrap();
+        for (name, scene) in scenes {
+            println!("{name}");
+            if assert_matches_reference(&scene, &resources).is_none() {
                 return;
             }
         }
@@ -4843,6 +4870,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,

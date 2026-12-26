@@ -69,7 +69,7 @@ use storeys::{Charges, Cut, Cuts, Cutter, Floors};
 use surfaces::{SurfaceKey, Terrain};
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
-    Bloom, Digest256, GLOW_SAMPLES_PER_PIXEL, Glow, Grade, Layer, MAXIMUM_BLOOM_RADIUS,
+    Bloom, Digest256, EdgeLine, GLOW_SAMPLES_PER_PIXEL, Glow, Grade, Layer, MAXIMUM_BLOOM_RADIUS,
     MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad, QuadLight, QuadWater, ResourceId, Reveal,
     Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport, WATER_REPEAT,
 };
@@ -659,18 +659,72 @@ pub struct WorldObject {
     /// covered, only the front one shows, and none shows through another in
     /// sight. Clicks still pick what covers it. Art whose `alpha`, times the
     /// opacity of its cutaway, is below 0.5 does not count as a cover, but the
-    /// translucent parts of a texture do.
+    /// translucent parts of a texture do, and neither does art that does not
+    /// [`hide`](Self::hides).
     pub show_through: f32,
+    /// Shows lines along the edge of standing art where other art covers it, in
+    /// place of the art itself. All that `show_through` says holds for them too,
+    /// and an object has only one of the two.
+    pub hidden_line: Option<HiddenLine>,
+    /// Whether standing art counts as a cover for `show_through` and
+    /// `hidden_line`. Small things such as grass and lamp posts are better
+    /// without: they hide nobody, and would show specks of who stands behind.
+    /// They still draw over what is behind them.
+    pub hides: bool,
     /// Draws these flat faces, in this order, instead of the animation's art,
     /// for things with a shape such as walls and roofs. At most
     /// [`MAXIMUM_OBJECT_FACES`], and only for standing objects with a still
     /// animation, which is not drawn, and without a pivot, scale, rotation,
-    /// glow, contact shadow, `show_through` or `double_draw`.
+    /// glow, contact shadow, `show_through`, `hidden_line` or `double_draw`.
     ///
     /// Within a strip of a tile they keep this order. An object of several
     /// tiles draws strip by strip, as pictures do, so a long wall is best one
     /// object a tile.
     pub faces: Vec<ObjectFace>,
+}
+
+/// Most art pixels a [`HiddenLine`] can be thick.
+pub const MAXIMUM_LINE_WIDTH: f32 = 16.0;
+
+/// The lines that [`WorldObject::hidden_line`] shows. They lie on the art, along
+/// its edge, and not around it. Gaps in the art of at most two widths are taken
+/// for flaws and get no line. The object's `alpha` fades them; its `tint` and
+/// `grayscale` do not change them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HiddenLine {
+    /// Colour of the line at the edge.
+    pub color: [f32; 4],
+    /// Colour of a second line right inside the first, such as a dark one that
+    /// sets off a pale one; without alpha there is none.
+    pub inner: [f32; 4],
+    /// How thick each line is, from 0 to [`MAXIMUM_LINE_WIDTH`], in art pixels
+    /// of the world, whatever the object's `scale`. It is rounded to whole
+    /// pixels of the screen and is at least one.
+    pub width: f32,
+    /// How much of the light and the fog on the object the lines take, from 0,
+    /// where they shine, to 1, where they are lit as the art is.
+    pub light: f32,
+}
+
+impl Default for HiddenLine {
+    /// One white line, an art pixel thick, that shines.
+    fn default() -> Self {
+        Self {
+            color: [1.0; 4],
+            inner: [0.0; 4],
+            width: 1.0,
+            light: 0.0,
+        }
+    }
+}
+
+impl HiddenLine {
+    fn valid(&self) -> bool {
+        unit(&self.color)
+            && unit(&self.inner)
+            && (0.0..=MAXIMUM_LINE_WIDTH).contains(&self.width)
+            && unit(&[self.light])
+    }
 }
 
 /// Water on ground. Its pattern lies over the tiles and runs on from one to
@@ -768,8 +822,15 @@ impl WorldObject {
             contact: None,
             water: None,
             show_through: 0.0,
+            hidden_line: None,
+            hides: true,
             faces: Vec::new(),
         }
+    }
+
+    /// Whether anything of it shows where other art covers it.
+    fn shows_covered(&self) -> bool {
+        self.show_through > 0.0 || self.hidden_line.is_some()
     }
 }
 
@@ -1068,10 +1129,11 @@ impl std::error::Error for Error {}
 /// counted before culling (a bent or unevenly shaded isometric tile emits 16, a
 /// glowing object 2, a contact shadow one more, a cliff face up to 65 and each
 /// of [`WorldObject::faces`] one, all of it once more with
-/// [`WorldObject::show_through`], and on top of that the most pieces that
-/// isometric standing art over several tiles takes, about 20 for 2 × 2 tiles,
-/// or art under a floor with [`WorldView::cut_at_floors`]: 12 for a wall
-/// picture, 21 for an unevenly shaded wall face), must fit
+/// [`WorldObject::show_through`] or [`WorldObject::hidden_line`], and on top of
+/// that the most pieces that isometric standing art over several tiles takes,
+/// about 20 for 2 × 2 tiles, or art under a floor with
+/// [`WorldView::cut_at_floors`]: 12 for a wall picture, 21 for an unevenly
+/// shaded wall face), must fit
 /// [`SceneLimits::maximum_quads`]. An animation lists at most
 /// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
 /// [`SceneLimits::maximum_quads`] together, faces included, naming at
@@ -1372,7 +1434,7 @@ fn emit_scene(
             _ => make(&projector, &mut quads)?,
         };
         if counts {
-            let draws = projector.draws(object) as u64;
+            let draws = Projector::sampled_draws(projector.repeats(object), object);
             raster_samples =
                 raster_samples.saturating_add(samples.unwrap_or(0).saturating_mul(draws));
             if raster_samples > limits.maximum_raster_samples {
@@ -1380,13 +1442,19 @@ fn emit_scene(
             }
         }
         // Art the cutaway opens is itself in the way.
-        if object.show_through > 0.0 && !draw.repeat && !last_pixels && !sight.cut {
+        if object.shows_covered() && !draw.repeat && !last_pixels && !sight.cut {
             copies.extend(
                 quads[first..]
                     .iter()
                     .filter(|quad| quad.reveal == Reveal::Seen)
                     .map(|quad| shown_through(quad, object.show_through, entries.len())),
             );
+        }
+        if object.hidden_line.is_some() {
+            // Only the copies draw it.
+            for quad in &mut quads[first..] {
+                quad.line = None;
+            }
         }
         if quads.len() + copies.len() > limits.maximum_quads {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
@@ -1526,13 +1594,22 @@ fn shown_through(quad: &Quad, strength: f32, draws: usize) -> Quad {
     let [red, green, blue, alpha] = quad.color;
     // Draws count at most twice the quad limit, which fits.
     let last = u32::try_from(draws.saturating_mul(2)).unwrap_or(u32::MAX);
-    Quad {
+    let copy = Quad {
         part: quad.part | COPY_PARTS,
         painter_order: last - quad.painter_order,
         color: [red, green, blue, alpha * strength],
         reveal: Reveal::Copy,
         pickable: false,
         ..*quad
+    };
+    let Some(line) = quad.line else {
+        return copy;
+    };
+    Quad {
+        color: [1.0; 4],
+        grayscale: 0.0,
+        light: quad.light.filter(|_| line.light > 0.0),
+        ..copy
     }
 }
 
@@ -1750,6 +1827,10 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
         && unit(&[object.show_through])
         && faces_ok(object, limits)
         && (object.show_through == 0.0 || object.anchor == Anchor::Standing)
+        && object.hidden_line.is_none_or(|line| {
+            line.valid() && object.anchor == Anchor::Standing && object.show_through == 0.0
+        })
+        && (object.hides || object.anchor == Anchor::Standing)
         && object.cliff.is_none_or(|cliff| {
             object.anchor == Anchor::Ground
                 && object.footprint == [1, 1]
@@ -2584,14 +2665,56 @@ impl Projector {
             spot: false,
             water: None,
             relief: None,
-            reveal: if object.show_through > 0.0 {
+            reveal: if object.shows_covered() {
                 Reveal::Seen
-            } else {
+            } else if object.hides {
                 Reveal::None
+            } else {
+                Reveal::Aside
             },
+            line: object
+                .hidden_line
+                .filter(|_| !repeat)
+                .map(|line| self.edge_line(object, line, frame, sight)),
             pickable: object.pickable && !repeat && !sight.cut,
             sampling: self.sampling,
             layer: Layer::World,
+        }
+    }
+
+    /// The lines of an object's art in this frame. They stay on the art's own
+    /// quad until its copy takes them, so that its samples count them.
+    #[allow(clippy::cast_possible_truncation)]
+    fn edge_line(
+        &self,
+        object: &WorldObject,
+        line: HiddenLine,
+        frame: AnimationFrame,
+        sight: Sight,
+    ) -> EdgeLine {
+        let (width, height) = frame.size();
+        // Whole pixels of the screen, as parts of one would show in places only.
+        let pixels = (f64::from(line.width) * self.zoom).round().max(1.0);
+        let step = |axis: usize, side: u32| {
+            let texels = pixels / self.zoom / f64::from(object.scale[axis]);
+            (texels / f64::from(side)).min(1.0) as f32
+        };
+        // Light carries the fog of what it falls on.
+        let tint = if self.lighting.is_some() && !object.emissive {
+            [1.0; 3]
+        } else {
+            sight.tint
+        };
+        let shown = |[red, green, blue, alpha]: [f32; 4]| {
+            let [r, g, b] = tint.map(|tint| 1.0 + (tint - 1.0) * line.light);
+            let alpha = alpha * object.alpha * sight.opacity;
+            [red * r, green * g, blue * b, alpha]
+        };
+        EdgeLine {
+            color: shown(line.color),
+            inner: shown(line.inner),
+            step_uv: [step(0, width), step(1, height)],
+            light: line.light,
         }
     }
 
@@ -2612,7 +2735,13 @@ impl Projector {
     /// How often an object's quads count towards a view's limits: once for
     /// each draw, and once for a copy that shows through what covers it.
     fn draws(&self, object: &WorldObject) -> usize {
-        1 + usize::from(self.repeats(object)) + usize::from(object.show_through > 0.0)
+        1 + usize::from(self.repeats(object)) + usize::from(object.shows_covered())
+    }
+
+    /// The same for its raster samples. Those of a quad with lines are in its
+    /// own, see [`samples_per_pixel`].
+    fn sampled_draws(repeats: bool, object: &WorldObject) -> u64 {
+        1 + u64::from(repeats) + u64::from(object.show_through > 0.0)
     }
 
     /// Whether standing art takes its light along two sides of its tiles,
@@ -2739,7 +2868,7 @@ impl Projector {
         {
             quads.push(quad);
         }
-        Ok(self.raster_estimate(span, skewed, quad.glow))
+        Ok(self.raster_estimate(span, skewed, &quad))
     }
 
     /// Adds the part of a quad that `cutter` leaves of it, or all of it without
@@ -3141,6 +3270,7 @@ impl Projector {
                     grayscale: 0.0,
                     spot: true,
                     reveal: Reveal::None,
+                    line: None,
                     pickable: false,
                     ..base
                 },
@@ -3240,6 +3370,7 @@ impl Projector {
                 }),
                 light: None,
                 reveal: Reveal::None,
+                line: None,
                 pickable: false,
                 ..base
             };
@@ -3395,20 +3526,14 @@ impl Projector {
         clippy::cast_sign_loss,
         clippy::manual_clamp
     )]
-    fn raster_estimate(&self, span: [f64; 2], skewed: bool, glow: Option<Glow>) -> u64 {
+    fn raster_estimate(&self, span: [f64; 2], skewed: bool, quad: &Quad) -> u64 {
         // Not `clamp`: its panic message formats floats, which adds 17 KB to
         // the browser bundle.
         let axis = |extent: f64, size: f64| (extent.ceil() + 1.0).max(0.0).min(size) as u64;
         let pixels = axis(span[0], self.viewport[0]) * axis(span[1], self.viewport[1]);
-        let per_pixel = match glow {
-            Some(glow) if glow.radius_uv.iter().any(|radius| *radius > 0.0) => {
-                GLOW_SAMPLES_PER_PIXEL
-            }
-            _ => 1,
-        };
         pixels
             .saturating_mul(1 + u64::from(skewed))
-            .saturating_mul(per_pixel)
+            .saturating_mul(samples_per_pixel(quad))
     }
 
     fn visible(&self, quad: &Quad) -> bool {
@@ -3427,6 +3552,18 @@ impl Projector {
             && f64::from(max_y) > 0.0
             && f64::from(min_x) < self.viewport[0]
             && f64::from(min_y) < self.viewport[1]
+    }
+}
+
+/// Texture samples a pixel of a quad takes, with those of the copy that draws
+/// its lines.
+fn samples_per_pixel(quad: &Quad) -> u64 {
+    match (quad.glow, quad.line) {
+        (Some(glow), _) if glow.radius_uv.iter().any(|radius| *radius > 0.0) => {
+            GLOW_SAMPLES_PER_PIXEL
+        }
+        (_, Some(line)) => 1 + line.samples_per_pixel(),
+        _ => 1,
     }
 }
 
@@ -3852,6 +3989,8 @@ mod kept_tests;
 mod large_tests;
 #[cfg(test)]
 mod light_tests;
+#[cfg(test)]
+mod line_tests;
 #[cfg(test)]
 mod linked_tests;
 #[cfg(test)]

@@ -296,7 +296,8 @@ mod tests {
 
     #[test]
     fn quads_hold_only_the_place_of_their_relief() {
-        assert!(std::mem::size_of::<Quad>() <= 336);
+        // 336 bytes, and 48 for the line that every quad has room for.
+        assert!(std::mem::size_of::<Quad>() <= 384);
     }
 
     #[test]

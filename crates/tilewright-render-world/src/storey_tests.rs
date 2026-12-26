@@ -1307,6 +1307,12 @@ fn random_view(numbers: &mut Numbers) -> WorldView {
         if numbers.one_in(3) {
             art.show_through = 0.5;
         }
+        if art.show_through == 0.0 && numbers.one_in(3) {
+            art.hidden_line = Some(super::HiddenLine {
+                inner: [0.0, 0.0, 0.0, 0.5],
+                ..super::HiddenLine::default()
+            });
+        }
     }
     let mut objects = vec![art];
     for (id, tile) in (1..).zip((0..5).flat_map(|x| (0..5).map(move |y| [x, y]))) {
@@ -1866,7 +1872,12 @@ fn step(numbers: &mut Numbers, projection: Projection, known: &WorldObject) -> W
         3 => next.z = 6 * i32::try_from(numbers.below(4)).unwrap(),
         4 => next.double_draw = numbers.one_in(2),
         5 => next.alpha = [0.4, 1.0][numbers.below(2) as usize],
-        6 => next.show_through = [0.0, 0.5][numbers.below(2) as usize],
+        6 => {
+            let kind = numbers.below(4);
+            next.show_through = if kind == 1 { 0.5 } else { 0.0 };
+            next.hidden_line = (kind == 2).then(super::HiddenLine::default);
+            next.hides = kind != 3;
+        }
         _ => {}
     }
     // Not everything goes together with faces, or seen from above.
@@ -1883,6 +1894,16 @@ fn step(numbers: &mut Numbers, projection: Projection, known: &WorldObject) -> W
 fn crowd(numbers: &mut Numbers, flat: bool, top_down: bool) -> WorldView {
     let people = 1..40;
     let mut objects: Vec<_> = people.map(|id| anything(numbers, id)).collect();
+    for object in &mut objects {
+        let plain = object.anchor == Anchor::Standing && object.faces.is_empty();
+        if plain && object.show_through == 0.0 && object.semantic_id.0 % 3 == 0 {
+            object.hidden_line = Some(super::HiddenLine {
+                inner: [0.0, 0.0, 0.0, 0.5],
+                ..super::HiddenLine::default()
+            });
+        }
+        object.hides = object.anchor != Anchor::Standing || object.semantic_id.0 % 7 != 0;
+    }
     let tiles = (0..7).flat_map(|x| (0..7).map(move |y| [x, y]));
     for (id, tile) in (100..).zip(tiles) {
         let mut ground = floor(id, tile);
@@ -1962,6 +1983,9 @@ fn the_order_after_steps_is_a_new_one() {
         let start = crowd(&mut numbers, town % 3 == 2, town % 5 == 4);
         let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
         world.frame(all_of(&start), start.camera, 0).unwrap();
+        if walkers(&world).is_empty() {
+            continue;
+        }
         for frame in 0..60 {
             let mut update = WorldUpdate::default();
             let people = walkers(&world);
@@ -1980,6 +2004,7 @@ fn the_order_after_steps_is_a_new_one() {
         }
     }
     // Every one of them.
+    assert!(frames > 50 * 60, "{frames}");
     assert_eq!(REPAIRED.get() - before, frames);
 }
 

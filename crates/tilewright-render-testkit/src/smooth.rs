@@ -35,10 +35,9 @@ impl<'a> SmoothFrame<'a> {
         let relief = art.relief.map(|(relief, ..)| relief);
         let visit =
             |index: usize, covered: tilewright_render_resources::CoveredSamples, u, v, surface| {
-                let source = art.color(u, v, surface);
-                if source[3] == 0 {
+                let Some(source) = art.drawn(u, v, surface) else {
                     return;
-                }
+                };
                 let samples = self.samples.iter_mut().enumerate();
                 for (_, (rgba8, marks)) in samples.filter(|(sample, _)| covered.holds(*sample)) {
                     if !quad.leaves_marks() {

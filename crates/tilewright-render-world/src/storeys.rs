@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, HashSet};
 use tilewright_scene::{Quad, SemanticId};
 
 /// The lowest opacity at which a floor still hides what is under it, as for
-/// [`WorldObject::show_through`].
+/// [`WorldObject::show_through`] or [`WorldObject::hidden_line`].
 const COVERING_ALPHA: f32 = 0.5;
 
 /// Part numbers of the pieces that draw before the floor. They lie where the
@@ -764,7 +764,8 @@ impl Projector {
                 most.quads = most.quads.max(cutter.pieces);
             }
             let draws = self.draws(object);
-            most.samples = most.samples.saturating_mul(draws as u64);
+            let sampled = Self::sampled_draws(self.repeats(object), object);
+            most.samples = most.samples.saturating_mul(sampled);
             // Last pixels neither repeat nor show through.
             if shown.is_none() {
                 most.quads *= draws;
@@ -1094,9 +1095,9 @@ impl Projector {
                     for (index, (most, shape)) in most.iter_mut().zip(&shapes).enumerate() {
                         most.0 = most.0.max(pieces(shape));
                         most.1 = most.1.max(if index == 0 {
-                            self.rectangle_cost(shape, quad.glow)
+                            self.rectangle_cost(shape, quad)
                         } else {
-                            self.piece_cost(shape, quad.glow)
+                            self.piece_cost(shape, quad)
                         });
                     }
                 }
@@ -1112,25 +1113,25 @@ impl Projector {
     }
 
     /// The same as below for an upright rectangle, which only others cut.
-    fn rectangle_cost(&self, shape: &[Point], glow: Option<tilewright_scene::Glow>) -> u64 {
+    fn rectangle_cost(&self, shape: &[Point], quad: &Quad) -> u64 {
         if shape.is_empty() {
             return 0;
         }
         let corners: Vec<_> = shape.iter().map(|point| point.at).collect();
         let span = crate::span_of(&corners).map(|extent| extent + 1.0);
-        self.raster_estimate(span, false, glow)
+        self.raster_estimate(span, false, quad)
     }
 
     /// Raster samples a cut shape may cost wherever it lies: its box for every
     /// triangle, and for the two more that corners may add which a shift of
     /// less than a pixel brings out.
-    fn piece_cost(&self, shape: &[Point], glow: Option<tilewright_scene::Glow>) -> u64 {
+    fn piece_cost(&self, shape: &[Point], quad: &Quad) -> u64 {
         if shape.len() < 3 {
             return 0;
         }
         let corners: Vec<_> = shape.iter().map(|point| point.at).collect();
         let span = crate::span_of(&corners);
-        self.raster_estimate(span.map(|extent| extent + 1.0), true, glow)
+        self.raster_estimate(span.map(|extent| extent + 1.0), true, quad)
             .saturating_mul(pieces(shape) as u64 + 1)
     }
 }

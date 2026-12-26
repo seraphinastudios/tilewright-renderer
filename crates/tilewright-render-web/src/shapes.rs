@@ -264,7 +264,7 @@ mod tests {
     use super::decode_shapes;
     use crate::{
         textures::WebTextures,
-        world::{OBJECT_HEAD_BYTES, decode_objects, encode_object},
+        world::{decode_objects, encode_object},
     };
     use tilewright_render_world::{
         Anchor, BlockShape, EaveShape, Frame, MAXIMUM_OBJECT_FACES, Material, MoundShape, Opening,
@@ -272,6 +272,9 @@ mod tests {
         WorldObject, shape_faces,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
+
+    /// Where an object's record says how many shapes it has.
+    const SHAPE_COUNT_BYTE: usize = 41 * 4;
 
     /// Writes shapes as the TypeScript package does.
     #[derive(Default)]
@@ -591,7 +594,7 @@ mod tests {
         let pack = |listed: usize| {
             let mut bytes = encode_object(&object(vec![built[0]; listed]));
             let count = u32::try_from(shapes.len()).unwrap();
-            bytes[OBJECT_HEAD_BYTES - 4..OBJECT_HEAD_BYTES].copy_from_slice(&count.to_le_bytes());
+            bytes[SHAPE_COUNT_BYTE..SHAPE_COUNT_BYTE + 4].copy_from_slice(&count.to_le_bytes());
             bytes.extend_from_slice(&writer.0);
             bytes.extend(encode_object(&plain));
             decode_objects(&bytes, &textures, SceneLimits::default())
@@ -633,7 +636,7 @@ mod tests {
         writer.shape(&block);
         let plain = WorldObject::new(SemanticId(1), [0, 0], 1, Anchor::Standing, art.texture);
         let mut record = encode_object(&plain);
-        record[OBJECT_HEAD_BYTES - 4..OBJECT_HEAD_BYTES].copy_from_slice(&1_u32.to_le_bytes());
+        record[SHAPE_COUNT_BYTE..SHAPE_COUNT_BYTE + 4].copy_from_slice(&1_u32.to_le_bytes());
         record.extend_from_slice(&writer.0);
         let limits = SceneLimits {
             maximum_quads: 240,

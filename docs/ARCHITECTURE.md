@@ -216,11 +216,22 @@ between pixels has its quads made for that frame alone.
   own light, at that share of its opacity. Parts in sight stay exactly as they
   are, and picking still finds what covers it. Art that the object's `alpha` or
   the cutaway's opacity draws at less than half does not count as a cover, but
-  the translucent parts of a texture do. Where several such objects are
+  the translucent parts of a texture do. Neither does art with `hides: false`,
+  such as grass, which would show specks of who stands behind it. Where several such objects are
   covered, the front one shows, and none shows through another in sight. A
   glow and a contact shadow do not show through, nor does an object that the
   cutaway opens or the fog hides. The object's quads count once more towards
   the view's limits.
+- **Hidden lines.** With a `hidden_line` instead, only a line along the edge of the
+  art shows where it is covered, and perhaps a second one inside it, by the same
+  rules. A line is as thick as its width in art pixels of the world, rounded to whole
+  pixels of the screen and at least one, whatever the object's scale and the
+  texture's size, so it is the same on art with one or two texels to a pixel. It fades
+  with the object's `alpha`, and its `light` sets its share of the object's light and
+  fog. The edge is that of the whole art: cutting it into strips or at floors adds
+  no lines. Each pixel of the copy takes 9 samples, or 25 with the inner line. All
+  of them are charged for the whole object ahead of time, in view and covered or not, so
+  walking behind a house cannot exceed the limit.
 - **Faces.** A standing object can draw flat four-cornered faces in the world,
   such as the sides of a wall or a roof, instead of upright art. A corner is a
   point on the tile plane and a height in art pixels above the object's base,
@@ -766,7 +777,7 @@ between pixels has its quads made for that frame alone.
   object, 1 more for a contact shadow, up to 65 for a cliff face, 1 for each of an
   object's faces, at most 1,024, the most pieces that the strips of large art and
   cuts under floors may take, and all of an
-  object's once more if it shows through) is counted
+  object's once more if it shows through or has a hidden line) is counted
   against the scene's quad budget before anything is ordered or culled,
   animations list at most 1,024 frames each and twice that budget together,
   naming at most 4,096 distinct textures across every frame (a sheet counts
@@ -877,7 +888,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 12; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 13; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change

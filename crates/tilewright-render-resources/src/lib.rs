@@ -10,6 +10,7 @@ mod figure_art;
 #[cfg(test)]
 mod figure_tests;
 mod grade;
+mod line;
 mod particles;
 mod relief;
 mod smooth;
@@ -23,6 +24,7 @@ pub use figure::{
     compose_figure,
 };
 pub use grade::{GradeMatrix, grade_rgba8};
+pub use line::line_rgba8;
 pub use particles::{check_particle_frames, draw_particle_rgba8, particle_rgba8};
 pub use relief::{
     HeightRelief, NormalRelief, PLACE_STEPS, RELIEF_LEVEL, SHARE_STEPS, SHORT_PLACE, packed_way,
@@ -1157,6 +1159,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,

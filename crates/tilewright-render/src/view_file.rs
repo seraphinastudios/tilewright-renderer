@@ -1057,6 +1057,8 @@ pub(crate) fn load_within(
             contact: None,
             water: None,
             show_through: 0.0,
+            hidden_line: None,
+            hides: true,
             faces: Vec::new(),
             cliff: None,
         });

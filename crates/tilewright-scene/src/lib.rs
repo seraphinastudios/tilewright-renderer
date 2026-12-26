@@ -33,7 +33,7 @@ pub use particles::{
 pub use relief::{
     MAXIMUM_RELIEF_PLACE, MAXIMUM_RELIEF_SHARE, QuadRelief, SceneTables, TextureIdentity,
 };
-pub use reveal::Reveal;
+pub use reveal::{EdgeLine, Reveal};
 use std::{collections::HashSet, fmt, sync::Arc};
 pub use vignette::{MAXIMUM_VIGNETTE_CENTER, MAXIMUM_VIGNETTE_RADIUS, Vignette};
 pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
@@ -45,9 +45,9 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// Version 4 added an optional [`LightField`] that quads can take light from.
 /// Version 5 added spots, version 6 an optional [`Bloom`], version 7 water,
 /// version 8 an optional [`Grade`], version 9 [`Reveal`], version 10 an
-/// optional [`Vignette`], version 11 [`Particle`]s, and version 12
-/// [`QuadRelief`].
-pub const SCENE_BUNDLE_VERSION: u32 = 12;
+/// optional [`Vignette`], version 11 [`Particle`]s, version 12
+/// [`QuadRelief`], and version 13 [`EdgeLine`] and [`Reveal::Aside`].
+pub const SCENE_BUNDLE_VERSION: u32 = 13;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -285,6 +285,11 @@ pub struct Quad {
     /// Whether it shows through what is drawn over it. Only quads below
     /// [`Layer::Interface`] can, and neither glows nor spots.
     pub reveal: Reveal,
+    /// Draws lines along the edge of the art instead of the art. Only a
+    /// [`Reveal::Copy`] can, and only without water and relief. The lines have
+    /// colours of their own, so its `color` and `shade` must be 1 and its
+    /// `grayscale` 0.
+    pub line: Option<EdgeLine>,
     /// Whether this quad writes the semantic, depth and coverage planes.
     /// Glow quads must not be pickable.
     pub pickable: bool,
@@ -318,6 +323,7 @@ impl From<Sprite> for Quad {
             water: None,
             relief: None,
             reveal: Reveal::None,
+            line: None,
             pickable: true,
             sampling: sprite.sampling,
             layer: sprite.layer,
@@ -381,8 +387,9 @@ pub struct SceneLimits {
     /// Most texture samples drawing the scene may take: the sum over quads of
     /// the viewport-clipped pixels each scans (the bounding box of an
     /// axis-aligned quad, or of each of the other quads' two triangles),
-    /// times [`GLOW_SAMPLES_PER_PIXEL`] for glow quads with a nonzero radius
-    /// and 2 for quads with a relief map.
+    /// times [`GLOW_SAMPLES_PER_PIXEL`] for glow quads with a nonzero radius,
+    /// [`EdgeLine::samples_per_pixel`] for quads with a line and 2 for quads
+    /// with a relief map.
     /// It bounds overdraw and halo work on every backend.
     pub maximum_raster_samples: u64,
 }
@@ -801,6 +808,7 @@ fn validate_quad(
             .is_some_and(|water| quad.spot || quad.glow.is_some() || !water.valid())
         || (quad.relief.is_some() && (quad.glow.is_some() || quad.spot || quad.water.is_some()))
         || !reveal_ok(quad)
+        || !line_ok(quad)
         || !light_ok
         || !frame_ok
     {
@@ -823,6 +831,19 @@ fn reveal_ok(quad: &Quad) -> bool {
             && !quad.spot
             && quad.layer != Layer::Interface
             && !(quad.pickable && quad.reveal == Reveal::Copy))
+}
+
+#[allow(clippy::float_cmp)]
+fn line_ok(quad: &Quad) -> bool {
+    quad.line.is_none_or(|line| {
+        line.valid()
+            && quad.reveal == Reveal::Copy
+            && quad.water.is_none()
+            && quad.relief.is_none()
+            && quad.color == [1.0; 4]
+            && quad.shade == [1.0; 4]
+            && quad.grayscale == 0.0
+    })
 }
 
 fn bounds(quad: &Quad) -> (f32, f32, f32, f32) {
@@ -867,8 +888,11 @@ fn raster_samples(quad: &Quad, viewport: Viewport) -> u64 {
     } else {
         pixels(&[first, second, third]).saturating_add(pixels(&[first, third, fourth]))
     };
-    let per_pixel = match quad.glow {
-        Some(glow) if glow.radius_uv.iter().any(|radius| *radius > 0.0) => GLOW_SAMPLES_PER_PIXEL,
+    let per_pixel = match (quad.glow, quad.line) {
+        (Some(glow), _) if glow.radius_uv.iter().any(|radius| *radius > 0.0) => {
+            GLOW_SAMPLES_PER_PIXEL
+        }
+        (_, Some(line)) => line.samples_per_pixel(),
         _ => 1 + u64::from(quad.relief.is_some()),
     };
     covered.saturating_mul(per_pixel)
@@ -925,7 +949,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 12);
+        assert_eq!(scene.version(), 13);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }
@@ -1535,6 +1559,79 @@ mod tests {
         assert!(render(halo(1.0)).is_ok());
         assert_eq!(render(halo(0.5)), Err(super::Error::InvalidValue));
     }
+    #[test]
+    fn only_plain_copies_have_lines() {
+        let line = super::EdgeLine {
+            color: [1.0; 4],
+            inner: [0.0, 0.0, 0.0, 0.5],
+            step_uv: [0.25, 1.0],
+            light: 0.5,
+        };
+        let copy = Quad {
+            pickable: false,
+            reveal: Reveal::Copy,
+            line: Some(line),
+            ..Quad::from(sprite(0, 0))
+        };
+        let scene = |quad| {
+            let limits = SceneLimits::default();
+            SceneBundle::from_quads(1, 0, viewport(), [0.0; 4], [quad], limits)
+        };
+        let samples = |quad| scene(quad).unwrap().raster_samples();
+        let plain = samples(Quad { line: None, ..copy });
+        assert!(plain > 0);
+        assert_eq!(samples(copy), 25 * plain);
+        let one = super::EdgeLine {
+            inner: [0.0; 4],
+            ..line
+        };
+        let one = Quad {
+            line: Some(one),
+            ..copy
+        };
+        assert_eq!(samples(one), 9 * plain);
+
+        let mut bad = vec![
+            Quad {
+                shade: [0.5; 4],
+                ..copy
+            },
+            Quad {
+                color: [1.0, 1.0, 1.0, 0.5],
+                ..copy
+            },
+            Quad {
+                grayscale: 0.5,
+                ..copy
+            },
+        ];
+        bad.extend(
+            [Reveal::None, Reveal::Seen, Reveal::Aside].map(|reveal| Quad { reveal, ..copy }),
+        );
+        let wrong = [f32::NAN, -0.1, 1.1];
+        bad.extend(wrong.iter().chain(&[0.0]).map(|step| Quad {
+            line: Some(super::EdgeLine {
+                step_uv: [0.5, *step],
+                ..line
+            }),
+            ..copy
+        }));
+        bad.extend(wrong.map(|light| Quad {
+            line: Some(super::EdgeLine { light, ..line }),
+            ..copy
+        }));
+        bad.extend(wrong.map(|red| Quad {
+            line: Some(super::EdgeLine {
+                inner: [red, 0.0, 0.0, 1.0],
+                ..line
+            }),
+            ..copy
+        }));
+        for quad in bad {
+            assert_eq!(scene(quad), Err(super::Error::InvalidValue), "{quad:?}");
+        }
+    }
+
     #[test]
     fn only_art_below_the_interface_shows_through() {
         let art = Quad {
