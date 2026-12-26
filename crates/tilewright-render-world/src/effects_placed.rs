@@ -12,6 +12,7 @@ use crate::{
     MAXIMUM_PARTICLE_CLIMB, MAXIMUM_TILE_COORDINATE, Order, OrderKey, ParticleLook, Projection,
     Projector, SPAN_MARGIN_PX, Sight, TextureRef, Visibility, WorldObject, WorldView,
     effects::circle,
+    effects_way::{EffectWay, Stand},
     holds_back,
     large::{self, Part, Strips},
     levels::tiles,
@@ -19,7 +20,7 @@ use crate::{
     surfaces::Terrain,
 };
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
     ops::Bound,
@@ -65,6 +66,8 @@ pub struct PlacedEffect {
     /// When there are too many particles, those of the least important effects
     /// go first, and of equal ones those farthest from the camera's centre.
     pub importance: u8,
+    /// Where it was before, for one that moves: see [`Self::go`].
+    pub way: EffectWay,
     /// The pictures of its emitters, by name.
     pub art: Arc<BTreeMap<String, EffectArt>>,
 }
@@ -86,6 +89,7 @@ impl PlacedEffect {
             end_millis: None,
             seed: 0,
             importance: 0,
+            way: EffectWay::default(),
             art: Arc::default(),
         }
     }
@@ -97,16 +101,22 @@ impl PlacedEffect {
             point.tile.iter().all(|value| value.abs() <= bound)
                 && (0.0..=MAXIMUM_PARTICLE_CLIMB).contains(&point.height)
         };
-        on_map(&self.place.at)
-            && self.place.to.as_ref().is_none_or(on_map)
-            && (self.level == 0 || view.levels.contains_key(&self.level))
-            && (self.surface == 0 || view.surfaces.contains_key(&(self.level, self.surface)))
+        let place = |place: &EffectPlace| on_map(&place.at) && place.to.as_ref().is_none_or(on_map);
+        place(&self.place)
+            && self.way.stands().all(|stand| place(&stand.place))
+            && exists(view, self.level, self.surface)
             && self.effect.art().all(|(name, frames)| {
                 self.art
                     .get(name)
                     .is_some_and(|art| art.valid(frames, limits))
             })
     }
+}
+
+/// Whether a view has a level and a surface of it.
+fn exists(view: &WorldView, level: i16, surface: u16) -> bool {
+    (level == 0 || view.levels.contains_key(&level))
+        && (surface == 0 || view.surfaces.contains_key(&(level, surface)))
 }
 
 /// The frames of a picture that particles show.
@@ -214,10 +224,84 @@ struct Active<'view> {
     id: u32,
     moment: EffectMoment,
     opacity: f64,
-    /// The height of the ground under it, in art pixels.
-    ground: f64,
+    /// Where it is.
+    now: Grounded,
+    /// Whether it is and was nowhere else.
+    stays: bool,
     /// Its distance from the camera's centre, squared.
     away: f64,
+}
+
+/// A place of an effect, with the height of the ground there in art pixels.
+#[derive(Clone, Copy)]
+struct Grounded {
+    stand: Stand,
+    ground: f64,
+    /// Whether the level and the surface are still there.
+    there: bool,
+}
+
+/// The ground under effects. Places in a row are mostly on the same tile.
+struct Grounds<'view> {
+    view: &'view WorldView,
+    projector: &'view Projector,
+    last: Option<(TileKey, [f64; 4], bool)>,
+}
+
+impl<'view> Grounds<'view> {
+    fn new(view: &'view WorldView, projector: &'view Projector) -> Self {
+        Self {
+            view,
+            projector,
+            last: None,
+        }
+    }
+
+    fn under(&mut self, stand: Stand) -> Grounded {
+        let at = stand.place.at.tile;
+        let key = (stand.level, stand.surface, at.map(tile_of));
+        let (tile, corners, there) = match self.last {
+            Some((last, corners, there)) if last == key => (last.2, corners, there),
+            _ => {
+                let corners = self.corners(key);
+                let there = exists(self.view, stand.level, stand.surface);
+                self.last = Some((key, corners, there));
+                (key.2, corners, there)
+            }
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let height = match self.projector.projection {
+            Projection::Isometric { .. } => {
+                blend(&corners, [0, 1].map(|axis| at[axis] - tile[axis] as f64))
+            }
+            // Seen from above, tiles are level.
+            Projection::TopDown { .. } => corners[0],
+        };
+        Grounded {
+            stand,
+            ground: height * f64::from(self.projector.stretch.pixels_per_unit),
+            there,
+        }
+    }
+
+    fn corners(&self, (level, surface, tile): TileKey) -> [f64; 4] {
+        let terrain = Terrain::at(self.view, level, surface);
+        match self.projector.projection {
+            Projection::Isometric { .. } => self.projector.surface_corners(terrain, tile),
+            Projection::TopDown { .. } => {
+                let height = terrain.heights.get(tile[0], tile[1]).unwrap_or(0);
+                [f64::from(height) + terrain.elevation; 4]
+            }
+        }
+    }
+}
+
+impl Grounded {
+    /// The pixel of a point this far above the ground here.
+    fn screen(&self, projector: &Projector, [x, y]: [f64; 2], above: f64) -> [f64; 2] {
+        let [across, down] = projector.world(x, y, 0.0);
+        projector.screen([across, down - self.ground - above])
+    }
 }
 
 impl Particles {
@@ -299,7 +383,7 @@ impl Particles {
         let mut from_back: Vec<_> = (0_u32..).zip(active).collect();
         from_back.sort_by(|(_, one), (_, other)| {
             let [one_place, other_place] = [one, other].map(|active| {
-                let [x, y] = active.placed.place.at.tile;
+                let [x, y] = active.now.stand.place.at.tile;
                 let (row, depth) = match projector.projection {
                     Projection::Isometric { .. } => (tile_of(x) + tile_of(y), x + y),
                     Projection::TopDown { .. } => (tile_of(y), y),
@@ -331,8 +415,7 @@ impl Particles {
         let mut last: Vec<(TileKey, usize)> = Vec::new();
         let mut over = Vec::with_capacity(found.len());
         for one in found {
-            let its = active[one.rank as usize].placed;
-            let key = (its.level, its.surface, one.tile);
+            let key = (one.level, one.surface, one.tile);
             let recent = last.iter().find(|(same, _)| *same == key);
             let number = if let Some((_, number)) = recent {
                 *number
@@ -354,13 +437,11 @@ impl Particles {
         self.drawn.reserve(found.len());
         self.order.reserve(found.len());
         for (one, number) in found.iter().zip(over) {
-            let Active { placed, ground, .. } = &active[one.rank as usize];
             let tile = &mut tiles[number];
-            let rank = SpotRank::new(projector.projection, placed, one);
+            let rank = SpotRank::new(projector.projection, &active[one.rank as usize], one);
             let spot = tile.spot(around, rank);
             let inside = one.at.map(|value| value - value.floor());
-            let from = ground + placed.place.at.height;
-            let Some(draw) = tile.draw(around, spot, inside, from, one) else {
+            let Some(draw) = tile.draw(around, spot, inside, one) else {
                 continue;
             };
             let index = self.drawn.len();
@@ -377,8 +458,8 @@ impl Particles {
             };
             let at = tile.probe.unwrap_or_else(|| {
                 // Another surface over the tile may have it.
-                *probes.entry((placed.level, one.tile)).or_insert_with(|| {
-                    let light = projector.light_at(one.tile, [1, 1], placed.level, false, PROBE);
+                *probes.entry((one.level, one.tile)).or_insert_with(|| {
+                    let light = projector.light_at(one.tile, [1, 1], one.level, false, PROBE);
                     quads.push(Quad { light, ..probe });
                     quads.len() - 1 - first
                 })
@@ -511,10 +592,14 @@ struct Found {
     /// Over which point of the ground it is, and the tile that holds it.
     at: [f64; 2],
     tile: [i64; 2],
+    level: i16,
+    surface: u16,
     /// In art pixels, from height 0 of the base level.
     height: f64,
     /// The height it comes from, as [`EffectParticle`] has it.
     born: f64,
+    /// The height its effect has there, or had.
+    from: f64,
     /// In art pixels, from the ground under its effect.
     above: f64,
     /// How far its picture goes down from its middle, in art pixels.
@@ -567,10 +652,13 @@ impl<'view> Active<'view> {
             moment.end_millis = None;
             opacity = left;
         }
-        let tile = placed.place.at.tile.map(tile_of);
+        let stand = placed.way.at(clock, placed.stand());
+        let stays = view.effect_style.still || placed.way.is_empty();
+        let at = stand.place.at.tile;
+        let tile = at.map(tile_of);
         if let Some(cutaway) = view.cutaway {
             let covers =
-                placed.level > cutaway.level || (placed.overhead && placed.level == cutaway.level);
+                stand.level > cutaway.level || (placed.overhead && stand.level == cutaway.level);
             let near = |[x, y]: [i64; 2]| {
                 (-1..=1).any(|dx| (-1..=1).any(|dy| cut.binary_search(&[x + dx, y + dy]).is_ok()))
             };
@@ -578,34 +666,24 @@ impl<'view> Active<'view> {
                 opacity *= f64::from(cutaway.opacity);
             }
         }
-        let terrain = Terrain::at(view, placed.level, placed.surface);
-        let height = match projector.projection {
-            Projection::Isometric { .. } => {
-                let inside = [0, 1].map(|axis| placed.place.at.tile[axis] - tile[axis] as f64);
-                blend(&projector.surface_corners(terrain, tile), inside)
-            }
-            // Seen from above, tiles are level.
-            Projection::TopDown { .. } => {
-                f64::from(terrain.heights.get(tile[0], tile[1]).unwrap_or(0)) + terrain.elevation
-            }
-        };
-        let ground = height * f64::from(projector.stretch.pixels_per_unit);
         let camera = view.camera.center;
-        let [x, y] = [0, 1].map(|axis| placed.place.at.tile[axis] - camera[axis]);
+        let [x, y] = [0, 1].map(|axis| at[axis] - camera[axis]);
         let active = Self {
             placed,
             id,
             moment,
             opacity,
-            ground,
+            now: Grounds::new(view, projector).under(stand),
+            stays,
             away: x * x + y * y,
         };
-        (opacity > 0.0 && active.near_view(projector)).then_some(active)
+        (opacity > 0.0 && active.near_view(&mut Grounds::new(view, projector))).then_some(active)
     }
 
     /// Whether any of its particles could be in view, wherever chance puts
     /// them.
-    fn near_view(&self, projector: &Projector) -> bool {
+    fn near_view(&self, grounds: &mut Grounds<'_>) -> bool {
+        let projector = grounds.projector;
         let reach = self.placed.effect.reach();
         // The tallest picture for its width.
         let tall = self
@@ -626,22 +704,35 @@ impl<'view> Active<'view> {
             Projection::TopDown { tile_size } => [reach.tiles * f64::from(tile_size); 2],
         };
         let [aside, down] = [aside, down].map(|side| side * projector.zoom + size);
-        let place = &self.placed.place;
         let mut low = [f64::INFINITY; 2];
         let mut high = [f64::NEG_INFINITY; 2];
-        for point in [Some(place.at), place.to].into_iter().flatten() {
-            let foot = self.screen(projector, point.tile, 0.0);
-            let top = foot[1] - (point.height + reach.up) * projector.zoom;
-            low = [low[0].min(foot[0] - aside), low[1].min(top - down)];
-            high = [high[0].max(foot[0] + aside), high[1].max(foot[1] + down)];
-        }
-        (0..2).all(|axis| high[axis] >= 0.0 && low[axis] <= projector.viewport[axis])
-    }
-
-    /// The pixel of a point this far above the ground under the effect.
-    fn screen(&self, projector: &Projector, [x, y]: [f64; 2], above: f64) -> [f64; 2] {
-        let [across, down] = projector.world(x, y, 0.0);
-        projector.screen([across, down - self.ground - above])
+        let at = self.now.stand.place.at;
+        let mut shows = |its: &Grounded| {
+            let place = its.stand.place;
+            // What is carried keeps its way from one end toward the other.
+            let carried = place.to.map(|to| EffectPoint {
+                tile: [0, 1].map(|axis| at.tile[axis] + to.tile[axis] - place.at.tile[axis]),
+                height: at.height + to.height - place.at.height,
+            });
+            let ends = [Some(place.at), place.to].map(|end| (its, end));
+            for (its, point) in ends.into_iter().chain([(&self.now, carried)]) {
+                let Some(point) = point else { continue };
+                let foot = its.screen(projector, point.tile, 0.0);
+                let top = foot[1] - (point.height + reach.up) * projector.zoom;
+                low = [low[0].min(foot[0] - aside), low[1].min(top - down)];
+                high = [high[0].max(foot[0] + aside), high[1].max(foot[1] + down)];
+            }
+            (0..2).all(|axis| high[axis] >= 0.0 && low[axis] <= projector.viewport[axis])
+        };
+        // What it left behind may be in view without it, on the way between
+        // two places too.
+        shows(&self.now)
+            || (!self.stays
+                && self
+                    .placed
+                    .way
+                    .stands()
+                    .any(|stand| shows(&grounds.under(*stand))))
     }
 
     /// The textures of its emitters' pictures, one for each that has any.
@@ -667,16 +758,46 @@ impl<'view> Active<'view> {
         mut each: impl FnMut(Found),
     ) {
         let placed = self.placed;
-        let fog = view.fog.get(&placed.level);
+        // Asked for each particle, and right after for its ground.
+        let asked = Cell::new((self.moment.clock_millis, self.now.stand));
+        let next = Cell::new(0);
+        let at = |clock| {
+            let (last, stand) = asked.get();
+            if self.stays || clock == last {
+                return stand;
+            }
+            let mut step = next.get();
+            let stand = placed.way.near(&mut step, clock, placed.stand());
+            next.set(step);
+            asked.set((clock, stand));
+            stand
+        };
+        let mut grounds = Grounds::new(view, projector);
         placed.effect.particles(
             &self.moment,
-            |_| placed.place,
+            |clock| at(clock).place,
             |one| {
+                // What is carried is where the effect is, all else where it
+                // was born.
+                let its = if self.stays || one.carried {
+                    self.now
+                } else {
+                    grounds.under(at(one.birth_millis))
+                };
+                if !its.there {
+                    return;
+                }
+                let Stand {
+                    place,
+                    level,
+                    surface,
+                } = its.stand;
                 let tile = one.place.tile.map(tile_of);
+                let fog = view.fog.get(&level);
                 if fog.is_some_and(|fog| fog.get(tile) != Visibility::Visible) {
                     return;
                 }
-                let Some((particle, picture)) = self.picture(projector, &one) else {
+                let Some((particle, picture)) = self.picture(projector, &its, &one) else {
                     return;
                 };
                 let [wide, low] = half(&particle);
@@ -687,8 +808,11 @@ impl<'view> Active<'view> {
                     rank: 0,
                     at: one.place.tile,
                     tile,
-                    height: self.ground + one.place.height,
-                    born: self.ground + one.born,
+                    level,
+                    surface,
+                    height: its.ground + one.place.height,
+                    born: its.ground + one.born,
+                    from: its.ground + place.at.height,
                     above: one.place.height,
                     low: low / projector.zoom,
                     sides: [middle - wide, middle + wide],
@@ -704,10 +828,11 @@ impl<'view> Active<'view> {
     fn picture(
         &self,
         projector: &Projector,
+        its: &Grounded,
         one: &EffectParticle<'_>,
     ) -> Option<(Particle, Option<usize>)> {
         let steps = f64::from(PARTICLE_STEPS);
-        let screen = |point: EffectPoint| self.screen(projector, point.tile, point.height);
+        let screen = |point: EffectPoint| its.screen(projector, point.tile, point.height);
         let at = screen(one.place);
         let long = f64::from(one.size) * projector.zoom * 0.5;
         // A circle on the ground is as much wider than high in the view as a
@@ -814,7 +939,7 @@ fn probe() -> Quad {
 }
 
 #[allow(clippy::cast_possible_truncation)]
-fn tile_of(value: f64) -> i64 {
+pub(crate) fn tile_of(value: f64) -> i64 {
     value.floor() as i64
 }
 
@@ -850,8 +975,11 @@ type TileKey = (i16, u16, [i64; 2]);
 struct SpotRank {
     layer_rank: u16,
     sub_layer: i16,
-    /// Nearer to the viewer than the middle of the tile.
+    /// Nearer to the viewer than the middle of the tile, or than an effect that
+    /// moves.
     front: bool,
+    /// How many diagonals of tiles in front it goes: see [`Self::beside`].
+    ahead: i64,
 }
 
 impl SpotRank {
@@ -860,20 +988,51 @@ impl SpotRank {
         layer_rank: 0,
         sub_layer: i16::MIN,
         front: false,
+        ahead: 0,
     };
 
-    fn new(projection: Projection, placed: &PlacedEffect, one: &Found) -> Self {
+    fn new(projection: Projection, active: &Active<'_>, one: &Found) -> Self {
         if one.flat {
             return Self::LYING;
         }
-        let [x, y] = one.at.map(|value| value - value.floor());
-        Self {
-            layer_rank: placed.layer_rank,
-            sub_layer: placed.sub_layer,
-            front: match projection {
-                Projection::Isometric { .. } => x + y >= 1.0,
-                Projection::TopDown { .. } => y >= 0.5,
-            },
+        let depth = |at: [f64; 2]| match projection {
+            Projection::Isometric { .. } => at[0] + at[1],
+            Projection::TopDown { .. } => at[1] + 0.5,
+        };
+        let inside = one.at.map(|value| value - value.floor());
+        let mut rank = Self {
+            layer_rank: active.placed.layer_rank,
+            sub_layer: active.placed.sub_layer,
+            front: depth(inside) >= 1.0,
+            ahead: 0,
+        };
+        let Stand {
+            place,
+            level,
+            surface,
+        } = active.now.stand;
+        if !active.stays && (level, surface) == (one.level, one.surface) {
+            let before = depth(one.at) >= depth(place.at.tile);
+            rank.beside(projection, place.at.tile, one, before);
+        }
+        rank
+    }
+
+    /// Whoever carries an effect along stands on one tile and walks all over
+    /// it, and is drawn by the tile. So the particles near its feet are behind
+    /// or in front of those, and not of the middle of the tile. In isometric
+    /// views, those right beside that tile may have to go along with it.
+    fn beside(&mut self, projection: Projection, feet: [f64; 2], one: &Found, before: bool) {
+        let row = |tile: [i64; 2]| match projection {
+            Projection::Isometric { .. } => tile[0] + tile[1],
+            Projection::TopDown { .. } => tile[1],
+        };
+        let near = (0..2).all(|axis| (one.at[axis] - feet[axis]).abs() < 1.0);
+        let ahead = row(feet.map(tile_of)) - row(one.tile);
+        // By its tile it is in front of the feet, or behind them, already.
+        let known = if before { ahead < 0 } else { ahead > 0 };
+        if near && !known {
+            (self.front, self.ahead) = (before, ahead);
         }
     }
 }
@@ -1036,8 +1195,7 @@ impl<'view> Around<'view> {
             last = last.map(|last| last.saturating_add(REACH));
         }
         // Seen from above, only the decks and floors over effects matter.
-        let effects = view.effects.values();
-        let lowest = effects.map(|placed| (placed.level, placed.surface)).min();
+        let lowest = found.iter().map(|one| (one.level, one.surface)).min();
         let mut places = Vec::new();
         let mut all_ends = vec![None; objects.len()];
         let mut widest = 0.0_f64;
@@ -1235,7 +1393,7 @@ impl<'view> Around<'view> {
         let key = OrderKey {
             storey: 0,
             group: 1,
-            primary: x + y + 1,
+            primary: x + y + 1 + rank.ahead,
             level,
             after: surface,
             phase: 1,
@@ -1430,6 +1588,7 @@ impl<'view> Around<'view> {
     /// viewer, and what they meet from left to right. Of large art, only the
     /// strips count that are above such tiles. `standing` is their place.
     fn stop(&self, tile: &Tile, first: u32, standing: &OrderKey) -> u32 {
+        let back = standing.primary <= tile.key.2[0] + tile.key.2[1];
         let Projection::Isometric { tile_width, .. } = self.projector.projection else {
             return u32::MAX;
         };
@@ -1440,9 +1599,15 @@ impl<'view> Around<'view> {
         let [column, _] = self.projector.world(x as f64, y as f64, 0.0);
         let [left, right] = [column - half, column + half];
         let mut stop = u32::MAX;
-        for i in -aside..=REACH {
+        // Those who go behind the feet beside them must stop there.
+        let beside = [[x - 1, y], [x, y - 1]].map(|tile| (0, tile, tile[1]));
+        let beside = beside.into_iter().take(if back { 2 } else { 0 });
+        let ahead = (-aside..=REACH).map(|i| {
             let across = [x + i, y + (i - aside).max(-i)];
-            for (_, at, draw, object) in self.on(across, y + (i + aside).min(REACH - i)) {
+            (i, across, y + (i + aside).min(REACH - i))
+        });
+        for (i, across, last) in beside.chain(ahead) {
+            for (_, at, draw, object) in self.on(across, last) {
                 if object.anchor != Anchor::Standing || !(first..stop).contains(&draw) {
                     continue;
                 }
@@ -1529,16 +1694,11 @@ impl Tile {
 
     /// How many draws come before a particle here, or `None` if it has come to
     /// a deck or a floor from below or from above. `inside` is its place in
-    /// the tile, and its effect starts at the height `from`.
-    fn draw(
-        &self,
-        around: &Around<'_>,
-        spot: usize,
-        inside: [f64; 2],
-        from: f64,
-        one: &Found,
-    ) -> Option<u32> {
-        let Found { height, low, .. } = *one;
+    /// the tile.
+    fn draw(&self, around: &Around<'_>, spot: usize, inside: [f64; 2], one: &Found) -> Option<u32> {
+        let Found {
+            height, low, from, ..
+        } = *one;
         let (rank, spot) = &self.spots[spot];
         let rank = *rank;
         // From below, one that touches it shows on top already. A large one

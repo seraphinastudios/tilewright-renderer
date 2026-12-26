@@ -5,12 +5,16 @@
 
 use crate::repair::{Changed, MOST, repairable};
 use crate::{
-    AmbientField, Anchor, Camera, Charges, Cutaway, EffectStyle, Error, FogField, FogStyle,
-    HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projector, RoundFog, Sky,
-    SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away, draw_order,
-    effects_ok, emit_scene, light_ok, object_ok, sight_ok,
+    AmbientField, Anchor, Camera, Charges, Cutaway, EffectMove, EffectStyle, Error, FogField,
+    FogStyle, HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projector,
+    RoundFog, Sky, SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away,
+    draw_order, effects_ok, emit_scene, light_ok, object_ok, sight_ok,
 };
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::Arc,
+};
 use tilewright_scene::{Bloom, Grade, SceneBundle, SceneLimits, SemanticId};
 
 /// Changes to a [`RetainedWorld`], applied together or not at all. Fields
@@ -57,6 +61,13 @@ pub struct WorldUpdate {
     pub ambient: BTreeMap<i16, Option<Arc<AmbientField>>>,
     /// Per identity, the effect's new state, or `None` to remove it at once.
     pub effects: BTreeMap<u32, Option<Arc<PlacedEffect>>>,
+    /// Per identity, where the effect goes at this frame's clock. Its flames
+    /// stay behind. An effect the world does not hold stays away.
+    pub effect_moves: BTreeMap<u32, EffectMove>,
+    /// Per identity, the clock from which nothing more of the effect is born.
+    /// What is there lives out, and then the world forgets the effect. This
+    /// comes after `effects` and `effect_moves`.
+    pub effect_ends: BTreeMap<u32, u64>,
     pub effect_style: Option<EffectStyle>,
 }
 
@@ -127,6 +138,8 @@ pub struct RetainedWorld {
     charges: Charges,
     /// Light worked out for earlier frames.
     light: LightCache,
+    /// Effects that go by themselves, and the clock from which they are over.
+    leaving: BTreeMap<u32, u64>,
     limits: SceneLimits,
 }
 
@@ -167,6 +180,7 @@ impl RetainedWorld {
             cut: Vec::new(),
             charges: Charges::default(),
             light: LightCache::default(),
+            leaving: BTreeMap::new(),
             limits,
         }
     }
@@ -244,7 +258,7 @@ impl RetainedWorld {
     #[allow(clippy::too_many_lines)]
     pub fn frame(
         &mut self,
-        update: WorldUpdate,
+        mut update: WorldUpdate,
         camera: Camera,
         clock_millis: u64,
     ) -> Result<SceneBundle, UpdateError> {
@@ -260,6 +274,7 @@ impl RetainedWorld {
         let changed = (keeps_settings && !update.clear)
             .then(|| self.changed(&update.objects))
             .flatten();
+        let (effects, leaving) = self.moved(&mut update, clock_millis);
         // They come back only from a frame that is not refused.
         let mut charges = std::mem::take(&mut self.charges);
         if !keeps_settings {
@@ -295,7 +310,7 @@ impl RetainedWorld {
             lights: replaced(&self.settings.lights, update.lights),
             walls: replaced(&self.settings.walls, update.walls),
             ambient: replaced(&self.settings.ambient, update.ambient),
-            effects: replaced(&self.settings.effects, update.effects),
+            effects,
             effect_style: update.effect_style.unwrap_or(self.settings.effect_style),
             objects: Vec::new(),
         };
@@ -335,6 +350,7 @@ impl RetainedWorld {
         match result {
             Ok((scene, cut)) => {
                 self.settings = settings;
+                self.leaving = leaving;
                 self.charges = charges;
                 if let Some(objects) = objects {
                     self.objects = objects;
@@ -356,6 +372,51 @@ impl RetainedWorld {
                 Err(UpdateError::World(error))
             }
         }
+    }
+
+    /// The effects after changes, moves and ends, and which of them go by
+    /// themselves.
+    fn moved(
+        &self,
+        update: &mut WorldUpdate,
+        clock: u64,
+    ) -> (BTreeMap<u32, Arc<PlacedEffect>>, BTreeMap<u32, u64>) {
+        let changes = std::mem::take(&mut update.effects);
+        let moves = std::mem::take(&mut update.effect_moves);
+        let ends = std::mem::take(&mut update.effect_ends);
+        let mut leaving = self.leaving.clone();
+        leaving.retain(|id, _| !changes.contains_key(id));
+        let new: BTreeSet<_> = changes.keys().copied().collect();
+        let mut effects = replaced(&self.settings.effects, changes);
+        for (id, step) in moves {
+            if let Some(effect) = effects.get_mut(&id) {
+                // A new one was in no picture yet.
+                let last = (!new.contains(&id)).then_some(self.settings.clock_millis);
+                Arc::make_mut(effect).go(&step, clock, last);
+            }
+        }
+        for (id, end) in ends {
+            if let Some(effect) = effects.get_mut(&id) {
+                let effect = Arc::make_mut(effect);
+                effect.end_millis = Some(effect.end_millis.map_or(end, |known| known.min(end)));
+                leaving.extend(effect.over_millis().map(|over| (id, over)));
+            }
+        }
+        // Nobody remembers an effect that has ended, so it goes with its level
+        // or surface instead of holding on to it.
+        let there = |one: &PlacedEffect| {
+            let (level, surface) = (one.level, (one.level, one.surface));
+            (level == 0 || keeps(&self.settings.levels, &update.levels, &level))
+                && (surface.1 == 0 || keeps(&self.settings.surfaces, &update.surfaces, &surface))
+        };
+        leaving.retain(|id, over| {
+            let stays = clock < *over && effects.get(id).is_some_and(|one| there(one));
+            if !stays {
+                effects.remove(id);
+            }
+            stays
+        });
+        (effects, leaving)
     }
 
     /// The scene of `view`, with the cut objects if they were not kept.
@@ -476,6 +537,12 @@ impl RetainedWorld {
             && camera.zoom.to_bits() == last.zoom.to_bits()
             && (camera.width, camera.height) == (last.width, last.height)
     }
+}
+
+/// Whether `key` is still there after `changes`.
+fn keeps<K: Ord, V>(old: &BTreeMap<K, V>, changes: &BTreeMap<K, Option<V>>, key: &K) -> bool {
+    let change = changes.get(key).map(Option::is_some);
+    change.unwrap_or_else(|| old.contains_key(key))
 }
 
 /// `kept` with `changes` applied; unchanged entries are shared.

@@ -17,6 +17,10 @@ the clock alone. No frame depends on the one before. So any moment can be
 asked for directly, in any order: a timeline can be dragged, a page that was
 hidden catches up at once, and a test repeats to the bit.
 
+Only an effect that [moves in a world](#in-a-world) has a past: where it was
+while its particles were born, and no longer than the longest of them lives. To
+show an earlier moment of it, set it again and send its moves again.
+
 For one emitter at one clock:
 
 1. **Who is alive.** With births at an even pace, particle `i` is born at the
@@ -106,14 +110,46 @@ update.effects.insert(7, Some(Arc::new(PlacedEffect {
 })));
 ```
 
-Setting `end_millis` ends one softly, and `None` for its number takes it away at
-once. Effects that are over count until they are taken away, and an update that
-would make more than 1,024 is refused. Effects never make a kept world sort
+`WorldUpdate::effect_ends` ends one softly at a clock: nothing more is born, and
+once the rest has lived out the world forgets it. `None` for its number takes it
+away at once. Others that are over count until they are taken away, and an update
+that would make more than 1,024 is refused. Effects never make a kept world sort
 again. Particles cannot be picked, and leave the picking of what is behind them
 alone.
 
 **Height.** An effect starts from the drawn ground under its place. All its
 heights count from there, wherever its particles drift.
+
+**Moving.** `WorldUpdate::effect_moves` takes an effect elsewhere:
+
+```rust
+let step = EffectMove { tile: [4.7, 4.5], ..EffectMove::default() };
+update.effect_moves.insert(7, step);
+```
+
+- It is there from the clock of that frame on. What burns stays where it was
+  born, at the height it had there and on that level and surface; `carried`
+  particles come along. Between two moves the effect went straight, at an even
+  pace, from where the last frame showed it. So a page that moves an effect in
+  each frame gets a trail without gaps, and one that stood still for a while
+  does not smear it.
+- `height` can change with each step: a shot in an arc or a falling rock leaves
+  its trail in the air.
+- With `jump`, and always with a step to another level or surface, nothing is
+  born on the way between.
+- Moves of numbers that the world does not hold do nothing. An effect that is set
+  again starts without a past.
+- Flames on a level or a surface that is taken away go with it, and so does an
+  effect there that `effect_ends` ended. One that goes on has to be moved or taken
+  away first, or the update is refused. A cutaway counts
+  the effect where it is now, and its flames with it.
+- The way is part of the `PlacedEffect`, as `EffectWay`, for as long as its
+  longest particle lives, and in at most 62 steps. If there are more, those close
+  together become one, so flames of 2 seconds may move by a few hundredths of a
+  tile where the way turns sharply. A consumer without a kept world calls
+  `PlacedEffect::go` itself.
+- If the clock goes back, what came later is forgotten.
+- `still` effects have no trail.
 
 **Order.** A particle belongs to the tile it is over, on its effect's level and
 surface.
@@ -126,6 +162,12 @@ surface.
   sides of them if it has their rank. The rank of a new `PlacedEffect` is 0,
   which is behind everybody on the tile. The second copy of a `double_draw`
   object covers particles on its tile, as it covers other objects.
+- Whoever walks is drawn by the tile their feet are on. Within one tile of an effect
+  that has moved, particles are therefore behind or before its own place instead of the
+  middle of the tile. So what burns behind somebody's feet does not flicker over
+  them on the way. Move the effect to the very point the feet are on. Where such
+  a particle is between the feet and what stands on a tile right beside theirs, it
+  can be on the wrong side of that: the feet come first.
 - Art over several tiles that draws in [strips](ARCHITECTURE.md) is behind or in
   front strip by strip, each on its own tile. A fire at the rear end of a long
   table is over the table if its rank is higher, and behind somebody who stands

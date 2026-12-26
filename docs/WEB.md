@@ -23,14 +23,14 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,279 KB | 481 KB |
-| `full` | WebGPU and WebGL2 | 3,496 KB | 1,259 KB |
+| `webgpu` | WebGPU | 1,323 KB | 496 KB |
+| `full` | WebGPU and WebGL2 | 3,540 KB | 1,273 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 245 KB gzipped of each, 17 of them for `shapes` and 35
+world compiler takes about 255 KB gzipped of each, 17 of them for `shapes` and 40
 for effects. The sizes are for the `web` Cargo profile (size-optimised except the
 world compiler, the scene and wgpu crates and the crate that puts figures
 together, link-time optimisation, one codegen unit) without a separate `wasm-opt`
@@ -721,8 +721,11 @@ world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3 });
 world.setEffect(2, { effect: blast, position: [8.2, 3.1], startMillis: clock });
 if (blast.lengthMillis !== undefined && clock >= started + blast.lengthMillis) world.setEffect(2, null);
 
-// One that goes on is told to end, and burns out within its longest life.
-world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3, endMillis: clock });
+// One that somebody carries goes along in each frame, and leaves its flames behind.
+world.moveEffect(1, { position: feet });
+
+// One that goes on is told to end. It burns out, and is then gone by itself.
+world.endEffect(1, clock);
 ```
 
 - `renderer.effect(file, art)` checks a file and makes an `Effect` for any
@@ -737,15 +740,28 @@ world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3, endMillis: clo
   once with `null`. IDs are the page's own and have nothing to do with those of
   objects. `clear` keeps effects. `clockMillis` of each submit moves them, so
   nothing has to be sent while they burn. A world holds at most 1,024 effects.
-  Those that are over count until they are taken away, and one more refuses the
+  Those that are over count until they are taken away, unless `endEffect` ended them, and one more refuses the
   submit with `limit-exceeded`.
 - `height`, of either end, goes from 0 to 4,096 art pixels above the ground. Less
   than one pixel below it counts as 0, so that a page's own rounding does no harm.
   Anything else outside the limits is refused by `setEffect` with the field.
-- An effect that moves, such as a flying spark, is set again with each new
-  `position`. The renderer keeps no way it came along: all of its particles move
-  with it. For a blade, set `position` and `to` to its two ends, and let the
-  file's emitters start `"between"`.
+- `moveEffect(id, { position, height, to, level, surface, subLayer, jump })`
+  takes an effect elsewhere at the clock of the next submit. What is left out
+  stays as it was, but `surface` is 0 whenever there is a `level` without one,
+  also the level it is on. Particles stay where they were born, unless the file
+  has them `carried`. Between two submits the effect goes straight; with
+  `jump: true`, and to another level or surface, it is put there. [More about moving](EFFECTS.md#in-a-world).
+- Take `position` from the same fractional point as the `offset` of who carries
+  the effect, and `height` for what flies. For a blade, give `position` and `to`
+  as its two ends, and let the file's emitters start `"between"`.
+- Moves are collected and handed over together with the submit, and several of
+  one effect between two submits are one. Moving an effect that is not there does
+  nothing. A page need not remember what it ended.
+- `setEffect` on a number that is in use starts over, without the flames of
+  before.
+- `endEffect(id, clockMillis)` ends one softly. The world forgets it after
+  `longestLifeMillis`, or at once if its level or surface is taken away. `endMillis` in `setEffect` ends one too, but the page takes
+  it away.
 - `rank` and `subLayer` settle its order on its own tile, as for objects. The
   `rank` of a person puts it on both sides of them. Large art and floors count
   strip by strip: see [order](EFFECTS.md#in-a-world).
@@ -770,7 +786,8 @@ style();
   the system asks for, as above. Effects that end by themselves fade instead.
   Flashes and weather are better left out then, by the page.
 
-`npm run bench:effects` measures what fires all over the view cost.
+`npm run bench:effects` measures what fires all over the view cost, standing and
+moving.
 
 ### Bridges and other surfaces
 

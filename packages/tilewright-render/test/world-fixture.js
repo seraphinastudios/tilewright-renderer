@@ -506,6 +506,22 @@ export function effectsWorld(renderer, textures) {
   return world;
 }
 
+/** Testkit's `moving_effects_world_scene`, with its last frame at clock 5,000. */
+export function movingEffectsWorld(renderer, textures) {
+  const world = effectsWorld(renderer, textures);
+  world.setEffect(3, null).setEffect(4, null).setEffect(5, null);
+  for (let step = 0; step <= 10; step += 1) {
+    if (step < 7) {
+      world.moveEffect(1, { position: [3.5, 1 + step * 0.3], height: step * 4 });
+    } else {
+      world.moveEffect(1, { position: [5.5, 3.5], surface: 0 });
+    }
+    world.moveEffect(2, { position: [1.25 + step * 0.5, 6.25] });
+    renderer.submitWorld(world, { clockMillis: 4_000 + step * 100 });
+  }
+  return world;
+}
+
 /** Testkit's `storey_cut_world_scene`: a house whose floors cut what is under them. */
 export function storeyCutWorld(renderer, textures) {
   const world = renderer.world({

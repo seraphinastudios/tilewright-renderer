@@ -7,7 +7,14 @@
  * stretches terrain and orders everything. See `docs/WEB.md`.
  */
 
-import { type EffectStyleInput, type PlacedEffectInput, placeEffect, styleEffects } from './effects.js';
+import {
+  type EffectMoveInput,
+  type EffectStyleInput,
+  type PlacedEffectInput,
+  moveNumbers,
+  placeEffect,
+  styleEffects,
+} from './effects.js';
 import { TilewrightError } from './errors.js';
 import {
   type BloomInput,
@@ -755,6 +762,9 @@ export class World {
   readonly #ghosts = new Set<number>();
   /** Settings to send, by name, so the last of each wins. */
   #settings = new Map<string, (world: WebWorld) => void>();
+  /** By effect: the numbers of its step, and the clock of its end. */
+  #moves = new Map<number, number[]>();
+  #ends = new Map<number, number>();
   /** The settings the world was made with, until a submit has sent them. */
   #initial: ReadonlyMap<string, (world: WebWorld) => void>;
   #sent: { camera: Required<CameraInput>; projection: Projection };
@@ -1114,13 +1124,38 @@ export class World {
 
   /**
    * Adds or replaces the particle effect with an ID of its own choosing, or
-   * removes it at once with `null`. A moving effect is set again in each new
-   * place; `endMillis` ends one softly.
+   * removes it at once with `null`. An effect that is replaced leaves nothing
+   * behind; `moveEffect` takes one elsewhere.
    */
   setEffect(id: number, effect: PlacedEffectInput | null): this {
     integer(id, 'effect id', 0, U32_MAX);
     const send = effect === null ? (world: WebWorld) => world.removeEffect(id) : placeEffect(id, effect, this.#maker);
     this.#settings.set(`effect ${id}`, send);
+    this.#moves.delete(id);
+    this.#ends.delete(id);
+    return this;
+  }
+
+  /**
+   * Moves an effect at the clock of the next submit. What burns stays behind
+   * where it was born, except for `carried` particles. An effect that the world
+   * does not hold stays away.
+   */
+  moveEffect(id: number, move: EffectMoveInput): this {
+    integer(id, 'effect id', 0, U32_MAX);
+    this.#moves.set(id, moveNumbers(id, move, this.#moves.get(id)));
+    return this;
+  }
+
+  /**
+   * Ends an effect softly: from this clock on nothing more is born. Once the
+   * rest has lived out, the world forgets the effect by itself. An earlier end
+   * stays.
+   */
+  endEffect(id: number, clockMillis: number): this {
+    integer(id, 'effect id', 0, U32_MAX);
+    const end = integer(clockMillis, 'clockMillis', 0, Number.MAX_SAFE_INTEGER);
+    this.#ends.set(id, Math.min(end, this.#ends.get(id) ?? end));
     return this;
   }
 
@@ -1260,12 +1295,23 @@ export class World {
     const changes = self.#changes;
     const cleared = self.#cleared;
     const settings = self.#settings;
+    const moves = self.#moves;
+    const ends = self.#ends;
     self.#changes = new Map();
     self.#cleared = false;
     self.#settings = new Map();
+    self.#moves = new Map();
+    self.#ends = new Map();
     const send = (): void => {
       for (const apply of settings.values()) {
         apply(world);
+      }
+      // One call for all of them, as for objects.
+      if (moves.size > 0) {
+        world.moveEffects(Float64Array.from([...moves.values()].flat()));
+      }
+      if (ends.size > 0) {
+        world.endEffects(Uint32Array.from(ends.keys()), Float64Array.from(ends.values()));
       }
       const { center, zoom, sampling } = self.#camera;
       const tiles = self.#projection;
@@ -1297,6 +1343,8 @@ export class World {
         self.#changes = changes;
         self.#cleared = cleared;
         self.#settings = settings;
+        self.#moves = moves;
+        self.#ends = ends;
       } else {
         self.#settings = new Map(self.#initial);
         self.#camera = self.#sent.camera;

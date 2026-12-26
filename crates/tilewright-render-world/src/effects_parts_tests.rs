@@ -640,3 +640,139 @@ fn fires_keep_their_places_while_people_walk() {
     }
     assert_eq!(REPAIRED.get() - before, steps);
 }
+
+/// Everything of a view, as the first update of a kept world.
+fn all_of(view: WorldView) -> WorldUpdate {
+    let mut update = WorldUpdate {
+        heights: Some(view.heights),
+        stretch: Some(view.stretch),
+        cut_at_floors: Some(view.cut_at_floors),
+        ground_layer_ranks: Some(view.ground_layer_ranks),
+        ..WorldUpdate::default()
+    };
+    let levels = view.levels.into_iter();
+    update.levels = levels.map(|(level, one)| (level, Some(one))).collect();
+    let surfaces = view.surfaces.into_iter();
+    update.surfaces = surfaces.map(|(key, one)| (key, Some(one))).collect();
+    let effects = view.effects.into_iter();
+    update.effects = effects.map(|(id, one)| (id, Some(one))).collect();
+    for object in view.objects {
+        update.put(object);
+    }
+    update
+}
+
+/// Effects that move, end and go with their level or surface touch the kept
+/// draw order as little as others, whether people walk meanwhile or not.
+#[test]
+#[allow(clippy::too_many_lines)] // One kind of change after another.
+fn moving_fires_keep_their_places_while_people_walk() {
+    let limits = SceneLimits::default();
+    let before = REPAIRED.get();
+    let (mut repairs, mut moves, mut forgotten) = (0, 0, 0);
+    for seed in 0..10 {
+        let mut random = Random(seed);
+        let mut view = random_view(&mut random, ISOMETRIC);
+        view.effects.clear();
+        let mut world = RetainedWorld::new(view.camera, limits);
+        world.frame(all_of(view.clone()), view.camera, 0).unwrap();
+        let mut clock = 3_000;
+        // The upper level or the deck, while it is away.
+        let mut away: Option<(i16, u16)> = None;
+        for step in 0..60 {
+            clock += u64::from(random.roll(60));
+            let mut update = WorldUpdate::default();
+            let on = |object: &&WorldObject, place| (object.level, object.surface) == place;
+            let changes = random.roll(10) == 0;
+            let mut goes = None;
+            let back = away.filter(|_| changes);
+            if let Some(place) = back {
+                away = None;
+                match place {
+                    (level, 0) => drop(
+                        update
+                            .levels
+                            .insert(level, view.levels.get(&level).cloned()),
+                    ),
+                    _ => drop(
+                        update
+                            .surfaces
+                            .insert(place, view.surfaces.get(&place).cloned()),
+                    ),
+                }
+                for object in view.objects.iter().filter(|object| on(object, place)) {
+                    update.put(object.clone());
+                }
+            } else if changes {
+                let place = [(1, 0), (0, 1)][random.roll(2) as usize];
+                match place {
+                    (level, 0) => drop(update.levels.insert(level, None)),
+                    _ => drop(update.surfaces.insert(place, None)),
+                }
+                for object in view.objects.iter().filter(|object| on(object, place)) {
+                    update.remove(object.semantic_id);
+                }
+                (goes, away) = (Some(place), Some(place));
+            }
+            for _ in 0..random.roll(8) {
+                let id = random.roll(16);
+                let mut to = random.step();
+                if to.level == Some(1) && away == Some((1, 0)) {
+                    to.level = None;
+                }
+                if goes.is_none() {
+                    moves += usize::from(world.view().effects.contains_key(&id));
+                    update.effect_moves.insert(id, to);
+                }
+            }
+            if random.roll(3) == 0 {
+                update.effect_ends.insert(random.roll(16), clock);
+            }
+            let id = random.roll(16);
+            let fire = PlacedEffect {
+                start_millis: clock - u64::from(random.roll(1_000)),
+                end_millis: None,
+                ..random.effect()
+            };
+            if away != Some((fire.level, fire.surface)) {
+                update.effects.insert(id, Some(Arc::new(fire)));
+            }
+            for (id, effect) in world.view().effects {
+                if goes == Some((effect.level, effect.surface)) && !update.effects.contains_key(&id)
+                {
+                    update.effect_ends.insert(id, clock);
+                    forgotten += 1;
+                }
+            }
+            let walks = !changes && random.roll(4) > 0;
+            if walks {
+                let people = world
+                    .view()
+                    .objects
+                    .into_iter()
+                    .filter(|object| object.anchor == Anchor::Standing && !object.overhead);
+                let people: Vec<_> = people.collect();
+                let known = &people[random.roll(u32::try_from(people.len()).unwrap()) as usize];
+                update.put(WorldObject {
+                    tile: [0; 2].map(|_| i64::from(random.roll(8))),
+                    offset_px: [0; 2].map(|_| random.roll(32) as f32 - 16.0),
+                    ..known.clone()
+                });
+                repairs += 1;
+            }
+            let order = world.order_place();
+            let kept = world.frame(update, view.camera, clock).unwrap();
+            assert!(kept == scene(&world.view()), "{seed}, {step}");
+            world.assert_order("moving fires");
+            assert!(
+                walks || changes || world.order_place() == order,
+                "{seed}, {step}"
+            );
+            let effects = world.view().effects;
+            let mut left = effects.values().map(|one| (one.level, one.surface));
+            assert!(left.all(|place| goes != Some(place)), "{seed}, {step}");
+        }
+    }
+    assert_eq!(REPAIRED.get() - before, repairs);
+    assert!(moves > 1_000 && forgotten > 50, "{moves} {forgotten}");
+}

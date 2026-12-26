@@ -2400,7 +2400,9 @@ fn a_step_under_too_many_floors_is_refused() {
     };
     let mut lows = three.clone();
     lows.objects[63] = low(4);
+    let before = REPAIRED.get();
     assert!(takes(&lows, limits, low(5)));
+    assert_eq!(REPAIRED.get() - before, 1);
 }
 
 #[test]

@@ -126,6 +126,25 @@ export interface PlacedEffectInput extends EffectPointInput {
   readonly importance?: number;
 }
 
+/**
+ * A step of an effect in a world to another place. What is left out stays as it
+ * was, `to` and `height` too.
+ */
+export interface EffectMoveInput {
+  readonly position: Point;
+  readonly height?: number;
+  readonly to?: EffectPointInput;
+  readonly level?: number;
+  /** 0 when left out beside a `level`. */
+  readonly surface?: number;
+  readonly subLayer?: number;
+  /**
+   * It was put there and did not go: nothing is born on the way between. A step
+   * to another level or surface is always one.
+   */
+  readonly jump?: boolean;
+}
+
 /** How a world shows all of its effects. */
 export interface EffectStyleInput {
   /** The part of the particles to show, 0 to 1 (the default). */
@@ -479,6 +498,33 @@ export function placeEffect(
     integer(importance, 'importance', 0, 255),
   ] as const;
   return (world) => world.setEffect(id, effect, place, ...rest);
+}
+
+/** The numbers of a move, as `decode_moves` in the bindings reads them; NaN is left out. */
+export function moveNumbers(id: number, input: EffectMoveInput, before: readonly number[] | undefined): number[] {
+  const place = pointNumbers(input, 'move');
+  if (input.height === undefined) place[2] = Number.NaN;
+  const { to, level, subLayer, jump = false } = input;
+  // Only undefined counts as left out, as above.
+  const surface = level !== undefined && input.surface === undefined ? 0 : input.surface;
+  const maybe = (value: number | undefined, name: string, least: number, most: number) =>
+    value === undefined ? Number.NaN : integer(value, name, least, most);
+  const numbers = [
+    id,
+    ...place,
+    ...(to === undefined ? [Number.NaN, Number.NaN, Number.NaN] : pointNumbers(to, 'to')),
+    maybe(level, 'level', -0x8000, 0x7fff),
+    maybe(surface, 'surface', 0, 0xffff),
+    maybe(subLayer, 'subLayer', -0x8000, 0x7fff),
+    flag(jump, 'jump'),
+  ];
+  if (before === undefined) return numbers;
+  // Two steps between two frames are one, and a jump if one of them was.
+  const last = numbers.length - 1;
+  return numbers.map((value, at) => {
+    const old = before[at] ?? Number.NaN;
+    return at === last ? Math.max(value, old) : Number.isNaN(value) ? old : value;
+  });
 }
 
 /** Checks how effects are to show; the result hands it to a world's bindings. */

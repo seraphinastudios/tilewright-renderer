@@ -5,10 +5,10 @@
 
 use super::{
     Aim, AmbientField, Anchor, Animation, Births, Camera, CornerRule, Cutaway, Effect, EffectArt,
-    EffectPoint, EffectSource, EffectSpec, EffectStyle, EmitterShape, EmitterSpec, Error, FogField,
-    HeightField, Landing, Level, Light, Lighting, MAXIMUM_WORLD_EFFECTS, PlacedEffect, Projection,
-    RetainedWorld, Stretch, Sway, TextureRef, UpdateError, Visibility, WorldObject, WorldUpdate,
-    WorldView, compile,
+    EffectMove, EffectPoint, EffectSource, EffectSpec, EffectStyle, EmitterShape, EmitterSpec,
+    Error, FogField, HeightField, Landing, Level, Light, Lighting, MAXIMUM_WORLD_EFFECTS,
+    PlacedEffect, Projection, RetainedWorld, Stretch, Sway, TextureRef, UpdateError, Visibility,
+    WorldObject, WorldUpdate, WorldView, compile,
     light_tests::{flat, shown, slanted},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -244,7 +244,7 @@ fn ground_that_rises_covers_what_is_low_behind_it() {
 }
 
 /// The field with a deck 48 above it on two columns.
-fn bridge(projection: Projection) -> WorldView {
+pub(super) fn bridge(projection: Projection) -> WorldView {
     let mut view = field(projection);
     let deck = HeightField {
         origin: [4, 0],
@@ -1213,8 +1213,19 @@ impl Random {
         u32::try_from((value ^ (value >> 31)) % u64::from(sides)).unwrap()
     }
 
-    fn part(&mut self) -> f64 {
+    pub(super) fn part(&mut self) -> f64 {
         f64::from(self.roll(1_000)) / 1_000.0
+    }
+
+    pub(super) fn step(&mut self) -> EffectMove {
+        EffectMove {
+            tile: [0, 1].map(|_| self.part() * 9.0),
+            height: (self.roll(2) == 0).then(|| self.part() * 60.0),
+            level: (self.roll(4) == 0).then(|| i16::try_from(self.roll(2)).unwrap()),
+            sub_layer: (self.roll(4) == 0).then_some(2),
+            jump: self.roll(4) == 0,
+            ..EffectMove::default()
+        }
     }
 
     fn emitter(&mut self) -> EmitterSpec {
@@ -1265,7 +1276,7 @@ impl Random {
         }
     }
 
-    fn effect(&mut self) -> PlacedEffect {
+    pub(super) fn effect(&mut self) -> PlacedEffect {
         let emitters = (0..=self.roll(3)).map(|_| self.emitter()).collect();
         let spec = EffectSpec {
             emitters,
@@ -1389,6 +1400,7 @@ pub(super) fn random_view(random: &mut Random, projection: Projection) -> WorldV
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One kind of change after another.
 fn a_kept_world_with_effects_is_a_fresh_one_bit_for_bit() {
     for (seed, projection) in [(1, ISOMETRIC), (2, TOP_DOWN)] {
         let mut random = Random(seed);
@@ -1423,10 +1435,32 @@ fn a_kept_world_with_effects_is_a_fresh_one_bit_for_bit() {
         let mut particles = 0;
         for step in 0..150 {
             let clock = u64::from(random.roll(5_000));
+            if random.roll(8) == 0 {
+                // One that is refused leaves no trace, nor do its moves.
+                let mut refused = update.clone();
+                refused.effect_moves.insert(random.roll(12), random.step());
+                refused.effects.insert(
+                    99,
+                    Some(Arc::new(PlacedEffect {
+                        level: 9,
+                        ..random.effect()
+                    })),
+                );
+                let before = world.view();
+                assert!(world.frame(refused, camera, clock).is_err());
+                assert_eq!(world.view(), before);
+            }
             let kept = world.frame(update, camera, clock).unwrap();
             assert_eq!(kept, scene(&world.view()), "{projection:?}, step {step}");
             particles += kept.particles().len();
             update = WorldUpdate::default();
+            for _ in 0..random.roll(6) {
+                // Some are not there.
+                update.effect_moves.insert(random.roll(14), random.step());
+            }
+            if random.roll(6) == 0 {
+                update.effect_ends.insert(random.roll(14), clock);
+            }
             match random.roll(8) {
                 0 | 1 => {
                     let effect = random.effect();

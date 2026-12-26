@@ -7,8 +7,8 @@ use crate::surfaces::surfaces_world_view;
 use crate::world::compiled;
 use std::sync::Arc;
 use tilewright_render_world::{
-    Births, Effect, EffectPoint, EffectSource, EffectSpec, EmitterSpec, PlacedEffect, Sway,
-    WorldView,
+    Births, Effect, EffectMove, EffectPoint, EffectSource, EffectSpec, EmitterSpec, PlacedEffect,
+    Sway, WorldView,
 };
 use tilewright_scene::SceneBundle;
 
@@ -21,6 +21,45 @@ pub fn effects_world_scene(
     height: u32,
 ) -> Result<SceneBundle, tilewright_scene::Error> {
     compiled(&effects_world_view(width, height))
+}
+
+/// Two of those fires on their way for a second: one passes in front of the
+/// pillars, and one goes along the road, higher and higher, and is put on the
+/// ground beside it.
+///
+/// # Errors
+/// Returns a scene validation error if dimensions exceed limits.
+#[must_use = "effect scene construction can fail"]
+pub fn moving_effects_world_scene(
+    width: u32,
+    height: u32,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = effects_world_view(width, height);
+    view.effects.retain(|id, _| *id <= 2);
+    for step in 0..=10_u32 {
+        let way = f64::from(step);
+        let road = EffectMove {
+            tile: [3.5, 1.0 + way * 0.3],
+            height: Some(way * 4.0),
+            ..EffectMove::default()
+        };
+        let aside = EffectMove {
+            tile: [5.5, 3.5],
+            surface: Some(0),
+            ..EffectMove::default()
+        };
+        let ground = EffectMove {
+            tile: [1.25 + way * 0.5, 6.25],
+            ..EffectMove::default()
+        };
+        let clock = 4_000 + u64::from(step) * 100;
+        let steps = [if step < 7 { road } else { aside }, ground];
+        for (effect, step) in view.effects.values_mut().zip(steps) {
+            let last = (clock > 4_000).then(|| clock - 100);
+            Arc::make_mut(effect).go(&step, clock, last);
+        }
+    }
+    compiled(&view)
 }
 
 fn effects_world_view(width: u32, height: u32) -> WorldView {

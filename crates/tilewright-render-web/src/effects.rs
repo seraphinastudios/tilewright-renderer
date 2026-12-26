@@ -12,7 +12,7 @@ use crate::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_world::{
-    Aim, Births, Effect, EffectArt, EffectPlace, EffectPoint, EffectSource, EffectSpec,
+    Aim, Births, Effect, EffectArt, EffectMove, EffectPlace, EffectPoint, EffectSource, EffectSpec,
     EmitterShape, EmitterSpec, Landing, PlacedEffect, Sway,
 };
 use tilewright_scene::TextureRect;
@@ -274,14 +274,61 @@ pub fn decode_placed(
     })
 }
 
+/// How many numbers [`decode_moves`] reads for each move.
+const MOVE_NUMBERS: usize = 11;
+
+/// The steps of effects, from 11 numbers for each: the effect, `x`, `y` and
+/// height, the same three for the other end, the level, the surface, the
+/// sublayer, and 1 for a jump. NaN stands for what stays as it was; of the
+/// other end, `x` tells.
+///
+/// # Errors
+/// Returns `invalid-world` for anything else.
+pub fn decode_moves(
+    numbers: &[f64],
+) -> Result<impl Iterator<Item = (u32, EffectMove)>, CodedError> {
+    let (moves, rest) = numbers.as_chunks::<MOVE_NUMBERS>();
+    if !rest.is_empty() {
+        return Err(malformed("a move ends too soon"));
+    }
+    let maybe = |value: f64| (!value.is_nan()).then_some(value);
+    let moves = moves.iter().map(|numbers| {
+        let [id, x, y, height, to_x, to_y, to_height, ..] = *numbers;
+        let [.., level, surface, sub_layer, jump] = *numbers;
+        let step = EffectMove {
+            tile: [x, y],
+            height: maybe(height),
+            to: maybe(to_x).map(|to_x| EffectPoint {
+                tile: [to_x, to_y],
+                height: to_height,
+            }),
+            level: maybe(level).map(small).transpose()?,
+            surface: maybe(surface).map(small).transpose()?,
+            sub_layer: maybe(sub_layer).map(small).transpose()?,
+            jump: jump > 0.0,
+        };
+        Ok((whole(id)?, step))
+    });
+    Ok(moves.collect::<Result<Vec<_>, CodedError>>()?.into_iter())
+}
+
+/// A whole number that may be below 0.
+#[allow(clippy::cast_possible_truncation)]
+fn small<T: TryFrom<i64>>(value: f64) -> Result<T, CodedError> {
+    let whole = (value.fract() == 0.0).then_some(value as i64);
+    whole
+        .and_then(|value| T::try_from(value).ok())
+        .ok_or_else(|| malformed("a move needs a whole number"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{decode_art, decode_effect, decode_placed};
+    use super::{decode_art, decode_effect, decode_moves, decode_placed};
     use crate::{textures::WebTextures, world::OBJECT_FRAME_BYTES};
     use std::sync::Arc;
     use tilewright_render_world::{
-        Aim, Births, Effect, EffectPlace, EffectPoint, EffectSource, EffectSpec, EmitterShape,
-        EmitterSpec, Landing, Sway,
+        Aim, Births, Effect, EffectMove, EffectPlace, EffectPoint, EffectSource, EffectSpec,
+        EmitterShape, EmitterSpec, Landing, Sway,
     };
     use tilewright_scene::{ResourceId, TextureRect};
 
@@ -359,6 +406,38 @@ mod tests {
                 "invalid-world"
             };
             assert_eq!(error.code, code, "{length}");
+        }
+    }
+
+    #[test]
+    fn a_move_says_only_what_changes() {
+        const NAN: f64 = f64::NAN;
+        let all = [7.0, 1.5, 2.5, 3.0, 4.0, 5.0, 6.0, -1.0, 2.0, -3.0, 1.0];
+        let few = [9.0, 0.5, 0.0, NAN, NAN, NAN, NAN, NAN, NAN, NAN, 0.0];
+        let numbers = [all, few].concat();
+        let moves: Vec<_> = decode_moves(&numbers).unwrap().collect();
+        let whole = EffectMove {
+            tile: [1.5, 2.5],
+            height: Some(3.0),
+            to: Some(EffectPoint {
+                tile: [4.0, 5.0],
+                height: 6.0,
+            }),
+            level: Some(-1),
+            surface: Some(2),
+            sub_layer: Some(-3),
+            jump: true,
+        };
+        let little = EffectMove {
+            tile: [0.5, 0.0],
+            ..EffectMove::default()
+        };
+        assert_eq!(moves, [(7, whole), (9, little)]);
+        assert!(decode_moves(&numbers[..21]).is_err());
+        for (at, value) in [(0, -1.0), (0, NAN), (7, 0.5), (8, -1.0), (9, 1e300)] {
+            let mut wrong = all;
+            wrong[at] = value;
+            assert_eq!(decode_moves(&wrong).err().unwrap().code, "invalid-world");
         }
     }
 
