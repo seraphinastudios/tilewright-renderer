@@ -235,8 +235,8 @@ between pixels has its quads made for that frame alone.
   frame, one entry of `SceneTables::lines` for each object that shows any, so kept quads
   know nothing of them. A view has at most 65,535 objects with a hidden line, in view or
   not. Quads with a line have a shader and pipelines of their own, which a renderer
-  makes when a scene first has lines: a software renderer works out both sides of a
-  branch for every pixel, so as part of the common shader they would cost every quad.
+  makes when a scene first has lines. As a branch of the common shader they slowed
+  every quad down on SwiftShader, with which browsers draw without a graphics card.
 - **Faces.** A standing object can draw flat four-cornered faces in the world,
   such as the sides of a wall or a roof, instead of upright art. A corner is a
   point on the tile plane and a height in art pixels above the object's base,
