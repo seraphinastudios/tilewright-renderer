@@ -1,0 +1,241 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Puts an interface over a scene.
+
+use crate::{
+    Error, Layer, MAXIMUM_SCENE_TEXTURES, Quad, SceneBundle, SceneLimits, TextureIdentity,
+    raster_samples, relief, validate_quad,
+};
+use std::collections::HashSet;
+
+impl SceneBundle {
+    /// The scene with these quads added to its interface. Everything else stays
+    /// as it is, whatever a scene can hold. The new quads are checked as
+    /// [`SceneBundle::from_tables`] checks them, may use the light and the lists
+    /// that the scene has, and are sorted among those of its interface.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidValue`] for a quad that is not valid or not
+    /// [`Layer::Interface`], [`Error::DuplicateSemanticId`] for an identity and
+    /// part that the scene has already, and [`Error::LimitExceeded`] if both
+    /// together are over a limit.
+    pub fn with_overlay(
+        mut self,
+        quads: impl IntoIterator<Item = Quad>,
+        limits: SceneLimits,
+    ) -> Result<Self, Error> {
+        let viewport = self.viewport;
+        if viewport.width > limits.maximum_dimension
+            || viewport.height > limits.maximum_dimension
+            || u64::from(viewport.width) * u64::from(viewport.height) > limits.maximum_pixels
+        {
+            return Err(Error::InvalidValue);
+        }
+        let world = self.world_quads();
+        let mut identities: HashSet<_> = self
+            .quads
+            .iter()
+            .map(|quad| (quad.semantic_id, quad.part))
+            .collect();
+        for quad in quads {
+            if self.quads.len() >= limits.maximum_quads {
+                return Err(Error::LimitExceeded);
+            }
+            if quad.layer != Layer::Interface
+                || (quad.relief.is_some() && relief::entry(&self.reliefs, &quad).is_none())
+            {
+                return Err(Error::InvalidValue);
+            }
+            validate_quad(&quad, self.light.as_deref(), limits.maximum_dimension)?;
+            if !identities.insert((quad.semantic_id, quad.part)) {
+                return Err(Error::DuplicateSemanticId);
+            }
+            let samples = raster_samples(&quad, viewport);
+            self.raster_samples = self.raster_samples.saturating_add(samples);
+            self.quads.push(quad);
+        }
+        // `raster_samples` leaves particles out.
+        let sparks: u64 = self
+            .particles()
+            .iter()
+            .map(|particle| particle.raster_samples(viewport))
+            .sum();
+        if self.quads.len() > limits.maximum_quads
+            || self.raster_samples.saturating_add(sparks) > limits.maximum_raster_samples
+            || self.textures().len() > MAXIMUM_SCENE_TEXTURES
+        {
+            return Err(Error::LimitExceeded);
+        }
+        self.quads[world..].sort_by_key(Quad::order);
+        Ok(self)
+    }
+
+    /// Every texture that the scene names: those of its quads and its
+    /// particles.
+    #[must_use]
+    pub fn textures(&self) -> HashSet<TextureIdentity> {
+        let mut textures = HashSet::new();
+        let mut last = None;
+        for quad in &self.quads {
+            // Quads often share the texture of the one before.
+            if quad.relief.is_some() || last != Some(quad.texture()) {
+                textures.extend(self.textures_of(quad));
+                last = Some(quad.texture());
+            }
+        }
+        let runs = self.particle_runs().iter();
+        textures.extend(runs.filter_map(|run| run.texture.map(|texture| texture.identity())));
+        textures
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Bloom, Digest256, Particle, ParticleRun, ParticleShape, QuadRelief, ResourceId, Sampling,
+        SceneTables, SemanticId, Sprite, Viewport,
+    };
+
+    fn quad(semantic_id: u32, texture: u64, layer: Layer) -> Quad {
+        Quad::from(Sprite {
+            semantic_id: SemanticId(semantic_id),
+            resource_id: ResourceId(texture),
+            resource_revision: 1,
+            resource_digest: Digest256([1; 32]),
+            frame: None,
+            x: 0.0,
+            y: 0.0,
+            width: 8.0,
+            height: 8.0,
+            depth: 0,
+            painter_order: 0,
+            color: [1.0; 4],
+            sampling: Sampling::Nearest,
+            layer,
+        })
+    }
+
+    /// A world quad with relief, one of the interface, a particle and bloom: 192
+    /// samples for the quads and up to 9 for the particle.
+    fn full() -> SceneBundle {
+        let tables = SceneTables {
+            reliefs: vec![QuadRelief {
+                resource_id: ResourceId(9),
+                resource_revision: 1,
+                resource_digest: Digest256([1; 32]),
+                origin: [0, 0],
+                ways: [[[0.0, 0.0, 1.0, 1.0]; 3]; 4],
+            }],
+            ..SceneTables::default()
+        };
+        let quads = [
+            Quad {
+                relief: Some(0),
+                ..quad(1, 1, Layer::World)
+            },
+            quad(5, 1, Layer::Interface),
+        ];
+        let viewport = Viewport {
+            width: 8,
+            height: 8,
+            scale_milli: 1_000,
+        };
+        let limits = SceneLimits::default();
+        let spark = Particle {
+            center: [32, 32],
+            half: [8, 8],
+            turn: Particle::UPRIGHT,
+            color: [255; 4],
+            shine: 0,
+            shape: ParticleShape::Spot,
+        };
+        let run = ParticleRun {
+            quads: 1,
+            count: 1,
+            texture: None,
+        };
+        SceneBundle::from_tables(1, 0, viewport, [0.0; 4], tables, quads, limits)
+            .and_then(|scene| scene.with_particles(vec![spark], vec![run], limits))
+            .and_then(|scene| {
+                scene.with_bloom(Some(Bloom {
+                    threshold: 0.5,
+                    strength: 1.0,
+                    radius: 2.0,
+                }))
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn an_overlay_keeps_everything_else() {
+        let limits = SceneLimits::default();
+        let before = full();
+        let under = Quad {
+            depth: -1,
+            ..quad(7, 2, Layer::Interface)
+        };
+        let after = before
+            .clone()
+            .with_overlay([quad(8, 2, Layer::Interface), under], limits)
+            .unwrap();
+        let ids: Vec<_> = after
+            .quads()
+            .iter()
+            .map(|quad| quad.semantic_id.0)
+            .collect();
+        assert_eq!(ids, [1, 7, 5, 8]);
+        assert_eq!(after.raster_samples(), before.raster_samples() + 128);
+        let bare = SceneBundle {
+            quads: before.quads.clone(),
+            raster_samples: before.raster_samples,
+            ..after
+        };
+        assert_eq!(bare, before);
+        assert_eq!(before.clone().with_overlay([], limits), Ok(before));
+    }
+
+    #[test]
+    fn an_overlay_is_checked() {
+        let on = |quad, limits| full().with_overlay([quad], limits).map(|_| ());
+        let limits = SceneLimits::default();
+        let good = quad(7, 2, Layer::Interface);
+        let wrong = [
+            quad(7, 2, Layer::World),
+            quad(7, 0, Layer::Interface),
+            Quad {
+                relief: Some(1),
+                ..good
+            },
+        ];
+        for quad in wrong {
+            assert_eq!(on(quad, limits), Err(Error::InvalidValue));
+        }
+        let twice = quad(5, 2, Layer::Interface);
+        assert_eq!(on(twice, limits), Err(Error::DuplicateSemanticId));
+        let most = |maximum_quads, maximum_raster_samples| SceneLimits {
+            maximum_quads,
+            maximum_raster_samples,
+            ..limits
+        };
+        let sparks = full().particles()[0].raster_samples(full().viewport);
+        let samples = 4 * 64 + sparks;
+        assert!(sparks > 0);
+        assert_eq!(on(good, most(3, samples)), Ok(()));
+        assert_eq!(on(good, most(2, samples)), Err(Error::LimitExceeded));
+        assert_eq!(on(good, most(3, samples - 1)), Err(Error::LimitExceeded));
+        let small = SceneLimits {
+            maximum_dimension: 7,
+            ..limits
+        };
+        assert_eq!(on(good, small), Err(Error::InvalidValue));
+        // The scene has two textures, one of them a relief map.
+        let many = |count: u32| {
+            let quads = (0..count).map(|at| quad(10 + at, 10 + u64::from(at), Layer::Interface));
+            full().with_overlay(quads, limits).map(|_| ())
+        };
+        assert_eq!(many(4_094), Ok(()));
+        assert_eq!(many(4_095), Err(Error::LimitExceeded));
+    }
+}

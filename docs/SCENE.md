@@ -242,6 +242,12 @@ snow. Its bounds count towards `maximum_raster_samples`, and the textures of run
 towards the 4,096 a scene may name. Renderers load those textures before any of
 the quads', and reject art outside its texture with `FrameOutOfBounds`.
 
+## Overlays
+
+`SceneBundle::with_overlay` adds quads to the interface of a finished scene and keeps
+everything else. Use it to put a user interface over a world; a scene built anew from
+another's quads loses what the builder does not know of.
+
 ## Bloom
 
 A scene can carry a `Bloom`: a blurred copy of its bright parts, screened over

@@ -147,7 +147,7 @@ impl Particle {
             }
     }
 
-    fn raster_samples(&self, viewport: Viewport) -> u64 {
+    pub(crate) fn raster_samples(&self, viewport: Viewport) -> u64 {
         let [from, to] = self.pixel_bounds(viewport.width, viewport.height);
         u64::from(to[0] - from[0]) * u64::from(to[1] - from[1])
     }
@@ -263,7 +263,7 @@ impl SceneBundle {
 }
 
 impl ParticleTexture {
-    const fn identity(&self) -> TextureIdentity {
+    pub(crate) const fn identity(&self) -> TextureIdentity {
         (
             self.resource_id,
             self.resource_revision,

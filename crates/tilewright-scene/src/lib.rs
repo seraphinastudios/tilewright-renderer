@@ -13,6 +13,7 @@
 mod bloom;
 mod grade;
 mod light;
+mod overlay;
 mod particles;
 mod relief;
 mod reveal;
@@ -337,6 +338,17 @@ pub struct AlignedRect {
 }
 
 impl Quad {
+    /// What a scene sorts its quads by.
+    fn order(&self) -> impl Ord + use<> {
+        (
+            self.layer,
+            self.depth,
+            self.painter_order,
+            self.semantic_id,
+            self.part,
+        )
+    }
+
     /// Returns the rectangle when the quad is axis aligned, in top-left,
     /// top-right, bottom-right, bottom-left order, with texture coordinates
     /// aligned the same way.
@@ -594,15 +606,7 @@ impl SceneBundle {
         {
             return Err(Error::DuplicateSemanticId);
         }
-        values.sort_by_key(|quad| {
-            (
-                quad.layer,
-                quad.depth,
-                quad.painter_order,
-                quad.semantic_id,
-                quad.part,
-            )
-        });
+        values.sort_by_key(Quad::order);
         Ok(Self {
             version: SCENE_BUNDLE_VERSION,
             revision,
