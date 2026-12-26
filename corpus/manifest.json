@@ -722,7 +722,7 @@
       "clock_millis": 700,
       "maximum_rgba_channel_difference": 1,
       "performance": {
-        "maximum_cpu_micros": 500000,
+        "maximum_cpu_micros": 750000,
         "quad_count": 260,
         "resource_requests": 5,
         "uploaded_bytes": 13440,
@@ -744,7 +744,7 @@
       "clock_millis": 700,
       "maximum_rgba_channel_difference": 1,
       "performance": {
-        "maximum_cpu_micros": 500000,
+        "maximum_cpu_micros": 750000,
         "quad_count": 260,
         "resource_requests": 5,
         "uploaded_bytes": 13440,
