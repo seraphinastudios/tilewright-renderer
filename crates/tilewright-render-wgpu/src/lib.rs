@@ -4359,20 +4359,23 @@ mod tests {
 
     #[test]
     fn large_art_has_no_seams_when_a_gpu_adapter_is_available() {
-        let (resources, cases) = tilewright_render_testkit::seam_cases();
-        let viewport = cases[0].scene.viewport();
-        let target = offscreen_target(viewport.width, viewport.height);
-        let Ok(mut renderer) = WgpuRenderer::new(target) else {
-            eprintln!("skipping GPU seams: no supported adapter");
-            return;
-        };
-        let mut render = |scene| {
-            let resources = resources.clone();
-            renderer.render(RenderRequest { scene, resources }).unwrap()
-        };
-        for case in &cases {
-            case.check(&render(&case.scene), &render(&case.outline))
-                .unwrap();
+        for smooth_edges in [false, true] {
+            let (resources, cases) = tilewright_render_testkit::seam_cases(smooth_edges);
+            let viewport = cases[0].scene.viewport();
+            let target = offscreen_target(viewport.width, viewport.height);
+            let Ok(mut renderer) = WgpuRenderer::new(target) else {
+                eprintln!("skipping GPU seams: no supported adapter");
+                return;
+            };
+            assert_eq!(renderer.set_smooth_edges(smooth_edges), smooth_edges);
+            let mut render = |scene| {
+                let resources = resources.clone();
+                renderer.render(RenderRequest { scene, resources }).unwrap()
+            };
+            for case in &cases {
+                case.check(&render(&case.scene), &render(&case.outline))
+                    .unwrap();
+            }
         }
     }
 

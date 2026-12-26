@@ -58,13 +58,14 @@ impl SeamCase {
 }
 
 /// Large standing art at many zooms
-/// and at places half a pixel apart.
+/// and at places half a pixel apart. With smooth edges it is solid, as parts
+/// of it overlap by half a pixel there.
 ///
 /// # Panics
 /// If a view does not compile.
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn seam_cases() -> (Arc<FakeResourceProvider>, Vec<SeamCase>) {
+pub fn seam_cases(smooth_edges: bool) -> (Arc<FakeResourceProvider>, Vec<SeamCase>) {
     let resources = Arc::new(FakeResourceProvider::default());
     let picture = |id: u32, [width, height]: [u32; 2], pixel: &dyn Fn(u32, u32) -> [u8; 4]| {
         let places = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
@@ -143,6 +144,7 @@ pub fn seam_cases() -> (Arc<FakeResourceProvider>, Vec<SeamCase>) {
                     revision: 1,
                     clear_color: [1.0, 1.0, 0.0, 1.0],
                     ground_layer_ranks: 2,
+                    smooth_edges,
                     ..RetainedWorld::new(camera, SceneLimits::default()).view()
                 };
                 view.objects = vec![art(1)];
@@ -153,7 +155,7 @@ pub fn seam_cases() -> (Arc<FakeResourceProvider>, Vec<SeamCase>) {
                     .map(|(id, tile)| {
                         WorldObject::new(SemanticId(id), tile, 0, Anchor::Ground, grass)
                     })
-                    .chain([art(0)])
+                    .chain([art(smooth_edges.into())])
                     .collect();
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 cases.push(SeamCase {
@@ -176,24 +178,27 @@ mod tests {
 
     #[test]
     fn large_art_has_no_seams() {
-        let (resources, cases) = seam_cases();
-        let mut renderer = ReferenceRenderer::new(offscreen_target(SIZE[0], SIZE[1])).unwrap();
-        let mut render = |scene| {
-            let resources = resources.clone();
-            renderer.render(RenderRequest { scene, resources }).unwrap()
-        };
-        let wrong: Vec<_> = cases
-            .iter()
-            .filter_map(|case| {
-                case.check(&render(&case.scene), &render(&case.outline))
-                    .err()
-            })
-            .collect();
-        assert!(
-            wrong.is_empty(),
-            "{} of {}: {wrong:#?}",
-            wrong.len(),
-            cases.len()
-        );
+        for smooth_edges in [false, true] {
+            let (resources, cases) = seam_cases(smooth_edges);
+            let mut renderer = ReferenceRenderer::new(offscreen_target(SIZE[0], SIZE[1])).unwrap();
+            renderer.set_smooth_edges(smooth_edges);
+            let mut render = |scene| {
+                let resources = resources.clone();
+                renderer.render(RenderRequest { scene, resources }).unwrap()
+            };
+            let wrong: Vec<_> = cases
+                .iter()
+                .filter_map(|case| {
+                    case.check(&render(&case.scene), &render(&case.outline))
+                        .err()
+                })
+                .collect();
+            assert!(
+                wrong.is_empty(),
+                "smooth edges {smooth_edges}, {} of {}: {wrong:#?}",
+                wrong.len(),
+                cases.len()
+            );
+        }
     }
 }
