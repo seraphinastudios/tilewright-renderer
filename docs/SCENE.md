@@ -92,8 +92,10 @@ renderer find a square that it already has, so a field that shares most of them
 with the last one costs little to send. The CPU reference reads them one by one.
 
 A field holds at most 4,194,304 samples, 32 MiB, and 2,048 along a side, so it
-fits a WebGL2 texture. Its samples are whole numbers and both renderers blend them
-with the same arithmetic, so no backend's texture filtering is involved.
+fits a WebGL2 texture. Only the samples of its own tiles count, but memory and
+the texture take whole squares, up to 128 MiB for a very narrow field. Its
+samples are whole numbers and both renderers blend them with the same arithmetic,
+so no backend's texture filtering is involved.
 
 ## Water
 

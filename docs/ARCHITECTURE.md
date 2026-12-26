@@ -826,7 +826,7 @@ largest field, 32 MiB. Every square of the world has a fixed place there, which
 begins again at the first after the last (`light.rs`). The renderer keeps what
 it wrote to each place, shared with the fields, and writes only squares that
 another one takes the place of, neighbours together. A field that does not fit,
-or needs less than a quarter of the texture, gets a new one.
+or for which a new texture would be less than a quarter as large, gets a new one.
 
 Particles take 32 bytes each in a buffer of their own, and a draw call for each
 run. Their shader, pipeline and buffer are made when a scene first has some; a

@@ -624,7 +624,7 @@ fn a_field_that_begins_within_a_square_is_that_of_a_fresh_view() {
         let object = ground(level, |tile| tile == [50, 48]);
         view.objects.extend(object);
     }
-    for [x, y] in [[3, 1], [92, 1], [3, 92], [92, 92]] {
+    for [x, y] in [[3, 1], [92, 1], [14, 48], [3, 92], [92, 92]] {
         let id = SemanticId(70_000 + x * 2 + y);
         let tile = [x, y].map(i64::from);
         view.objects.push(WorldObject::new(
@@ -657,6 +657,31 @@ fn a_field_that_begins_within_a_square_is_that_of_a_fresh_view() {
         within += u32::from(place.iter().any(|side| side.rem_euclid(4) != 0));
     }
     assert!(within > 12, "{within}");
+    // The first tile of a square goes out of sight while the field begins with
+    // its last one, and shows so once the camera goes back.
+    let [all, others] = [Visibility::Visible, Visibility::Unseen].map(|first| {
+        let mut tiles = vec![Visibility::Visible; 64];
+        tiles[36] = first;
+        let field = FogField {
+            origin: [8, 44],
+            width: 8,
+            height: 8,
+            tiles,
+        };
+        Some(Arc::new(field))
+    });
+    for (x, first, fog) in [
+        (55.5, 15, all),
+        (55.5, 15, others.clone()),
+        (52.5, 12, others),
+    ] {
+        let mut update = WorldUpdate::default();
+        update.fog.insert(0, fog);
+        camera.center = [x, 46.5];
+        let kept = world.frame(update, camera, 0).unwrap();
+        assert_eq!(kept.light().unwrap().place()[0], first);
+        assert!(kept.light() == scene(&world.view()).light(), "at {x}");
+    }
 }
 
 /// A camera that goes on by a tile makes only the squares anew that come into

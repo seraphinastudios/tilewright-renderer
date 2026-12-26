@@ -18,7 +18,8 @@ pub const LIGHT_STEPS: f32 = 32_767.0;
 /// backend's textures can hold.
 pub const MAXIMUM_LIGHT_SIDE: u32 = 2_048;
 
-/// Most samples a light field may hold.
+/// Most samples the tiles of a light field may have, 32 MiB. Its squares may
+/// reach past them: those of a very narrow field can take up to 128 MiB.
 pub const MAXIMUM_LIGHT_SAMPLES: usize = 1 << 22;
 
 /// Most levels a light field may have.
@@ -381,6 +382,15 @@ mod tests {
         let plain = LightField::new(9, 1, 1, 2, field.samples().to_vec()).unwrap();
         assert!(field == plain && field.place() != plain.place());
         assert!(field != make(9, -3, vec![square(1), None, square(4)]).unwrap());
+        // A square that is left out is as dark as one of zeros, and as no other.
+        let [dark, zeros] =
+            [None, Some(vec![[0; 4]; 128].into())].map(|square| make(4, 0, vec![square]).unwrap());
+        let lit = make(4, 0, vec![square(1)]).unwrap();
+        assert!(dark == zeros && dark != lit && lit != dark);
+        // Other tiles of one square have other light.
+        let one = square(1);
+        let [first, second] = [0, 1].map(|place| make(1, place, vec![one.clone()]).unwrap());
+        assert!(first != second);
 
         assert_eq!(make(9, -4, vec![None; 2]), Err(Error::InvalidValue));
         let small = Some(vec![[0; 4]; 127].into());
@@ -388,5 +398,14 @@ mod tests {
         // A side that only fits without the rest of its squares.
         assert!(make(1_024, 0, vec![None; 256]).is_ok());
         assert_eq!(make(1_024, 1, vec![None; 257]), Err(Error::LimitExceeded));
+    }
+
+    #[test]
+    #[should_panic(expected = "assertion failed")]
+    fn a_field_has_no_samples_past_its_tiles() {
+        // The square has more columns than the field's one tile.
+        let square = Some(vec![[1; 4]; 128].into());
+        let field = LightField::from_squares([1, 1], 1, 2, [0; 2], vec![square]).unwrap();
+        let _ = field.sample(0, [2, 0]);
     }
 }

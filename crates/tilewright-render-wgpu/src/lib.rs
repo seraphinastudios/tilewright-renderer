@@ -4627,6 +4627,55 @@ mod tests {
         tilewright_scene::LightField::from_squares(size, levels, steps, place, squares).unwrap()
     }
 
+    /// All of a field over 120 by 100 pixels, its levels below one another.
+    fn scene_lit_by(field: tilewright_scene::LightField) -> tilewright_scene::SceneBundle {
+        let lit = lit_world_scene(120, 100).unwrap();
+        let plain = lit.quads().iter().find(|quad| quad.light.is_some());
+        let size = field.size().map(|side| u16::try_from(side).unwrap());
+        let (ends, levels) = (size.map(f32::from), field.levels());
+        let quads = (0..levels).map(|level| {
+            let [top, bottom] = [level, level + 1]
+                .map(|level| f32::from(u16::try_from(level * 100 / levels).unwrap()));
+            tilewright_scene::Quad {
+                semantic_id: tilewright_scene::SemanticId(level + 1),
+                painter_order: level,
+                positions: [[0.0, top], [120.0, top], [120.0, bottom], [0.0, bottom]],
+                light: Some(tilewright_scene::QuadLight {
+                    level: u16::try_from(level).unwrap(),
+                    tiles: [0, 0, size[0], size[1]],
+                    at: [
+                        [0.0, 0.0, 0.0],
+                        [ends[0], 0.0, 0.3],
+                        [ends[0], ends[1], 1.0],
+                        [0.0, ends[1], 0.7],
+                    ],
+                }),
+                ..*plain.unwrap()
+            }
+        });
+        let quads = quads.collect::<Vec<_>>();
+        tilewright_scene::SceneBundle::from_lit_quads(
+            1,
+            0,
+            lit.viewport(),
+            lit.clear_color(),
+            Some(std::sync::Arc::new(field)),
+            quads,
+            tilewright_scene::SceneLimits::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_field_whose_last_square_does_not_fit_matches_the_reference() {
+        // 682 tiles of 3 samples lie on 171 squares, but 2,052 samples are more
+        // than any texture has along a side.
+        let samples = (0..682 * 3 * 3 * 2_u32)
+            .map(|index| [1, 7, 11, 13].map(|by| u16::try_from(index * by * 97 % 40_000).unwrap()));
+        let field = tilewright_scene::LightField::new(682, 1, 1, 3, samples.collect()).unwrap();
+        assert_matches_reference(&scene_lit_by(field), &world_provider().unwrap());
+    }
+
     #[test]
     #[allow(clippy::too_many_lines)] // One walk.
     fn light_that_moves_leaves_nothing_behind_on_the_gpu() {
@@ -4644,8 +4693,6 @@ mod tests {
             (bits >> 11) % sides
         };
         let unlit = terrain_world_scene(120, 100).unwrap();
-        let lit = lit_world_scene(120, 100).unwrap();
-        let plain = lit.quads().iter().find(|quad| quad.light.is_some());
         let mut place = [-7, 3];
         let mut form = [9, 2, 2];
         let mut world = std::collections::HashMap::new();
@@ -4673,57 +4720,24 @@ mod tests {
                 2 | 3 => world.retain(|_, _| random(5) > 0),
                 _ => {}
             }
-            let mut draw = |place: [i64; 2], missing: bool| {
+            let mut draw = |place: [i64; 2]| {
                 let field = field_at(&mut world, &mut random, place, form);
-                let size = field.size().map(|side| u16::try_from(side).unwrap());
-                let ends = size.map(f32::from);
-                let quads = (0..form[1]).map(|level| {
-                    let [top, bottom] = [level, level + 1]
-                        .map(|level| f32::from(u16::try_from(level * 100 / form[1]).unwrap()));
-                    let mut quad = tilewright_scene::Quad {
-                        semantic_id: tilewright_scene::SemanticId(level + 1),
-                        painter_order: level,
-                        positions: [[0.0, top], [120.0, top], [120.0, bottom], [0.0, bottom]],
-                        light: Some(tilewright_scene::QuadLight {
-                            level: u16::try_from(level).unwrap(),
-                            tiles: [0, 0, size[0], size[1]],
-                            at: [
-                                [0.0, 0.0, 0.0],
-                                [ends[0], 0.0, 0.3],
-                                [ends[0], ends[1], 1.0],
-                                [0.0, ends[1], 0.7],
-                            ],
-                        }),
-                        ..*plain.unwrap()
-                    };
-                    if missing {
-                        quad.resource_id = tilewright_scene::ResourceId(77_777);
-                    }
-                    quad
-                });
-                tilewright_scene::SceneBundle::from_lit_quads(
-                    1,
-                    0,
-                    lit.viewport(),
-                    lit.clear_color(),
-                    Some(std::sync::Arc::new(field)),
-                    quads.collect::<Vec<_>>(),
-                    tilewright_scene::SceneLimits::default(),
-                )
-                .unwrap()
+                scene_lit_by(field)
             };
             let ahead = [place[0] + 2, place[1] - 3];
-            let before = [draw(ahead, true), draw(ahead, false)];
-            let scene = draw(place, false);
+            let [given_up, unseen, scene] = [ahead, ahead, place].map(&mut draw);
             let request = |scene| RenderRequest {
                 scene,
                 resources: world_provider().unwrap(),
             };
             match step % 6 {
-                // A frame that is refused, one that nobody waits for, and one
-                // without light.
-                1 => assert!(kept.render(request(&before[0])).is_err()),
-                3 => assert!(kept.draw(&request(&before[1])).is_ok()),
+                // A frame that is given up once its light is written, one that
+                // nobody waits for, and one without light.
+                1 => {
+                    let resources = world_provider().unwrap();
+                    drop(kept.encode_offscreen(&given_up, &*resources).unwrap());
+                }
+                3 => assert!(kept.draw(&request(&unseen)).is_ok()),
                 5 => drop(kept.render(request(&unlit)).unwrap()),
                 _ => {}
             }
