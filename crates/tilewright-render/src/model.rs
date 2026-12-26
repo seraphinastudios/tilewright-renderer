@@ -32,6 +32,8 @@ const MAXIMUM_BONE_NODES: usize = 1_024;
 const FORMAT: &str = "tilewright.model-recipe/1";
 /// What `rest_from` says if the rest matrices count from no node.
 const SCENE: &str = "scene";
+/// Where to read more about it.
+const REST_HELP: &str = "\"Where the bones rest\" in docs/MODELS.md";
 const MAXIMUM_RECIPE_BYTES: u64 = 1024 * 1024;
 /// Poses a second, unless the recipe says otherwise.
 const USUAL_RATE: u8 = 12;
@@ -701,7 +703,7 @@ impl<'a> Maker<'a> {
                     ));
                 }
                 let above = self.nodes[index];
-                if above.scale.iter().any(|part| (part - 1.0).abs() > 1e-4) {
+                if above.is_scaled() {
                     return Err(format!("{context} is scaled, or what it hangs on is"));
                 }
                 next = above.parent;
@@ -717,7 +719,13 @@ impl<'a> Maker<'a> {
         Ok(())
     }
 
-    /// Where a node is without a clip. Its bones have no scale.
+    /// Whether a node is scaled, or what it hangs on is.
+    fn is_scaled(&self, node: usize) -> bool {
+        std::iter::successors(Some(node), |node| self.nodes[*node].parent)
+            .any(|node| self.nodes[node].is_scaled())
+    }
+
+    /// Where a node is without a clip. Scales do not count; bones have none.
     fn at_rest(&self, node: usize) -> Place {
         let mut at = UNMOVED;
         let mut next = Some(node);
@@ -745,20 +753,22 @@ impl<'a> Maker<'a> {
             .collect()
     }
 
-    /// From where the rest matrices count: a node above all bones, or the scene.
-    /// The recipe says so. Without its word it is the scene, if the file shows that.
+    /// From where the rest matrices count: a node, or the scene. The recipe says so.
+    /// Without its word it is the scene, unless the file speaks against that.
     fn base(&self) -> Result<Place> {
-        let above = self.above_all();
-        let names = by_name(self.glb.list("nodes")?, |_| true);
+        let nodes = self.glb.list("nodes")?;
+        let names = by_name(nodes, |_| true);
         match self.recipe.rest_from.as_deref() {
             Some(SCENE) => return Ok(UNMOVED),
             Some(name) => {
                 let context = format!("recipe: \"rest_from\": node \"{name}\"");
                 return match names.get(name) {
                     None => Err(format!("{context} is not in the .glb")),
-                    Some(Some(node)) if above.contains(node) => Ok(self.at_rest(*node)),
-                    Some(Some(_)) => Err(format!("{context} is not above all bones")),
                     Some(None) => Err(format!("{context} is there more than once")),
+                    Some(Some(node)) if self.is_scaled(*node) => {
+                        Err(format!("{context} is scaled, or what it hangs on is"))
+                    }
+                    Some(Some(node)) => Ok(self.at_rest(*node)),
                 };
             }
             None => {}
@@ -774,27 +784,35 @@ impl<'a> Maker<'a> {
             .map(|joint| self.at_rest(joint.node).after(joint.back))
             .collect();
         let agrees = |base: Place| saved.iter().all(|bone| same(base.back().after(*bone)));
-        if above.iter().all(|node| same(self.at_rest(*node))) || agrees(UNMOVED) {
+        // Some tools let the matrices count from the mesh.
+        let mesh = nodes.iter().position(|node| node.get("skin").is_some());
+        let mut outside = self.above_all();
+        outside.extend(mesh);
+        // A pose moves the bones apart. If all are off by the same, it may be no pose.
+        let posed = outside.iter().all(|node| same(self.at_rest(*node)))
+            && !saved.first().is_some_and(|first| agrees(*first));
+        if posed || agrees(UNMOVED) {
             return Ok(UNMOVED);
         }
         // Good for a word of advice, but not sure: the file may be saved in a pose.
-        for node in above {
+        let bones = self.joints.iter().map(|joint| joint.node);
+        for node in outside.into_iter().chain(bones) {
             if agrees(self.at_rest(node))
                 && let Ok(name) = self.glb.name("nodes", node)
-                && name != SCENE
+                && ![SCENE, ""].contains(&name)
                 && names.get(name) == Some(&Some(node))
             {
                 return Err(format!(
                     "the .glb does not say for sure from where its bones rest; if it was saved with \
-                     the model at rest, write \"rest_from\": \"{name}\" in the recipe"
+                     the model at rest, write \"rest_from\": {} in the recipe; if not, see {REST_HELP}",
+                    Value::from(name)
                 ));
             }
         }
-        Err(
+        Err(format!(
             "the .glb does not show from where its bones rest; write \"rest_from\" in the recipe: \
-             \"scene\", or the name of a node above all bones"
-                .to_owned(),
-        )
+             \"scene\", which is right for most files, or the name of a node; see {REST_HELP}"
+        ))
     }
 
     /// A body's bones are those of the skin. A piece's are found in the body by

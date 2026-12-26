@@ -34,6 +34,12 @@ pub struct Node {
     pub scale: [f64; 3],
 }
 
+impl Node {
+    pub fn is_scaled(&self) -> bool {
+        self.scale.iter().any(|part| (part - 1.0).abs() > 1e-4)
+    }
+}
+
 fn u32_at(bytes: &[u8], at: usize) -> Option<usize> {
     let bytes = bytes.get(at..at.checked_add(4)?)?.try_into().ok()?;
     usize::try_from(u32::from_le_bytes(bytes)).ok()

@@ -585,18 +585,28 @@ What the tool does by itself:
 ### Where the bones rest
 
 A `.glb` says for each bone where it rests, but not from where that counts. For most
-files it is the scene. In others it is a node above the skeleton, for instance one that
-turns a model whose z is up. Then the whole model at rest must be turned and moved as
-that node is.
+files it is the scene. In others it is a node, for instance one above the skeleton that
+turns a model whose z is up, or the node of the mesh. Then the whole model at rest must
+be turned and moved as that node is.
 
-`rest_from` says which it is: `scene`, or the name of a node that all bones of the skin
-hang on. The tool does what it says, and takes the node as it stands in the file
-without a clip. A node that is itself called `scene` cannot be named.
+`rest_from` says which it is: `scene`, or the name of a node. The tool does what it says,
+and takes the node as it stands in the file without a clip. A node that is itself called
+`scene` cannot be named, nor one that is scaled. With the wrong word the movements still
+look right, but named points are off, and pieces do not fit a body whose recipe has the
+right word.
 
-Without `rest_from` it is the scene, if the file shows that: no node above all bones
-turns or moves anything, or all bones stand in the file as they rest in the scene.
-Otherwise the tool refuses the file and asks for `rest_from`. If all bones stand as they
-rest from a node, it names that node. That is only good advice if the file was saved
+Without `rest_from` it is the scene, unless the file speaks against that. The tool
+refuses a file and asks for `rest_from` if the bones do not stand in it as they rest in
+the scene, and one of these is true:
+
+- A node above all bones, or the node of the mesh, is turned or moved.
+- All bones are off by the same turn and move.
+
+If all bones stand as they rest from a node, the tool names that node. That is only good
+advice if the file was saved with the model at rest.
+
+One case cannot be seen: the matrices count from a bone, or from one of several nodes
+side by side, and the file was saved in a pose. Then write `rest_from`, or save the file
 with the model at rest.
 
 A body and its pieces can be saved in different poses. What counts is that each recipe
