@@ -2852,7 +2852,12 @@ fn vertices(
         };
         let held = smooth && quad.layer != Layer::Interface && holds_uvs(quad);
         let shades = quad.shade.map(packed_shade);
-        let [low, high] = shade_bounds(shades.map(f32::from)).map(|shade| shade / SHADE_STEPS);
+        // Only held quads need them, and finding them for all costs time.
+        let [low, high] = if held {
+            shade_bounds(shades.map(f32::from)).map(|shade| shade / SHADE_STEPS)
+        } else {
+            [0.0; 2]
+        };
         // A held quad whose shade changes has its bounds in the rectangle's place.
         let rect = snapped.aligned_rect().filter(|_| !held || low == high);
         let (screen_rect, uv_rect) = rect.map_or(([low, high, 0.0, 0.0], [0.0; 4]), |rect| {
