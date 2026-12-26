@@ -26,21 +26,21 @@ The output path must not exist; the write is atomic and never overwrites.
 - Unknown and repeated keys are errors, so a misspelled or duplicated field
   fails rather than being silently ignored or overridden. A camera takes only
   its own projection's tile keys.
-- View files are capped at 64 MiB, and texture files at 16 MiB each and
-  256 MiB together; reads stop at the cap even if a file grows while it is
-  read. A view holds at most 2,097,152 JSON values, counted before the file is
-  parsed, and lists at most 4,096 textures, 131,072 objects, 1,024 frames per
-  animation and 262,144 animation frames in total, 4,194,304 height-field
-  cells, and 131,072 quads: every quad the objects and their double-drawn
-  repeats emit (16 for a bent isometric tile, 2 for a glowing object),
-  counted before off-screen objects are culled. Counts are checked before
-  their entries are read. Each image is at most 8,192 px per side and decodes
-  to at most 16 MiB; all textures together decode to at most 256 MiB. Sizes
-  are checked from the PNG header before decoding. The GPU device may impose
-  a lower bound, which is reported as an error. The compiled
-  scene must also fit the default scene limits, including 268,435,456 raster
-  samples of overdraw and glow work, charged for every object as if it were
-  in view.
+- View files are capped at 64 MiB, and texture files at 16 MiB each and 256 MiB
+  together; reads stop at the cap even if a file grows while it is read. A view
+  holds at most 2,097,152 JSON values, counted before the file is parsed, and
+  lists at most 4,096 textures, 131,072 objects, 1,024 frames per animation and
+  262,144 animation frames in total, 4,194,304 height-field cells, and 131,072
+  quads: every quad the objects and their double-drawn repeats emit (16 for a
+  bent isometric tile, 2 for a glowing object, and all pieces of standing art
+  over several tiles: about 20 for 2 × 2 tiles), counted before off-screen
+  objects are culled. Counts are checked before their entries are read. Each
+  image is at most 8,192 px per side and decodes to at most 16 MiB; all textures
+  together decode to at most 256 MiB. Sizes are checked from the PNG header
+  before decoding. The GPU device may impose a lower bound, which is reported as
+  an error. The compiled scene must also fit the default scene limits, including
+  268,435,456 raster samples of overdraw and glow work, charged for every object
+  as if it were in view.
 - PNG input may be RGBA, RGB, greyscale, greyscale with alpha, or indexed;
   16-bit channels are reduced to 8 bits. Text and ICC metadata chunks are
   skipped unread, so no compressed metadata is inflated.
@@ -51,7 +51,7 @@ The output path must not exist; the write is atomic and never overwrites.
   A `pivot` goes with `texture`, or with a frame of an `animation`, and both its
   numbers are from -16,384 to 16,384.
   Ground objects take no `offset`, `z`, `scale`, `rotation` or `glow`,
-  top-down ground takes no `pivot`, isometric ground keeps the 1 × 1 footprint, and no ground footprint covers
+  top-down ground takes no `pivot`, isometric ground keeps the 1 × 1 footprint (cut a picture over several tiles into one-tile pictures), only standing objects take `underfoot`, and no ground footprint covers
   a tile whose height is `null`. A glow radius is at most the width and height
   of every frame of its object. A frame `rect` is nonempty and lies inside its
   texture, an animation's frame durations sum to at most 4,294,967,295 ms, and
@@ -116,6 +116,7 @@ The output path must not exist; the write is atomic and never overwrites.
                                       // or frames from a sheet; see "Animation"
       "footprint": [2, 1],            // default [1, 1]
       // "pivot": [8.0, 24.0],         // with "texture" only; see "Pivots"
+      // "underfoot": true,           // standing art that others stand on, such as a bed
       "sub_layer": 0,
       "offset": [0.0, -4.0],          // art pixels
       "z": 6,                         // extra height units
@@ -133,6 +134,14 @@ The output path must not exist; the write is atomic and never overwrites.
 ```
 
 The comments above are for this document only; view files are strict JSON.
+
+## Footprints
+
+A footprint of several tiles is for things that fill those tiles from the
+ground up, such as a wall or a table. What stands on one spot and only spreads
+above, such as a tree, a lamp or a sign, gets the footprint of its foot.
+In an isometric world the art draws in strips, each in its place among what
+stands before and behind that part of the footprint.
 
 ## Pivots
 
@@ -182,6 +191,9 @@ linked therefore always meet along their whole edge:
 - Isometric standing art without `faces` stands on the bent ground at the front
   corner of its tile, not at the tile's own height: on a slope it moves by up
   to one step, or two where the ground rises along both axes.
+
+A view file holds one level with one surface. Fields for what lies above that,
+such as `cut_at_floors`, are only in `WorldView`.
 
 ## Animation
 
@@ -300,7 +312,7 @@ Rust API (`tilewright-render-world` 0.10):
   `Quad.frame`.
 - A consumer that builds only `Animation::still`, as the editor's preview
   does with 0.9, needs no change beyond pinning every renderer crate to
-  `=0.33.0`; consumers that only pin the renderer crates, such as the shared
+  `=0.39.0`; consumers that only pin the renderer crates, such as the shared
   UI crates, bump their pins with it. Sheets, per-frame durations and modes are
   then available to it without a further renderer release.
 

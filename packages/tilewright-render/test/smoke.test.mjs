@@ -143,7 +143,8 @@ for (const backend of ['webgl2', 'webgpu']) {
       return;
     }
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
-    const { iso, flat, changed, resized, levels, open, terrain, surfaces } = result;
+    const { iso, flat, changed, resized, levels, open, terrain, surfaces, cut } = result;
+    const { effects, art } = result;
     const { lit, storeys, sky, skyless, contact, water, lake, relit, unlit } = result;
     const { bloom, dull, covered, badBloom } = result;
     const { grade, warm, badGrade, mood, fogged, fogless, badFog } = result;
@@ -170,6 +171,26 @@ for (const backend of ['webgl2', 'webgpu']) {
     const [apart, linked] = result.joined.map(({ cracks }) => cracks);
     assert.ok(apart > 0 && linked === 0, `${apart} pixels open without links, ${linked} with them`);
     assert.deepEqual(surfaces.digests, corpusCase('world-surfaces').digests);
+    // The same particles as in native code, to the bit.
+    assert.deepEqual(effects.digests, corpusCase('world-effects').digests);
+    assert.equal(effects.presented, true);
+    for (const name of ['later', 'fewer']) {
+      assert.notEqual(effects[name], effects.digests.rgba8, name);
+    }
+    assert.equal(effects.again, effects.digests.rgba8);
+    assert.equal(effects.still[0], effects.still[1]);
+    assert.notEqual(effects.still[0], effects.digests.rgba8);
+    assert.equal(effects.refused, 'invalid-world');
+    assert.equal(effects.kept, effects.still[0]);
+    assert.deepEqual(effects.none, surfaces.digests);
+    assert.deepEqual(effects.moving, corpusCase('world-moving-effects').digests);
+    assert.notEqual(effects.ends[0], surfaces.digests.rgba8);
+    assert.deepEqual(effects.ends.slice(1), [surfaces.digests.rgba8, surfaces.digests.rgba8]);
+    assert.deepEqual(effects.length, [900, 900, undefined]);
+    assert.equal(effects.badArt, 'invalid-argument');
+    assert.equal(effects.gone, 'unknown-texture');
+    assert.notDeepEqual(art.digests.rgba8, surfaces.digests.rgba8);
+    assert.deepEqual(cut.digests, corpusCase('world-storey-cut').digests);
     assert.deepEqual(lit.digests, corpusCase('world-light').digests);
     assert.deepEqual(storeys.digests, corpusCase('world-light-storeys').digests);
     assert.deepEqual(sky.digests, corpusCase('world-light-sky').digests);
@@ -306,9 +327,11 @@ for (const backend of ['webgl2', 'webgpu']) {
     }
     // Shadows and slope light change across this road, so a neighbouring texel
     // can come out in a colour of its own.
-    assert.ok(surfaces.semanticEqual && surfaces.depthEqual && surfaces.coverageEqual);
-    context.diagnostic(`surfaces: ${surfaces.unmatched} pixels match nothing near them`);
-    assert.ok(surfaces.unmatched <= 32, `surfaces: ${surfaces.unmatched} pixels`);
+    for (const [name, road] of Object.entries({ surfaces, effects, art })) {
+      assert.ok(road.semanticEqual && road.depthEqual && road.coverageEqual, name);
+      context.diagnostic(`${name}: ${road.unmatched} pixels match nothing near them`);
+      assert.ok(road.unmatched <= 32, `${name}: ${road.unmatched} pixels`);
+    }
     // Only bent ground may shift by a texel, and only where a sample lies
     // almost on a texel's edge.
     assert.ok(iso.shifted < 192 * 128 * 0.03 && changed.shifted < 192 * 128 * 0.03);
@@ -345,6 +368,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(picking.terrain.objects > 300 && picking.terrain.ground > 300);
     assert.deepEqual(picking.hill, { object: 100, ground: { object: 25, tile: [3, 3], level: 0, surface: 0 } });
     assert.equal(picking.surfaces.wrong, 0);
+    assert.equal(picking.cut.wrong, 0);
     assert.deepEqual(picking.road.ground, { object: 109, tile: [2, 4], level: 0, surface: 1 });
     assert.deepEqual(picking.below.ground, { object: 48, tile: [5, 7], level: 0, surface: 0 });
     assert.deepEqual(picking.outside, [{}, {}, {}]);
@@ -393,8 +417,20 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual(different, []);
     assert.deepEqual(result.fading, [true, false]);
     assert.deepEqual([result.fadeCodes, result.ghostGone], [new Array(7).fill('none'), true]);
+    // Submitting the scene and the world, the world again elsewhere, the frame shown and its red.
+    const [refused, drawn] = [['limit-exceeded', 'limit-exceeded'], ['none', 'none', 'none', true, 255]];
+    assert.deepEqual(result.limits, {
+      effects: [true, false, true, false, true],
+      without: refused,
+      fits: drawn,
+      raised: drawn,
+      short: refused,
+      lower: refused,
+      lowerFits: drawn,
+    });
     if (process.env.TILEWRIGHT_REQUIRE_WEBGPU !== '0') {
       assert.deepEqual(result.fallback, {
+        limited: 'limit-exceeded',
         backend: backend === 'webgpu' ? 'webgl2' : 'webgpu',
         failed: [[backend, 'string']],
         second: true,
@@ -429,7 +465,7 @@ for (const point of ['submit', 'readback', 'create']) {
       return;
     }
     assert.equal(result.trapped, 'internal');
-    assert.match(result.message, new RegExp(`test panic at ${point}`));
+    assert.match(result.message, new RegExp(`web\\.rs:\\d+:\\d+:\\s+test panic at ${point}`));
     assert.deepEqual(result.after, ['internal', 'internal', 'internal']);
     assert.equal(result.destroyed, 'none');
     // The webgpu bundle is another module and keeps working, where the

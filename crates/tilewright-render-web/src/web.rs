@@ -11,7 +11,9 @@
 //! ends at its next poll.
 
 use crate::{
+    effects::{decode_art, decode_effect, decode_moves, decode_placed},
     errors::{CodedError, parse_digest, safe_integer},
+    figures::compose_texture,
     packed::{SceneHeader, decode_scene},
     pick::pick,
     textures::WebTextures,
@@ -22,6 +24,7 @@ use crate::{
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     rc::Rc,
     sync::Arc,
 };
@@ -30,11 +33,11 @@ use tilewright_render_api::{
 };
 use tilewright_render_wgpu::{LossSignal, WgpuRenderer};
 use tilewright_render_world::{
-    Camera, CornerRule, Flicker, FogStyle, Level, Light, Lighting, Projection, RetainedWorld,
-    RoundFog, SlopeLight, Stretch, WorldUpdate,
+    Camera, CornerRule, Effect, EffectArt, EffectStyle, Flicker, FogStyle, Level, Light, Lighting,
+    PlacedEffect, Projection, RetainedWorld, RoundFog, SlopeLight, Stretch, WorldUpdate,
 };
 use tilewright_scene::{
-    Bloom, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
+    Bloom, Digest256, Grade, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, Viewport,
 };
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, OffscreenCanvas};
@@ -123,6 +126,17 @@ fn render_error(error: &tilewright_render_api::Error) -> JsError {
     js_error(CodedError::from(error))
 }
 
+fn digest_hex(digest: Digest256) -> String {
+    digest
+        .0
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            hex.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
+            hex.push(char::from(b"0123456789abcdef"[usize::from(byte & 15)]));
+            hex
+        })
+}
+
 fn busy() -> JsError {
     js_error(CodedError::new(
         "busy",
@@ -178,6 +192,8 @@ pub struct WebRenderer {
     textures: Arc<WebTextures>,
     /// Ends a readback still waiting when the renderer is destroyed.
     loss: LossSignal,
+    /// What every scene and world of this renderer is checked against.
+    limits: SceneLimits,
     backend: String,
     adapter: String,
 }
@@ -201,6 +217,8 @@ impl WebRenderer {
     /// whose drawing buffer is `width` × `height` pixels. `backend` is
     /// `"auto"` (WebGPU when the browser provides an adapter, else WebGL2),
     /// `"webgpu"` or `"webgl2"`; explicit choices never fall back.
+    /// `maximum_raster_samples` replaces the default
+    /// [`SceneLimits::maximum_raster_samples`].
     ///
     /// # Errors
     /// Rejects with `invalid-argument`, `invalid-target`,
@@ -211,7 +229,13 @@ impl WebRenderer {
         width: u32,
         height: u32,
         backend: String,
+        maximum_raster_samples: Option<f64>,
     ) -> Result<WebRenderer, JsError> {
+        let mut limits = SceneLimits::default();
+        if let Some(samples) = maximum_raster_samples {
+            limits.maximum_raster_samples =
+                safe_integer(samples, "maximumRasterSamples").map_err(js_error)?;
+        }
         let preference = match backend.as_str() {
             "auto" => BackendPreference::Automatic,
             "webgpu" => BackendPreference::WebGpu,
@@ -266,6 +290,7 @@ impl WebRenderer {
             state: Rc::new(State::default()),
             textures: Arc::new(textures),
             loss,
+            limits,
             backend,
             adapter,
         })
@@ -318,14 +343,29 @@ impl WebRenderer {
             .textures
             .insert(ResourceId(id), revision, width, height, rgba)
             .map_err(js_error)?;
-        Ok(digest
-            .0
-            .iter()
-            .fold(String::with_capacity(64), |mut hex, byte| {
-                hex.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
-                hex.push(char::from(b"0123456789abcdef"[usize::from(byte & 15)]));
-                hex
-            }))
+        Ok(digest_hex(digest))
+    }
+
+    /// Puts a packed figure together from stored textures, stores it as
+    /// texture `id` at `revision` as [`WebRenderer::upload_texture`] does, and
+    /// returns its digest.
+    ///
+    /// # Errors
+    /// Throws `invalid-argument`, `invalid-figure`, `invalid-texture`,
+    /// `unknown-texture` or `limit-exceeded`.
+    #[wasm_bindgen(js_name = composeTexture)]
+    pub fn compose_texture(
+        &self,
+        id: f64,
+        revision: f64,
+        figure: &[u8],
+    ) -> Result<String, JsError> {
+        self.ready()?;
+        let id = safe_integer(id, "id").map_err(js_error)?;
+        let revision = safe_integer(revision, "revision").map_err(js_error)?;
+        compose_texture(&self.textures, ResourceId(id), revision, figure)
+            .map(digest_hex)
+            .map_err(js_error)
     }
 
     /// Forgets an uploaded texture named by its full identity, the digest
@@ -415,7 +455,7 @@ impl WebRenderer {
             bloom,
             grade,
         };
-        let scene = decode_scene(header, quads, &self.textures, SceneLimits::default())
+        let scene = decode_scene(header, quads, &self.textures, self.limits)
             .map_err(|error| js_error(&error))?;
         let mut inner = self.inner.try_borrow_mut().map_err(|_| busy())?;
         // A scene of another size could never be drawn; the previous scene
@@ -452,14 +492,36 @@ impl WebRenderer {
             sampling: Sampling::Nearest,
         };
         Ok(WebWorld {
-            world: Rc::new(RefCell::new(RetainedWorld::new(
-                camera,
-                SceneLimits::default(),
-            ))),
+            world: Rc::new(RefCell::new(RetainedWorld::new(camera, self.limits))),
+            limits: self.limits,
             staged: RefCell::new(WorldUpdate::default()),
             camera: Cell::new(camera),
             staged_camera: Cell::new(camera),
             textures: self.textures.clone(),
+        })
+    }
+
+    /// Checks a particle effect: its numbers and names as `decode_effect`
+    /// takes them, and its pictures as `decode_art` does.
+    ///
+    /// # Errors
+    /// Throws `invalid-argument` for an effect that breaks a rule, else
+    /// `invalid-world`, `unknown-texture`, `busy` or `destroyed`.
+    #[wasm_bindgen(js_name = createEffect)]
+    pub fn create_effect(
+        &self,
+        numbers: &[f64],
+        names: &str,
+        art_names: &str,
+        counts: &[u32],
+        frames: &[u8],
+    ) -> Result<WebEffect, JsError> {
+        self.ready()?;
+        let effect = decode_effect(numbers, names).map_err(js_error)?;
+        let art = decode_art(art_names, counts, frames, &self.textures).map_err(js_error)?;
+        Ok(WebEffect {
+            effect: Arc::new(effect),
+            art: Arc::new(art),
         })
     }
 
@@ -748,6 +810,31 @@ impl WebRenderer {
     }
 }
 
+/// A checked particle effect with its pictures, for any number of worlds.
+#[wasm_bindgen]
+pub struct WebEffect {
+    effect: Arc<Effect>,
+    art: Arc<BTreeMap<String, EffectArt>>,
+}
+
+#[wasm_bindgen]
+impl WebEffect {
+    /// How long it lasts, or nothing for one that goes on.
+    #[wasm_bindgen(getter, js_name = lengthMillis)]
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Two 32-bit numbers and a life.
+    pub fn length_millis(&self) -> Option<f64> {
+        self.effect.length_millis().map(|length| length as f64)
+    }
+
+    /// The longest any of its particles lives.
+    #[wasm_bindgen(getter, js_name = longestLifeMillis)]
+    #[must_use]
+    pub fn longest_life_millis(&self) -> u32 {
+        self.effect.longest_life_millis()
+    }
+}
+
 /// A tile world kept between frames. Changes are staged here and applied
 /// together by [`WebRenderer::submit_world`].
 #[wasm_bindgen]
@@ -758,6 +845,7 @@ pub struct WebWorld {
     camera: Cell<Camera>,
     staged_camera: Cell<Camera>,
     textures: Arc<WebTextures>,
+    limits: SceneLimits,
 }
 
 #[wasm_bindgen]
@@ -780,8 +868,7 @@ impl WebWorld {
     /// # Errors
     /// Throws `invalid-world`, `unknown-texture` or `limit-exceeded`.
     pub fn change(&self, records: &[u8], removed: &[u32]) -> Result<(), JsError> {
-        let objects =
-            decode_objects(records, &self.textures, SceneLimits::default()).map_err(js_error)?;
+        let objects = decode_objects(records, &self.textures, self.limits).map_err(js_error)?;
         let mut staged = self.staged.borrow_mut();
         for id in removed {
             staged.remove(SemanticId(*id));
@@ -1102,6 +1189,84 @@ impl WebWorld {
         self.staged.borrow_mut().lights.insert(id, None);
     }
 
+    /// Stages a particle effect under a number of its own. `place` and the
+    /// times are as `decode_placed` takes them.
+    ///
+    /// # Errors
+    /// Throws `invalid-world` or `invalid-argument`.
+    #[wasm_bindgen(js_name = setEffect)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_effect(
+        &self,
+        id: u32,
+        effect: &WebEffect,
+        place: &[f64],
+        level: i16,
+        surface: u16,
+        overhead: bool,
+        rank: u16,
+        sub_layer: i16,
+        start_millis: f64,
+        end_millis: f64,
+        seed: f64,
+        importance: u8,
+    ) -> Result<(), JsError> {
+        let times = [start_millis, end_millis, seed];
+        let (effect, art) = (effect.effect.clone(), effect.art.clone());
+        let placed = PlacedEffect {
+            level,
+            surface,
+            overhead,
+            layer_rank: rank,
+            sub_layer,
+            importance,
+            ..decode_placed(effect, art, place, times).map_err(js_error)?
+        };
+        self.staged
+            .borrow_mut()
+            .effects
+            .insert(id, Some(Arc::new(placed)));
+        Ok(())
+    }
+
+    /// Stages taking an effect away at once.
+    #[wasm_bindgen(js_name = removeEffect)]
+    pub fn remove_effect(&self, id: u32) {
+        self.staged.borrow_mut().effects.insert(id, None);
+    }
+
+    /// Stages steps of effects, as `decode_moves` reads them.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`.
+    #[wasm_bindgen(js_name = moveEffects)]
+    pub fn move_effects(&self, moves: &[f64]) -> Result<(), JsError> {
+        let moves = decode_moves(moves).map_err(js_error)?;
+        self.staged.borrow_mut().effect_moves.extend(moves);
+        Ok(())
+    }
+
+    /// Stages the ends of effects that then go by themselves: the clock for
+    /// each ID.
+    ///
+    /// # Errors
+    /// Throws `invalid-argument`.
+    #[wasm_bindgen(js_name = endEffects)]
+    pub fn end_effects(&self, ids: &[u32], clocks: &[f64]) -> Result<(), JsError> {
+        let mut staged = self.staged.borrow_mut();
+        for (id, clock) in ids.iter().zip(clocks) {
+            let clock = safe_integer(*clock, "clockMillis").map_err(js_error)?;
+            staged.effect_ends.insert(*id, clock);
+        }
+        Ok(())
+    }
+
+    /// Stages how much of every effect shows, and whether it stands still.
+    #[wasm_bindgen(js_name = setEffectStyle)]
+    pub fn set_effect_style(&self, amount: f64, still: bool) {
+        self.staged.borrow_mut().effect_style = Some(EffectStyle { amount, still });
+    }
+
     /// Stages what stops light on a level, 6 bytes a tile: the body, the
     /// sides towards lower y, higher x, higher y and lower x, and the floor.
     ///
@@ -1188,6 +1353,12 @@ impl WebWorld {
     #[wasm_bindgen(js_name = setGroundRanks)]
     pub fn set_ground_ranks(&self, ranks: u16) {
         self.staged.borrow_mut().ground_layer_ranks = Some(ranks);
+    }
+
+    /// Stages whether floors cut off what stands under them.
+    #[wasm_bindgen(js_name = setCutAtFloors)]
+    pub fn set_cut_at_floors(&self, on: bool) {
+        self.staged.borrow_mut().cut_at_floors = Some(on);
     }
 
     /// Stages the background colour.

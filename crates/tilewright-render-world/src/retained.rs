@@ -3,13 +3,18 @@
 
 //! A world kept between frames, so a frame costs only what changed.
 
+use crate::repair::{Changed, MOST, repairable};
 use crate::{
-    AmbientField, Anchor, Camera, Cutaway, Draw, Error, FogField, FogStyle, HeightField, Level,
-    Light, LightCache, Lighting, Projector, RoundFog, Sky, SlopeLight, Stretch, WallField,
-    WorldObject, WorldView, camera_ok, cut_away, draw_order, emit_scene, light_ok, object_ok,
-    sight_ok,
+    AmbientField, Anchor, Camera, Charges, Cutaway, EffectMove, EffectStyle, Error, FogField,
+    FogStyle, HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projector,
+    RoundFog, Sky, SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away,
+    draw_order, effects_ok, emit_scene, light_ok, object_ok, sight_ok,
 };
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::Arc,
+};
 use tilewright_scene::{Bloom, Grade, SceneBundle, SceneLimits, SemanticId};
 
 /// Changes to a [`RetainedWorld`], applied together or not at all. Fields
@@ -30,6 +35,7 @@ pub struct WorldUpdate {
     /// Per level and number, the new heights of a further surface, or `None`
     /// to remove it.
     pub surfaces: BTreeMap<(i16, u16), Option<Arc<HeightField>>>,
+    pub cut_at_floors: Option<bool>,
     /// The new cutaway; `Some(None)` closes it.
     pub cutaway: Option<Option<Cutaway>>,
     /// Per level number, its new fog, or `None` to see all of it.
@@ -55,6 +61,16 @@ pub struct WorldUpdate {
     /// Per level number, its new share of ambient light, or `None` for all
     /// of it.
     pub ambient: BTreeMap<i16, Option<Arc<AmbientField>>>,
+    /// Per identity, the effect's new state, or `None` to remove it at once.
+    pub effects: BTreeMap<u32, Option<Arc<PlacedEffect>>>,
+    /// Per identity, where the effect goes at this frame's clock. Its flames
+    /// stay behind. An effect the world does not hold stays away.
+    pub effect_moves: BTreeMap<u32, EffectMove>,
+    /// Per identity, the clock from which nothing more of the effect is born.
+    /// What is there lives out, and then the world forgets the effect. This
+    /// comes after `effects` and `effect_moves`.
+    pub effect_ends: BTreeMap<u32, u64>,
+    pub effect_style: Option<EffectStyle>,
 }
 
 impl WorldUpdate {
@@ -103,8 +119,10 @@ impl std::error::Error for UpdateError {}
 /// Each [`Self::frame`] applies one [`WorldUpdate`] and returns the scene
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
 /// nothing but the camera centre, the clock, the cutaway, the fog, the
-/// round fog, the light, the bloom, the grade or the smooth edges changed, the
-/// kept draw order is reused and objects are only projected again.
+/// round fog, the light, the bloom, the grade or the effects changed, the kept
+/// draw order is reused and objects are only projected again. When besides a
+/// few standing objects changed, but not their footprint, level or surface, it
+/// is repaired.
 ///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
 /// on what the world holds and never on the order of past updates.
@@ -115,11 +133,15 @@ pub struct RetainedWorld {
     /// Sorted by semantic ID.
     objects: Vec<Arc<WorldObject>>,
     /// The last checked draw order, until a change invalidates it.
-    draws: Option<Vec<Draw>>,
+    order: Option<Order>,
     /// The objects the last frame's cutaway cut.
     cut: Vec<bool>,
+    /// What cut and large art counts towards the limits.
+    charges: Charges,
     /// Light worked out for earlier frames.
     light: LightCache,
+    /// Effects that go by themselves, and the clock from which they are over.
+    leaving: BTreeMap<u32, u64>,
     limits: SceneLimits,
 }
 
@@ -138,6 +160,7 @@ impl RetainedWorld {
                 ground_layer_ranks: 0,
                 levels: BTreeMap::new(),
                 surfaces: BTreeMap::new(),
+                cut_at_floors: false,
                 cutaway: None,
                 fog: BTreeMap::new(),
                 fog_style: FogStyle::default(),
@@ -151,14 +174,23 @@ impl RetainedWorld {
                 lights: BTreeMap::new(),
                 walls: BTreeMap::new(),
                 ambient: BTreeMap::new(),
+                effects: BTreeMap::new(),
+                effect_style: EffectStyle::default(),
                 objects: Vec::new(),
             },
             objects: Vec::new(),
-            draws: None,
+            order: None,
             cut: Vec::new(),
+            charges: Charges::default(),
             light: LightCache::default(),
+            leaving: BTreeMap::new(),
             limits,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn charges(&self) -> &Charges {
+        &self.charges
     }
 
     /// The number of objects held.
@@ -226,9 +258,10 @@ impl RetainedWorld {
     /// on its own, and [`UpdateError::World`] wherever
     /// [`compile`](crate::compile) refuses the whole view. The world then
     /// stays exactly as it was: the entire update is dropped.
+    #[allow(clippy::too_many_lines)]
     pub fn frame(
         &mut self,
-        update: WorldUpdate,
+        mut update: WorldUpdate,
         camera: Camera,
         clock_millis: u64,
     ) -> Result<SceneBundle, UpdateError> {
@@ -239,7 +272,20 @@ impl RetainedWorld {
                 return Err(UpdateError::Object(*id));
             }
         }
-        let keeps_order = self.keeps_order(&update, camera);
+        let keeps_settings = self.keeps_settings(&update, camera);
+        let keeps_order = keeps_settings && !update.clear && update.objects.is_empty();
+        let changed = (keeps_settings && !update.clear)
+            .then(|| self.changed(&update.objects))
+            .flatten();
+        let (effects, leaving) = self.moved(&mut update, clock_millis);
+        // They come back only from a frame that is not refused.
+        let mut charges = std::mem::take(&mut self.charges);
+        if !keeps_settings {
+            charges = Charges::default();
+        } else if !update.objects.is_empty() {
+            charges.forget(|id| update.objects.contains_key(&id));
+        }
+        let changes_fog = !update.fog.is_empty();
         let objects = (update.clear || !update.objects.is_empty())
             .then(|| merged(&self.objects, update.clear, update.objects));
         let mut settings = WorldView {
@@ -254,6 +300,7 @@ impl RetainedWorld {
             heights: HeightField::empty(),
             levels: replaced(&self.settings.levels, update.levels),
             surfaces: replaced(&self.settings.surfaces, update.surfaces),
+            cut_at_floors: update.cut_at_floors.unwrap_or(self.settings.cut_at_floors),
             cutaway: update.cutaway.unwrap_or(self.settings.cutaway),
             fog: replaced(&self.settings.fog, update.fog),
             slope_light: update.slope_light.unwrap_or(self.settings.slope_light),
@@ -267,10 +314,14 @@ impl RetainedWorld {
             lights: replaced(&self.settings.lights, update.lights),
             walls: replaced(&self.settings.walls, update.walls),
             ambient: replaced(&self.settings.ambient, update.ambient),
+            effects,
+            effect_style: update.effect_style.unwrap_or(self.settings.effect_style),
             objects: Vec::new(),
         };
         let opens = |view: &WorldView| view.cutaway.map(|cutaway| (cutaway.tile, cutaway.level));
         let keeps_cut = keeps_order && opens(&settings) == opens(&self.settings);
+        // Which floors are drawn decides what they cut, and what that costs.
+        let keeps_cost = keeps_cut && !changes_fog;
         // The kept field is lent to the new settings, not copied, and handed
         // back if the frame fails.
         let replaces_heights = update.heights.is_some();
@@ -281,6 +332,7 @@ impl RetainedWorld {
         };
         settings.heights = heights;
         let mut light = std::mem::take(&mut self.light);
+        let mut order = self.order.take();
         let result = {
             let list: Vec<&WorldObject> = objects
                 .as_ref()
@@ -288,24 +340,34 @@ impl RetainedWorld {
                 .iter()
                 .map(|object| &**object)
                 .collect();
-            self.compiled(&settings, &list, keeps_order, keeps_cut, &mut light)
+            self.compiled(
+                &settings,
+                &list,
+                &mut order,
+                changed.as_deref(),
+                [keeps_cut, keeps_cost],
+                &mut charges,
+                &mut light,
+            )
         };
         self.light = light;
         match result {
-            Ok((scene, draws, cut)) => {
+            Ok((scene, cut)) => {
                 self.settings = settings;
+                self.leaving = leaving;
+                self.charges = charges;
                 if let Some(objects) = objects {
                     self.objects = objects;
                 }
-                if draws.is_some() {
-                    self.draws = draws;
-                }
+                self.order = order;
                 if let Some(cut) = cut {
                     self.cut = cut;
                 }
                 Ok(scene)
             }
             Err(error) => {
+                // What was repaired for this frame fits no other.
+                self.order = order.filter(|_| keeps_order);
                 self.settings.heights = if replaces_heights {
                     spare
                 } else {
@@ -316,56 +378,155 @@ impl RetainedWorld {
         }
     }
 
-    /// The scene of `view`, with the draw order and the cut objects if they
-    /// were not kept.
-    #[allow(clippy::type_complexity)]
+    /// The effects after changes, moves and ends, and which of them go by
+    /// themselves.
+    fn moved(
+        &self,
+        update: &mut WorldUpdate,
+        clock: u64,
+    ) -> (BTreeMap<u32, Arc<PlacedEffect>>, BTreeMap<u32, u64>) {
+        let changes = std::mem::take(&mut update.effects);
+        let moves = std::mem::take(&mut update.effect_moves);
+        let ends = std::mem::take(&mut update.effect_ends);
+        let mut leaving = self.leaving.clone();
+        leaving.retain(|id, _| !changes.contains_key(id));
+        let new: BTreeSet<_> = changes.keys().copied().collect();
+        let mut effects = replaced(&self.settings.effects, changes);
+        for (id, step) in moves {
+            if let Some(effect) = effects.get_mut(&id) {
+                // A new one was in no picture yet.
+                let last = (!new.contains(&id)).then_some(self.settings.clock_millis);
+                Arc::make_mut(effect).go(&step, clock, last);
+            }
+        }
+        for (id, end) in ends {
+            if let Some(effect) = effects.get_mut(&id) {
+                let effect = Arc::make_mut(effect);
+                effect.end_millis = Some(effect.end_millis.map_or(end, |known| known.min(end)));
+                leaving.extend(effect.over_millis().map(|over| (id, over)));
+            }
+        }
+        // Nobody remembers an effect that has ended, so it goes with its level
+        // or surface instead of holding on to it.
+        let there = |one: &PlacedEffect| {
+            let (level, surface) = (one.level, (one.level, one.surface));
+            (level == 0 || keeps(&self.settings.levels, &update.levels, &level))
+                && (surface.1 == 0 || keeps(&self.settings.surfaces, &update.surfaces, &surface))
+        };
+        leaving.retain(|id, over| {
+            let stays = clock < *over && effects.get(id).is_some_and(|one| there(one));
+            if !stays {
+                effects.remove(id);
+            }
+            stays
+        });
+        (effects, leaving)
+    }
+
+    /// The scene of `view`, with the cut objects if they were not kept.
+    /// `order` becomes that of the view: kept or repaired if `changed` allows
+    /// it.
+    #[allow(clippy::too_many_arguments)]
     fn compiled(
         &self,
         view: &WorldView,
         objects: &[&WorldObject],
-        keeps_order: bool,
-        keeps_cut: bool,
+        order: &mut Option<Order>,
+        changed: Option<&[Changed]>,
+        [keeps_cut, keeps_cost]: [bool; 2],
+        charges: &mut Charges,
         light: &mut LightCache,
-    ) -> Result<(SceneBundle, Option<Vec<Draw>>, Option<Vec<bool>>), Error> {
-        let kept = self.draws.as_deref().filter(|_| keeps_order);
-        let draws = if kept.is_some() {
-            sight_ok(view)?;
-            light_ok(view)?;
-            if !camera_ok(view) {
-                return Err(Error::InvalidValue);
-            }
-            None
-        } else {
+    ) -> Result<(SceneBundle, Option<Vec<bool>>), Error> {
+        let mut kept = false;
+        if let (Some(order), Some(changed)) = (&mut *order, changed) {
+            // If one is wrong, a new order names the error.
+            let valid = sight_ok(view).is_ok()
+                && light_ok(view).is_ok()
+                && camera_ok(view)
+                && effects_ok(view, self.limits).is_ok();
+            kept =
+                valid && (changed.is_empty() || order.repair(view, objects, changed, self.limits));
+        }
+        if !kept {
             // Each object was checked when it came, in the last projection.
             let known = view.camera.projection == self.settings.camera.projection;
-            Some(draw_order(view, objects, known, self.limits)?)
-        };
+            *order = Some(draw_order(view, objects, known, self.limits)?);
+        }
         let cut = if keeps_cut {
             None
         } else {
             Some(cut_away(view, objects)?)
         };
+        let empty = Order::default();
+        let order = order.as_ref().unwrap_or(&empty);
+        let same = kept && changed.is_some_and(<[_]>::is_empty);
+        let check = !(same && (keeps_cost || order.cuts.is_empty()));
         let scene = emit_scene(
             view,
             objects,
-            draws.as_deref().or(kept).unwrap_or_default(),
+            order,
             cut.as_deref().unwrap_or(&self.cut),
-            draws.is_some(),
+            check.then_some(charges),
             light,
             self.limits,
         )?;
-        Ok((scene, draws, cut))
+        Ok((scene, cut))
+    }
+
+    /// Where the kept draw order lies in memory. That of a new one, which is
+    /// made while the last is there, is another.
+    #[cfg(test)]
+    pub(crate) fn order_place(&self) -> Option<*const crate::Entry> {
+        self.order.as_ref().map(|order| order.entries.as_ptr())
+    }
+
+    /// Checks that the kept draw order is what a new one would be.
+    #[cfg(test)]
+    pub(crate) fn assert_order(&self, what: &str) {
+        let kept = self.order.as_ref().expect("an order");
+        let objects: Vec<_> = self.objects.iter().map(|object| &**object).collect();
+        let new = draw_order(&self.settings, &objects, true, self.limits).unwrap();
+        let draws =
+            |order: &Order| -> Vec<_> { order.entries.iter().map(|(.., draw)| *draw).collect() };
+        assert_eq!(draws(kept), draws(&new), "{what}");
+        assert!(kept.entries == new.entries, "{what}: keys");
+        assert_eq!(kept.cuts, new.cuts, "{what}");
+        assert_eq!(kept.short, new.short, "{what}: short");
+        assert_eq!(kept.strips, new.strips, "{what}");
+        assert_eq!(kept.floors, new.floors, "{what}");
+        assert_eq!(kept.after, new.after, "{what}");
+        let numbers = |order: &Order| (order.ground_reach, order.quads);
+        assert_eq!(numbers(kept), numbers(&new), "{what}");
+        assert!(kept.textures.is_superset(&new.textures), "{what}");
+    }
+
+    /// Which objects these changes put in the place of others, with those, or
+    /// `None` if the draw order cannot be repaired after them.
+    fn changed(&self, changes: &BTreeMap<SemanticId, Option<WorldObject>>) -> Option<Vec<Changed>> {
+        if changes.len() > MOST {
+            return None;
+        }
+        let place = |(id, next): (&SemanticId, &Option<WorldObject>)| {
+            let known = |object: &Arc<WorldObject>| object.semantic_id;
+            let at = self.objects.binary_search_by_key(id, known).ok()?;
+            let before = &self.objects[at];
+            let same = repairable(before, next.as_ref()?);
+            same.then_some((u32::try_from(at).ok()?, Arc::clone(before)))
+        };
+        changes.iter().map(place).collect()
     }
 
     /// Whether the kept draw order, and the checks made with it, still hold
-    /// after `update` as `camera` sees it: only the camera centre, the
-    /// sampling, the clear colour, the clock, the cutaway, the fog and the
-    /// light may differ, but light may not begin or end.
-    fn keeps_order(&self, update: &WorldUpdate, camera: Camera) -> bool {
+    /// after `update` as `camera` sees it, but for the objects that change: only
+    /// the camera centre, the sampling, the clear colour, the clock, the
+    /// cutaway, the fog, the effects and the light may differ, but light may not
+    /// begin or end.
+    ///
+    /// [`Charges`] follow the same comparison. They need less: the slope light,
+    /// the ground ranks and `cut_at_floors` itself are here only for the order.
+    fn keeps_settings(&self, update: &WorldUpdate, camera: Camera) -> bool {
         let last = self.settings.camera;
-        !update.clear
-            && update.objects.is_empty()
-            && update.heights.is_none()
+        update.heights.is_none()
             && update.levels.is_empty()
             && update.surfaces.is_empty()
             && update.stretch.is_none()
@@ -375,6 +536,7 @@ impl RetainedWorld {
             && update
                 .smooth_edges
                 .is_none_or(|on| on == self.settings.smooth_edges)
+            && update.cut_at_floors.is_none()
             // Wide art takes two quads in light and one without.
             && update
                 .lighting
@@ -383,6 +545,12 @@ impl RetainedWorld {
             && camera.zoom.to_bits() == last.zoom.to_bits()
             && (camera.width, camera.height) == (last.width, last.height)
     }
+}
+
+/// Whether `key` is still there after `changes`.
+fn keeps<K: Ord, V>(old: &BTreeMap<K, V>, changes: &BTreeMap<K, Option<V>>, key: &K) -> bool {
+    let change = changes.get(key).map(Option::is_some);
+    change.unwrap_or_else(|| old.contains_key(key))
 }
 
 /// `kept` with `changes` applied; unchanged entries are shared.
@@ -577,10 +745,17 @@ mod tests {
         ] {
             let mut world = RetainedWorld::new(camera, SceneLimits::default());
             world.frame(filled(), camera, 0).unwrap();
-            let kept = world.draws.clone();
+            let kept = world
+                .order
+                .as_ref()
+                .map(|order| order.entries.clone())
+                .clone();
             let scene = world.frame(update, camera, 0).unwrap();
             assert_matches_compile(&world, &scene);
-            assert_ne!(world.draws, kept);
+            assert_ne!(
+                world.order.as_ref().map(|order| order.entries.clone()),
+                kept
+            );
         }
         // The raster budget depends on the zoom and the viewport, and
         // charges art out of view, which the scene itself never sees.
@@ -639,14 +814,14 @@ mod tests {
             let mut world = RetainedWorld::new(far, SceneLimits::default());
             world.frame(update, far, 0).unwrap();
             for on in [true, false] {
-                let kept = world.draws.clone();
+                let kept = world.order.as_ref().unwrap().entries.clone();
                 let update = WorldUpdate {
                     smooth_edges: Some(on),
                     ..WorldUpdate::default()
                 };
                 let scene = world.frame(update, far, 0).unwrap();
                 assert_matches_compile(&world, &scene);
-                changed += u32::from(world.draws != kept);
+                changed += u32::from(world.order.as_ref().unwrap().entries != kept);
             }
         }
         assert!(changed > 0);

@@ -35,7 +35,9 @@ use tilewright_render_resources::{
     holds_uvs, packed_shade, relief_part, sample_quad_rgba8, shade_bounds, shade_quad_rgba8,
     subpixel_position,
 };
-use tilewright_scene::{Layer, LightField, Quad, Reveal, Sampling, SceneBundle, TextureRect};
+use tilewright_scene::{
+    Layer, LightField, Quad, QuadRelief, Reveal, Sampling, SceneBundle, TextureRect,
+};
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
@@ -1382,10 +1384,13 @@ impl WgpuRenderer {
         resources: &dyn ResourceProvider,
     ) -> Result<(Vec<PreparedSprite>, Vec<u64>), Error> {
         let run_textures = || scene.particle_runs().iter().filter_map(|run| run.texture);
-        let distinct = scene
+        let maps = scene
             .quads()
             .iter()
-            .flat_map(|quad| scene.textures_of(quad))
+            .filter_map(|quad| scene.relief_of(quad));
+        let distinct = runs(scene.quads())
+            .map(|run| run[0].texture())
+            .chain(maps.map(QuadRelief::texture))
             .chain(run_textures().map(|texture| key_of_run(&texture)))
             .collect::<HashSet<_>>();
         if distinct.len() > MAXIMUM_CACHED_TEXTURES {
@@ -1424,14 +1429,24 @@ impl WgpuRenderer {
             }
         }
         let mut frames = Vec::with_capacity(scene.quads().len());
-        for quad in scene.quads() {
-            let key = quad.texture();
-            let frame = self.checked_frame(key, quad.frame, resources, &distinct, &mut staging)?;
-            if let Some(relief) = scene.relief_of(quad) {
-                let part = Some(relief_part(relief, frame));
-                self.checked_frame(relief.texture(), part, resources, &distinct, &mut staging)?;
+        for run in runs(scene.quads()) {
+            // The rest of a run would find what its first quad did.
+            let (width, height) = self.checked_size(
+                run[0].texture(),
+                run[0].frame,
+                resources,
+                &distinct,
+                &mut staging,
+            )?;
+            for quad in run {
+                let frame = frame_in_image(quad.frame, width, height)
+                    .map_err(|error| Error::Resource(error.to_string()))?;
+                if let Some(relief) = scene.relief_of(quad) {
+                    let part = Some(relief_part(relief, frame));
+                    self.checked_frame(relief.texture(), part, resources, &distinct, &mut staging)?;
+                }
+                frames.push(frame);
             }
-            frames.push(frame);
         }
         if staging.over_budget {
             // Unreachable: the working set always overflows first.
@@ -1565,41 +1580,45 @@ impl WgpuRenderer {
     ) -> Result<Vec<PreparedSprite>, Error> {
         let mut prepared = Vec::with_capacity(scene.quads().len());
         let mut bent = 0;
-        for (quad, frame) in scene.quads().iter().zip(frames) {
-            let key = quad.texture();
+        let mut frames = frames.into_iter();
+        for run in runs(scene.quads()) {
+            let key = run[0].texture();
             let cached = self.cached(key)?;
-            let bind_group = match quad.sampling {
-                Sampling::Nearest => cached.nearest.clone(),
-                Sampling::Linear => cached.linear.clone(),
-            };
             // The first quad naming a newly loaded texture carries its upload.
-            let mut loaded = [uploads.remove(&key), None];
-            let relief = match scene.relief_of(quad) {
-                // The shader reads the map without a sampler, so either
-                // binding serves.
-                Some(relief) => {
-                    let key = relief.texture();
-                    loaded[1] = uploads.remove(&key);
-                    bent += 1;
-                    Some(Box::new(PreparedRelief {
-                        key,
-                        place: bent - 1,
-                        binding: self.cached(key)?.nearest.clone(),
-                    }))
-                }
-                None => None,
-            };
-            prepared.push(PreparedSprite {
-                bind_group,
-                image: cached.image.clone(),
-                uploaded_bytes: loaded.iter().flatten().sum(),
-                resource_requests: loaded.map(|bytes| u8::from(bytes.is_some())).iter().sum(),
-                key,
-                relief,
-                sampling: quad.sampling,
-                marks: marks_of(quad),
-                frame,
-            });
+            let mut upload = uploads.remove(&key);
+            for (quad, frame) in run.iter().zip(frames.by_ref()) {
+                let bind_group = match quad.sampling {
+                    Sampling::Nearest => cached.nearest.clone(),
+                    Sampling::Linear => cached.linear.clone(),
+                };
+                let mut loaded = [upload.take(), None];
+                let relief = match scene.relief_of(quad) {
+                    // The shader reads the map without a sampler, so either
+                    // binding serves.
+                    Some(relief) => {
+                        let key = relief.texture();
+                        loaded[1] = uploads.remove(&key);
+                        bent += 1;
+                        Some(Box::new(PreparedRelief {
+                            key,
+                            place: bent - 1,
+                            binding: self.cached(key)?.nearest.clone(),
+                        }))
+                    }
+                    None => None,
+                };
+                prepared.push(PreparedSprite {
+                    bind_group,
+                    image: cached.image.clone(),
+                    uploaded_bytes: loaded.iter().flatten().sum(),
+                    resource_requests: loaded.map(|bytes| u8::from(bytes.is_some())).iter().sum(),
+                    key,
+                    relief,
+                    sampling: quad.sampling,
+                    marks: marks_of(quad),
+                    frame,
+                });
+            }
         }
         Ok(prepared)
     }
@@ -2967,6 +2986,12 @@ fn fill_vertex_buffer(
     Ok((buffer, allocated))
 }
 
+/// The quads in runs that show the same texture, which is looked up once for
+/// each: telling two alike is much cheaper than hashing their digests.
+fn runs(quads: &[Quad]) -> impl Iterator<Item = &[Quad]> {
+    quads.chunk_by(|quad, next| quad.texture() == next.texture())
+}
+
 /// Missing textures decoded for one scene, before any is uploaded, and the
 /// byte counts that bound them.
 #[derive(Default)]
@@ -3156,9 +3181,10 @@ mod tests {
     use tilewright_render_api::{RenderRequest, Renderer};
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
-        fog_world_scene, grade_world_scene, graded_bloom_world_scene, iso_world_scene,
-        levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
-        offscreen_target, pivot_world_scene, show_through_world_scene, sky_world_scene,
+        effects_world_scene, fog_world_scene, grade_world_scene, graded_bloom_world_scene,
+        iso_world_scene, large_art_world_scene, levels_world_scene, lit_show_through_world_scene,
+        lit_water_world_scene, lit_world_scene, moving_effects_world_scene, offscreen_target,
+        pivot_world_scene, show_through_world_scene, sky_world_scene, storey_cut_world_scene,
         storeys_world_scene, surfaces_world_scene, synthetic_provider, synthetic_scene,
         terrain_world_scene, top_down_world_scene, water_world_scene, world_provider,
     };
@@ -3439,6 +3465,136 @@ mod tests {
         fill_texture_cache(&mut renderer);
         assert_eq!(render(&mut renderer).resource_requests, 0);
         assert!(renderer.textures.len() <= super::MAXIMUM_CACHED_TEXTURES);
+    }
+
+    /// Nothing about a texture is remembered from one frame to the next but
+    /// what the cache holds under its whole identity, digest included.
+    #[test]
+    fn a_texture_stored_again_under_its_number_shows_in_every_run() {
+        use tilewright_render_testkit::{FakeResourceProvider, texture_envelope};
+        use tilewright_scene::ResourceId;
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(4, 4)) else {
+            eprintln!("skipping GPU cache test: no supported adapter");
+            return;
+        };
+        let first = Large::new().quad(1, 0);
+        let mut draw = |second: [u8; 4]| {
+            let provider = FakeResourceProvider::default();
+            let stored: [(Vec<u8>, _); 2] =
+                [[250, 0, 0, 255], second].map(|color| texture_envelope(1, 1, &[color]));
+            let digests = stored.each_ref().map(|(_, digest)| *digest);
+            for (revision, (bytes, _)) in (1..).zip(stored) {
+                provider.insert(ResourceId(1), revision, bytes).unwrap();
+            }
+            // A pixel each, of the revisions 1, 1, 2, 2 and so on down the rows.
+            let quads = (0..16_u16).map(|at| {
+                let texture = usize::from(at / 2 % 2);
+                let [x, y] = [at % 4, at / 4].map(f32::from);
+                tilewright_scene::Quad {
+                    semantic_id: tilewright_scene::SemanticId(u32::from(at) + 1),
+                    painter_order: at.into(),
+                    resource_revision: texture as u64 + 1,
+                    resource_digest: digests[texture],
+                    frame: None,
+                    positions: [[x, y], [x + 1.0, y], [x + 1.0, y + 1.0], [x, y + 1.0]],
+                    uvs: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                    ..first
+                }
+            });
+            let frame = renderer
+                .render(RenderRequest {
+                    scene: &tiny_scene(quads.collect()),
+                    resources: std::sync::Arc::new(provider),
+                })
+                .unwrap();
+            for (at, pixel) in frame.rgba8.chunks_exact(4).enumerate() {
+                let expected = if at / 2 % 2 == 0 {
+                    [250, 0, 0, 255]
+                } else {
+                    second
+                };
+                assert_eq!(pixel, expected, "{at}");
+            }
+            (frame.metrics.resource_requests, renderer.textures.len())
+        };
+        assert_eq!(draw([0, 240, 0, 255]), (2, 2));
+        assert_eq!(draw([0, 240, 0, 255]), (0, 2));
+        // Removed and stored again with other pixels.
+        assert_eq!(draw([0, 0, 230, 255]), (1, 3));
+        assert_eq!(draw([0, 240, 0, 255]), (0, 3));
+    }
+
+    #[test]
+    fn a_quad_beside_one_of_almost_the_same_texture_needs_its_own() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(4, 4)) else {
+            eprintln!("skipping GPU texture test: no supported adapter");
+            return;
+        };
+        let (bytes, digest) = tilewright_render_testkit::texture_envelope(1, 1, &[[9, 9, 9, 255]]);
+        let provider = tilewright_render_testkit::FakeResourceProvider::default();
+        let id = tilewright_scene::ResourceId(1);
+        provider.insert(id, 1, bytes).unwrap();
+        let provider = std::sync::Arc::new(provider);
+        let stored = tilewright_scene::Quad {
+            resource_digest: digest,
+            ..Large::new().quad(1, 0)
+        };
+        let next = tilewright_scene::Quad {
+            part: 1,
+            painter_order: 2,
+            ..stored
+        };
+        let mut draw = |next| {
+            let scene = tiny_scene(vec![stored, next]);
+            let resources = provider.clone();
+            renderer.render(RenderRequest {
+                scene: &scene,
+                resources,
+            })
+        };
+        assert!(draw(next).is_ok());
+        for other in [
+            tilewright_scene::Quad {
+                resource_revision: 2,
+                ..next
+            },
+            tilewright_scene::Quad {
+                resource_digest: tilewright_scene::Digest256([1; 32]),
+                ..next
+            },
+        ] {
+            let refused = draw(other);
+            assert!(matches!(
+                refused,
+                Err(tilewright_render_api::Error::Resource(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn neighbours_that_share_a_texture_leave_their_own_marks() {
+        use tilewright_scene::{Quad, Reveal};
+        let (bytes, digest) = tilewright_render_testkit::texture_envelope(1, 1, &[[9, 9, 9, 255]]);
+        let provider = tilewright_render_testkit::FakeResourceProvider::default();
+        let id = tilewright_scene::ResourceId(1);
+        provider.insert(id, 1, bytes).unwrap();
+        let first = Large::new().quad(1, 0);
+        // A copy shows on what covers its original, and not on the original.
+        let quads = [Reveal::Seen, Reveal::None, Reveal::Copy].into_iter();
+        let quads = (0_u16..).zip(quads).map(|(at, reveal)| {
+            let right = [4.0, 2.0, 4.0][usize::from(at)];
+            Quad {
+                part: at,
+                painter_order: at.into(),
+                resource_digest: digest,
+                positions: [[0.0, 0.0], [right, 0.0], [right, 4.0], [0.0, 4.0]],
+                color: [1.0, 1.0, 1.0, 0.5],
+                pickable: false,
+                reveal,
+                ..first
+            }
+        });
+        assert_matches_reference(&tiny_scene(quads.collect()), &std::sync::Arc::new(provider));
     }
 
     #[test]
@@ -4179,6 +4335,10 @@ mod tests {
             levels_world_scene(224, 160).unwrap(),
             terrain_world_scene(224, 192).unwrap(),
             surfaces_world_scene(288, 224).unwrap(),
+            effects_world_scene(288, 224).unwrap(),
+            moving_effects_world_scene(288, 224).unwrap(),
+            large_art_world_scene(320, 224).unwrap(),
+            storey_cut_world_scene(256, 192).unwrap(),
             lit_world_scene(256, 192).unwrap(),
             storeys_world_scene(256, 192).unwrap(),
             sky_world_scene(256, 192).unwrap(),
@@ -4194,6 +4354,25 @@ mod tests {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
                 return;
             }
+        }
+    }
+
+    #[test]
+    fn large_art_has_no_seams_when_a_gpu_adapter_is_available() {
+        let (resources, cases) = tilewright_render_testkit::seam_cases();
+        let viewport = cases[0].scene.viewport();
+        let target = offscreen_target(viewport.width, viewport.height);
+        let Ok(mut renderer) = WgpuRenderer::new(target) else {
+            eprintln!("skipping GPU seams: no supported adapter");
+            return;
+        };
+        let mut render = |scene| {
+            let resources = resources.clone();
+            renderer.render(RenderRequest { scene, resources }).unwrap()
+        };
+        for case in &cases {
+            case.check(&render(&case.scene), &render(&case.outline))
+                .unwrap();
         }
     }
 

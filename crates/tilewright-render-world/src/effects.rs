@@ -303,7 +303,8 @@ pub struct EffectMoment {
     /// Two effects with the same seed look alike.
     pub seed: u64,
     /// The part of the particles to show, 0 to 1. Those shown with less are
-    /// also shown with more, and in the same places.
+    /// also shown with more, and in the same places. Above 0, the first of a
+    /// burst always shows.
     pub amount: f64,
 }
 
@@ -348,6 +349,15 @@ pub struct EffectParticle<'a> {
     pub lit: bool,
     /// See [`EmitterSpec::flat`].
     pub flat: bool,
+    /// See [`EmitterSpec::carried`].
+    pub(crate) carried: bool,
+    /// The clock of its birth.
+    pub(crate) birth_millis: u64,
+    /// The height it comes from, for its whole life: that of its birth, or
+    /// where that has gone with the effect. One that first goes up counts from
+    /// its emitter, without the line it starts on, and one that never comes
+    /// down from below everything.
+    pub(crate) born: f64,
 }
 
 /// An [`EmitterShape`] for one particle.
@@ -406,6 +416,17 @@ enum Pace {
 struct Birth {
     index: u64,
     millis: u64,
+}
+
+/// See [`Effect::reach`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Reach {
+    /// Along the ground from the effect's place, or from either end of it.
+    pub tiles: f64,
+    /// Upwards from there, in pixels.
+    pub up: f64,
+    /// The largest particle, in pixels across.
+    pub size: f64,
 }
 
 impl Effect {
@@ -475,6 +496,56 @@ impl Effect {
             .unwrap_or(0)
     }
 
+    /// How long after its start its first particle is born.
+    pub(crate) fn first_birth_millis(&self) -> u32 {
+        self.emitters
+            .iter()
+            .map(|emitter| match emitter.births {
+                Pace::Burst { after, .. } | Pace::Rate { after, .. } => after,
+            })
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// The pictures its emitters show, with how many frames each needs.
+    pub(crate) fn art(&self) -> impl Iterator<Item = (&str, u16)> {
+        let shapes = self.emitters.iter().map(|emitter| &emitter.spec.shape);
+        shapes.filter_map(|shape| match shape {
+            EmitterShape::Art { name, frames, .. } => Some((name.as_str(), *frames)),
+            _ => None,
+        })
+    }
+
+    /// The farthest any of its particles can come, whatever chance gives.
+    pub(crate) fn reach(&self) -> Reach {
+        let mut reach = Reach::default();
+        for Emitter { spec, table, .. } in &self.emitters {
+            let far = |[least, most]: [f64; 2]| least.abs().max(most.abs());
+            let ([x, y], up) = match spec.from {
+                EffectSource::Point | EffectSource::Between => ([0.0; 2], 0.0),
+                EffectSource::Disc(radius) | EffectSource::Ring(radius) => ([radius, 0.0], 0.0),
+                EffectSource::Line([x, y, up]) => ([x, y], up),
+            };
+            let way = slowed(f64::from(spec.life[1]) / 1_000.0, spec.drag);
+            let sway = spec.sway.tiles * std::f64::consts::SQRT_2;
+            let tiles = (x * x + y * y).sqrt() + far(spec.out) * way + sway;
+            // What falls gains no height by bouncing, but what is thrown down
+            // may.
+            let back = match spec.ground {
+                Landing::Bounce(part) => part * -spec.rise[0],
+                Landing::End | Landing::Stay => 0.0,
+            };
+            let up = spec.height + up.max(0.0) + spec.rise[1].max(back).max(0.0) * way;
+            let size = table.iter().map(|step| step[0]).fold(0.0, f64::max);
+            reach = Reach {
+                tiles: reach.tiles.max(tiles),
+                up: reach.up.max(up),
+                size: reach.size.max(size),
+            };
+        }
+        reach
+    }
+
     /// A bound for the particles it has at any moment, all emitters taken
     /// together: never fewer than [`Self::particles`] gives.
     #[must_use]
@@ -520,7 +591,8 @@ impl Effect {
                 // At most the longest life, so it fits.
                 let old = u32::try_from(age - birth.millis).unwrap_or(u32::MAX);
                 // An amount that is not a number shows nothing.
-                let shows = luck.part(AMOUNT) < moment.amount;
+                let shows = luck.part(AMOUNT) < moment.amount
+                    || (moment.amount > 0.0 && emitter.births.keeps(birth));
                 if old >= life || !shows {
                     continue;
                 }
@@ -544,6 +616,15 @@ impl Effect {
                     look: emitter.look(&luck, &from, (at, rests), old, life),
                     lit: spec.lit,
                     flat: spec.flat,
+                    carried: spec.carried,
+                    birth_millis: moment.start_millis + birth.millis,
+                    born: if emitter.never_lands() {
+                        f64::NEG_INFINITY
+                    } else if luck.between(RISE, spec.rise) > 0.0 {
+                        from.middle.height + spec.height
+                    } else {
+                        (from.middle.height + from.height).max(0.0)
+                    },
                 });
             }
         }
@@ -564,6 +645,12 @@ impl Pace {
                 (time * rate).div_ceil(Self::CYCLE)
             }
         }
+    }
+
+    /// Whether a particle shows with any amount above 0: the first of a burst,
+    /// so that something is seen of a hit.
+    const fn keeps(self, birth: Birth) -> bool {
+        matches!(self, Self::Burst { .. }) && birth.index == 0
     }
 
     /// The births from which a particle may still be there, oldest first.
@@ -1107,7 +1194,7 @@ fn wave(at: f64) -> f64 {
 
 /// The unit vector after a part of a full turn. The parabolas are bent to
 /// within a thousandth of a sine, so directions spread evenly.
-fn circle(turn: f64) -> [f64; 2] {
+pub(crate) fn circle(turn: f64) -> [f64; 2] {
     let sine = |at: f64| {
         let wave = wave(at);
         wave + 0.225 * (wave * wave.abs() - wave)

@@ -66,6 +66,7 @@ fn view(mode: AnimationMode, clock_millis: u64) -> WorldView {
         ground_layer_ranks: 3,
         levels: std::collections::BTreeMap::new(),
         surfaces: std::collections::BTreeMap::new(),
+        cut_at_floors: false,
         cutaway: None,
         fog: std::collections::BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
@@ -78,6 +79,8 @@ fn view(mode: AnimationMode, clock_millis: u64) -> WorldView {
         lights: std::collections::BTreeMap::new(),
         walls: std::collections::BTreeMap::new(),
         ambient: std::collections::BTreeMap::new(),
+        effects: std::collections::BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects: vec![ground, walker],
     }

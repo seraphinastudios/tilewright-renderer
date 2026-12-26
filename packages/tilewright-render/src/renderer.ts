@@ -4,7 +4,9 @@
 /** The renderer that draws into a canvas: its creation, textures, frames and picking. */
 
 import { type BindingsModule, type Bundle, loadBindings, webgpuAdapterAvailable } from './bindings.js';
+import { type Effect, type EffectArtInput, type EffectInput, createEffect } from './effects.js';
 import { TilewrightError } from './errors.js';
+import { type FigureInput, packFigure } from './figures.js';
 import { checkTextureSize } from './limits.js';
 import {
   MAXIMUM_QUADS,
@@ -39,6 +41,12 @@ export interface RendererOptions {
   /** Drawing-buffer size; the canvas's current size by default. */
   readonly width?: number;
   readonly height?: number;
+  /**
+   * The most raster samples a scene or world may need, 1 to 4,294,967,296;
+   * 268,435,456 by default. It bounds overdraw, counted for every object of a
+   * world as if it were in view. More of them fail with `limit-exceeded`.
+   */
+  readonly maximumRasterSamples?: number;
   /** Whether to start with smooth edges; see `setSmoothEdges`. Off by default. */
   readonly smoothEdges?: boolean;
 }
@@ -142,6 +150,31 @@ function intrinsicSize(image: CanvasImageSource): [number, number] {
   }
   const sized = image as { width: number; height: number };
   return [sized.width, sized.height];
+}
+
+/** A new texture's revision, 1 by default, once its identity is valid. */
+function checkIdentity(texture: { readonly id: number; readonly revision?: number }): number {
+  const revision = texture.revision ?? 1;
+  for (const [name, value] of [
+    ['id', texture.id],
+    ['revision', revision],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value < 1) {
+      throw new TilewrightError('invalid-texture', `texture ${name} must be a positive safe integer`);
+    }
+  }
+  return revision;
+}
+
+/** Frozen: builders cache each handle's parsed digest. */
+function handle(
+  id: number,
+  revision: number,
+  width: number,
+  height: number,
+  digest: string,
+): TextureHandle {
+  return Object.freeze({ id, revision, width, height, digest });
 }
 
 const TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype) as object;
@@ -303,6 +336,8 @@ export class TilewrightRenderer {
   #inner: WebRenderer | undefined;
   /** The bindings of the worlds this renderer made. */
   readonly #worlds = new WeakMap<World, WebWorld>();
+  /** By which its worlds and effects know each other, without keeping it. */
+  readonly #mark = {};
   #width: number;
   #height: number;
 
@@ -343,6 +378,10 @@ export class TilewrightRenderer {
     const width = options.width ?? canvas.width;
     const height = options.height ?? canvas.height;
     checkTargetSize(width, height);
+    const samples = options.maximumRasterSamples;
+    if (samples !== undefined) {
+      integer(samples, 'maximumRasterSamples', 1, 2 ** 32);
+    }
     const smoothEdges = options.smoothEdges ?? false;
     if (typeof smoothEdges !== 'boolean') {
       throw new TilewrightError('invalid-argument', 'smooth edges must be on or off');
@@ -362,7 +401,7 @@ export class TilewrightRenderer {
     }
     return untilTrapped(
       bundle,
-      () => bindings.WebRenderer.create(canvas, width, height, backend),
+      () => bindings.WebRenderer.create(canvas, width, height, backend, samples),
       (inner) => {
         if (smoothEdges) {
           inner.setSmoothEdges(true);
@@ -457,15 +496,7 @@ export class TilewrightRenderer {
    * quads pick their frames.
    */
   uploadTexture(texture: TextureUpload): TextureHandle {
-    const revision = texture.revision ?? 1;
-    for (const [name, value] of [
-      ['id', texture.id],
-      ['revision', revision],
-    ] as const) {
-      if (!Number.isSafeInteger(value) || value < 1) {
-        throw new TilewrightError('invalid-texture', `texture ${name} must be a positive safe integer`);
-      }
-    }
+    const revision = checkIdentity(texture);
     checkTextureSize(texture.width, texture.height);
     this.#checkDeviceTextureSize(texture.width, texture.height);
     const rgba = plainBytes(texture.rgba, 'rgba', 'invalid-texture');
@@ -478,14 +509,21 @@ export class TilewrightRenderer {
     const digest = this.#call((inner) =>
       inner.uploadTexture(texture.id, revision, texture.width, texture.height, rgba),
     );
-    // Frozen: builders cache each handle's parsed digest.
-    return Object.freeze({
-      id: texture.id,
-      revision,
-      width: texture.width,
-      height: texture.height,
-      digest,
-    });
+    return handle(texture.id, revision, texture.width, texture.height, digest);
+  }
+
+  /**
+   * Puts a figure together from uploaded sheets, with dyes, into one ordinary
+   * texture whose frames lie side by side. With one layer it dyes a picture.
+   * The texture is stored under `id` and `revision` as `uploadTexture` does.
+   */
+  composeTexture(figure: FigureInput): TextureHandle {
+    const revision = checkIdentity(figure);
+    const { width, height, bytes } = packFigure(figure);
+    checkTextureSize(width, height);
+    this.#checkDeviceTextureSize(width, height);
+    const digest = this.#call((inner) => inner.composeTexture(figure.id, revision, bytes));
+    return handle(figure.id, revision, width, height, digest);
   }
 
   /**
@@ -589,11 +627,21 @@ export class TilewrightRenderer {
   /** An empty tile world that draws this renderer's textures. */
   world(options: WorldOptions): World {
     const world = new World(options);
+    World.madeBy(world, this.#mark);
     this.#worlds.set(
       world,
       this.#call((inner) => inner.createWorld()),
     );
     return world;
+  }
+
+  /**
+   * A particle effect from its file, for `World.setEffect`. `art` has the
+   * picture for each name the file uses, already uploaded. One that breaks a
+   * rule is refused with `invalid-argument`, the emitter and the field.
+   */
+  effect(input: EffectInput, art: Readonly<Record<string, EffectArtInput>> = {}): Effect {
+    return this.#call((inner) => createEffect(inner, this.#mark, input, art));
   }
 
   /**

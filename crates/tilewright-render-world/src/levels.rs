@@ -182,7 +182,7 @@ pub const MAXIMUM_LEVELS: usize = 64;
 pub const MAXIMUM_CUTAWAY_TILES: u64 = 1 << 18;
 
 /// The tiles an object stands on or covers.
-fn tiles(object: &WorldObject) -> impl Iterator<Item = [i64; 2]> + '_ {
+pub(crate) fn tiles(object: &WorldObject) -> impl Iterator<Item = [i64; 2]> + '_ {
     let [x, y] = object.tile;
     (0..i64::from(object.footprint[1])).flat_map(move |down| {
         (0..i64::from(object.footprint[0])).map(move |right| [x + right, y + down])

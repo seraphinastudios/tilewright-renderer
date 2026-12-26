@@ -10,8 +10,8 @@
 
 use super::{
     AmbientField, Anchor, Camera, Error, Flicker, FogField, HeightField, Level, Light, Lighting,
-    MAXIMUM_LEVELS, MAXIMUM_LIGHTS, ObjectFace, Projection, RetainedWorld, Sky, SkyLight, Stretch,
-    TextureRef, Visibility, Wall, WallField, WorldObject, WorldUpdate, WorldView, compile,
+    MAXIMUM_LEVELS, MAXIMUM_LIGHTS, ObjectFace, Projection, RetainedWorld, Shadow, Sky, SkyLight,
+    Stretch, TextureRef, Visibility, Wall, WallField, WorldObject, WorldUpdate, WorldView, compile,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{
@@ -41,6 +41,7 @@ pub(crate) fn dark() -> WorldView {
         ground_layer_ranks: 2,
         levels: BTreeMap::new(),
         surfaces: BTreeMap::new(),
+        cut_at_floors: false,
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: crate::FogStyle::default(),
@@ -58,6 +59,8 @@ pub(crate) fn dark() -> WorldView {
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: crate::EffectStyle::default(),
         objects: (0..SIDE * SIDE)
             .map(|index| {
                 WorldObject::new(
@@ -825,20 +828,36 @@ fn wide_standing_art_takes_the_light_along_its_front() {
         ..WorldObject::new(id, [4, 4], 5, Anchor::Standing, texture(96, 80))
     });
     let scene = scene(&view);
-    let halves: Vec<&Quad> = scene
-        .quads()
-        .iter()
-        .filter(|quad| quad.semantic_id == id)
-        .collect();
-    let [left, right] = halves[..] else {
-        panic!("{} quads", halves.len());
+    let quads = scene.quads().iter();
+    let parts: Vec<&Quad> = quads.filter(|quad| quad.semantic_id == id).collect();
+    // The corner of the art at a place on screen, with its light there.
+    let corner = |at: [f32; 2]| {
+        let corners = parts.iter().flat_map(|quad| {
+            let light = quad.light.unwrap();
+            (0..4).map(move |corner| (quad.positions[corner], light.at[corner], light))
+        });
+        let (_, at, light) = corners.into_iter().find(|corner| corner.0 == at).unwrap();
+        (at, light)
     };
-    // They meet, and so do their art and light.
-    assert_eq!(left.positions[1], right.positions[0]);
-    assert_eq!(left.uvs[1], right.uvs[0]);
-    assert_eq!(left.positions[1][0] - left.positions[0][0], 48.0);
-    let (left, right) = (left.light.unwrap(), right.light.unwrap());
-    assert_eq!(left.at[1], right.at[0]);
+    let bound = |axis: usize, most: bool| {
+        let values = parts
+            .iter()
+            .flat_map(|quad| quad.positions)
+            .map(|at| at[axis]);
+        values
+            .reduce(|a, b| if (a > b) == most { a } else { b })
+            .unwrap()
+    };
+    let (left, right, foot) = (bound(0, false), bound(0, true), bound(1, true));
+    assert_eq!(right - left, 96.0);
+    // The two halves of the art meet at its middle and share the light there.
+    let ends = [left, left + 48.0, right].map(|x| corner([x, foot]));
+    let half = |from: usize| {
+        let mut light = ends[2 * from].1;
+        (light.at[3], light.at[2]) = (ends[from].0, ends[from + 1].0);
+        light
+    };
+    let (left, right) = (half(0), half(1));
     // All across the foot, light falls on it.
     let field = scene.light().unwrap();
     for light in [left, right] {
@@ -1155,6 +1174,7 @@ fn side(axis: usize) -> ObjectFace {
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: if axis == 1 { [0, 1] } else { [1, 0] },
+        wall_top: false,
     }
 }
 
@@ -1503,4 +1523,992 @@ fn faced_light_is_that_of_a_fresh_view_on_any_level() {
         assert_eq!(kept.light(), scene(&view).light(), "step {step}");
         assert_eq!(kept.quads(), scene(&view).quads(), "step {step}");
     }
+}
+
+/// A level face over all of a tile, at a height, in the tile's own light.
+pub(crate) fn flat(height: f32, wall_top: bool) -> ObjectFace {
+    ObjectFace {
+        corners: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|[x, y]| [x, y, height]),
+        normals: [[0.0, 0.0, 1.0]; 4],
+        light_tile: [0, 0],
+        wall_top,
+        ..side(SOUTH)
+    }
+}
+
+/// The light one of object 5,000's faces shows at its corners.
+pub(crate) fn shown(scene: &SceneBundle, part: u16) -> [f32; 4] {
+    let mut quads = scene.quads().iter();
+    let quad = quads.find(|quad| quad.semantic_id == SemanticId(5_000) && quad.part == part);
+    let blends = quad.unwrap().light.unwrap().at;
+    let [ground, raised] = [0, 1].map(|plane| on_face(scene, part, plane));
+    std::array::from_fn(|corner| {
+        let [ground, raised] = [ground, raised].map(|plane| plane[corner][0]);
+        ground + (raised - ground) * blends[corner][2].clamp(0.0, 1.0)
+    })
+}
+
+/// A wall 48 high that slants from (3, 7) to (7, 3), all corners, and these
+/// faces on a tile. Light fades up to twice as high.
+pub(crate) fn slanted(tile: [i64; 2], faces: Vec<ObjectFace>, toward: [f32; 3]) -> WorldView {
+    let mut view = dark();
+    let lighting = view.lighting.as_mut().unwrap();
+    (lighting.tile_height, lighting.fade_height) = (36.0, 96.0);
+    add_level(&mut view, 1, 48);
+    let corner = Wall {
+        sides: [0, OPAQUE, OPAQUE, 0],
+        ..Wall::default()
+    };
+    view.walls = walls(&[3, 4, 5, 6, 7].map(|x| ([x, 10 - x], corner)));
+    let mut sky = Sky::default();
+    sky.lights[0] = Some(SkyLight {
+        softness: 0.0,
+        ..SkyLight::new(toward, [1.0; 3])
+    });
+    view.sky = Some(sky);
+    stand(&mut view, tile, faces);
+    view
+}
+
+/// Along the ground, and nearly straight down.
+const SUNS: [[f32; 3]; 5] = [
+    [1.0, 1.0, 1.0],
+    [1.0, 0.5, 0.2],
+    [0.2, 0.25, 1.3],
+    [-1.0, 0.2, 0.1],
+    [0.0, -1.0, 0.5],
+];
+
+fn assert_near(now: [f32; 4], expected: [f32; 4], what: &str) {
+    for (a, b) in now.into_iter().zip(expected) {
+        assert!((a - b).abs() < 2.0e-3, "{what}: {now:?} for {expected:?}");
+    }
+}
+
+#[test]
+fn the_top_of_a_wall_is_not_shaded_by_walls_of_its_level() {
+    let faces = || vec![flat(48.0, true), flat(24.0, true), flat(0.0, true)];
+    for toward in SUNS {
+        // A corner of the wall, the post where two of them meet behind it, and
+        // a tile whose walls all belong to its neighbours.
+        for tile in [[5, 5], [4, 5], [6, 5]] {
+            let what = format!("{toward:?} {tile:?}");
+            let view = slanted(tile, faces(), toward);
+            let lit = scene(&view);
+            assert_near(shown(&lit, 0), [1.0; 4], &what);
+            // Lower ones take more of the ground's light, evenly.
+            let ground = shown(&lit, 2);
+            let half = ground.map(|ground| f32::midpoint(ground, 1.0));
+            assert_near(shown(&lit, 1), half, &what);
+            let plain = scene(&slanted(tile, vec![flat(0.0, false)], toward));
+            assert_near(ground, shown(&plain, 0), &what);
+        }
+    }
+    // A wall may be as high as light fades, or higher.
+    for fade_height in [12.0, 48.0] {
+        let mut view = slanted([4, 5], faces(), SUNS[0]);
+        view.lighting.as_mut().unwrap().fade_height = fade_height;
+        let lit = scene(&view);
+        assert_near(shown(&lit, 0), [1.0; 4], "at the top");
+        let half = shown(&lit, 2).map(|ground| f32::midpoint(ground, 1.0));
+        assert_near(shown(&lit, 1), half, "half way");
+    }
+}
+
+#[test]
+fn walls_and_floors_above_shade_the_top_of_a_wall() {
+    // A wall on the next storey, a tile away towards the sun.
+    let mut view = slanted([5, 5], vec![flat(48.0, true)], [1.0, 0.0, 1.0]);
+    let above = |tile, wall| walls(&[(tile, wall)]).remove(&0).unwrap();
+    let solid = Wall {
+        body: OPAQUE,
+        ..Wall::default()
+    };
+    view.walls.insert(1, above([6, 5], solid));
+    assert_near(shown(&scene(&view), 0), [0.0; 4], "beside a wall");
+    let floor = Wall {
+        floor: OPAQUE,
+        ..Wall::default()
+    };
+    view.walls.insert(1, above([5, 5], floor));
+    assert_near(shown(&scene(&view), 0), [0.0; 4], "below a floor");
+    view.walls.insert(1, above([4, 5], solid));
+    assert_near(shown(&scene(&view), 0), [1.0; 4], "before a wall");
+    // One that the sun on the ground passes below.
+    let faces = vec![flat(48.0, true), flat(0.0, false)];
+    let mut view = slanted([8, 5], faces, [1.0, 0.0, 0.3]);
+    view.walls.insert(1, above([9, 5], solid));
+    let lit = scene(&view);
+    assert_near(shown(&lit, 0), [0.0; 4], "beside a wall farther up");
+    assert_near(shown(&lit, 1), [1.0; 4], "below that wall");
+    // Rock as high as its storey shows its own top, not what is beside it.
+    let mut view = slanted([5, 5], vec![flat(48.0, true)], [0.0, 0.0, 1.0]);
+    view.walls = walls(&[([5, 5], solid)]);
+    let roofs = walls(&[([6, 5], floor), ([5, 6], floor)]).remove(&0);
+    view.walls.insert(1, roofs.unwrap());
+    assert_near(shown(&scene(&view), 0), [1.0; 4], "on rock");
+}
+
+/// Rows of tiles with the same walls.
+fn rows(rows: std::ops::Range<i64>, wall: Wall) -> Arc<WallField> {
+    let tiles = rows.flat_map(|y| (0..SIDE).map(move |x| ([x, y], wall)));
+    walls(&tiles.collect::<Vec<_>>()).remove(&0).unwrap()
+}
+
+/// A walk three tiles deep with a wall behind it and a floor over it, open to the
+/// south, and faces on one of its rows.
+fn covered_walk(row: i64, faces: Vec<ObjectFace>, toward: [f32; 3], floor: u8) -> WorldView {
+    // Off the diagonal, so that x and y cannot be mixed up.
+    let mut view = slanted([9, row], faces, toward);
+    let back = Wall {
+        sides: [OPAQUE, 0, 0, 0],
+        ..Wall::default()
+    };
+    let floor = Wall {
+        floor,
+        ..Wall::default()
+    };
+    view.walls.insert(0, rows(4..5, back));
+    view.walls.insert(1, rows(4..7, floor));
+    view
+}
+
+/// Somebody upstairs who casts a shadow, on one tile or in the middle of more.
+fn guest(view: &mut WorldView, tile: [i64; 2], footprint: [u16; 2], strength: f32) {
+    let ground = view.objects[0].animation.frames[0].texture;
+    view.objects.push(WorldObject {
+        level: 1,
+        footprint,
+        shadow: Some(Shadow {
+            height: 40.0,
+            radius: 0.35,
+            strength,
+        }),
+        ..WorldObject::new(SemanticId(6_000), tile, 3, Anchor::Standing, ground)
+    });
+}
+
+#[test]
+fn a_wall_top_under_a_floor_keeps_the_light_on_the_ground() {
+    for toward in [
+        [0.0, 1.0, 0.3],
+        [0.0, 1.0, 1.0],
+        [0.3, 1.0, 0.6],
+        [0.0, 1.0, -1.0],
+    ] {
+        for (row, top) in [6, 5]
+            .into_iter()
+            .flat_map(|row| [12.0, 24.0, 36.0, 48.0].map(|top| (row, top)))
+        {
+            let faces = vec![flat(top, true), flat(top, false), flat(0.0, false)];
+            let mut view = covered_walk(row, faces, toward, OPAQUE);
+            view.sky.as_mut().unwrap().open = [0.3; 3];
+            let lit = scene(&view);
+            let what = format!("{toward:?}, row {row}, {top} high");
+            let [marked, plain, ground] = [0, 1, 2].map(|part| shown(&lit, part));
+            assert_near(marked, ground, &what);
+            for (marked, plain) in marked.into_iter().zip(plain) {
+                assert!(marked >= plain - 1.0e-3, "{what}: {marked} for {plain}");
+            }
+        }
+    }
+}
+
+/// Levels may begin at the same height. Which of them has the floor does not
+/// matter, nor that one comes or goes.
+#[test]
+fn a_level_without_a_floor_between_a_wall_top_and_one_changes_nothing() {
+    let faces = vec![flat(48.0, true), flat(24.0, true), flat(0.0, false)];
+    let mut view = slanted([5, 5], faces, [0.0, 1.0, 0.3]);
+    let floor = Wall {
+        floor: OPAQUE,
+        ..Wall::default()
+    };
+    view.walls = walls(&[4, 5, 6].map(|x| ([x, 5], floor)));
+    let floor = view.walls.remove(&0).unwrap();
+    view.walls.insert(2, Arc::clone(&floor));
+    add_level(&mut view, 2, 48);
+    let between = view.levels[&1].clone();
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut update = changes(&view);
+    update.sky = Some(view.sky);
+    update.walls.insert(2, Some(floor));
+    update.levels.insert(2, Some(view.levels[&2].clone()));
+    update.levels.insert(1, Some(between.clone()));
+    for comes in [true, false, true] {
+        view.levels.remove(&1);
+        if comes {
+            view.levels.insert(1, between.clone());
+        }
+        update.levels.insert(1, comes.then(|| between.clone()));
+        let kept = world.frame(std::mem::take(&mut update), view.camera, 0);
+        let kept = kept.unwrap();
+        for part in 0..3 {
+            assert_near(shown(&kept, part), [1.0; 4], "under the floor");
+        }
+        assert!(kept.light() == scene(&view).light(), "{comes}");
+    }
+}
+
+/// Under a floor on (5, 5), beside a solid tile upstairs that takes the sun from
+/// the storey's top but not from the ground.
+fn under(floor: u8) -> WorldView {
+    let mut view = slanted(
+        [5, 5],
+        vec![flat(48.0, true), flat(0.0, false)],
+        [1.0, 0.0, 0.3],
+    );
+    let floor = Wall {
+        floor,
+        ..Wall::default()
+    };
+    let solid = Wall {
+        body: OPAQUE,
+        ..Wall::default()
+    };
+    view.walls = walls(&[([5, 5], floor), ([8, 5], solid)]);
+    let upstairs = view.walls.remove(&0).unwrap();
+    view.walls.insert(1, upstairs);
+    view
+}
+
+#[test]
+fn a_floor_that_fades_leaves_a_wall_top_step_by_step() {
+    for floor in [255, 200, 128, 64, 16, 2, 1, 0] {
+        let lit = scene(&under(floor));
+        assert_near(shown(&lit, 1), [1.0; 4], "ground");
+        let share = (f32::from(floor) / 255.0).sqrt();
+        assert_near(shown(&lit, 0), [share; 4], &format!("floor {floor}"));
+        // The shadow of somebody on that floor makes it no brighter, and takes
+        // nothing of the light from the ground.
+        for strength in [0.01, 1.0] {
+            let mut view = under(floor);
+            guest(&mut view, [6, 5], [1, 1], strength);
+            let what = format!("floor {floor}, shadow {strength}");
+            assert_near(shown(&scene(&view), 0), [share; 4], &what);
+        }
+    }
+}
+
+/// With somebody on that floor, the light at the storey's top is that on the
+/// ground as far as the floor stops light, or more, and never more than the
+/// brighter of the ground's and its own. Somebody beside or below the floor can
+/// shade the ground alone, which leaves the top its light, as without a floor.
+#[test]
+fn somebody_on_the_floor_over_a_wall_top_shades_it_as_the_ground() {
+    let people = [
+        ([8, 6], [2, 2], 0),
+        ([8, 5], [2, 2], 0),
+        ([9, 5], [1, 1], 0),
+        ([9, 6], [1, 1], 0),
+        // A little sunk into the floor.
+        ([9, 6], [1, 1], -2),
+    ];
+    let mut shaded = 0;
+    for floor in [OPAQUE, 90] {
+        let share = f32::from(floor) / 255.0;
+        let own = (1.0 - share).sqrt();
+        for toward in [
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 1.0, 0.3],
+            [0.3, 1.0, 0.6],
+        ] {
+            for (row, (tile, footprint, z)) in [5, 6]
+                .into_iter()
+                .flat_map(|row| people.map(|who| (row, who)))
+            {
+                for strength in [0.5, 1.0] {
+                    let faces = vec![flat(48.0, true), flat(0.0, false)];
+                    let mut view = covered_walk(row, faces, toward, floor);
+                    let alone = shown(&scene(&view), 1);
+                    guest(&mut view, tile, footprint, strength);
+                    view.objects.last_mut().unwrap().z = z;
+                    let lit = scene(&view);
+                    let [top, ground] = [0, 1].map(|part| shown(&lit, part));
+                    let what = format!("{floor} {toward:?} {row} {tile:?} {z}: {top:?} {ground:?}");
+                    for (top, ground) in top.into_iter().zip(ground) {
+                        assert!(top >= ground * share.sqrt() - 2.0e-3, "{what}");
+                        assert!(top <= ground.max(own) + 2.0e-3, "{what}");
+                    }
+                    shaded += u32::from(alone != ground);
+                }
+            }
+        }
+    }
+    assert!(shaded > 10, "{shaded}");
+    // Straight below somebody on a clear floor, it is as dark as the ground.
+    let faces = vec![flat(48.0, true), flat(24.0, true), flat(0.0, false)];
+    let mut view = covered_walk(6, faces, [0.0, 0.0, 1.0], 90);
+    guest(&mut view, [8, 6], [2, 2], 1.0);
+    let lit = scene(&view);
+    for part in 0..3 {
+        assert!(shown(&lit, part)[3] < 2.0e-3, "{part}");
+    }
+}
+
+/// It is the brighter of its own light and what it has from the ground, and only
+/// a floor right over it counts.
+#[test]
+fn a_wall_top_under_a_clear_floor_keeps_its_own_light() {
+    let faces = || vec![flat(48.0, true), flat(0.0, false)];
+    let clear: f32 = 1.0 - 90.0 / 255.0;
+    // The wall behind it shades the ground.
+    let lit = scene(&covered_walk(4, faces(), [0.0, -1.0, 1.0], 90));
+    assert_near(shown(&lit, 1), [0.0; 4], "ground in the shade");
+    assert_near(shown(&lit, 0), [clear.sqrt(); 4], "through the floor");
+    // The sun comes in below the floor.
+    let lit = scene(&covered_walk(6, faces(), [0.0, 1.0, 1.0], 90));
+    assert_near(shown(&lit, 1), [1.0; 4], "ground in the sun");
+    let both = clear + (1.0 - clear) * (1.0 - clear);
+    assert_near(shown(&lit, 0), [both.sqrt(); 4], "from both");
+    // A roof two storeys up, and no floor in between.
+    let mut view = covered_walk(5, faces(), [0.0, 1.0, 0.3], 0);
+    add_level(&mut view, 2, 96);
+    let solid = Wall {
+        body: OPAQUE,
+        ..Wall::default()
+    };
+    let roof = Wall {
+        floor: OPAQUE,
+        ..Wall::default()
+    };
+    view.walls.insert(1, rows(7..8, solid));
+    view.walls.insert(2, rows(4..6, roof));
+    let lit = scene(&view);
+    assert_near(shown(&lit, 1), [1.0; 4], "ground below a roof");
+    assert_near(shown(&lit, 0), [0.0; 4], "a roof farther up");
+}
+
+#[test]
+fn only_taller_objects_shade_the_top_of_a_wall() {
+    // Off the diagonal, so that x and y cannot be mixed up.
+    let shaded = |height| {
+        let mut view = slanted([4, 6], vec![flat(48.0, true)], [1.0, 0.0, 1.0]);
+        let ground = view.objects[0].animation.frames[0].texture;
+        view.objects.push(WorldObject {
+            shadow: Some(Shadow {
+                height,
+                radius: 0.8,
+                strength: 1.0,
+            }),
+            ..WorldObject::new(SemanticId(6_000), [5, 6], 3, Anchor::Standing, ground)
+        });
+        shown(&scene(&view), 0).into_iter().fold(1.0, f32::min)
+    };
+    assert_eq!(shaded(46.0), 1.0);
+    assert!(shaded(90.0) < 0.7);
+}
+
+#[test]
+fn how_high_a_storey_is_decides_what_a_wall_top_shows() {
+    let half = |scene: &SceneBundle, part| {
+        let ground = shown(scene, 2);
+        let half = ground.map(|ground| f32::midpoint(ground, 1.0));
+        assert_near(shown(scene, part), half, "half way");
+        assert!(ground[2] < 0.1, "{ground:?}");
+    };
+    let faces = |top: f32| vec![flat(top, true), flat(top / 2.0, true), flat(0.0, true)];
+    let sun = SUNS[0];
+    // Height units of two pixels.
+    let mut view = slanted([5, 5], faces(48.0), sun);
+    view.stretch.pixels_per_unit = 2.0;
+    add_level(&mut view, 1, 24);
+    half(&scene(&view), 1);
+    // What the object is raised by counts.
+    let mut view = slanted([5, 5], vec![flat(24.0, true); 3], sun);
+    let mut low = view.objects.pop().unwrap();
+    low.faces[0] = flat(36.0, true);
+    low.faces[2] = flat(-12.0, true);
+    low.faces[1] = flat(12.0, true);
+    low.z = 12;
+    view.objects.push(low);
+    half(&scene(&view), 1);
+    assert_near(shown(&scene(&view), 0), [1.0; 4], "raised");
+    // Between two levels, up from the lower one, whether that is given or not.
+    for (level, next) in [(1, 2), (-1, 0)] {
+        let mut view = slanted([5, 5], faces(40.0), sun);
+        view.levels.clear();
+        add_level(&mut view, level, i32::from(level) * 40);
+        if next != 0 {
+            add_level(&mut view, next, 80);
+        }
+        let own = view.walls.remove(&0).unwrap();
+        view.walls.insert(level, own);
+        view.objects.last_mut().unwrap().level = level;
+        half(&scene(&view), 1);
+        assert_near(shown(&scene(&view), 0), [1.0; 4], "on another level");
+    }
+    // On the highest level, as the sky says.
+    let mut view = slanted([5, 5], faces(48.0), sun);
+    view.levels.clear();
+    view.sky.as_mut().unwrap().wall_height = 48.0;
+    half(&scene(&view), 1);
+}
+
+#[test]
+fn marked_faces_that_no_storey_measures_show_what_others_do() {
+    let same = |change: &dyn Fn(&mut WorldView), height: f32| {
+        let [marked, plain] = [true, false].map(|mark| {
+            let mut view = slanted([5, 5], vec![flat(height, mark)], SUNS[0]);
+            view.lights.insert(1, lamp([5.5, 4.5], 20.0));
+            change(&mut view);
+            scene(&view)
+        });
+        assert_eq!(marked.light(), plain.light());
+        assert_eq!(marked.quads(), plain.quads());
+    };
+    // Above the top of its storey, without a storey, and without a sky.
+    same(&|_| {}, 49.0);
+    same(
+        &|view| {
+            view.levels.clear();
+            view.sky.as_mut().unwrap().wall_height = 0.0;
+        },
+        24.0,
+    );
+    same(&|view| view.sky = None, 48.0);
+    // Below the ground of a storey of next to no height.
+    let mut view = slanted([5, 5], vec![flat(-8.0, true)], SUNS[0]);
+    view.levels.clear();
+    view.sky.as_mut().unwrap().wall_height = 1.0e-4;
+    scene(&view);
+    // With more levels than a field has room for.
+    same(
+        &|view| {
+            view.lighting.as_mut().unwrap().facing = true;
+            // Low storeys, so that all of them are in view.
+            add_level(view, 1, 8);
+            let wall = view.objects.last().unwrap().clone();
+            for level in 1..MAXIMUM_LEVELS {
+                let level = i16::try_from(level).unwrap();
+                add_level(view, level, i32::from(level) * 8);
+                view.objects.push(WorldObject {
+                    semantic_id: SemanticId(6_000 + level as u32),
+                    level,
+                    faces: vec![side(SOUTH), wall.faces[0]],
+                    ..wall.clone()
+                });
+            }
+        },
+        8.0,
+    );
+}
+
+/// All but the marked faces, and the light they show, stay as they are: a
+/// table, a slope, upright faces, standing art and the ground.
+#[test]
+fn marked_faces_change_no_other_light() {
+    let slope = ObjectFace {
+        corners: [
+            [0.0, 0.0, 24.0],
+            [1.0, 0.0, 24.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
+        ..flat(0.0, false)
+    };
+    for fade_height in [24.0, 96.0] {
+        let [marked, plain] = [true, false].map(|mark| {
+            let others = vec![flat(24.0, false), slope, side(SOUTH), side(EAST)];
+            let mut view = slanted([5, 5], others, SUNS[0]);
+            view.lighting.as_mut().unwrap().fade_height = fade_height;
+            view.lights.insert(1, lamp([5.5, 4.5], 20.0));
+            let ground = view.objects[0].animation.frames[0].texture;
+            view.objects.push(WorldObject::new(
+                SemanticId(6_000),
+                [4, 6],
+                3,
+                Anchor::Standing,
+                ground,
+            ));
+            let id = SemanticId(7_000);
+            view.objects.push(WorldObject {
+                faces: vec![flat(48.0, mark), flat(24.0, mark)],
+                ..WorldObject::new(id, [5, 5], 3, Anchor::Standing, ground)
+            });
+            scene(&view)
+        });
+        let [with, without] = [&marked, &plain].map(|scene| scene.light().unwrap());
+        assert_eq!(with.levels(), without.levels() + 1);
+        assert_eq!(
+            with.samples()[..without.samples().len()],
+            *without.samples()
+        );
+        let others = |scene: &SceneBundle| {
+            let quads = scene.quads().iter().copied();
+            quads
+                .filter(|quad| quad.semantic_id != SemanticId(7_000))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(others(&marked), others(&plain));
+    }
+}
+
+#[test]
+fn lamps_light_a_marked_face_as_they_do_any() {
+    for (position, height) in [([5.5, 7.5], 90.0), ([5.5, 4.5], 16.0), ([3.5, 3.5], 40.0)] {
+        for top in [12.0, 24.0, 48.0] {
+            let mut view = slanted([5, 5], vec![flat(top, true), flat(top, false)], SUNS[0]);
+            view.sky = Some(Sky::default());
+            view.sky.as_mut().unwrap().wall_height = 48.0;
+            view.lights.insert(1, lamp(position, height));
+            let lit = scene(&view);
+            let what = format!("{position:?} {height} {top}");
+            assert_near(shown(&lit, 0), shown(&lit, 1), &what);
+        }
+    }
+}
+
+/// A town of storeys 48 high under a sun, on a screen of so many pixels. On each
+/// level a wall slants past its middle, with a marked top on every tile. Object
+/// 5,000 is one on the ground, where alone they stop light.
+fn town(storeys: i16, [width, height]: [u32; 2]) -> WorldView {
+    let faces = vec![flat(48.0, true), side(SOUTH), side(EAST)];
+    let mut view = slanted([5, 5], faces, SUNS[0]);
+    view.lighting.as_mut().unwrap().facing = true;
+    view.sky.as_mut().unwrap().wall_height = 48.0;
+    view.levels.clear();
+    let wall = view.objects.pop().unwrap();
+    // Enough of the ground to reach the edges of the screen.
+    let ground = view.objects[0].clone();
+    view.objects.clear();
+    for index in 0..80 * 80 {
+        view.objects.push(WorldObject {
+            semantic_id: SemanticId(100_000 + index as u32),
+            tile: [index % 80, index / 80].map(|side| side * 3 - 115),
+            ..ground.clone()
+        });
+    }
+    for level in 0..storeys {
+        if level > 0 {
+            add_level(&mut view, level, i32::from(level) * 48);
+        }
+        for x in 3..=7 {
+            let id = if (level, x) == (0, 5) {
+                5_000
+            } else {
+                6_000 + 10 * level as u32 + x as u32
+            };
+            view.objects.push(WorldObject {
+                semantic_id: SemanticId(id),
+                level,
+                tile: [x, 10 - x],
+                ..wall.clone()
+            });
+        }
+    }
+    view.camera.projection = Projection::Isometric {
+        tile_width: 64,
+        tile_height: 32,
+    };
+    (view.camera.width, view.camera.height) = (width, height);
+    view
+}
+
+/// A field that no longer had room for them would show the walls' shadow.
+#[test]
+fn wall_tops_stay_lit_while_the_camera_walks() {
+    for size in [[2_560, 1_300], [2_560, 1_440], [3_840, 2_160]] {
+        let mut view = town(3, size);
+        // Light on tops takes nothing from the rest.
+        let mut plain = view.clone();
+        for face in plain
+            .objects
+            .iter_mut()
+            .flat_map(|object| &mut object.faces)
+        {
+            face.wall_top = false;
+        }
+        let mut sizes = std::collections::BTreeSet::new();
+        for step in 0..8 {
+            view.camera.center = [3.5 + f64::from(step) / 4.0, 5.5];
+            plain.camera.center = view.camera.center;
+            let [lit, plain] = [&view, &plain].map(scene);
+            assert_near(shown(&lit, 0), [1.0; 4], &format!("{size:?} {step}"));
+            assert!(shown(&plain, 0)[2] < 0.1, "{size:?} {step}");
+            let [field, main] = [&lit, &plain].map(|scene| scene.light().unwrap());
+            assert_eq!((main.levels(), field.levels()), (6, 9));
+            assert_eq!(
+                (field.size(), field.steps()),
+                (main.size(), main.steps()),
+                "{size:?} {step}"
+            );
+            sizes.insert(field.size());
+        }
+        assert!(sizes.len() > 1, "{sizes:?}");
+    }
+}
+
+#[test]
+fn a_far_storey_coming_into_view_changes_no_wall_top() {
+    let mut view = town(3, [2_560, 1_440]);
+    for object in &mut view.objects {
+        if object.level == 2 {
+            object.tile[0] += 55;
+        }
+    }
+    let mut layers = std::collections::BTreeSet::new();
+    for step in 0..12 {
+        view.camera.center = [3.5 + 2.0 * f64::from(step), 5.5];
+        let lit = scene(&view);
+        assert_near(shown(&lit, 0), [1.0; 4], &format!("{step}"));
+        layers.insert(lit.light().unwrap().levels());
+    }
+    assert_eq!(layers.into_iter().collect::<Vec<_>>(), [6, 9]);
+}
+
+/// With `facing`, 42 levels are the most that all have room for tops. It is the
+/// levels a view has that count, not those it shows.
+#[test]
+fn how_many_levels_a_view_has_decides_whether_it_shows_wall_tops() {
+    for (levels, facing, lit) in [(42, true, true), (43, true, false), (64, false, true)] {
+        let mut view = slanted([5, 5], vec![flat(48.0, true)], SUNS[0]);
+        view.lighting.as_mut().unwrap().facing = facing;
+        for level in 2..levels {
+            add_level(&mut view, level, i32::from(level) * 48);
+        }
+        let shown = shown(&scene(&view), 0);
+        assert_eq!(shown[2] > 0.99, lit, "{levels} {facing}: {shown:?}");
+    }
+}
+
+/// Upright faces, tops on two levels of unequal height, and a lamp upstairs.
+#[test]
+fn wall_tops_on_two_levels_show_their_own_light_beside_faces() {
+    let mut view = slanted([5, 5], vec![flat(48.0, true), side(SOUTH)], SUNS[0]);
+    view.lighting.as_mut().unwrap().facing = true;
+    view.sky.as_mut().unwrap().wall_height = 24.0;
+    let own = Arc::clone(&view.walls[&0]);
+    view.walls.insert(1, own);
+    let lower = view.objects.pop().unwrap();
+    let upper = WorldObject {
+        level: 1,
+        faces: vec![flat(24.0, true), side(SOUTH), flat(24.0, false)],
+        ..lower.clone()
+    };
+    let other = |object: &WorldObject| WorldObject {
+        semantic_id: SemanticId(6_000),
+        ..object.clone()
+    };
+    let with = |objects: [WorldObject; 2]| {
+        let mut view = view.clone();
+        view.objects.extend(objects);
+        view
+    };
+    let mut upstairs = with([other(&lower), upper.clone()]);
+    assert_near(shown(&scene(&upstairs), 0), [1.0; 4], "the upper one");
+    let light = Light {
+        level: 1,
+        ..lamp([5.5, 4.5], 10.0)
+    };
+    upstairs.lights.insert(1, light);
+    upstairs.sky.as_mut().unwrap().lights = Default::default();
+    let lit = scene(&upstairs);
+    assert_near(shown(&lit, 0), shown(&lit, 2), "in the lamp's light");
+    let mut downstairs = with([lower, other(&upper)]);
+    downstairs.walls.remove(&1);
+    assert_near(shown(&scene(&downstairs), 0), [1.0; 4], "the lower one");
+}
+
+#[test]
+fn wall_tops_take_fog_and_ambient_shares_as_other_faces_do() {
+    let mut view = slanted([5, 5], vec![flat(48.0, true), flat(48.0, false)], SUNS[0]);
+    view.sky.as_mut().unwrap().lights = Default::default();
+    view.lighting.as_mut().unwrap().ambient = [0.5; 3];
+    let side = SIDE as u32;
+    let known = |x| [Visibility::Visible, Visibility::Remembered][usize::from(x >= 6)];
+    view.fog.insert(
+        0,
+        Arc::new(FogField {
+            origin: [0, 0],
+            width: side,
+            height: side,
+            tiles: (0..side * side).map(|index| known(index % side)).collect(),
+        }),
+    );
+    view.ambient.insert(
+        0,
+        Arc::new(AmbientField {
+            origin: [0, 0],
+            width: side,
+            height: side,
+            tiles: vec![[100; 3]; (side * side) as usize],
+        }),
+    );
+    let lit = scene(&view);
+    for plane in [0, 1] {
+        let marked = on_face(&lit, 0, plane);
+        assert_eq!(marked, on_face(&lit, 1, plane));
+        // Both are there: some light, and some of it greyed by the fog.
+        assert!(marked.iter().all(|light| light[0] > 0.0));
+        assert!(marked.iter().any(|light| light[3] > 0.0));
+    }
+}
+
+#[test]
+fn a_wall_top_partly_in_shade_over_even_ground_shows_both() {
+    let solid = Wall {
+        body: OPAQUE,
+        ..Wall::default()
+    };
+    let mut view = slanted([5, 5], vec![flat(48.0, true)], [-9.0, -10.0, 2.0]);
+    // Below the top, so that the light high up is as dark as the ground.
+    view.lighting.as_mut().unwrap().fade_height = 24.0;
+    let around = (0..SIDE * SIDE).map(|index| [index % SIDE, index / SIDE]);
+    let around = around.filter(|tile| *tile != [5, 5]);
+    view.walls = walls(&around.map(|tile| (tile, solid)).collect::<Vec<_>>());
+    let above = walls(&[([6, 5], solid), ([4, 4], solid)]).remove(&0);
+    view.walls.insert(1, above.unwrap());
+    assert_near(shown(&scene(&view), 0), [0.0, 1.0, 0.0, 0.0], "in part");
+}
+
+/// One on the ground of a storey without height, and one partly above its own.
+#[test]
+fn marked_faces_at_odd_heights_show_what_others_do() {
+    let slope = |mark| ObjectFace {
+        corners: [
+            [0.0, 0.0, 60.0],
+            [1.0, 0.0, 60.0],
+            [1.0, 1.0, 30.0],
+            [0.0, 1.0, 30.0],
+        ],
+        ..flat(0.0, mark)
+    };
+    let [marked, plain] = [true, false].map(|mark| {
+        let mut level = slanted([5, 5], vec![flat(0.0, mark)], SUNS[0]);
+        level.levels.clear();
+        level.sky.as_mut().unwrap().wall_height = 0.0;
+        [level, slanted([5, 5], vec![slope(mark)], SUNS[0])].map(|view| scene(&view))
+    });
+    for (marked, plain) in marked.iter().zip(&plain) {
+        assert_eq!(marked.quads(), plain.quads());
+        assert_eq!(marked.light(), plain.light());
+    }
+}
+
+/// The light of the sun's next place is worked out ahead, also on a top that
+/// came later than the rest of it.
+#[test]
+fn a_sun_moves_on_over_wall_tops_without_a_long_frame() {
+    let mut view = slanted([5, 5], Vec::new(), SUNS[0]);
+    let cap = WorldObject {
+        faces: vec![flat(48.0, true)],
+        ..view.objects.pop().unwrap()
+    };
+    let sun = |toward, next| {
+        let light = SkyLight {
+            softness: 0.0,
+            next,
+            ..SkyLight::new(toward, [1.0; 3])
+        };
+        let mut sky = view.sky.unwrap();
+        sky.lights[0] = Some(light);
+        Some(Some(sky))
+    };
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut first = changes(&view);
+    first.sky = sun(SUNS[0], Some(SUNS[1]));
+    first.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+    first.levels.insert(1, Some(Arc::clone(&view.levels[&1])));
+    let mut put = WorldUpdate::default();
+    put.put(cap);
+    for update in [first, put] {
+        world.frame(update, view.camera, 0).unwrap();
+        for _ in 0..130 {
+            world.frame(WorldUpdate::default(), view.camera, 0).unwrap();
+        }
+    }
+    crate::sky::TRACED.take();
+    let update = WorldUpdate {
+        sky: sun(SUNS[1], None),
+        ..WorldUpdate::default()
+    };
+    world.frame(update, view.camera, 0).unwrap();
+    assert_eq!(crate::sky::TRACED.take(), 0);
+}
+
+#[test]
+fn a_new_height_of_a_storey_lights_kept_wall_tops_anew() {
+    // Nothing of a dark sky changes with it, only what the lamp lights and how
+    // much of that shows at a height.
+    let mut view = slanted([5, 5], vec![flat(24.0, true)], SUNS[0]);
+    view.sky = Some(Sky {
+        open: [0.0; 3],
+        ..Sky::default()
+    });
+    view.lights.insert(1, lamp([5.5, 4.5], 16.0));
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut first = changes(&view);
+    first.sky = Some(view.sky);
+    first.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+    first.levels.insert(1, Some(Arc::clone(&view.levels[&1])));
+    first.lights.insert(1, Some(view.lights[&1]));
+    let mut before = world.frame(first, view.camera, 0).unwrap();
+    for elevation in [60, 61, 40, 48, 47] {
+        add_level(&mut view, 1, elevation);
+        let level = Some(Arc::clone(&view.levels[&1]));
+        let update = WorldUpdate {
+            levels: [(1, level)].into(),
+            ..WorldUpdate::default()
+        };
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        let fresh = scene(&view);
+        assert_eq!(kept.quads(), fresh.quads(), "{elevation}");
+        assert_eq!(kept.light(), fresh.light(), "{elevation}");
+        assert_ne!(kept.light(), before.light(), "{elevation}");
+        before = kept;
+    }
+}
+
+#[test]
+fn a_wall_top_that_comes_back_is_lit_again() {
+    let mut view = slanted([5, 5], vec![flat(48.0, true)], SUNS[0]);
+    let cap = view.objects.last().unwrap().clone();
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut first = changes(&view);
+    first.sky = Some(view.sky);
+    first.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+    first.levels.insert(1, Some(Arc::clone(&view.levels[&1])));
+    world.frame(first, view.camera, 0).unwrap();
+    // A sun of another colour, from the same side: its light is put together
+    // anew from what is kept, without the top.
+    view.sky.as_mut().unwrap().lights[0].as_mut().unwrap().color = [0.5; 3];
+    let mut gone = WorldUpdate {
+        sky: Some(view.sky),
+        ..WorldUpdate::default()
+    };
+    gone.remove(cap.semantic_id);
+    world.frame(gone, view.camera, 0).unwrap();
+    let mut back = WorldUpdate::default();
+    back.put(cap);
+    let kept = world.frame(back, view.camera, 0).unwrap();
+    assert_near(shown(&kept, 0), [0.5; 4], "back");
+    assert_eq!(kept.light(), scene(&view).light());
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One kind of change after another.
+fn kept_wall_tops_are_those_of_a_fresh_view() {
+    let mut view = slanted([5, 5], vec![flat(48.0, true)], SUNS[0]);
+    let texture = view.objects[0].animation.frames[0].texture;
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut first = changes(&view);
+    first.sky = Some(view.sky);
+    first.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+    // Two levels that begin at the same height.
+    add_level(&mut view, 2, 48);
+    for (number, level) in &view.levels {
+        first.levels.insert(*number, Some(Arc::clone(level)));
+    }
+    world.frame(first, view.camera, 0).unwrap();
+    // Small, so that fields grow, shrink and move.
+    (view.camera.width, view.camera.height) = (120, 100);
+    let mut state = 5_u32;
+    let mut next = |bound: u32| {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (state >> 16) % bound
+    };
+    let mut topped = 0;
+    for step in 0..600_u64 {
+        let mut update = WorldUpdate::default();
+        match next(9) {
+            0 | 1 => {
+                // One of a few walls comes, moves, changes or goes.
+                let id = SemanticId(6_000 + next(4));
+                view.objects.retain(|object| object.semantic_id != id);
+                if next(4) == 0 {
+                    update.remove(id);
+                } else {
+                    let tile = [next(12), next(12)].map(i64::from);
+                    let faces = vec![flat(12.0 * next(6) as f32, next(4) > 0), side(SOUTH)];
+                    let object = WorldObject {
+                        faces,
+                        level: [0, 0, 0, 2][next(4) as usize],
+                        shadow: (next(3) == 0).then_some(Shadow {
+                            height: 70.0,
+                            radius: 0.4,
+                            strength: 0.8,
+                        }),
+                        ..WorldObject::new(id, tile, 3, Anchor::Standing, texture)
+                    };
+                    view.objects.push(object.clone());
+                    // As a kept world has them, which decides what draws first.
+                    view.objects.sort_by_key(|object| object.semantic_id);
+                    update.put(object);
+                }
+            }
+            2 => {
+                let mut sky = view.sky.unwrap();
+                sky.wall_height = 24.0 * next(3) as f32;
+                sky.open = [0.2 * next(2) as f32; 3];
+                sky.lights[0] = Some(SkyLight {
+                    softness: 0.1 * next(2) as f32,
+                    blend: 0.5 * next(2) as f32,
+                    next: Some(SUNS[next(5) as usize]),
+                    ..SkyLight::new(SUNS[next(5) as usize], [0.9; 3])
+                });
+                view.sky = Some(sky);
+                update.sky = Some(Some(sky));
+            }
+            3 => {
+                let mut field = WallField::clone(&view.walls[&0]);
+                let place = next(u32::try_from(field.tiles.len()).unwrap()) as usize;
+                field.tiles[place].sides[next(4) as usize] = [0, OPAQUE][next(2) as usize];
+                field.tiles[place].floor = [0, 90, OPAQUE][next(3) as usize];
+                let level = [0, 0, 0, 1, 2, 2][next(6) as usize];
+                view.walls.insert(level, Arc::new(field));
+                update
+                    .walls
+                    .insert(level, Some(Arc::clone(&view.walls[&level])));
+            }
+            4 => {
+                // On the ground, level 0 has no walls to speak of.
+                let up = [0, 36, 48, 60][next(4) as usize];
+                add_level(&mut view, 2, up);
+                view.levels.remove(&1);
+                match next(4) {
+                    0 => {}
+                    1 => add_level(&mut view, 1, up / 2),
+                    _ => add_level(&mut view, 1, up),
+                }
+                for number in [1, 2] {
+                    let level = view.levels.get(&number).map(Arc::clone);
+                    update.levels.insert(number, level);
+                }
+            }
+            5 => {
+                let mut lighting = view.lighting.unwrap();
+                lighting.facing = next(2) == 0;
+                lighting.fade_height = [24.0, 96.0][next(2) as usize];
+                view.lighting = Some(lighting);
+                update.lighting = Some(Some(lighting));
+            }
+            6 => {
+                let light = lamp([next(12), next(12)].map(f64::from), 10.0 * next(9) as f32);
+                view.lights.insert(1, light);
+                update.lights = [(1, Some(light))].into();
+            }
+            _ => {
+                let axis = next(2) as usize;
+                view.camera.center[axis] = f64::from(next(24)) / 2.0;
+            }
+        }
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        let fresh = scene(&view);
+        assert_eq!(kept.quads(), fresh.quads(), "step {step}");
+        assert!(kept.light() == fresh.light(), "step {step}");
+        if step % 4 == 0 {
+            let mut plain = view.clone();
+            let faces = plain
+                .objects
+                .iter_mut()
+                .flat_map(|object| &mut object.faces);
+            faces.for_each(|face| face.wall_top = false);
+            let [marked, plain] = [&fresh, &scene(&plain)]
+                .map(|scene| scene.light().map_or(0, |light| light.levels()));
+            topped += u32::from(marked > plain);
+        }
+    }
+    assert!(topped > 50, "{topped}");
 }

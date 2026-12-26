@@ -212,11 +212,12 @@ mod tests {
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
         FakeResourceProvider, ReferenceRenderer, atlas_provider, atlas_scene, contact_world_scene,
-        facing_world_scene, fog_world_scene, graded_bloom_world_scene, levels_world_scene,
-        lit_show_through_world_scene, lit_water_world_scene, offscreen_target, particles_scene,
+        effects_world_scene, facing_world_scene, fog_world_scene, graded_bloom_world_scene,
+        large_art_world_scene, levels_world_scene, lit_show_through_world_scene,
+        lit_water_world_scene, moving_effects_world_scene, offscreen_target, particles_scene,
         relief_provider, relief_scene, shared_ui_provider, shared_ui_scene, smooth_world_scene,
-        storeys_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
-        texture_envelope, with_quads, world_provider,
+        storey_cut_world_scene, storeys_world_scene, synthetic_provider, synthetic_scene,
+        terrain_world_scene, texture_envelope, with_quads, world_provider,
     };
     use tilewright_scene::{
         Bloom, Layer, Particle, ParticleRun, ParticleShape, Quad, ResourceId, Sampling,
@@ -334,6 +335,10 @@ mod tests {
             ("water", lit_water_world_scene(192, 128)),
             ("bloom and grade", graded_bloom_world_scene(256, 192)),
             ("round fog", fog_world_scene(256, 192)),
+            ("effects", effects_world_scene(288, 224)),
+            ("moving effects", moving_effects_world_scene(288, 224)),
+            ("large art", large_art_world_scene(320, 224)),
+            ("cut at floors", storey_cut_world_scene(256, 192)),
             ("shapes 1", smooth_world_scene(256, 192, 1.0, true)),
             ("shapes 1.5", smooth_world_scene(256, 192, 1.5, true)),
             ("shapes 2", smooth_world_scene(256, 192, 2.0, true)),

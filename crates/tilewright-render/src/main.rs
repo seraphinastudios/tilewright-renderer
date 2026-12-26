@@ -11,10 +11,11 @@ use tilewright_render_api::{
 };
 use tilewright_render_testkit::{
     ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
-    dense_scene, faces_world_scene, facing_world_scene, fog_world_scene, grade_world_scene,
-    iso_world_scene, levels_world_scene, lit_world_scene, particles_scene, pivot_world_scene,
-    relief_provider, relief_scene, shapes_world_scene, shared_ui_provider, shared_ui_scene,
-    show_through_world_scene, sky_world_scene, storeys_world_scene, structural_scene,
+    dense_scene, effects_world_scene, faces_world_scene, facing_world_scene, fog_world_scene,
+    grade_world_scene, iso_world_scene, large_art_world_scene, levels_world_scene, lit_world_scene,
+    moving_effects_world_scene, particles_scene, pivot_world_scene, relief_provider, relief_scene,
+    shapes_world_scene, shared_ui_provider, shared_ui_scene, show_through_world_scene,
+    sky_world_scene, storey_cut_world_scene, storeys_world_scene, structural_scene,
     surfaces_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
     top_down_world_scene, water_world_scene, world_provider,
 };
@@ -165,7 +166,7 @@ type CorpusCase = (
 );
 
 #[allow(clippy::too_many_lines)] // A list.
-fn corpus_cases() -> [CorpusCase; 27] {
+fn corpus_cases() -> [CorpusCase; 31] {
     [
         (
             "overlap-square",
@@ -210,6 +211,26 @@ fn corpus_cases() -> [CorpusCase; 27] {
         (
             "world-surfaces",
             surfaces_world_scene(288, 224),
+            world_provider(),
+        ),
+        (
+            "world-effects",
+            effects_world_scene(288, 224),
+            world_provider(),
+        ),
+        (
+            "world-moving-effects",
+            moving_effects_world_scene(288, 224),
+            world_provider(),
+        ),
+        (
+            "world-large-art",
+            large_art_world_scene(320, 224),
+            world_provider(),
+        ),
+        (
+            "world-storey-cut",
+            storey_cut_world_scene(256, 192),
             world_provider(),
         ),
         ("world-light", lit_world_scene(256, 192), world_provider()),

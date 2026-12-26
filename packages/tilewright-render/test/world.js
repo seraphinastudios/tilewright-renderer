@@ -17,6 +17,7 @@ import {
   shiftedPixels,
 } from './compare.js';
 import {
+  FIRE,
   addBloom,
   addGrade,
   addRoundFog,
@@ -28,11 +29,14 @@ import {
   addPivots,
   addWater,
   changeIsoWorld,
+  effectsWorld,
+  movingEffectsWorld,
   isoWorld,
   levelsWorld,
   lightFromSky,
   lightStoreys,
   litWorld,
+  storeyCutWorld,
   surfacesWorld,
   terrainWorld,
   topDownWorld,
@@ -459,6 +463,73 @@ async function run() {
   picking.road = renderer.pick(132, 112 - 48);
   picking.below = renderer.pick(144 - 12, 112 + 66);
 
+  const burning = effectsWorld(renderer, textures);
+  const at = async (clockMillis) => {
+    renderer.submitWorld(burning, { clockMillis });
+    return comparison(renderer);
+  };
+  const effects = await at(5_000);
+  effects.presented = renderer.render();
+  effects.presentedDifference = colourDifference(canvasPixels(canvas), renderer.renderReference().rgba);
+  effects.later = (await at(5_100)).digests.rgba8;
+  effects.again = (await at(5_000)).digests.rgba8;
+  burning.setEffectStyle({ amount: 0.3 });
+  effects.fewer = (await at(5_000)).digests.rgba8;
+  burning.setEffectStyle({ still: true });
+  effects.still = [(await at(5_000)).digests.rgba8, (await at(5_100)).digests.rgba8];
+  // A place that no effect may have is refused with all that came with it.
+  burning.setEffect(1, null).setEffect(2, { effect: renderer.effect(FIRE), position: [1, 1], level: 7 });
+  effects.refused = await codeOf(() => renderer.submitWorld(burning, { clockMillis: 5_000 }));
+  effects.kept = (await at(5_000)).digests.rgba8;
+  for (let id = 1; id <= 5; id += 1) {
+    burning.setEffect(id, null);
+  }
+  effects.none = (await at(5_000)).digests;
+
+  // Art from a sheet, taken from the renderer's own textures.
+  const pillar = textures.get(103);
+  const leaf = {
+    format: 'tilewright.effect/1',
+    still: 0,
+    emitters: [
+      {
+        births: { burst: 6 },
+        life: [900, 900],
+        from: { ring: 1 },
+        shape: { art: 'leaf', frames: 2 },
+        size: [[0, 16]],
+        color: [[0, '#ffffffff']],
+      },
+    ],
+  };
+  const half = (y) => ({ x: 0, y, width: 16, height: 20 });
+  const leaves = renderer.effect(leaf, { leaf: { texture: pillar, frames: [half(0), half(20)] } });
+  effects.length = [leaves.lengthMillis, leaves.longestLifeMillis, renderer.effect(FIRE).lengthMillis];
+  burning.setEffectStyle({}).setEffect(9, { effect: leaves, position: [4.5, 6.5], rank: 3, startMillis: 5_000 });
+  const art = await at(5_100);
+  effects.badArt = await codeOf(() => renderer.effect(leaf, { leaf: { texture: pillar } }));
+  effects.gone = await codeOf(() =>
+    renderer.effect(leaf, { leaf: { texture: { ...pillar, id: 999 }, frames: [half(0), half(20)] } }),
+  );
+
+  const moving = movingEffectsWorld(renderer, textures);
+  effects.moving = (await comparison(renderer)).digests;
+  // One that is told to end burns out, and is then gone by itself.
+  moving.endEffect(1, 5_000).endEffect(2, 5_000);
+  renderer.submitWorld(moving, { clockMillis: 5_500 });
+  const ending = (await comparison(renderer)).digests.rgba8;
+  renderer.submitWorld(moving, { clockMillis: 7_000 });
+  const ended = (await comparison(renderer)).digests.rgba8;
+  // Nothing is left to move, or to come back with an earlier clock.
+  moving.moveEffect(1, { position: [2, 2] });
+  renderer.submitWorld(moving, { clockMillis: 5_500 });
+  effects.ends = [ending, ended, (await comparison(renderer)).digests.rgba8];
+
+  renderer.resize(256, 192);
+  renderer.submitWorld(storeyCutWorld(renderer, textures));
+  const cut = await comparison(renderer);
+  picking.cut = picks(renderer);
+
   renderer.resize(224, 192);
   const joined = [];
   const slopes = hillside(renderer, textures.get(101));
@@ -525,6 +596,9 @@ async function run() {
     terrain,
     joined,
     surfaces,
+    effects,
+    art,
+    cut,
     lit,
     storeys,
     sky,

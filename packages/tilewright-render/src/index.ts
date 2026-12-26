@@ -38,6 +38,16 @@ export {
   type TextureIdentity,
   type TextureRect,
 } from './scene.js';
+export type { DyeInput, FigureInput, FigureLayerInput, FigurePartInput, OutlineInput } from './figures.js';
+export { decodeSheet, type SheetPixels } from './sheet.js';
+export {
+  Figure,
+  FigureLibrary,
+  type FigureLibraryOptions,
+  type FigureLibraryState,
+  type FigureStrip,
+} from './figure-library.js';
+export type { FigurePoint, LookInput, LookPartInput } from './figure-file.js';
 export {
   type World,
   type AmbientInput,
@@ -65,6 +75,18 @@ export {
   type WorldObjectInput,
   type WorldOptions,
 } from './world.js';
+export {
+  type Effect,
+  type EffectArtInput,
+  type EffectInput,
+  type EffectMoveInput,
+  type EffectPointInput,
+  type EffectPoints,
+  type EffectRange,
+  type EffectStyleInput,
+  type EmitterInput,
+  type PlacedEffectInput,
+} from './effects.js';
 export type {
   BlockShapeInput,
   EaveShapeInput,

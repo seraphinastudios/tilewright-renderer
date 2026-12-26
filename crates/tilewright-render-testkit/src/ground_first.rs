@@ -80,6 +80,7 @@ fn view(standing: Option<WorldObject>, heights: HeightField, ground: TextureRef)
         ground_layer_ranks: 2,
         levels: std::collections::BTreeMap::new(),
         surfaces: std::collections::BTreeMap::new(),
+        cut_at_floors: false,
         cutaway: None,
         fog: std::collections::BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
@@ -92,6 +93,8 @@ fn view(standing: Option<WorldObject>, heights: HeightField, ground: TextureRef)
         lights: std::collections::BTreeMap::new(),
         walls: std::collections::BTreeMap::new(),
         ambient: std::collections::BTreeMap::new(),
+        effects: std::collections::BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }

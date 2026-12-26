@@ -212,6 +212,11 @@ fn a_wall_shows_its_side_its_end_and_its_top() {
     assert!(end.corners.iter().all(|[x, y, _]| *x == 1.0 && *y >= 0.75));
     assert!(close(area(&[top], [0, 1]), 0.25));
     assert_eq!(top.light_tile, [0, 0]);
+    // Only its top is marked as one.
+    assert_eq!(
+        [side, end, top].map(|face| face.wall_top),
+        [false, false, true]
+    );
 
     // Its foot covers the ground art that reaches past the tile's edge, without
     // moving its pattern.
@@ -244,6 +249,70 @@ fn a_wall_shows_its_side_its_end_and_its_top() {
     assert!(close(area(&with(&faces, SOUTH), [0, 2]), 12.0));
     assert!(close(area(&with(&faces, EAST), [1, 2]), 12.0));
     assert!(close(area(&with(&faces, TOP), [0, 1]), 0.0625));
+    let tops = |shape| {
+        build([5, 3], shape)
+            .into_iter()
+            .filter(|face| face.wall_top)
+    };
+    let post = Shape::Wall(wall(WallSide::Joined, WallSide::Joined));
+    assert_eq!(tops(post).count(), 1);
+    // A sill is none, nor is any part of a block or a mound.
+    let window = wall(WallSide::Opening(Box::new(opening())), WallSide::Joined);
+    assert!(tops(Shape::Wall(window)).all(|face| face.corners[0][2] == 48.0));
+    assert_eq!(tops(Shape::Block(block([48.0; 4]))).count(), 0);
+    assert_eq!(tops(Shape::Mound(mound([5, 3], 2))).count(), 0);
+}
+
+#[test]
+fn walls_mark_all_of_their_tops_and_nothing_else() {
+    let up_to = |top| {
+        WallSide::Opening(Box::new(Opening {
+            heights: [10.0, top],
+            ..opening()
+        }))
+    };
+    let sides = [
+        WallSide::Open,
+        WallSide::Joined,
+        WallSide::Solid,
+        up_to(30.0),
+        up_to(48.0),
+    ];
+    for tiles in [1.0, 0.3] {
+        let material = Material {
+            tiles: [tiles; 2],
+            ..stone()
+        };
+        for (south, east) in sides
+            .iter()
+            .flat_map(|south| sides.iter().map(move |east| (south, east)))
+        {
+            let shape = WallShape {
+                material,
+                ..wall(south.clone(), east.clone())
+            };
+            let faces = build([-3, 7], Shape::Wall(shape));
+            for face in &faces {
+                let level = face.corners.iter().all(|corner| corner[2] == 48.0);
+                assert_eq!(face.wall_top, level, "{south:?} {east:?} {face:?}");
+            }
+            assert!(faces.iter().any(|face| face.wall_top), "{south:?} {east:?}");
+        }
+        for side in [Side::North, Side::East, Side::South, Side::West] {
+            let eave = EaveShape {
+                side,
+                height: 48.0,
+                over: 0.25,
+                fall: 0.0,
+                ends: [0.0; 2],
+                material,
+                trim: Some((plain(WOOD), 3.0)),
+                shade: 1.0,
+            };
+            let faces = build([-3, 7], Shape::Eave(eave));
+            assert!(faces.iter().all(|face| !face.wall_top), "{side:?}");
+        }
+    }
 }
 
 #[test]

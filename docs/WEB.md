@@ -23,17 +23,18 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,361 KB | 382 KB |
-| `full` | WebGPU and WebGL2 | 4,801 KB | 1,310 KB |
+| `webgpu` | WebGPU | 1,323 KB | 496 KB |
+| `full` | WebGPU and WebGL2 | 3,540 KB | 1,273 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 150 KB gzipped of each, 17 of them for `shapes`. The
-sizes are for the `web` Cargo profile (size-optimised except the world
-compiler, link-time optimisation, one codegen unit) without a separate
-`wasm-opt` pass; `tools/build-web.sh` prints them for every build.
+world compiler takes about 255 KB gzipped of each, 17 of them for `shapes` and 40
+for effects. The sizes are for the `web` Cargo profile (size-optimised except the
+world compiler, the scene and wgpu crates and the crate that puts figures
+together, link-time optimisation, one codegen unit) without a separate `wasm-opt`
+pass; `tools/build-web.sh` prints them for every build.
 
 ## Build
 
@@ -56,6 +57,13 @@ the trap tests' hooks; never ship that build. `tools/validate-web.sh` builds
 with the hooks for its tests and rebuilds without them on the way out, so
 the package directory never keeps the hook build. Without the hooks `npm
 test` skips the trap tests.
+
+The bundles hold no names of Rust functions, which would make them about a sixth
+larger to download. A stack trace shows `wasm-function[1034]:0x187c1b` instead;
+the message of a panic keeps its text, file and line. For debugging and
+profiling, `TILEWRIGHT_WEB_NAMES=1 tools/build-web.sh` keeps the names. It gives
+the same code, so built from the same tag it also tells which function a number
+in a report is. Packing for a release never keeps them.
 
 The build writes `packages/tilewright-render/wasm/{webgpu,full}/` and
 `packages/tilewright-render/dist/`; neither is committed. Bundlers that
@@ -164,14 +172,14 @@ function frame(time: number) {
 requestAnimationFrame(frame);
 ```
 
-- `create(canvas, { backend, bundle, wasm, width, height, smoothEdges })`. `backend` is
-  `auto` (default), `webgpu` or `webgl2`. An explicit backend never falls
-  back. A canvas keeps the first context type it gets, so a WebGPU failure
+- `create(canvas, { backend, bundle, wasm, width, height, maximumRasterSamples, smoothEdges })`.
+  `backend` is `auto` (default), `webgpu` or `webgl2`. An explicit backend never
+  falls back. A canvas keeps the first context type it gets, so a WebGPU failure
   after `auto` chose WebGPU cannot switch that canvas to WebGL2;
   [`createRenderer`](#creating-a-renderer-with-a-fallback) tries the next
-  backend on a new one. With the
-  `webgpu` bundle, `auto` on a browser without WebGPU fails with
-  `backend-unavailable`.
+  backend on a new one. With the `webgpu` bundle, `auto` on a browser without
+  WebGPU fails with `backend-unavailable`. Raise `maximumRasterSamples` for a
+  dense world at high zoom; see [Limits](#limits).
 - `uploadTexture({ id, revision, width, height, rgba })` stores unpremultiplied
   RGBA8 pixels and returns a handle with the texture's SHA-256. The texture
   goes through the same verified resource contract as native textures. A
@@ -188,6 +196,8 @@ requestAnimationFrame(frame);
   without a texture before removing it: the current scene may still draw it
   from the renderer's cache, or fail with `resource`, and `renderReference`
   fails.
+- `composeTexture({ id, revision, frame, layers, outline })` puts a new texture
+  together from uploaded ones; see [figures and dyes](#figures-and-dyes).
 - Quads name a texture by its full identity, the handle's ID, revision and
   digest, so a stale handle is refused (`unknown-texture`) rather than
   drawing other pixels. Reuse handles: digests are parsed once per handle.
@@ -250,12 +260,227 @@ requestAnimationFrame(frame);
   `create` is in progress is best effort: that promise may never settle.
 
 Errors are `TilewrightError`s with a stable `code` (see `src/errors.ts`),
-such as `invalid-scene`, `unknown-texture`, `resource` (including a frame
+such as `invalid-scene`, `invalid-figure`, `unknown-texture`, `resource` (including a frame
 outside its texture), `limit-exceeded`, `backend-unavailable`,
 `surface-lost`, `device-lost` (recreate the renderer; after a lost WebGL2
 context, on a new canvas), `busy` and
 `destroyed`. Arguments are checked before they reach WebAssembly, so a
 fractional or out-of-range size never wraps.
+
+## Figures and dyes
+
+`composeTexture` dyes a picture, or puts a figure together from layers, into an
+ordinary texture that quads and world objects draw like any other.
+[Figures](FIGURES.md) describes the sheets, which layer shows, and the dyes.
+
+```ts
+// Colour and guide sheets alike: decodeSheet takes the bytes of a PNG.
+const sheet = async (id, address) => {
+  const png = await (await fetch(address)).arrayBuffer();
+  return renderer.uploadTexture({ id, ...(await decodeSheet(png)) });
+};
+const cape = await sheet(10, 'cape.png');
+const capeGuide = await sheet(11, 'cape.guide.png');
+
+// An ordinary picture, with its first dye area red.
+const redCape = renderer.composeTexture({
+  id: 100,
+  layers: [{ texture: cape, guide: capeGuide, dyes: [{ color: 0xaa2024 }] }],
+});
+
+// Eight frames of a walk, side by side in one texture.
+const walk = renderer.composeTexture({
+  id: 101,
+  frame: [56, 64],
+  outline: { shade: 165 }, // or one colour, such as 0x100c14
+  layers: [
+    { texture: body, guide: bodyGuide, parts: bodyParts },
+    {
+      texture: mail,
+      guide: mailGuide,
+      lift: 1,
+      // The mail is drawn dark: plainly lit parts have a lightness of 90.
+      dyes: [{ color: 0x263e96, material: 'metal', level: 90 }],
+      parts: mailParts, // one { source, size, at } or null a frame
+    },
+  ],
+});
+const frames = SpriteSheet.covering(walk, 56, 64);
+```
+
+- Read colour and guide sheets with `decodeSheet`. It decodes the PNG itself, so
+  every browser gets exactly the numbers in the file. The ways around it do not:
+  `uploadImage` reads an image through a canvas, which loses colour where a soft
+  edge is faint, and WebKit applies a colour profile or gamma value even with
+  `colorSpaceConversion: 'none'`, which changes areas and so loses dyes without
+  an error. `decodeSheet` ignores both.
+- `decodeSheet` takes PNG files with 8 bits a channel, or a palette or grey of 1
+  to 8 bits, not interlaced. It refuses any other, and a cut off or damaged one,
+  with `invalid-figure`, and one too large for a texture with `limit-exceeded`.
+- `outline` is one colour or a shade: the line then takes the mean colour of what
+  it touches times `shade` / 256, from 1 to 255. 165 gives a faint line. Without
+  `outline` there is none.
+- `level` says how light the art of a dyed area is where it is plainly lit, 1 to
+  255 and 128 by default. Art as light as that becomes the dye itself.
+- Layers may have [soft edges](FIGURES.md#soft-edges). `composeTexture` gives the
+  clear pixels around a figure the colour of what they touch, so its edge does
+  not darken when it is drawn smoothly.
+- The result is stored as `uploadTexture` stores pixels: the same figure again
+  under the same `id` and `revision` is accepted, another one is refused.
+  Remove looks that are no longer drawn with `removeTexture`.
+- Sheets are read from the texture store, not the GPU. They count towards its
+  256 MiB, and must stay uploaded only until `composeTexture` returns.
+- It fails with `invalid-figure` for a part outside its sheet or frame, layers
+  with different numbers of frames, sheets of different sizes, or a guide that
+  marks an area above 4, which is what a colour-corrected guide often does.
+- It runs on the calling thread, and its time grows with the area of the parts.
+  Eight frames of ten layers with soft edges and a line, all filling the frame,
+  took 0.9 ms at 40 × 50 pixels a frame, 1.7 ms at 64 × 72 and 2.7 ms at 80 × 100,
+  SHA-256 and storing included. These are the best of 24 runs in Chrome 159 on a
+  very busy Ryzen 9 9950X3D; the medians were up to four fifths higher. So cut the
+  parts to what they show, and make many looks over several frames.
+
+### Figure library
+
+A page that draws people from a [figure file](FIGURES.md#figure-files) leaves
+the composing to a `FigureLibrary`:
+
+```ts
+const address = new URL('figures/people.json', location.href);
+const library = new FigureLibrary(renderer, await (await fetch(address)).json(), {
+  base: address, // sheets lie beside the file
+  firstId: 1_000_000, // the library counts texture IDs up from here
+  outline: { shade: 165 }, // or one colour; none if left out
+});
+await library.loadSheets(); // behind the loading screen
+
+// When a look arrives or changes; undefined if the file lacks the body.
+person.figure = library.figure(
+  {
+    body: 'human_male',
+    dyes: [0x7a4a2a],
+    parts: [{ place: 'weapon', shape: 'sword_long', dyes: [null, 0x263e96] }],
+  },
+  person.figure, // shown until the new look is ready; of the same library
+);
+
+// Every frame:
+library.work(); // aims at no more than 2 ms
+for (const person of people) {
+  const strip = person.figure?.strip(person.action, person.facing);
+  if (strip === person.strip) {
+    continue;
+  }
+  if (strip) {
+    // Also puts a newcomer into the world.
+    world.put({
+      id: person.id,
+      tile: person.tile,
+      anchor: 'standing',
+      animation: strip.animation,
+      scale: strip.scale, // half size for art of two pixels a side
+    });
+  } else {
+    world.remove(person.id); // the file has no such body
+  }
+  person.strip = strip;
+}
+renderer.submitWorld(world, { clockMillis });
+```
+
+- **Time.** `workMillis` is the limit for a frame, 2 ms by default, which the
+  page may change at any time. `work` makes one picture if any can be made, even
+  for a limit of 0; otherwise a slow machine would never show anybody. It starts no other that
+  would probably outlast its limit. The limit is a target: a picture under way
+  is not stopped if it takes longer than expected
+  ([measurements](FRAME-TIME.md#a-crowd-of-figures)). A new picture's upload to
+  the GPU happens when it is first drawn, outside this limit.
+- **Who comes first.** People wait, not pictures. Each figure has one wish, the
+  picture it asked for last. Those who show nothing yet come first, then the
+  others, each by how long they have waited; turning again does not lose the
+  place. Who did not ask since the last `work` does not wait.
+- **Until a picture is ready**, `strip` returns the one the figure showed last,
+  and `undefined` for a newcomer: leave them out or fade them in.
+- **Ask every frame**, after `work` and before `submitWorld`, for everybody who
+  is in the world, seen or not. A picture that nobody asked for may be removed,
+  and a world object that still shows it fails the frame.
+- **Memory.** Pictures take at most `maximumBytes`, 64 MiB by default, which the
+  page may change at any time. A picture may go when nobody shows it, the least
+  recently shown first, or when everybody who shows it is to get the picture made
+  in its place. So a full crowd can still turn, but newcomers wait.
+  `state().waitingForRoom` says how many figures wait for room: raise the limit
+  then. 64 MiB hold 549 strips of 8 frames of 46 × 83. The renderer holds a
+  second copy of what it draws, and the GPU a third.
+- **Size.** A strip is cut to what shows in any of its frames, so an empty part
+  of the file's box costs nothing. One clear pixel stays on each side for smooth
+  sampling, and one more for an outline. Each frame has its pivot at the feet, so
+  a cut strip looks like an uncut one, but for the rounding of any two pictures
+  of other sizes: single pixels at zooms with many decimals, and 2 of 255 steps of
+  colour with linear sampling.
+- **When the texture store is full**, the library makes do with what it holds
+  and tries for more after ten seconds. A sheet that does not fit clears
+  pictures that nobody shows and is offered again at once. If it still does not
+  fit, it is tried again like any that fails.
+- **Sheets** stay in the texture store, where they and the pictures share its
+  256 MiB. Those not loaded by `loadSheets` load when first needed. All must be
+  PNG files, which `decodeSheet` reads, so soft edges keep their colour. A sheet
+  that fails is tried again after five seconds if it is still needed. Until then
+  the figure is drawn without the shape whose sheet it is; only the body's own
+  sheet keeps a figure away.
+- **Many people.** Walls and floors in the same detail need a part of the store as
+  well. Then there is room for about 200 people in sight at double detail. Above
+  that, change to a second set of art at half the size, with a library of its own,
+  and lower `maximumBytes` of the first before the change. Make each new figure
+  without the one before, which is of another library and would be refused with
+  `invalid-argument`. Keep asking the old figure and drawing its strip until the
+  new one gives a strip.
+- **Errors.** `onError` is told once for each cause, not for each picture or try.
+- **Actions.** For an action the body does not have, `strip` gives the file's
+  `rest`; `strip.action` tells.
+- **The end.** `library.destroy()` removes all its pictures and sheets and stops
+  loading. Take the people out of the world first. A second library on the same
+  renderer steps over IDs that are taken, also for equal sheets, so a page may
+  load the same file anew and then destroy the old library.
+- **Points.** `strip.points` has the file's points for each frame, and whether
+  each is in front of the body: the body's own by name, such as `hand`, and those
+  of what it wears by place and name, such as `weapon.tip`. They count from the
+  feet, right and down in pixels of the world, so a point is how much the
+  `offset` of an object there differs from the figure's. The feet themselves are
+  the `pivot` of every frame of `strip.animation`. A [particle
+  effect](#particle-effects) at a point of a figure whose feet are at the middle
+  of tile `[x, y]`, `offset: [0, -tileHeight / 2]`, on level ground:
+
+  ```js
+  // A little less, as a place right on a corner belongs to the tile in front.
+  const aside = tip.x / tileWidth * 0.9999; // for top-down: position [x + 0.5 + tip.x / tileSize, y + 0.5]
+  world.setEffect(1, {
+    effect: sparks,
+    position: [x + 0.5 + aside, y + 0.5 - aside],
+    height: Math.max(0, -tip.y),
+    rank, // the figure's
+    subLayer: tip.front ? subLayer + 1 : subLayer - 1,
+  });
+  ```
+- Equal looks share their pictures, whoever wears them.
+
+### Packed figures
+
+A figure crosses into WebAssembly as one buffer of little-endian words: the
+frame's width and height, the number of frames and of layers, and the
+outline; then each layer, followed by its parts.
+
+| Word of a layer | Field |
+| --- | --- |
+| 0–16 | the colour sheet, as an object's frame without rectangle and time |
+| 17–33 | the guide sheet, likewise; ignored without the flag |
+| 34 | 1 with a guide sheet, else 0 |
+| 35 | lift (`i32`) |
+| 36–39 | dyes of areas 1 to 4: `0xMMRRGGBB` with material 1 cloth, 2 leather or 3 metal; 0 for none |
+| 40 | levels of areas 1 to 4, one byte each, that of area 1 lowest; 0 exactly where there is no dye |
+
+A part is six words: its place in the sheet, its size and its place in the
+frame. A size of zero shows nothing. The outline is `0x01RRGGBB`, `0x020000SS`
+for a shade of `SS`, or 0 for none.
 
 ## Worlds
 
@@ -286,6 +511,12 @@ renderer.render();
   `size` count changes not yet submitted. Changes to one object between two
   frames are sent once. `WorldObjectInput` documents every field. Do not
   change an input's arrays afterwards: a later `update` reads them again.
+- A footprint of several tiles is for things that fill those tiles from the
+  ground up, such as a wall or a table. What stands on one spot and only
+  spreads above, such as a tree, a lamp or a sign, gets the footprint of its
+  foot. Where standing art is cut at floors, a floor over some tiles of a
+  footprint ends the art above those only, and a floor beside the foot of a
+  tree leaves all of it whole.
 - Standing art has the middle of its bottom edge on the front corner of its
   footprint (from above, on the middle of its front edge). A `pivot` names
   another point of the picture to lie there, in the picture's own pixels from
@@ -319,7 +550,18 @@ renderer.render();
   refused, as is one on an object with `shapes` or `faces`.
 - Ground art covers its tile, so a ground object with an `offset`, `z`,
   `scale`, `rotation` or `glow` is refused, and so is one of several tiles in
-  an isometric world.
+  an isometric world: cut its picture into one-tile pictures.
+- `underfoot` marks standing art that others stand on, such as a bed: whoever
+  stands on its rear tile covers it. It fits art of 1 × 2 or 2 × 1 tiles on
+  level ground; art of 2 × 2 still covers its rear tile, so make a wide bed from
+  two. Whoever stands behind it, right beside its front tile, may show over its
+  edge. Make larger floors ground.
+- In an isometric world, standing art over several tiles counts for more against
+  the limits than one on a single tile: 1.2 to 2.3 times the raster samples for
+  art about as high as wide, 3 to 5 times for flat art such as a table, up to 7
+  times if turned, and more below zoom 1. It counts as about 20 quads for 2 × 2
+  tiles or 44 for a house of 5 × 4, up to about three quarters more below zoom
+  1, and twice that with `doubleDraw`.
 - `submitWorld` applies the changes together, draws at the drawing buffer's
   size and makes the result the current scene, as `submit` does. If the
   renderer refuses a change (`invalid-world`, `unknown-texture`,
@@ -328,10 +570,10 @@ renderer.render();
   `renderer.world` survive a refused submit. When the error is `busy`, the
   changes are kept for the next `submitWorld` instead.
 - A world belongs to the renderer that made it. After `device-lost`, make a
-  new one with the new renderer and put the objects again. A texture must be
-  uploaded before an object using it is submitted, and stay until no object
-  uses it: a later frame that needs a removed texture fails with `resource`
-  when it draws.
+  new one with the new renderer and put the objects again. Make effects again
+  too: a world refuses those of another renderer. A texture must be uploaded
+  before an object using it is submitted, and stay until no object uses it: a
+  later frame that needs a removed texture fails with `resource` when it draws.
 - Pages may mix worlds and scenes, but a frame draws one or the other.
 - A world of 3,072 objects on 48 × 48 bent tiles at 1,280 × 720 takes about
   4.5 ms of CPU time a frame when the camera moves, 5 ms when 20 objects move
@@ -489,6 +731,89 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   `tileHeight`, so can `setLevel` and `setStretch`, which bring more levels
   within reach.
 
+### Particle effects
+
+Fire, sparks, smoke and the like come from effect files.
+[EFFECTS.md](EFFECTS.md) describes the file and how effects lie in a world; no
+page code moves a particle.
+
+```ts
+const fire = renderer.effect(await (await fetch('fire.json')).json());
+world.setEffect(1, { effect: fire, position: [4.5, 6.5], rank: 3 });
+
+// One that ends by itself starts now, and is taken away once it is over.
+// `lengthMillis` is undefined for an effect that goes on.
+world.setEffect(2, { effect: blast, position: [8.2, 3.1], startMillis: clock });
+if (blast.lengthMillis !== undefined && clock >= started + blast.lengthMillis) world.setEffect(2, null);
+
+// One that somebody carries goes along in each frame, and leaves its flames behind.
+world.moveEffect(1, { position: feet });
+
+// One that goes on is told to end. It burns out, and is then gone by itself.
+world.endEffect(1, clock);
+```
+
+- `renderer.effect(file, art)` checks a file and makes an `Effect` for any
+  number of places in this renderer's worlds. A file that breaks a rule is
+  refused with `invalid-argument` and the field: `emitters[1].life: the least is
+  more than the most`. So is one with a field that is not known. `art` has
+  the picture for each name in the file's `art` shapes: `{ leaf: { texture,
+  frames } }`. The texture must be uploaded or composed before, and stay as for
+  objects. The strips of a [figure library](#figure-library) go when nobody asks for
+  them, so an effect should not show one for longer than its figure does.
+- `setEffect(id, …)` puts an effect at a place, replaces it, or takes it away at
+  once with `null`. IDs are the page's own and have nothing to do with those of
+  objects. `clear` keeps effects. `clockMillis` of each submit moves them, so
+  nothing has to be sent while they burn. A world holds at most 1,024 effects.
+  Those that are over count until they are taken away, unless `endEffect` ended them, and one more refuses the
+  submit with `limit-exceeded`.
+- `height`, of either end, goes from 0 to 4,096 art pixels above the ground. Less
+  than one pixel below it counts as 0, so that a page's own rounding does no harm.
+  Anything else outside the limits is refused by `setEffect` with the field.
+- `moveEffect(id, { position, height, to, level, surface, subLayer, jump })`
+  takes an effect elsewhere at the clock of the next submit. What is left out
+  stays as it was, but `surface` is 0 whenever there is a `level` without one,
+  also the level it is on. Particles stay where they were born, unless the file
+  has them `carried`. Between two submits the effect goes straight; with
+  `jump: true`, and to another level or surface, it is put there. [More about moving](EFFECTS.md#in-a-world).
+- Take `position` from the same fractional point as the `offset` of who carries
+  the effect, and `height` for what flies. For a blade, give `position` and `to`
+  as its two ends, and let the file's emitters start `"between"`.
+- Moves are collected and handed over together with the submit, and several of
+  one effect between two submits are one. Moving an effect that is not there does
+  nothing. A page need not remember what it ended.
+- `setEffect` on a number that is in use starts over, without the flames of
+  before.
+- `endEffect(id, clockMillis)` ends one softly. The world forgets it after
+  `longestLifeMillis`, or at once if its level or surface is taken away. `endMillis` in `setEffect` ends one too, but the page takes
+  it away.
+- `rank` and `subLayer` settle its order on its own tile, as for objects. The
+  `rank` of a person puts it on both sides of them. Large art and floors count
+  strip by strip: see [order](EFFECTS.md#in-a-world).
+- `seed` is the `id` when left out, so two fires with different IDs burn
+  differently.
+- Its `level`, and its `surface` if above 0, must exist when the changes are
+  submitted, or the submit is refused.
+- An effect's own light is not in the file yet: put a `setLight` beside it.
+
+`setEffectStyle` holds for all effects of a world, for a page's settings:
+
+```ts
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const style = () => world.setEffectStyle({ amount: 1, still: calm.matches });
+calm.addEventListener('change', style);
+style();
+```
+
+- `amount`, from 0 to 1, shows a part of the particles. Those that stay keep
+  their places, so a page can lower it at any time when frames take too long.
+- `still` shows each effect without motion, and is not set by itself: follow what
+  the system asks for, as above. Effects that end by themselves fade instead.
+  Flashes and weather are better left out then, by the page.
+
+`npm run bench:effects` measures what fires all over the view cost, standing and
+moving.
+
 ### Bridges and other surfaces
 
 ```ts
@@ -537,6 +862,18 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 
 - `setLevel` adds or replaces a level above or below 0, `null` removes it, and
   an object's `level` must exist when the changes are submitted.
+- `setCutAtFloors(true)`, or `cutAtFloors` when making the world, ends standing
+  art at the floor above its tile, in isometric worlds. Without it, a wall as
+  high as its storey shows its top on the floor above, and a tall tree under a
+  deck shows over the deck. A floor is ground or `overhead` art of a higher
+  level or surface. One the cutaway opens, or drawn at less than half `alpha`,
+  cuts nothing. Of art on several tiles only the part under a floor ends there.
+  With it, split a wall that goes on past a floor over its own tile by storey,
+  each part on its own level, and make a long wall one object a tile. Cut art
+  counts as more quads: at zoom 1, a dense town of two storeys fits the limits
+  on a screen of 2560 × 1440, but not on one of 3840 × 2160, and below zoom 1
+  more is counted (see the table in
+  [the architecture](ARCHITECTURE.md)).
 - `setCutaway` hides the roof or floor connected over a tile and the walls on
   it, or fades them with `opacity`. Moving it to a tile nothing covers costs
   about as much as moving the camera; opening a surface also takes time for
@@ -573,12 +910,16 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 
   A corner is x and y in tiles from the first corner of the object's tile, and
   art pixels above its base. Faces draw in the order given, back ones first;
-  the world has no depth buffer. The object as a whole draws where a sprite on
-  its tile would, so make a long wall one object a tile. `slopeLight` shades a
+  the world has no depth buffer. The object draws where a sprite on
+  its tiles would, strip by strip if there are several, so make a long wall one
+  object a tile. `slopeLight` shades a
   face by its `normal`, or by `normals`, one a corner, to look round. In a lit
-  world it shows the light of its `lightTile`, at most 8 tiles away. The object
-  is hidden while its own front tile is unseen, so mark a wall's tile as seen
-  when either side of it is. Faces do not block light
+  world it shows the light of its `lightTile`, at most 8 tiles away. Set
+  `wallTop` on the top of a wall, so that walls of its own level shade it from the
+  sky the less the higher it lies in its storey, and at the storey's top not at
+  all; `shapes` do so themselves. It has no effect with more than 42 levels under
+  `facing`. The object is hidden while its own front tile is unseen, so mark a
+  wall's tile as seen when either side of it is. Faces do not block light
   (`setWalls` does), and textures do not repeat inside one. `pick` finds
   the object wherever one of its faces shows.
 - `shapes` on a standing object describes walls, roofs and rock by what stands
@@ -632,7 +973,7 @@ use `tilewright_render_web::world::encode_object`.
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots, bit 13 underfoot |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -680,7 +1021,7 @@ is not drawn; `World` gives it the art of the first shape or face.
 | 20–31 | corner normals (`f32`, four x/y/up triples) |
 | 32–35 | corner shades (`f32`) |
 | 36 | alpha (`f32`) |
-| 37 | tile whose light it shows, x and y (`i8` each, low half; the rest zero) |
+| 37 | tile whose light it shows, x and y (`i8` each, bytes 0 and 1); byte 2: 1 for the top of a wall, otherwise 0; byte 3: 0 |
 | 38–54 | its art, as a frame record with no duration |
 
 With shapes, one word follows with the tile width (low half) and height (high
@@ -874,7 +1215,17 @@ decoded quads then pass the full scene validation.
 ## Limits
 
 - Scenes have the native limits: 131,072 quads, 8,192 pixels per side,
-  16,777,216 pixels, 4,096 distinct textures and the raster-sample budget.
+  16,777,216 pixels, 4,096 distinct textures and, by default, 268,435,456 raster
+  samples.
+- Raster samples bound overdraw. A world counts every object as if it were in
+  view, and the count grows with the square of the zoom, so a dense world kept
+  around a player can reach the bound at high zoom although far less is drawn.
+  Raise it then with `maximumRasterSamples`, from 1 to 4,294,967,296, when you
+  create the renderer: the graphics card still draws only what is in view, but
+  `readFrame` and `renderReference` go through all of that on the CPU and can
+  block the page for seconds.
+- [Particle effects](#particle-effects) take what the objects in view leave of the
+  raster samples. An effect without room is left out, and the submit does not fail.
 - A texture is at most 8,192 pixels per side and 16 MiB as an envelope
   (about 4.2 megapixels, for example 2,047 × 2,048).
 - Each renderer has its own texture store, holding at most 256 MiB of
@@ -912,7 +1263,13 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   narrow ground or a contact shadow changes the neighbours in the reference;
   on flat ground that world has to match in every pixel;
 - draws a small world with the [page helpers](#page-helpers), and lets
-  `createRenderer` fall back from this backend to the other.
+  `createRenderer` fall back from this backend to the other;
+- submits a scene and a world that need exactly `maximumRasterSamples`, and ones
+  that need more, and effects with and without room below it.
+
+`test/figures.test.mjs` composes, on both backends, the figure that a Rust test
+pins and expects the same digest, draws it, and checks that sheets with a
+gamma value, a colour profile or soft edges decode unchanged.
 
 Another test loses WebGL2 contexts through `WEBGL_lose_context`: while idle,
 before the first frame and during a readback, each expecting `device-lost`;

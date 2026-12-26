@@ -83,6 +83,15 @@ npm run bench -- --gpu --backend webgl2       # WebGL2 on the machine's GPU
 npm run bench -- --gpu --backend webgl2 --mode raf
 ```
 
+How long a kept world takes on the processor alone, with and without
+`cut_at_floors`, when nothing but the camera, a few people or a row of tiles
+changes. In its town three quarters of the walls and pillars stand under a floor
+and are cut:
+
+```sh
+cargo run --release -p tilewright-render-testkit --example town_frames -- --zoom 1
+```
+
 By default the browser runs both backends on SwiftShader, its CPU
 implementation, as the tests do. `--gpu` lets headless Chrome draw WebGL2 on
 the GPU. Its WebGPU stays on SwiftShader, because headless Chrome on Linux
@@ -149,3 +158,49 @@ fall back to it need a smaller view or fewer quads.
 Per-pixel fill cost, for plain, framed and glowing layers, is measured
 separately by the `fill_rate` example; see
 [the architecture notes](ARCHITECTURE.md).
+
+## A crowd of figures
+
+`npm run bench:figures -- --gpu` walks 500 people in at once and times the
+figure library of [WEB.md](WEB.md): looks of ten dyed layers with an outline of
+shade 165, random facings, and a tenth of the crowd turning every 30 frames once
+everybody shows, or from frame 300 on. The art has double detail (`pixels` 2) and
+a box of 144 × 162, and its parts cover about as much as those of a real figure of
+that size, with a soft rim. `work` is the time spent making pictures, with the
+limit `workMillis`, 2 ms unless the table says otherwise.
+
+A strip of 8 frames is cut to 46 × 83 a frame and takes 119 KiB; the whole box
+would take 729 KiB. Making one took 1.0 ms with the outline and 0.8 ms without
+(medians of the runs of 500 people in 100 looks).
+
+Measured on 2026-12-25 with WebGL2 in headless Chrome 159 on the RTX 3090,
+while the host ran other builds (load average 20 to 27 on 28 threads). The times
+vary with that load: other runs that night gave 0.8 to 1.3 ms a picture, and a
+crowd of 500 looks showed after 285 to 481 frames at 2 ms. With the same browser
+and GPU on a quiet host (load average 3 to 5), 500 people in 500 looks all showed
+after 263 to 276 frames at 2 ms, 149 to 159 at 3 ms and 107 to 111 at 4 ms, in
+five runs each.
+
+| People | Looks | Limit | Memory for pictures | `work` p50 | p95 | p99 | max | Frames over the limit | Everybody shown | At the end |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100 | 100 | 2 ms | 64 MiB | 0.0 ms | 1.9 ms | 3.2 ms | 7.9 ms | 20 of 600 | after 101 frames | all as asked |
+| 500 | 100 | 2 ms | 64 MiB | 1.2 ms | 1.9 ms | 2.2 ms | 5.7 ms | 11 of 600 | after 361 frames | all as asked |
+| 500, no outline | 100 | 2 ms | 64 MiB | 1.2 ms | 1.9 ms | 2.2 ms | 4.7 ms | 12 of 600 | after 250 frames | all as asked |
+| 500 | 500 | 2 ms | 64 MiB | 1.3 ms | 2.0 ms | 2.2 ms | 3.8 ms | 26 of 900 | after 377 frames | 42 facing an older way |
+| 500 | 500 | 3 ms | 64 MiB | 2.1 ms | 2.9 ms | 3.2 ms | 4.3 ms | 18 of 900 | after 212 frames | all as asked |
+| 500 | 500 | 4 ms | 64 MiB | 0.9 ms | 3.9 ms | 4.1 ms | 8.0 ms | 15 of 900 | after 167 frames | all as asked |
+| 500 | 500 | 4 ms | 128 MiB | 0.1 ms | 3.9 ms | 4.1 ms | 6.2 ms | 12 of 900 | after 153 frames | all as asked |
+| 500 | 100 | 2 ms | 32 MiB | 1.0 ms | 1.8 ms | 2.1 ms | 6.7 ms | 9 of 600 | never | 39 not shown, 101 facing an older way |
+
+The limit is a target, not a guarantee. The library does not start a picture that
+it expects to outlast the limit, but cannot stop one, and it makes one a frame
+however long that takes. The harness lists every frame that goes over it.
+
+With 2 ms one or two pictures are made in a frame, depending on how busy the
+computer is, so a crowd of 500 different looks can fall behind while it turns.
+With 3 ms it keeps up.
+
+64 MiB hold 549 such strips. The last row has far too little memory for its crowd.
+A picture that several people show goes only when all of them wish for the same
+next one, and here everybody turns on their own, so many keep facing an older way.
+`state().waitingForRoom` was 140 there and tells a page to raise the limit.

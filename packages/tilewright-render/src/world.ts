@@ -7,6 +7,14 @@
  * stretches terrain and orders everything. See `docs/WEB.md`.
  */
 
+import {
+  type EffectMoveInput,
+  type EffectStyleInput,
+  type PlacedEffectInput,
+  moveNumbers,
+  placeEffect,
+  styleEffects,
+} from './effects.js';
 import { TilewrightError } from './errors.js';
 import {
   type BloomInput,
@@ -125,7 +133,11 @@ export interface WorldObjectInput {
   readonly rank?: number;
   /** Order within a rank, −32,768 to 32,767. */
   readonly subLayer?: number;
-  /** Tiles covered along x and y; one by default. */
+  /**
+   * Tiles covered along x and y; one by default. Of standing art, those it
+   * fills from the ground up: a tree covers the tile of its trunk. Isometric
+   * ground covers one tile: cut a picture over several into one-tile pictures.
+   */
   readonly footprint?: Point;
   /** Extra screen offset in art pixels. */
   readonly offset?: Point;
@@ -162,6 +174,12 @@ export interface WorldObjectInput {
   readonly surface?: number;
   /** Covers its own level, as a roof does, so a cutaway there can open it. */
   readonly overhead?: boolean;
+  /**
+   * Others stand on this standing art, such as a bed: in isometric worlds it
+   * draws before whoever stands on any of its tiles. For low art of 1 × 2 or
+   * 2 × 1 tiles; send larger floors as ground.
+   */
+  readonly underfoot?: boolean;
   /**
    * Art for the cliff faces under a ground tile, shown wherever the terrain
    * drops at a hard edge in front of it. It spans one tile edge and repeats
@@ -223,8 +241,8 @@ export interface WorldObjectInput {
    * Draws these flat faces, in this order, for things with a shape such as
    * walls and roofs; at most 1,024. Only for `standing` objects, and without
    * `pivot`, `scale`, `rotation`, `glow`, `contact`, `showThrough` or
-   * `doubleDraw`. The object draws at one place in the order, so a long wall is
-   * best one object a tile.
+   * `doubleDraw`. An object of several tiles draws strip by strip, as
+   * pictures do, so a long wall is best one object a tile.
    */
   readonly faces?: readonly FaceInput[];
   /**
@@ -276,6 +294,12 @@ export interface FaceInput {
    * of the one it faces. An object on an unseen tile still shows no face.
    */
   readonly lightTile?: Point;
+  /**
+   * It is the top of a wall. The higher it lies in its storey, the less the
+   * walls of its own level shade it from the sky: at the storey's top, not at
+   * all. `false` by default; shapes mark the tops of their walls.
+   */
+  readonly wallTop?: boolean;
 }
 
 /**
@@ -443,6 +467,9 @@ export interface WorldOptions {
   readonly grade?: GradeInput;
   /** Ranks below this draw before every other object in top-down views. */
   readonly groundRanks?: number;
+  readonly effectStyle?: EffectStyleInput;
+  /** See `World.setCutAtFloors`. */
+  readonly cutAtFloors?: boolean;
 }
 
 const HEAD_WORDS = 42;
@@ -456,6 +483,7 @@ const FLAG_DOUBLE_DRAW = 1 << 1;
 const FLAG_GLOW = 1 << 2;
 const FLAG_STANDING = 1 << 3;
 const FLAG_OVERHEAD = 1 << 6;
+const FLAG_UNDERFOOT = 1 << 13;
 const FLAG_CLIFF = 1 << 7;
 const FLAG_EMISSIVE = 1 << 8;
 const FLAG_SHADOW = 1 << 9;
@@ -620,6 +648,7 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     (glow ? FLAG_GLOW : 0) |
     (object.anchor === 'standing' ? FLAG_STANDING : 0) |
     (object.overhead ? FLAG_OVERHEAD : 0) |
+    (object.underfoot ? FLAG_UNDERFOOT : 0) |
     (object.cliff ? FLAG_CLIFF : 0) |
     (object.emissive ? FLAG_EMISSIVE : 0) |
     (object.shadow ? FLAG_SHADOW : 0) |
@@ -697,6 +726,7 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     const [east, south] = face.lightTile ?? ORIGIN;
     view.setInt8((base + 37) * 4, integer(east, 'lightTile x', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
     view.setInt8((base + 37) * 4 + 1, integer(south, 'lightTile y', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
+    view.setInt8((base + 37) * 4 + 2, face.wallTop ? 1 : 0);
     writeFrame(words, base + 38, { texture: face.texture, ...(face.frame && { frame: face.frame }) });
   });
   return new Uint8Array(words.buffer);
@@ -732,9 +762,15 @@ export class World {
   readonly #ghosts = new Set<number>();
   /** Settings to send, by name, so the last of each wins. */
   #settings = new Map<string, (world: WebWorld) => void>();
+  /** By effect: the numbers of its step, and the clock of its end. */
+  #moves = new Map<number, number[]>();
+  #ends = new Map<number, number>();
   /** The settings the world was made with, until a submit has sent them. */
   #initial: ReadonlyMap<string, (world: WebWorld) => void>;
   #sent: { camera: Required<CameraInput>; projection: Projection };
+
+  /** Stands for the renderer that made it. */
+  #maker: object | undefined;
 
   /** Use `TilewrightRenderer.world`; a world made here belongs to no renderer. */
   constructor(options: WorldOptions) {
@@ -765,6 +801,12 @@ export class World {
     }
     if (options.groundRanks !== undefined) {
       this.setGroundRanks(options.groundRanks);
+    }
+    if (options.effectStyle !== undefined) {
+      this.setEffectStyle(options.effectStyle);
+    }
+    if (options.cutAtFloors !== undefined) {
+      this.setCutAtFloors(options.cutAtFloors);
     }
     this.#initial = new Map(this.#settings);
   }
@@ -1080,6 +1122,49 @@ export class World {
     return this;
   }
 
+  /**
+   * Adds or replaces the particle effect with an ID of its own choosing, or
+   * removes it at once with `null`. An effect that is replaced leaves nothing
+   * behind; `moveEffect` takes one elsewhere.
+   */
+  setEffect(id: number, effect: PlacedEffectInput | null): this {
+    integer(id, 'effect id', 0, U32_MAX);
+    const send = effect === null ? (world: WebWorld) => world.removeEffect(id) : placeEffect(id, effect, this.#maker);
+    this.#settings.set(`effect ${id}`, send);
+    this.#moves.delete(id);
+    this.#ends.delete(id);
+    return this;
+  }
+
+  /**
+   * Moves an effect at the clock of the next submit. What burns stays behind
+   * where it was born, except for `carried` particles. An effect that the world
+   * does not hold stays away.
+   */
+  moveEffect(id: number, move: EffectMoveInput): this {
+    integer(id, 'effect id', 0, U32_MAX);
+    this.#moves.set(id, moveNumbers(id, move, this.#moves.get(id)));
+    return this;
+  }
+
+  /**
+   * Ends an effect softly: from this clock on nothing more is born. Once the
+   * rest has lived out, the world forgets the effect by itself. An earlier end
+   * stays.
+   */
+  endEffect(id: number, clockMillis: number): this {
+    integer(id, 'effect id', 0, U32_MAX);
+    const end = integer(clockMillis, 'clockMillis', 0, Number.MAX_SAFE_INTEGER);
+    this.#ends.set(id, Math.min(end, this.#ends.get(id) ?? end));
+    return this;
+  }
+
+  /** Sets how much of every effect shows, and whether effects move. */
+  setEffectStyle(style: EffectStyleInput): this {
+    this.#settings.set('effectStyle', styleEffects(style));
+    return this;
+  }
+
   /** Sets what stops light on a level; `null` removes its walls. */
   setWalls(level: number, walls: WallsInput | null): this {
     levelNumber(level);
@@ -1150,10 +1235,29 @@ export class World {
     return this;
   }
 
+  /**
+   * Whether standing art ends at the floor above its tile instead of showing
+   * over it, in isometric worlds. A floor is ground or `overhead` art of a
+   * higher level or surface. One that is not drawn, or fainter than half, cuts
+   * nothing.
+   */
+  setCutAtFloors(on: boolean): this {
+    if (typeof on !== 'boolean') {
+      throw new TilewrightError('invalid-argument', 'cutAtFloors must be a boolean');
+    }
+    this.#settings.set('cutAtFloors', (world) => world.setCutAtFloors(on));
+    return this;
+  }
+
   setClearColor(color: Color): this {
     const [red, green, blue, alpha] = colorChannels(color, 'clearColor');
     this.#settings.set('clearColor', (world) => world.setClearColor(red, green, blue, alpha));
     return this;
+  }
+
+  /** Not part of the public API: what stands for the renderer that made it. */
+  static madeBy(self: World, maker: object): void {
+    self.#maker = maker;
   }
 
   /**
@@ -1191,12 +1295,23 @@ export class World {
     const changes = self.#changes;
     const cleared = self.#cleared;
     const settings = self.#settings;
+    const moves = self.#moves;
+    const ends = self.#ends;
     self.#changes = new Map();
     self.#cleared = false;
     self.#settings = new Map();
+    self.#moves = new Map();
+    self.#ends = new Map();
     const send = (): void => {
       for (const apply of settings.values()) {
         apply(world);
+      }
+      // One call for all of them, as for objects.
+      if (moves.size > 0) {
+        world.moveEffects(Float64Array.from([...moves.values()].flat()));
+      }
+      if (ends.size > 0) {
+        world.endEffects(Uint32Array.from(ends.keys()), Float64Array.from(ends.values()));
       }
       const { center, zoom, sampling } = self.#camera;
       const tiles = self.#projection;
@@ -1228,6 +1343,8 @@ export class World {
         self.#changes = changes;
         self.#cleared = cleared;
         self.#settings = settings;
+        self.#moves = moves;
+        self.#ends = ends;
       } else {
         self.#settings = new Map(self.#initial);
         self.#camera = self.#sent.camera;

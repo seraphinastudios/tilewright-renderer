@@ -65,6 +65,7 @@ pub(crate) fn south(height: f32) -> ObjectFace {
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: [0, 0],
+        wall_top: false,
     }
 }
 
@@ -415,7 +416,8 @@ fn ground_in_front_keeps_clear_of_what_faces_cover() {
     };
     assert_eq!(far(1.0, [1, 1]), [1, 2]);
     assert_eq!(far(8.0, [1, 1]), [2, 1]);
-    assert_eq!(far(4.0, [4, 1]), [1, 2]);
+    // The strips above its rear tiles draw before.
+    assert_eq!(far(4.0, [4, 1]), [2, 1, 2]);
     assert_eq!(far(11.0, [4, 1]), [2, 1]);
 }
 

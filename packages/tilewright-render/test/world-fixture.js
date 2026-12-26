@@ -446,6 +446,130 @@ export function surfacesWorld(renderer, textures) {
   return world;
 }
 
+/** Testkit's fire, as an effect file: flames, the smoke over them, and embers. */
+export const FIRE = {
+  format: 'tilewright.effect/1',
+  name: 'fire',
+  still: 400,
+  emitters: [
+    {
+      name: 'flames',
+      births: { per_second: 60 },
+      life: [500, 900],
+      from: { disc: 0.18 },
+      rise: [30, 52],
+      sway: { tiles: 0.06, per_second: 1.7 },
+      size: [[0, 7], [0.3, 11], [1, 2]],
+      shine: [[0, 1], [1, 0.8]],
+      color: [[0, '#ffd26e00'], [0.1, '#ffbe50b3'], [0.5, '#ff60188c'], [1, '#78140800']],
+    },
+    {
+      name: 'smoke',
+      births: { per_second: 8 },
+      life: [1200, 2000],
+      from: { disc: 0.12 },
+      height: 22,
+      rise: [22, 34],
+      sway: { tiles: 0.15, per_second: 0.5 },
+      lit: true,
+      size: [[0, 8], [1, 22]],
+      color: [[0, '#5a504c00'], [0.3, '#504c4a38'], [1, '#3c3c3e00']],
+    },
+    {
+      name: 'embers',
+      births: { per_second: 7 },
+      life: [500, 1100],
+      from: { disc: 0.15 },
+      rise: [45, 85],
+      out: [0.05, 0.25],
+      sway: { tiles: 0.1, per_second: 1.3 },
+      size: [[0, 2.5], [1, 1]],
+      shine: [[0, 1]],
+      color: [[0, '#ffe696ff'], [1, '#ff5a1400']],
+    },
+  ],
+};
+
+/** Testkit's `effects_world_scene`, at clock 5,000: fires around that road. */
+export function effectsWorld(renderer, textures) {
+  const world = surfacesWorld(renderer, textures);
+  const effect = renderer.effect(FIRE);
+  [
+    [[3.5, 2.7], 1],
+    [[2.7, 5.5], 0],
+    [[5.3, 6.6], 0],
+    [[1.3, 6.3], 0],
+    [[4.8, 5.8], 0],
+  ].forEach(([position, surface], index) => {
+    world.setEffect(index + 1, { effect, position, surface, rank: 3 });
+  });
+  return world;
+}
+
+/** Testkit's `moving_effects_world_scene`, with its last frame at clock 5,000. */
+export function movingEffectsWorld(renderer, textures) {
+  const world = effectsWorld(renderer, textures);
+  world.setEffect(3, null).setEffect(4, null).setEffect(5, null);
+  for (let step = 0; step <= 10; step += 1) {
+    if (step < 7) {
+      world.moveEffect(1, { position: [3.5, 1 + step * 0.3], height: step * 4 });
+    } else {
+      world.moveEffect(1, { position: [5.5, 3.5], surface: 0 });
+    }
+    world.moveEffect(2, { position: [1.25 + step * 0.5, 6.25] });
+    renderer.submitWorld(world, { clockMillis: 4_000 + step * 100 });
+  }
+  return world;
+}
+
+/** Testkit's `storey_cut_world_scene`: a house whose floors cut what is under them. */
+export function storeyCutWorld(renderer, textures) {
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [3.5, 3] },
+    clearColor: [0.05, 0.05, 0.08, 1],
+    groundRanks: 2,
+    cutAtFloors: true,
+  });
+  world.setLevel(1, { elevation: 40 });
+  world.setSurface(0, 1, { origin: [5, 1], width: 1, height: 3, values: [30, 30, 30] });
+  const ground = (id, tile, texture, more) =>
+    world.put({ id, tile, rank: 1, anchor: 'ground', texture: textures.get(texture), ...more });
+  for (let index = 0; index < 49; index += 1) {
+    ground(index + 1, [index % 7, Math.floor(index / 7)], GRASS);
+  }
+  for (let index = 0; index < 9; index += 1) {
+    ground(101 + index, [1 + (index % 3), 1 + Math.floor(index / 3)], SAND, { level: 1 });
+  }
+  for (let index = 0; index < 3; index += 1) {
+    ground(201 + index, [5, 1 + index], SAND, { surface: 1 });
+  }
+  const pillar = textures.get(PILLAR);
+  const glow = { color: [1, 0.75, 0.25, 0.5], radius: 6 };
+  const contact = { radius: 0.5, strength: 0.75 };
+  world.put(standing(301, [3, 3], pillar, { scale: [1, 2], glow, contact }));
+  world.put(standing(302, [2, 3], pillar, { scale: [2, 2], rotation: 15 }));
+  world.put(standing(303, [3, 1], pillar, { footprint: [2, 2], scale: [4, 2] }));
+  world.put(standing(304, [5, 2], pillar));
+  world.put(standing(305, [2, 2], pillar, { level: 1 }));
+  world.put(standing(306, [5, 5], pillar, { scale: [1, 2] }));
+  const stone = textures.get(STONE);
+  const uvs = [
+    [0, 1],
+    [1, 1],
+    [1, 0],
+    [0, 0],
+  ];
+  // prettier-ignore
+  const faces = [
+    [[0, 1, 0], [1, 1, 0], [1, 1, 52], [0, 1, 52]],
+    [[1, 1, 0], [1, 0, 0], [1, 0, 52], [1, 1, 52]],
+    [[0, 0, 52], [1, 0, 52], [1, 1, 52], [0, 1, 52]],
+  ].map((corners) => ({ texture: stone, corners, uvs }));
+  world.put(standing(307, [1, 3], pillar, { faces, texture: undefined }));
+  return world;
+}
+
 /** Testkit's `lit_world_scene`: a garden at night around a lit room. */
 export function litWorld(renderer, textures) {
   const world = renderer.world({

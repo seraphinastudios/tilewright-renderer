@@ -5,8 +5,10 @@
 //! instead of one upright picture.
 
 use crate::{
-    Anchor, AnimationFrame, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX, Sight,
-    SlopeLight, TextureRef, WorldObject, WorldView, finite, light::TILE_OFFSET, span_of,
+    Anchor, AnimationFrame, Cutter, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX,
+    Sight, SlopeLight, TextureRef, WorldObject, WorldView, finite,
+    light::{Part, TILE_OFFSET, within_storey},
+    span_of,
 };
 use tilewright_scene::{MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, SceneLimits, TextureRect};
 
@@ -68,6 +70,10 @@ pub struct ObjectFace {
     /// tiles less known, as it does on the ground there. The object as a whole
     /// is still hidden while its own front tile is unseen.
     pub light_tile: [i8; 2],
+    /// It is the top of a wall. The higher it lies in its storey, the less the
+    /// walls of its own level shade it from the sky: at the storey's top, not at
+    /// all. Shapes mark the tops of their walls.
+    pub wall_top: bool,
 }
 
 impl ObjectFace {
@@ -179,7 +185,12 @@ impl Projector {
 
     /// Emits an object's faces in the order it lists them. As
     /// [`Self::emit`] otherwise.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::too_many_arguments,
+        clippy::too_many_lines
+    )]
     pub(crate) fn emit_object_faces(
         &self,
         view: &WorldView,
@@ -187,6 +198,7 @@ impl Projector {
         painter_order: u32,
         repeat: bool,
         sight: Sight,
+        mut cutter: Option<&mut Cutter<'_>>,
         mut quads: Option<&mut Vec<Quad>>,
     ) -> Result<u64, Error> {
         let mut samples = 0_u64;
@@ -247,11 +259,17 @@ impl Projector {
                     ]
                 }),
             );
-            if let Some(light) = &mut light
+            if face.wall_top {
+                if let Some(light) = &mut light
+                    && within_storey(light, &self.tall)
+                {
+                    light.level += Part::Tops as u16;
+                }
+            } else if let Some(light) = &mut light
                 && self.lighting.is_some_and(|lighting| lighting.facing)
                 && let Some(axis) = face.outward()
             {
-                light.level |= 1;
+                light.level += Part::Faced as u16;
                 let first = [0, 1].map(|axis| f32::from(light.tiles[axis]) - TILE_OFFSET as f32);
                 for at in &mut light.at {
                     // Off the edge that `edge_samples` keeps this light at.
@@ -279,7 +297,8 @@ impl Projector {
                 light,
                 ..base
             };
-            samples = samples.saturating_add(self.push(
+            samples = samples.saturating_add(self.push_part(
+                cutter.as_deref_mut(),
                 quads.as_deref_mut(),
                 quad,
                 corners,

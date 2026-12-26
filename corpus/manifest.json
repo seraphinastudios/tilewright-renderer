@@ -386,6 +386,94 @@
       }
     },
     {
+      "name": "world-effects",
+      "width": 288,
+      "height": 224,
+      "clock_millis": 5000,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 352,
+        "resource_requests": 4,
+        "uploaded_bytes": 11792,
+        "vertex_count": 2112,
+        "vertex_allocation_bytes": 245760,
+        "target_allocation_bytes": 709632
+      },
+      "digests": {
+        "rgba8": "6a483ef4793a57fee972cf0ca5f1c9bef2ec967505191dce15c40f60e52deaac",
+        "semantic_u32le": "0ad1e32ac65aacb2efbb3d2897eca054bc9c24aefc2f538e17e84393250cbde4",
+        "depth_i16le": "dbb6e7f7bfe125f92b8524118352a89f1902feab6f32033cc54aeefd6531384d",
+        "coverage_u8": "f4990cfbfdb3bfa09434f4328fdb1b43d147bf70c45a093ae980fe05e37b9d63"
+      }
+    },
+    {
+      "name": "world-moving-effects",
+      "width": 288,
+      "height": 224,
+      "clock_millis": 5000,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 352,
+        "resource_requests": 4,
+        "uploaded_bytes": 11792,
+        "vertex_count": 2112,
+        "vertex_allocation_bytes": 239872,
+        "target_allocation_bytes": 709632
+      },
+      "digests": {
+        "rgba8": "51f3b9093517309a731cb0a1f316cd931d8ec461b753e70eac06626b85d3d195",
+        "semantic_u32le": "0ad1e32ac65aacb2efbb3d2897eca054bc9c24aefc2f538e17e84393250cbde4",
+        "depth_i16le": "dbb6e7f7bfe125f92b8524118352a89f1902feab6f32033cc54aeefd6531384d",
+        "coverage_u8": "f4990cfbfdb3bfa09434f4328fdb1b43d147bf70c45a093ae980fe05e37b9d63"
+      }
+    },
+    {
+      "name": "world-large-art",
+      "width": 320,
+      "height": 224,
+      "clock_millis": 0,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 102,
+        "resource_requests": 3,
+        "uploaded_bytes": 8000,
+        "vertex_count": 612,
+        "vertex_allocation_bytes": 68544,
+        "target_allocation_bytes": 788480
+      },
+      "digests": {
+        "rgba8": "6c70a29b9f348432d492d99b6b323d0ccbd6fb10ab79997ad71eadcc2470d14a",
+        "semantic_u32le": "6fbce3ad5969be39f813f3fd37f6d86bebc0f7075d6669414a863eb186fd857a",
+        "depth_i16le": "88d94c791d61e1c072baa2d3466fe76bc0b561439b056e31780a1e1e9b150d8c",
+        "coverage_u8": "bacfff097342bcc2450cbdbbe499947096283de592c945c366443da7f3e0f38a"
+      }
+    },
+    {
+      "name": "world-storey-cut",
+      "width": 256,
+      "height": 192,
+      "clock_millis": 0,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 500000,
+        "quad_count": 101,
+        "resource_requests": 4,
+        "uploaded_bytes": 12416,
+        "vertex_count": 606,
+        "vertex_allocation_bytes": 67872,
+        "target_allocation_bytes": 540672
+      },
+      "digests": {
+        "rgba8": "75d2d7a3b8774612c78bcc853bfb5b6f44e000f8802edfaf7bd449d49469754d",
+        "semantic_u32le": "9ffafab11f828f88bf2b00c441afaceff6c8ce9e5d7daa91dc947c6e0c02c0a1",
+        "depth_i16le": "60a59da1bf60442faee9dccc90c0781973398504f484e82fd186f26a260ef79e",
+        "coverage_u8": "5a9439466cdfe2407b0bbe4ad1f528702abfa514424d97e5758b37978b4087c4"
+      }
+    },
+    {
       "name": "world-light",
       "width": 256,
       "height": 192,

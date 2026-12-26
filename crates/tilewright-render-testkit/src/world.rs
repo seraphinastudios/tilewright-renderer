@@ -374,6 +374,7 @@ pub(crate) fn iso_world_view(width: u32, height: u32) -> WorldView {
         ground_layer_ranks: 3,
         levels: BTreeMap::new(),
         surfaces: BTreeMap::new(),
+        cut_at_floors: false,
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
@@ -386,6 +387,8 @@ pub(crate) fn iso_world_view(width: u32, height: u32) -> WorldView {
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }
@@ -462,6 +465,7 @@ pub fn top_down_world_scene(
         ground_layer_ranks: 3,
         levels: BTreeMap::new(),
         surfaces: BTreeMap::new(),
+        cut_at_floors: false,
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
@@ -474,6 +478,8 @@ pub fn top_down_world_scene(
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
@@ -608,6 +614,7 @@ pub(crate) fn levels_world_view(width: u32, height: u32) -> WorldView {
                 heights: HeightField::empty(),
             }),
         )]),
+        cut_at_floors: false,
         cutaway: Some(Cutaway {
             tile: [5, 4],
             level: 0,
@@ -624,6 +631,8 @@ pub(crate) fn levels_world_view(width: u32, height: u32) -> WorldView {
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }
@@ -710,6 +719,7 @@ pub fn terrain_world_scene(
         ground_layer_ranks: 2,
         levels: BTreeMap::new(),
         surfaces: BTreeMap::new(),
+        cut_at_floors: false,
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: FogStyle::default(),
@@ -722,6 +732,8 @@ pub fn terrain_world_scene(
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: SlopeLight {
             strength: 0.75,
             ..SlopeLight::default()
@@ -913,6 +925,7 @@ pub fn faces_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewri
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: [0, 0],
+        wall_top: false,
     };
     let south = ObjectFace {
         light_tile: [0, 1],
@@ -1306,6 +1319,8 @@ pub(crate) fn lit_world_view(width: u32, height: u32) -> WorldView {
     };
     let (side, origin) = (9, 0);
     WorldView {
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         revision: 1,
         clock_millis: 700,
         camera: Camera {
@@ -1331,6 +1346,7 @@ pub(crate) fn lit_world_view(width: u32, height: u32) -> WorldView {
                 heights: HeightField::empty(),
             }),
         )]),
+        cut_at_floors: false,
         cutaway: None,
         fog: BTreeMap::from([(
             0,
@@ -1556,6 +1572,7 @@ pub fn ground_grid_view(
         ground_layer_ranks: 1,
         levels: BTreeMap::new(),
         surfaces: BTreeMap::new(),
+        cut_at_floors: false,
         cutaway: None,
         fog: BTreeMap::new(),
         fog_style: tilewright_render_world::FogStyle::default(),
@@ -1568,6 +1585,8 @@ pub fn ground_grid_view(
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
+        effects: BTreeMap::new(),
+        effect_style: tilewright_render_world::EffectStyle::default(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
@@ -1757,6 +1776,7 @@ mod tests {
                     shade: [1.0; 4],
                     alpha: 1.0,
                     light_tile: [0, 0],
+                    wall_top: false,
                 }],
                 ..WorldObject::new(SemanticId(1), [3, 3], 3, Anchor::Standing, half_art)
             }];
