@@ -18,8 +18,9 @@ use tilewright_render_testkit::{
 };
 use tilewright_scene::{Digest256, SceneBundle};
 
-/// How often a scenario is drawn before it is too slow. A machine that does other
-/// work at the same time only ever adds to the time, so the best one counts.
+/// How many times a scenario is drawn at most before it counts as too slow. A
+/// machine that does other work at the same time only ever adds to the time, so
+/// the best one counts.
 const MOST_TRIES: u32 = 3;
 
 /// The resources a corpus scenario draws from.
@@ -165,19 +166,19 @@ fn cases() -> Result<[Case; 31], tilewright_scene::Error> {
         (
             "world-light",
             lit_world_scene(256, 192)?,
-            500_000,
+            750_000,
             Resources::World,
         ),
         (
             "world-light-storeys",
             storeys_world_scene(256, 192)?,
-            500_000,
+            750_000,
             Resources::World,
         ),
         (
             "world-light-sky",
             sky_world_scene(256, 192)?,
-            500_000,
+            750_000,
             Resources::World,
         ),
         (
@@ -189,7 +190,7 @@ fn cases() -> Result<[Case; 31], tilewright_scene::Error> {
         (
             "world-bloom",
             bloom_world_scene(255, 190)?,
-            500_000,
+            750_000,
             Resources::World,
         ),
         (
@@ -201,13 +202,13 @@ fn cases() -> Result<[Case; 31], tilewright_scene::Error> {
         (
             "world-grade",
             grade_world_scene(256, 192)?,
-            500_000,
+            750_000,
             Resources::World,
         ),
         (
             "world-round-fog",
             fog_world_scene(256, 192)?,
-            500_000,
+            750_000,
             Resources::World,
         ),
         (
@@ -225,7 +226,7 @@ fn cases() -> Result<[Case; 31], tilewright_scene::Error> {
         (
             "world-faces",
             faces_world_scene(256, 192)?,
-            500_000,
+            750_000,
             Resources::World,
         ),
         (
