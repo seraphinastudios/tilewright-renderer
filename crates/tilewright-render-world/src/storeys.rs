@@ -764,8 +764,7 @@ impl Projector {
                 most.quads = most.quads.max(cutter.pieces);
             }
             let draws = self.draws(object);
-            let sampled = Self::sampled_draws(self.repeats(object), object);
-            most.samples = most.samples.saturating_mul(sampled);
+            most.samples = self.all_samples(object, most.samples);
             // Last pixels neither repeat nor show through.
             if shown.is_none() {
                 most.quads *= draws;

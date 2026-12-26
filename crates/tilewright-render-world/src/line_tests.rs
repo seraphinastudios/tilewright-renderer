@@ -4,10 +4,12 @@
 #![allow(clippy::float_cmp)]
 
 use super::{
-    Anchor, Animation, Error, HeightField, HiddenLine, Lighting, MAXIMUM_LINE_WIDTH, ObjectFace,
-    RetainedWorld, UpdateError, WorldObject, WorldUpdate, WorldView, compile,
+    Anchor, Animation, Error, FogField, HeightField, HiddenLine, Lighting, MAXIMUM_LINE_WIDTH,
+    ObjectFace, RetainedWorld, UpdateError, Visibility, WorldObject, WorldUpdate, WorldView,
+    compile,
     tests::{iso_view, texture},
 };
+use std::sync::Arc;
 use tilewright_scene::{EdgeLine, Quad, Reveal, SceneBundle, SceneLimits, SemanticId};
 
 const LINE: HiddenLine = HiddenLine {
@@ -109,6 +111,17 @@ fn lines_are_whole_pixels_thick_whatever_the_scale() {
     });
     object.animation = Animation::still(texture(2, 4, 4));
     assert_eq!(copy(&view(vec![object])).1.step_uv, [1.0, 1.0]);
+    // Of the frame that shows, which another size of art follows.
+    let mut object = person();
+    object.animation = Animation::uniform([texture(2, 20, 40), texture(3, 10, 80)], 100, 0);
+    let mut view = view(vec![object]);
+    for (clock, step) in [
+        (0, [1.0 / 20.0, 1.0 / 40.0]),
+        (100, [1.0 / 10.0, 1.0 / 80.0]),
+    ] {
+        view.clock_millis = clock;
+        assert_eq!(copy(&view).1.step_uv, step, "at {clock} ms");
+    }
 }
 
 #[test]
@@ -130,6 +143,42 @@ fn lines_fade_with_the_object_and_keep_their_colours() {
         view.lighting = Some(Lighting::default());
         let (quad, line) = copy(&view);
         assert_eq!((line.light, quad.light.is_some()), (light, lit));
+    }
+}
+
+/// The lines take the fog's tint themselves where no light brings it, but not its
+/// greyscale.
+#[test]
+fn lines_take_their_share_of_the_fog() {
+    for (lit, emissive, light, red) in [
+        (false, false, 0.0, 1.0),
+        (false, false, 0.5, 0.75),
+        (false, false, 1.0, 0.5),
+        (true, true, 1.0, 0.5),
+        (true, false, 1.0, 1.0),
+    ] {
+        let mut view = view(vec![WorldObject {
+            hidden_line: Some(HiddenLine { light, ..LINE }),
+            emissive,
+            ..person()
+        }]);
+        view.lighting = lit.then(Lighting::default);
+        view.fog_style.tint = [0.5, 1.0, 1.0];
+        view.fog_style.grayscale = 1.0;
+        let fog = FogField {
+            origin: [0, 0],
+            width: 1,
+            height: 1,
+            tiles: vec![Visibility::Remembered],
+        };
+        view.fog.insert(0, Arc::new(fog));
+        let (quad, line) = copy(&view);
+        assert_eq!(
+            line.color,
+            [red, 0.5, 0.25, 1.0],
+            "{lit} {emissive} {light}"
+        );
+        assert_eq!(quad.light.is_some(), lit && !emissive);
     }
 }
 
@@ -206,13 +255,19 @@ fn charge(view: &WorldView) -> u64 {
 }
 
 /// The art takes one sample a pixel, and the copy 25, or 9 without an inner
-/// line; in view or not.
+/// line; in view or not. Art drawn twice has one copy.
 #[test]
 fn every_sample_of_a_line_is_charged_ahead() {
     let box_of_art = 21 * 41;
-    for (inner, samples) in [(LINE.inner, 26), ([0.0; 4], 10)] {
+    for (inner, double_draw, samples) in [
+        (LINE.inner, false, 26),
+        ([0.0; 4], false, 10),
+        (LINE.inner, true, 27),
+        ([0.0; 4], true, 11),
+    ] {
         let mut view = view(vec![WorldObject {
             hidden_line: Some(HiddenLine { inner, ..LINE }),
+            double_draw,
             ..person()
         }]);
         assert_eq!(charge(&view), box_of_art * samples);
@@ -224,6 +279,14 @@ fn every_sample_of_a_line_is_charged_ahead() {
     }
     let plain = view(vec![art(1, 20, 40)]);
     assert_eq!(charge(&plain), box_of_art);
+    // The same for art in strips.
+    let mut long = view(vec![WorldObject {
+        footprint: [5, 1],
+        ..art(1, 200, 60)
+    }]);
+    let strips = charge(&long);
+    long.objects[0].hidden_line = Some(LINE);
+    assert_eq!(charge(&long), strips * 26);
     let limits = |maximum_quads| SceneLimits {
         maximum_quads,
         ..SceneLimits::default()

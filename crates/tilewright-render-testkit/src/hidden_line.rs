@@ -689,6 +689,12 @@ mod tests {
             beside += usize::from(body[at] != b'p' && matches!(letter, b'L' | b'i'));
         }
         assert!(beside > 20, "{beside}");
+        // Somebody faded out hides no part of the one behind.
+        let faded = WorldObject {
+            alpha: 0.0,
+            ..front.clone()
+        };
+        assert_eq!(only(&[&behind, &faded, &wall]), second);
         // Neither covers the other, as both have lines.
         assert!(lines(&told(&street, 1.0, &[behind, front])).is_empty());
     }

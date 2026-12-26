@@ -659,9 +659,9 @@ pub struct WorldObject {
     /// the [`Cutaway`] opens or the fog hides. Where several such objects are
     /// covered, only the front one shows, and none shows through another in
     /// sight. Clicks still pick what covers it. Art whose `alpha`, times the
-    /// opacity of its cutaway, is below 0.5 does not count as a cover, but the
-    /// translucent parts of a texture do, and neither does art that does not
-    /// [`hide`](Self::hides).
+    /// opacity of its cutaway, is below 0.5 does not count as a cover, and
+    /// neither does art that does not [`hide`](Self::hides), but the
+    /// translucent parts of a texture do.
     pub show_through: f32,
     /// Shows lines along the edge of standing art where other art covers it, in
     /// place of the art itself. All that `show_through` says holds for them too,
@@ -702,8 +702,8 @@ pub struct HiddenLine {
     /// of the world, whatever the object's `scale`. It is rounded to whole
     /// pixels of the screen and is at least one.
     pub width: f32,
-    /// How much of the light and the fog on the object the lines take, from 0,
-    /// where they shine, to 1, where they are lit as the art is.
+    /// How much of the light on the object and of the fog's tint the lines take,
+    /// from 0, where they shine, to 1. The fog's greyscale does not change them.
     pub light: f32,
 }
 
@@ -1449,15 +1449,20 @@ fn emit_scene(
             _ => make(&projector, &mut quads)?,
         };
         if counts {
-            let draws = Projector::sampled_draws(projector.repeats(object), object);
-            raster_samples =
-                raster_samples.saturating_add(samples.unwrap_or(0).saturating_mul(draws));
+            let samples = projector.all_samples(object, samples.unwrap_or(0));
+            raster_samples = raster_samples.saturating_add(samples);
             if raster_samples > limits.maximum_raster_samples {
                 return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
             }
         }
-        // Art the cutaway opens is itself in the way.
-        if object.shows_covered() && !draw.repeat && !last_pixels && !sight.cut {
+        // Art the cutaway opens is itself in the way. Lines without alpha would
+        // still mark their pixels, and so hide those of others.
+        if object.shows_covered()
+            && object.alpha > 0.0
+            && !draw.repeat
+            && !last_pixels
+            && !sight.cut
+        {
             let line = if let Some(line) = object.hidden_line
                 && quads.len() > first
             {
@@ -2780,10 +2785,15 @@ impl Projector {
         1 + usize::from(self.repeats(object)) + usize::from(object.shows_covered())
     }
 
-    /// The same for its raster samples, but for those of a copy that draws
-    /// lines: [`Self::emit`] counts them in.
-    fn sampled_draws(repeats: bool, object: &WorldObject) -> u64 {
-        1 + u64::from(repeats) + u64::from(object.show_through > 0.0)
+    /// The raster samples of all of an object's draws, from what [`Self::emit`]
+    /// counts for the first. That has the lines of its copy in it, which a
+    /// second draw does not have. Nothing drawn twice has a glow, whose samples
+    /// would have to be told apart.
+    fn all_samples(&self, object: &WorldObject, first: u64) -> u64 {
+        let of_line = object.hidden_line.map_or(0, HiddenLine::samples_per_pixel);
+        let second = u64::from(self.repeats(object)) * first.div_ceil(1 + of_line);
+        let shown_through = u64::from(object.show_through > 0.0) * first;
+        first.saturating_add(second).saturating_add(shown_through)
     }
 
     /// Whether standing art takes its light along two sides of its tiles,
