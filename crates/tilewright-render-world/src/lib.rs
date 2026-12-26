@@ -61,7 +61,7 @@ use large::{AllStrips, Part};
 use levels::{cut_away, levels_ok, sight_ok};
 use light::{LightCache, TILE_OFFSET, level_name, light_ok, light_quads};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     sync::Arc,
 };
@@ -69,9 +69,10 @@ use storeys::{Charges, Cut, Cuts, Cutter, Floors};
 use surfaces::{SurfaceKey, Terrain};
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
-    Bloom, Digest256, EdgeLine, GLOW_SAMPLES_PER_PIXEL, Glow, Grade, Layer, MAXIMUM_BLOOM_RADIUS,
-    MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad, QuadLight, QuadWater, ResourceId, Reveal,
-    Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect, Viewport, WATER_REPEAT,
+    Bloom, Digest256, EdgeLine, GLOW_SAMPLES_PER_PIXEL, Glow, Grade, Layer, LinePlace,
+    MAXIMUM_BLOOM_RADIUS, MAXIMUM_SCENE_LINES, MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad,
+    QuadLight, QuadWater, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits, SceneTables,
+    SemanticId, TextureRect, Viewport, WATER_REPEAT,
 };
 
 /// Most frames one animation may list.
@@ -719,6 +720,17 @@ impl Default for HiddenLine {
 }
 
 impl HiddenLine {
+    /// Most samples a pixel of the copy takes that draws it.
+    fn samples_per_pixel(self) -> u64 {
+        let line = EdgeLine {
+            color: self.color,
+            inner: self.inner,
+            step_uv: [1.0; 2],
+            light: self.light,
+        };
+        line.samples_per_pixel()
+    }
+
     fn valid(&self) -> bool {
         unit(&self.color)
             && unit(&self.inner)
@@ -1303,6 +1315,9 @@ fn emit_scene(
     }));
     // Copies of art that shows through what covers it.
     let mut copies = Vec::new();
+    // The lines that copies draw, and where those of each object are.
+    let mut lines = Vec::new();
+    let mut lines_at: HashMap<usize, LinePlace> = HashMap::new();
     // Running sums of one animation's frame durations, reused by every
     // object, so choosing a frame allocates nothing once it has grown.
     let mut ends: Vec<u64> = Vec::new();
@@ -1443,18 +1458,28 @@ fn emit_scene(
         }
         // Art the cutaway opens is itself in the way.
         if object.shows_covered() && !draw.repeat && !last_pixels && !sight.cut {
+            let line = if let Some(line) = object.hidden_line
+                && quads.len() > first
+            {
+                let place = if let Some(place) = lines_at.get(&index) {
+                    *place
+                } else {
+                    let frame = object.animation.frames[shown];
+                    let place = LinePlace::new(lines.len()).ok_or(TOO_MANY_LINES)?;
+                    lines.push(projector.edge_line(object, line, frame, sight));
+                    lines_at.insert(index, place);
+                    place
+                };
+                Some((place, line.light))
+            } else {
+                None
+            };
             copies.extend(
                 quads[first..]
                     .iter()
                     .filter(|quad| quad.reveal == Reveal::Seen)
-                    .map(|quad| shown_through(quad, object.show_through, entries.len())),
+                    .map(|quad| shown_through(quad, object.show_through, line, entries.len())),
             );
-        }
-        if object.hidden_line.is_some() {
-            // Only the copies draw it.
-            for quad in &mut quads[first..] {
-                quad.line = None;
-            }
         }
         if quads.len() + copies.len() > limits.maximum_quads {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
@@ -1478,12 +1503,17 @@ fn emit_scene(
         radius: (bloom.radius * view.camera.zoom).min(MAXIMUM_BLOOM_RADIUS),
         ..bloom
     });
-    SceneBundle::from_lit_quads(
+    let tables = SceneTables {
+        light,
+        lines,
+        ..SceneTables::default()
+    };
+    SceneBundle::from_tables(
         view.revision,
         view.clock_millis,
         viewport,
         view.clear_color,
-        light,
+        tables,
         quads,
         limits,
     )
@@ -1587,10 +1617,11 @@ impl Making<'_> {
     }
 }
 
-/// The copy of a quad that shows where other art covers it. Copies draw after
+/// The copy of a quad that shows where other art covers it, or the lines at this
+/// place, which take this share of its light. Copies draw after
 /// all of a view's `draws`, front ones first: the first one at a pixel keeps
 /// the others out.
-fn shown_through(quad: &Quad, strength: f32, draws: usize) -> Quad {
+fn shown_through(quad: &Quad, strength: f32, line: Option<(LinePlace, f32)>, draws: usize) -> Quad {
     let [red, green, blue, alpha] = quad.color;
     // Draws count at most twice the quad limit, which fits.
     let last = u32::try_from(draws.saturating_mul(2)).unwrap_or(u32::MAX);
@@ -1602,13 +1633,14 @@ fn shown_through(quad: &Quad, strength: f32, draws: usize) -> Quad {
         pickable: false,
         ..*quad
     };
-    let Some(line) = quad.line else {
+    let Some((place, light)) = line else {
         return copy;
     };
     Quad {
         color: [1.0; 4],
         grayscale: 0.0,
-        light: quad.light.filter(|_| line.light > 0.0),
+        light: quad.light.filter(|_| light > 0.0),
+        line: Some(place),
         ..copy
     }
 }
@@ -1623,8 +1655,19 @@ fn whole_quads(view: &WorldView, objects: &[&WorldObject], projector: &Projector
     })
 }
 
+/// More objects have a hidden line than a scene has room for.
+const TOO_MANY_LINES: Error = Error::Scene(tilewright_scene::Error::TooManyLines);
+
+/// Whether a scene has room for the lines of all of them, in view or not. An
+/// object takes one place, however many quads draw it.
+fn lines_fit(objects: &[&WorldObject]) -> bool {
+    let lined = objects.iter().filter(|object| object.hidden_line.is_some());
+    lined.count() <= MAXIMUM_SCENE_LINES
+}
+
 /// Checks, before culling, that every quad the view's draws will emit fits
-/// the quad budget and that all its frames name few enough textures.
+/// the quad budget, that a scene has room for the lines of every object, and
+/// that all its frames name few enough textures.
 fn check_emission(
     view: &WorldView,
     objects: &[&WorldObject],
@@ -1634,6 +1677,9 @@ fn check_emission(
     let quads = whole_quads(view, objects, projector);
     if quads > limits.maximum_quads {
         return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+    }
+    if !lines_fit(objects) {
+        return Err(TOO_MANY_LINES);
     }
     // Every texture any frame may show counts, so which ones survive culling
     // or the clock cannot change whether the scene fits every renderer.
@@ -2672,18 +2718,14 @@ impl Projector {
             } else {
                 Reveal::Aside
             },
-            line: object
-                .hidden_line
-                .filter(|_| !repeat)
-                .map(|line| self.edge_line(object, line, frame, sight)),
+            line: None,
             pickable: object.pickable && !repeat && !sight.cut,
             sampling: self.sampling,
             layer: Layer::World,
         }
     }
 
-    /// The lines of an object's art in this frame. They stay on the art's own
-    /// quad until its copy takes them, so that its samples count them.
+    /// The lines of an object's art in this frame.
     #[allow(clippy::cast_possible_truncation)]
     fn edge_line(
         &self,
@@ -2738,8 +2780,8 @@ impl Projector {
         1 + usize::from(self.repeats(object)) + usize::from(object.shows_covered())
     }
 
-    /// The same for its raster samples. Those of a quad with lines are in its
-    /// own, see [`samples_per_pixel`].
+    /// The same for its raster samples, but for those of a copy that draws
+    /// lines: [`Self::emit`] counts them in.
     fn sampled_draws(repeats: bool, object: &WorldObject) -> u64 {
         1 + u64::from(repeats) + u64::from(object.show_through > 0.0)
     }
@@ -2868,7 +2910,7 @@ impl Projector {
         {
             quads.push(quad);
         }
-        Ok(self.raster_estimate(span, skewed, &quad))
+        Ok(self.raster_estimate(span, skewed, quad.glow))
     }
 
     /// Adds the part of a quad that `cutter` leaves of it, or all of it without
@@ -2990,15 +3032,20 @@ impl Projector {
         let art_h = f64::from(frame_h);
         let pivot = frame.pivot_point();
         let mut samples = 0_u64;
+        // The art takes one a pixel, and a copy with its lines more.
+        let of_line = object.hidden_line.map_or(0, HiddenLine::samples_per_pixel);
         let mut push = |quad: Quad, corners: [[f64; 2]; 4], span: [f64; 2], skewed: bool| {
-            samples = samples.saturating_add(self.push_part(
+            let copied = quad.reveal == Reveal::Seen;
+            let own = self.push_part(
                 cutter.as_deref_mut(),
                 quads.as_deref_mut(),
                 quad,
                 corners,
                 span,
                 skewed,
-            )?);
+            )?;
+            let all = own.saturating_mul(if copied { 1 + of_line } else { 1 });
+            samples = samples.saturating_add(all);
             Ok(())
         };
         if object.anchor == Anchor::Ground {
@@ -3270,7 +3317,6 @@ impl Projector {
                     grayscale: 0.0,
                     spot: true,
                     reveal: Reveal::None,
-                    line: None,
                     pickable: false,
                     ..base
                 },
@@ -3370,7 +3416,6 @@ impl Projector {
                 }),
                 light: None,
                 reveal: Reveal::None,
-                line: None,
                 pickable: false,
                 ..base
             };
@@ -3526,14 +3571,20 @@ impl Projector {
         clippy::cast_sign_loss,
         clippy::manual_clamp
     )]
-    fn raster_estimate(&self, span: [f64; 2], skewed: bool, quad: &Quad) -> u64 {
+    fn raster_estimate(&self, span: [f64; 2], skewed: bool, glow: Option<Glow>) -> u64 {
         // Not `clamp`: its panic message formats floats, which adds 17 KB to
         // the browser bundle.
         let axis = |extent: f64, size: f64| (extent.ceil() + 1.0).max(0.0).min(size) as u64;
         let pixels = axis(span[0], self.viewport[0]) * axis(span[1], self.viewport[1]);
+        let per_pixel = match glow {
+            Some(glow) if glow.radius_uv.iter().any(|radius| *radius > 0.0) => {
+                GLOW_SAMPLES_PER_PIXEL
+            }
+            _ => 1,
+        };
         pixels
             .saturating_mul(1 + u64::from(skewed))
-            .saturating_mul(samples_per_pixel(quad))
+            .saturating_mul(per_pixel)
     }
 
     fn visible(&self, quad: &Quad) -> bool {
@@ -3552,18 +3603,6 @@ impl Projector {
             && f64::from(max_y) > 0.0
             && f64::from(min_x) < self.viewport[0]
             && f64::from(min_y) < self.viewport[1]
-    }
-}
-
-/// Texture samples a pixel of a quad takes, with those of the copy that draws
-/// its lines.
-fn samples_per_pixel(quad: &Quad) -> u64 {
-    match (quad.glow, quad.line) {
-        (Some(glow), _) if glow.radius_uv.iter().any(|radius| *radius > 0.0) => {
-            GLOW_SAMPLES_PER_PIXEL
-        }
-        (_, Some(line)) => 1 + line.samples_per_pixel(),
-        _ => 1,
     }
 }
 

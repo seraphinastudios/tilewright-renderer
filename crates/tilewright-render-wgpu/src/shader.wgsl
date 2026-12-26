@@ -232,14 +232,23 @@ fn edge_line(input: VertexOutput, uv: vec2<f32>, light: vec3<f32>) -> vec4<f32> 
     return bytes(vec4<f32>(lit, color.a) * 255.0) / 255.0;
 }
 
+// Drops a pixel that draws nothing, if it would leave a mark. Between its lines,
+// art leaves one without drawing, so edge_line does without this.
+fn marked(color: vec4<f32>) -> vec4<f32> {
+    if (MARKS && color.a == 0.0) {
+        discard;
+    }
+    return color;
+}
+
 // The quad's colour at a pixel, under light: red, green and blue brightness
 // and a greyscale amount, or 1, 1, 1, 0 for none.
 fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     let uv = pixel_uv(input);
-    if ((input.flags & FLAG_LINE) != 0u) {
-        return edge_line(input, uv, light.rgb);
-    }
-    if ((input.flags & FLAG_GLOW) != 0u) {
+    if ((input.flags & (FLAG_GLOW | FLAG_LINE)) != 0u) {
+        if ((input.flags & FLAG_LINE) != 0u) {
+            return edge_line(input, uv, light.rgb);
+        }
         var alpha = sample_inside(uv, input.frame).a;
         if (any(input.glow_radius > vec2<f32>(0.0))) {
             for (var index = 0u; index < 16u; index = index + 1u) {
@@ -248,7 +257,7 @@ fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
                 alpha = max(alpha, sample_inside(uv + direction * 0.5, input.frame).a);
             }
         }
-        return bytes(vec4<f32>(input.glow_color.rgb * 255.0, input.glow_color.a * alpha)) / 255.0;
+        return marked(bytes(vec4<f32>(input.glow_color.rgb * 255.0, input.glow_color.a * alpha)) / 255.0);
     }
     var output: vec4<f32>;
     if ((input.flags & FLAG_SPOT) != 0u) {
@@ -277,21 +286,12 @@ fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     }
     output = bytes(output);
     output = bytes(vec4<f32>(fma(output.rgb, vec3<f32>(1.0 - input.effect), output.bgr * input.effect), output.a));
-    return output / 255.0;
-}
-
-// Drops a pixel that draws nothing, if it would leave a mark. Between its
-// lines, art leaves one without drawing.
-fn marked(color: vec4<f32>, flags: u32) -> vec4<f32> {
-    if (MARKS && color.a == 0.0 && (flags & FLAG_LINE) == 0u) {
-        discard;
-    }
-    return color;
+    return marked(output / 255.0);
 }
 
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    return marked(colored(input, vec4<f32>(1.0, 1.0, 1.0, 0.0)), input.flags);
+    return colored(input, vec4<f32>(1.0, 1.0, 1.0, 0.0));
 }
 
 // Scenes with a light field draw through the entry points below, which add a
@@ -415,5 +415,5 @@ fn fragment_lit(input: LitVertexOutput) -> @location(0) vec4<f32> {
     plain.screen_rect = input.screen_rect;
     plain.uv_rect = input.uv_rect;
     plain.shade = input.shade;
-    return marked(colored(plain, light_at_point(input.light_at, input.light_tiles, input.light_layer)), plain.flags);
+    return colored(plain, light_at_point(input.light_at, input.light_tiles, input.light_layer));
 }

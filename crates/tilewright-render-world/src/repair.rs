@@ -7,7 +7,7 @@
 use crate::{
     Anchor, Cut, Entry, Order, Projector, WorldObject, WorldView, by_place, counted,
     large::{self, Part},
-    storeys, textures_of,
+    lines_fit, storeys, textures_of,
 };
 use std::sync::Arc;
 use tilewright_scene::{MAXIMUM_SCENE_TEXTURES, SceneLimits};
@@ -60,7 +60,7 @@ impl Order {
         changed: &[Changed],
         limits: SceneLimits,
     ) -> bool {
-        if counted(objects, limits).is_none() {
+        if counted(objects, limits).is_none() || !lines_fit(objects) {
             return false;
         }
         let projector = Projector::new(view, limits);

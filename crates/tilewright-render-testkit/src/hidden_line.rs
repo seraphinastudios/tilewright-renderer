@@ -420,7 +420,9 @@ mod tests {
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_resources::SMOOTH_SAMPLES;
     use tilewright_render_world::{Anchor, Animation, HiddenLine, WorldObject, WorldView, compile};
-    use tilewright_scene::{Quad, Reveal, Sampling, SceneBundle, SceneLimits, SemanticId};
+    use tilewright_scene::{
+        Quad, Reveal, Sampling, SceneBundle, SceneLimits, SceneTables, SemanticId,
+    };
 
     const SIDE: usize = 64;
     /// Red, with blue inside.
@@ -747,17 +749,26 @@ mod tests {
         assert_eq!(color(0.5), [159, 191, 223, 255]);
     }
 
+    /// What the scene's quads use.
+    fn tables(scene: &SceneBundle) -> SceneTables {
+        SceneTables {
+            light: scene.light().cloned(),
+            lines: scene.lines().to_vec(),
+            ..SceneTables::default()
+        }
+    }
+
     /// Only the copies, on nothing.
     fn copies(view: &WorldView, resources: &Arc<FakeResourceProvider>) -> Vec<[u8; 4]> {
         let scene = compile(view, SceneLimits::default()).unwrap();
         let quads = scene.quads().iter().copied();
         let quads = quads.filter(|quad| quad.reveal == Reveal::Copy);
-        let only = SceneBundle::from_lit_quads(
+        let only = SceneBundle::from_tables(
             1,
             0,
             scene.viewport(),
             [0.0; 4],
-            scene.light().cloned(),
+            tables(&scene),
             quads,
             SceneLimits::default(),
         );
@@ -835,12 +846,12 @@ mod tests {
             let is_line = |quad: &&Quad| quad.line.is_some();
             assert!(scene.quads().iter().any(|quad| is_line(&quad)), "{name}");
             let quads = scene.quads().iter().copied();
-            let without = SceneBundle::from_lit_quads(
+            let without = SceneBundle::from_tables(
                 1,
                 scene.clock_millis(),
                 scene.viewport(),
                 scene.clear_color(),
-                scene.light().cloned(),
+                tables(scene),
                 quads.filter(|quad| quad.line.is_none()),
                 SceneLimits::default(),
             );

@@ -5,7 +5,7 @@
 
 use super::{
     Anchor, Animation, Error, HeightField, HiddenLine, Lighting, MAXIMUM_LINE_WIDTH, ObjectFace,
-    WorldObject, WorldView, compile,
+    RetainedWorld, UpdateError, WorldObject, WorldUpdate, WorldView, compile,
     tests::{iso_view, texture},
 };
 use tilewright_scene::{EdgeLine, Quad, Reveal, SceneBundle, SceneLimits, SemanticId};
@@ -46,7 +46,7 @@ fn copy(view: &WorldView) -> (Quad, EdgeLine) {
         .copied()
         .collect();
     assert_eq!(copies.len(), 1);
-    (copies[0], copies[0].line.unwrap())
+    (copies[0], *scene.line_of(&copies[0]).unwrap())
 }
 
 #[test]
@@ -230,4 +230,132 @@ fn every_sample_of_a_line_is_charged_ahead() {
     };
     assert!(compile(&view(vec![person()]), limits(2)).is_ok());
     assert!(compile(&view(vec![person()]), limits(1)).is_err());
+}
+
+/// However many quads draw an object, its lines are in the scene once.
+#[test]
+fn each_object_has_its_lines_once() {
+    let long = WorldObject {
+        footprint: [5, 1],
+        tile: [1, 1],
+        hidden_line: Some(HiddenLine { width: 2.0, ..LINE }),
+        ..art(1, 200, 60)
+    };
+    let mut view = view(vec![long, person_at(2, [0, 0]), art(3, 20, 40)]);
+    view.lighting = Some(Lighting::default());
+    let scene = scene(&view);
+    let copies: Vec<_> = scene
+        .quads()
+        .iter()
+        .filter(|quad| quad.reveal == Reveal::Copy)
+        .collect();
+    let of = |id: u32| copies.iter().filter(move |quad| quad.semantic_id.0 == id);
+    assert!(of(1).count() > 1);
+    assert_eq!((of(2).count(), of(3).count()), (1, 0));
+    assert_eq!(scene.lines().len(), 2);
+    for (id, width, height, thick) in [(1, 200.0, 60.0, 2.0), (2, 20.0, 40.0, 1.0)] {
+        for quad in of(id) {
+            let step = [thick / width, thick / height];
+            assert_eq!(scene.line_of(quad).unwrap().step_uv, step, "{id}");
+        }
+    }
+}
+
+fn person_at(id: u32, tile: [i64; 2]) -> WorldObject {
+    WorldObject {
+        semantic_id: SemanticId(id),
+        tile,
+        ..person()
+    }
+}
+
+/// Lines change, come and go while nobody moves, in a world that keeps its
+/// quads.
+#[test]
+fn a_kept_world_follows_its_lines() {
+    let base = view(Vec::new());
+    let camera = base.camera;
+    let mut world = RetainedWorld::new(camera, SceneLimits::default());
+    let blue = HiddenLine {
+        color: [0.0, 0.0, 1.0, 1.0],
+        ..LINE
+    };
+    let shining = HiddenLine { light: 1.0, ..LINE };
+    let thick = HiddenLine { width: 3.0, ..LINE };
+    let mut update = WorldUpdate {
+        lighting: Some(Some(Lighting::default())),
+        ..WorldUpdate::default()
+    };
+    let at_home = |id: u32| person_at(id, [i64::from(id % 2), i64::from(id / 2)]);
+    for id in 1..=3 {
+        update.put(at_home(id));
+    }
+    world.frame(update, camera, 0).unwrap();
+    // Of the second and the first one: what is before them in the list moves.
+    let steps = [
+        (2, Some(blue)),
+        (1, None),
+        (2, Some(shining)),
+        (2, None),
+        (1, Some(thick)),
+        (2, Some(LINE)),
+        (3, None),
+    ];
+    let mut lines = [Some(LINE); 3];
+    let mut last = None;
+    for (id, line) in steps {
+        lines[id as usize - 1] = line;
+        let mut update = WorldUpdate::default();
+        update.put(WorldObject {
+            hidden_line: line,
+            ..at_home(id)
+        });
+        let changed = world.frame(update, camera, 0).unwrap();
+        let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+        assert!(changed == fresh, "{id}: {line:?}");
+        let again = world.frame(WorldUpdate::default(), camera, 0).unwrap();
+        let later = compile(&world.view(), SceneLimits::default()).unwrap();
+        assert!(again == later, "{id}: {line:?}, once more");
+        let shown = lines.iter().flatten().count();
+        assert_eq!(fresh.lines().len(), shown);
+        assert_ne!(
+            last.replace(fresh.lines().to_vec()),
+            Some(fresh.lines().to_vec())
+        );
+        for quad in fresh.quads() {
+            let own = lines[quad.semantic_id.0 as usize - 1];
+            let own = own.filter(|_| quad.reveal == Reveal::Copy);
+            let drawn = fresh.line_of(quad);
+            assert_eq!(drawn.map(|line| line.color), own.map(|line| line.color));
+        }
+    }
+}
+
+/// Whether they are in view or not, and in a new world or a changed one.
+#[test]
+fn a_view_has_room_for_so_many_lines() {
+    let limits = SceneLimits {
+        maximum_quads: 1 << 18,
+        maximum_raster_samples: u64::MAX,
+        ..SceneLimits::default()
+    };
+    let far = |id: u32| person_at(id, [500 + i64::from(id % 256), i64::from(id / 256)]);
+    let too_many = Error::Scene(tilewright_scene::Error::TooManyLines);
+    let mut update = WorldUpdate::default();
+    for id in 1..=65_535 {
+        update.put(far(id));
+    }
+    update.put(art(65_536, 20, 40));
+    let camera = view(Vec::new()).camera;
+    let mut world = RetainedWorld::new(camera, limits);
+    assert!(world.frame(update, camera, 0).is_ok());
+    let mut update = WorldUpdate::default();
+    update.put(person_at(65_536, [0, 0]));
+    assert_eq!(
+        world.frame(update, camera, 0),
+        Err(UpdateError::World(too_many))
+    );
+    let mut fresh = world.view();
+    fresh.objects.push(far(65_537));
+    assert_eq!(compile(&fresh, limits), Err(too_many));
 }

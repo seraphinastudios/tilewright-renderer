@@ -76,8 +76,8 @@ use tilewright_render_resources::{
     relief_bend, relief_lean, relief_part, sample_light, shade_quad_rgba8, vignette_rgba8,
 };
 use tilewright_scene::{
-    Digest256, Layer, LightField, Quad, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle,
-    SceneLimits, SemanticId, Sprite, TextureIdentity, TextureRect, Viewport,
+    Digest256, EdgeLine, Layer, LightField, Quad, QuadRelief, ResourceId, Reveal, Sampling,
+    SceneBundle, SceneLimits, SemanticId, Sprite, TextureIdentity, TextureRect, Viewport,
 };
 
 /// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
@@ -340,6 +340,7 @@ impl Renderer for ReferenceRenderer {
                 relief: relief
                     .as_ref()
                     .map(|(relief, map, part)| (*relief, map.as_ref(), *part)),
+                line: request.scene.line_of(quad),
                 field: request.scene.light().map(Arc::as_ref),
                 clock_millis: request.scene.clock_millis(),
             };
@@ -424,6 +425,7 @@ struct QuadArt<'a> {
     image: &'a Rgba8Image,
     frame: TextureRect,
     relief: Option<(&'a QuadRelief, &'a Rgba8Image, TextureRect)>,
+    line: Option<&'a EdgeLine>,
     field: Option<&'a LightField>,
     clock_millis: u64,
 }
@@ -432,7 +434,7 @@ impl QuadArt<'_> {
     /// What it draws at a texture coordinate: its colour and what its corners
     /// give there, or `None` for nothing, which leaves marks alone.
     fn drawn(&self, u: f32, v: f32, surface: Surface) -> Option<[u8; 4]> {
-        let Some(line) = &self.quad.line else {
+        let Some(line) = self.line else {
             let color = self.color(u, v, surface);
             return (color[3] != 0).then_some(color);
         };

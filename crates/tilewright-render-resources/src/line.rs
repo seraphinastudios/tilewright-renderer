@@ -77,3 +77,71 @@ pub fn line_rgba8(
     }
     Some(lit.map(|channel| (channel * 255.0).round().clamp(0.0, 255.0) as u8))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// Art that counts how often it is read.
+    struct Read {
+        side: u32,
+        pixels: Vec<u8>,
+        times: Cell<u64>,
+    }
+
+    impl Texels for Read {
+        fn width(&self) -> u32 {
+            self.side
+        }
+        fn height(&self) -> u32 {
+            self.side
+        }
+        fn pixels(&self) -> &[u8] {
+            self.times.set(self.times.get() + 1);
+            &self.pixels
+        }
+    }
+
+    /// How often the point in the middle of 11 × 11 texels reads this art.
+    fn reads(art: impl Fn(i32, i32) -> bool, inner: f32) -> u64 {
+        let texels = (-5..=5).flat_map(|y| (-5..=5).map(move |x| (x, y)));
+        let art = Read {
+            side: 11,
+            pixels: texels
+                .flat_map(|(x, y)| [255, 255, 255, if art(x, y) { 255 } else { 0 }])
+                .collect(),
+            times: Cell::new(0),
+        };
+        let line = EdgeLine {
+            color: [1.0; 4],
+            inner: [0.0, 0.0, 0.0, inner],
+            step_uv: [1.0 / 11.0; 2],
+            light: 0.0,
+        };
+        let frame = TextureRect {
+            x: 0,
+            y: 0,
+            width: 11,
+            height: 11,
+        };
+        let _ = line_rgba8(&art, frame, 0.5, 0.5, &line, [1.0; 4], Sampling::Nearest);
+        assert!(art.times.get() <= line.samples_per_pixel());
+        art.times.get()
+    }
+
+    /// What `EdgeLine::samples_per_pixel` counts can happen, but only in art
+    /// full of narrow gaps.
+    #[test]
+    fn a_pixel_takes_as_many_samples_as_it_counts_for() {
+        let gaps = |x: i32, y: i32| {
+            let [x, y] = [x.abs(), y.abs()];
+            matches!((x.min(y), x.max(y)), (0, 0 | 3 | 4) | (3, 3))
+        };
+        assert_eq!([reads(gaps, 1.0), reads(gaps, 0.0)], [25, 9]);
+        let whole = |_, _| true;
+        assert_eq!([reads(whole, 1.0), reads(whole, 0.0)], [13, 5]);
+        let none = |_, _| false;
+        assert_eq!([reads(none, 1.0), reads(none, 0.0)], [1, 1]);
+    }
+}

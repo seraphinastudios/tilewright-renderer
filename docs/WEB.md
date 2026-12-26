@@ -910,8 +910,9 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   pixels of the screen and at least one. `light` is how much of the light and fog on
   the object they take, from 0, where they shine, to 1. They lie on the art, so
   nothing appears around someone in plain sight. Each such object counts for 10
-  times the raster samples of its art, or 26 times with `inner`, wherever it is. Near
-  the limit, give it to fewer objects or raise `maximumRasterSamples`.
+  times the raster samples of its art, or 26 times with `inner`, wherever it is: the
+  most that drawing it can take if all of it is covered. Near the limit, give it to
+  fewer objects or raise `maximumRasterSamples`. A world takes at most 65,535 of them.
 - `hides: false` on a standing object keeps it from counting as a cover for either.
   Give it to grass, lamp posts and other small things: they hide nobody, but would
   show specks of who stands behind.

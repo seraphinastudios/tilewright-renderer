@@ -189,8 +189,12 @@ extra. In one with copies, the GPU keeps the marks in the stencil buffer.
 
 ### Lines instead of the art
 
-A copy with a `line`, an `EdgeLine`, draws one or two lines along the edge of its
-art, and not the art. `step_uv` is how thick each is, in texture coordinates of the
+A copy with a `line` draws one or two lines along the edge of its art, and not the
+art. The lines are an `EdgeLine` in `SceneTables::lines`, and `line` is a
+`LinePlace`, its place in that list. As for reliefs, several quads may name one entry,
+entries that no quad names are allowed, and quads joined from two scenes need their
+lists joined too. The list holds at most 65,535 entries, and no more than
+`maximum_quads`; a longer one is `Error::TooManyLines`. `step_uv` is how thick each is, in texture coordinates of the
 quad's frame. The art is there where its alpha is at least a half:
 
 - A point of the art is on the first line, in `color`, if the art is missing one
@@ -205,9 +209,14 @@ quad's frame. The art is there where its alpha is at least a half:
 The lines lie on the art, so nothing is drawn beyond its edge, and outside the
 frame there is no art, whatever the texture holds there. They keep their own colours: such
 a quad has a `color` and `shade` of 1 and no greyscale, water or relief. `light`
-says how much of the quad's light they take, from 0, where they shine, to 1. A pixel
-takes 9 texture samples, or 25 with an inner line, and counts as that many in
-`maximum_raster_samples`.
+says how much of the quad's light they take, from 0, where they shine, to 1.
+
+A pixel counts as 9 texture samples in `maximum_raster_samples`, or as 25 with an
+inner line. That is the most it can take: the art there, and two each way for the
+first line and in eight ways for the second. Most take fewer. The search stops at the
+first free way, a pixel without art takes 1, and one amid whole art takes 5, or 13 with
+an inner line. The rest is for art full of gaps too narrow for a line, which nothing
+rules out.
 
 ## Particles
 

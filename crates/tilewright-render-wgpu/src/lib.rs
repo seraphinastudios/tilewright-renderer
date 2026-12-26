@@ -2751,7 +2751,8 @@ fn vertices(
     for (quad, prepared) in scene.quads().iter().zip(prepared) {
         let z = depth_value(quad);
         let effect = effect_amount(quad, scene.clock_millis());
-        let (glow_color, glow_radius, mut flags) = match (quad.glow, quad.water, quad.line) {
+        let line = scene.line_of(quad);
+        let (glow_color, glow_radius, mut flags) = match (quad.glow, quad.water, line) {
             (Some(glow), ..) => (glow.color, [glow.radius_uv; 4], FLAG_GLOW),
             (None, None, Some(line)) => (line.color, [line.step_uv; 4], FLAG_LINE),
             (None, Some(water), _) => (
@@ -2761,7 +2762,7 @@ fn vertices(
             ),
             (None, None, None) => ([0.0; 4], [[0.0; 2]; 4], 0),
         };
-        let (color, grayscale) = quad.line.map_or((quad.color, quad.grayscale), |line| {
+        let (color, grayscale) = line.map_or((quad.color, quad.grayscale), |line| {
             (line.inner, line.light)
         });
         // Frames lie inside textures no larger than the device's 2D limit,

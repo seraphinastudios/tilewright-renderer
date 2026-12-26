@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-use crate::{Digest256, LightField, Quad, ResourceId, SceneBundle};
+use crate::{Digest256, EdgeLine, LightField, Quad, ResourceId, SceneBundle};
 use std::sync::Arc;
 
 /// The farthest place a [`QuadRelief`] may name, in tiles.
@@ -21,6 +21,9 @@ pub struct SceneTables {
     /// What [`Quad::relief`] names by its place in this list. Several quads
     /// may name one entry, and entries no quad names are allowed.
     pub reliefs: Vec<QuadRelief>,
+    /// What [`Quad::line`] names by its place in this list, in the same way. At
+    /// most [`crate::MAXIMUM_SCENE_LINES`].
+    pub lines: Vec<EdgeLine>,
 }
 
 /// A relief map over a quad's texture, and where the quad's light comes from.
@@ -169,8 +172,8 @@ mod tests {
             ..SceneLimits::default()
         };
         let tables = SceneTables {
-            light: None,
             reliefs,
+            ..SceneTables::default()
         };
         SceneBundle::from_tables(1, 0, viewport, [0.0; 4], tables, quads, limits)
     }
@@ -284,8 +287,8 @@ mod tests {
                 ..SceneLimits::default()
             };
             let tables = SceneTables {
-                light: None,
                 reliefs: vec![relief(); count],
+                ..SceneTables::default()
             };
             let quads = [at(None)];
             SceneBundle::from_tables(1, 0, sorted.viewport(), [0.0; 4], tables, quads, limits)
@@ -295,9 +298,8 @@ mod tests {
     }
 
     #[test]
-    fn quads_hold_only_the_place_of_their_relief() {
-        // 336 bytes, and 48 for the line that every quad has room for.
-        assert!(std::mem::size_of::<Quad>() <= 384);
+    fn quads_hold_only_the_places_of_their_relief_and_line() {
+        assert!(std::mem::size_of::<Quad>() <= 336);
     }
 
     #[test]

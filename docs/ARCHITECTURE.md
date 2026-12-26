@@ -229,9 +229,12 @@ between pixels has its quads made for that frame alone.
   texture's size, so it is the same on art with one or two texels to a pixel. It fades
   with the object's `alpha`, and its `light` sets its share of the object's light and
   fog. The edge is that of the whole art: cutting it into strips or at floors adds
-  no lines. Each pixel of the copy takes 9 samples, or 25 with the inner line. All
-  of them are charged for the whole object ahead of time, in view and covered or not, so
-  walking behind a house cannot exceed the limit.
+  no lines. Each pixel of the copy takes up to 9 samples, or 25 with the inner line. That
+  many are charged for the whole object ahead of time, in view and covered or not, so
+  walking behind a house cannot exceed the limit. The lines are made anew for every
+  frame, one entry of `SceneTables::lines` for each object that shows any, so kept quads
+  know nothing of them. A view has at most 65,535 objects with a hidden line, in view or
+  not.
 - **Faces.** A standing object can draw flat four-cornered faces in the world,
   such as the sides of a wall or a roof, instead of upright art. A corner is a
   point on the tile plane and a height in art pixels above the object's base,

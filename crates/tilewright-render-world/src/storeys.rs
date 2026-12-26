@@ -1095,9 +1095,9 @@ impl Projector {
                     for (index, (most, shape)) in most.iter_mut().zip(&shapes).enumerate() {
                         most.0 = most.0.max(pieces(shape));
                         most.1 = most.1.max(if index == 0 {
-                            self.rectangle_cost(shape, quad)
+                            self.rectangle_cost(shape, quad.glow)
                         } else {
-                            self.piece_cost(shape, quad)
+                            self.piece_cost(shape, quad.glow)
                         });
                     }
                 }
@@ -1113,25 +1113,25 @@ impl Projector {
     }
 
     /// The same as below for an upright rectangle, which only others cut.
-    fn rectangle_cost(&self, shape: &[Point], quad: &Quad) -> u64 {
+    fn rectangle_cost(&self, shape: &[Point], glow: Option<tilewright_scene::Glow>) -> u64 {
         if shape.is_empty() {
             return 0;
         }
         let corners: Vec<_> = shape.iter().map(|point| point.at).collect();
         let span = crate::span_of(&corners).map(|extent| extent + 1.0);
-        self.raster_estimate(span, false, quad)
+        self.raster_estimate(span, false, glow)
     }
 
     /// Raster samples a cut shape may cost wherever it lies: its box for every
     /// triangle, and for the two more that corners may add which a shift of
     /// less than a pixel brings out.
-    fn piece_cost(&self, shape: &[Point], quad: &Quad) -> u64 {
+    fn piece_cost(&self, shape: &[Point], glow: Option<tilewright_scene::Glow>) -> u64 {
         if shape.len() < 3 {
             return 0;
         }
         let corners: Vec<_> = shape.iter().map(|point| point.at).collect();
         let span = crate::span_of(&corners);
-        self.raster_estimate(span.map(|extent| extent + 1.0), true, quad)
+        self.raster_estimate(span.map(|extent| extent + 1.0), true, glow)
             .saturating_mul(pieces(shape) as u64 + 1)
     }
 }

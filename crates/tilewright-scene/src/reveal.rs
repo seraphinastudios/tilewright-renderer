@@ -1,7 +1,11 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-use crate::{Quad, valid_color};
+use crate::{Quad, SceneBundle, valid_color};
+use std::num::NonZeroU16;
+
+/// Most [`EdgeLine`]s that [`crate::SceneTables::lines`] may hold.
+pub const MAXIMUM_SCENE_LINES: usize = u16::MAX as usize;
 
 /// How a quad takes part in showing things through what is drawn over them.
 ///
@@ -35,6 +39,8 @@ pub enum Reveal {
 /// edge. A point that is not lies on the inner line if the same holds from two
 /// steps away, or from one step away along both axes. The rest of the art draws
 /// nothing, but marks its pixels, so that no other copy shows there.
+///
+/// A scene keeps them in a list of its own, see [`crate::SceneTables::lines`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeLine {
     /// Colour of the first line.
@@ -51,6 +57,11 @@ pub struct EdgeLine {
 impl EdgeLine {
     /// Most texture samples a pixel takes: the art there, two each way for the
     /// first line, and two in each of eight ways for the inner one.
+    ///
+    /// Few pixels take that many. One without art takes 1, and one amid whole art
+    /// takes one each way: 13, or 5 without an inner line. But next to gaps too
+    /// narrow for a line it takes a second one, and nothing keeps art from being
+    /// full of those.
     #[must_use]
     pub fn samples_per_pixel(&self) -> u64 {
         if self.inner[3] > 0.0 { 25 } else { 9 }
@@ -62,6 +73,44 @@ impl EdgeLine {
             && self.step_uv.iter().all(|step| *step > 0.0 && *step <= 1.0)
             && (0.0..=1.0).contains(&self.light)
     }
+}
+
+/// The place of an [`EdgeLine`] in [`crate::SceneTables::lines`]. It takes two
+/// bytes, so that quads without one are no larger for it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LinePlace(NonZeroU16);
+
+impl LinePlace {
+    /// The place with this index, or `None` if no list is that long.
+    #[must_use]
+    pub fn new(index: usize) -> Option<Self> {
+        let number = u16::try_from(index.checked_add(1)?).ok()?;
+        NonZeroU16::new(number).map(Self)
+    }
+
+    /// Its index in the list.
+    #[must_use]
+    pub fn index(self) -> usize {
+        usize::from(self.0.get()) - 1
+    }
+}
+
+impl SceneBundle {
+    /// The list [`Quad::line`] names entries of.
+    #[must_use]
+    pub fn lines(&self) -> &[EdgeLine] {
+        &self.lines
+    }
+
+    /// The lines that one of this scene's quads draws.
+    #[must_use]
+    pub fn line_of(&self, quad: &Quad) -> Option<&EdgeLine> {
+        line_entry(&self.lines, quad)
+    }
+}
+
+pub fn line_entry<'list>(lines: &'list [EdgeLine], quad: &Quad) -> Option<&'list EdgeLine> {
+    lines.get(quad.line?.index())
 }
 
 impl Quad {

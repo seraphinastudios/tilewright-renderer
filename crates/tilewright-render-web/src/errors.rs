@@ -103,6 +103,9 @@ impl From<UpdateError> for CodedError {
             UpdateError::World(WorldError::Scene(tilewright_scene::Error::LimitExceeded)) => {
                 Self::new("limit-exceeded", "the world exceeds a scene limit")
             }
+            UpdateError::World(
+                error @ WorldError::Scene(tilewright_scene::Error::TooManyLines),
+            ) => Self::new("limit-exceeded", error.to_string()),
             UpdateError::World(error) => Self::new("invalid-world", error.to_string()),
         }
     }
@@ -212,6 +215,11 @@ mod tests {
             ))
             .message(),
             "invalid-scene: DuplicateSemanticId"
+        );
+        let lines = tilewright_render_world::Error::Scene(tilewright_scene::Error::TooManyLines);
+        assert_eq!(
+            CodedError::from(tilewright_render_world::UpdateError::World(lines)).message(),
+            "limit-exceeded: a scene holds at most 65535 hidden lines"
         );
         assert_eq!(
             CodedError::from(TextureError::InvalidTexture).code,
