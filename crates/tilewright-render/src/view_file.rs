@@ -43,21 +43,25 @@ pub struct LoadedView {
     pub provider: Arc<FakeResourceProvider>,
 }
 
-type Result<T> = std::result::Result<T, String>;
+pub(crate) type Result<T> = std::result::Result<T, String>;
 
-fn field<'a>(object: &'a Map<String, Value>, key: &str, context: &str) -> Result<&'a Value> {
+pub(crate) fn field<'a>(
+    object: &'a Map<String, Value>,
+    key: &str,
+    context: &str,
+) -> Result<&'a Value> {
     object
         .get(key)
         .ok_or_else(|| format!("{context}: missing \"{key}\""))
 }
 
-fn as_object<'a>(value: &'a Value, context: &str) -> Result<&'a Map<String, Value>> {
+pub(crate) fn as_object<'a>(value: &'a Value, context: &str) -> Result<&'a Map<String, Value>> {
     value
         .as_object()
         .ok_or_else(|| format!("{context}: expected an object"))
 }
 
-fn number(value: &Value, context: &str) -> Result<f64> {
+pub(crate) fn number(value: &Value, context: &str) -> Result<f64> {
     value
         .as_f64()
         .filter(|number| number.is_finite())
@@ -77,7 +81,7 @@ fn integer(value: &Value, context: &str) -> Result<i64> {
 
 /// An integer of type `T`, read across the full signed and unsigned 64-bit
 /// range so `u64` identities above `i64::MAX` are accepted.
-fn bounded<T: TryFrom<i64> + TryFrom<u64>>(value: &Value, context: &str) -> Result<T> {
+pub(crate) fn bounded<T: TryFrom<i64> + TryFrom<u64>>(value: &Value, context: &str) -> Result<T> {
     let out_of_range = || format!("{context}: out of range");
     match value.as_u64() {
         Some(unsigned) => T::try_from(unsigned).map_err(|_| out_of_range()),
@@ -85,7 +89,7 @@ fn bounded<T: TryFrom<i64> + TryFrom<u64>>(value: &Value, context: &str) -> Resu
     }
 }
 
-fn optional<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+pub(crate) fn optional<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     object.get(key).filter(|value| !value.is_null())
 }
 
@@ -113,7 +117,11 @@ fn integers<const N: usize>(value: &Value, context: &str) -> Result<[i64; N]> {
     Ok(output)
 }
 
-fn reject_unknown(object: &Map<String, Value>, allowed: &[&str], context: &str) -> Result<()> {
+pub(crate) fn reject_unknown(
+    object: &Map<String, Value>,
+    allowed: &[&str],
+    context: &str,
+) -> Result<()> {
     match object.keys().find(|key| !allowed.contains(&key.as_str())) {
         Some(key) => Err(format!("{context}: unknown key \"{key}\"")),
         None => Ok(()),
@@ -124,7 +132,6 @@ fn reject_unknown(object: &Map<String, Value>, allowed: &[&str], context: &str) 
 /// without blocking on FIFOs or devices; its type and size are checked on
 /// that handle and the read stops after `maximum + 1` bytes, so the limit
 /// holds even if the file is replaced or grows while it is read.
-#[cfg(any(test, not(unix)))]
 pub(crate) fn read_bounded(path: &Path, maximum: u64) -> Result<Vec<u8>> {
     let file = open_nonblocking(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -149,7 +156,7 @@ fn read_handle(file: fs::File, maximum: u64, name: &str) -> Result<Vec<u8>> {
 }
 
 /// Opens a path for reading without waiting for a FIFO writer.
-#[cfg(all(test, unix))]
+#[cfg(unix)]
 fn open_nonblocking(path: &Path) -> std::io::Result<fs::File> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
@@ -190,6 +197,16 @@ pub(crate) fn json_values(bytes: &[u8]) -> usize {
         }
     }
     count
+}
+
+/// Parses a JSON document of a bounded number of values.
+pub(crate) fn strict_json(bytes: &[u8], context: &str) -> Result<Value> {
+    if json_values(bytes) > MAXIMUM_JSON_VALUES {
+        return Err(format!("{context} holds too many values"));
+    }
+    let Strict(value) = serde_json::from_slice(bytes)
+        .map_err(|error| format!("{context} is not valid JSON: {error}"))?;
+    Ok(value)
 }
 
 /// A JSON document parsed as a [`Value`], except that an object repeating a

@@ -11,6 +11,8 @@ mod figure_art;
 mod figure_tests;
 mod grade;
 mod line;
+mod model;
+mod model_pose;
 mod particles;
 mod relief;
 mod smooth;
@@ -25,6 +27,15 @@ pub use figure::{
 };
 pub use grade::{GradeMatrix, grade_rgba8};
 pub use line::line_rgba8;
+pub use model::{
+    BonePose, COARSEST_MODEL_GRID, FINEST_MODEL_GRID, Finish, GridBox, MAXIMUM_MODEL_BONES,
+    MAXIMUM_MODEL_BYTES, MAXIMUM_MODEL_LEVELS, MAXIMUM_MODEL_MOVEMENTS, MAXIMUM_MODEL_NAME_BYTES,
+    MAXIMUM_MODEL_POINTS, MAXIMUM_MODEL_POSES, MAXIMUM_MODEL_SURFACES, MAXIMUM_MODEL_TRIANGLES,
+    MAXIMUM_MOVEMENT_MILLIS, MAXIMUM_NAMED_POINTS, Model, ModelBone, ModelError, ModelFault,
+    ModelKind, ModelLevel, ModelParts, ModelPoint, ModelSurface, Movement, NamedPoint,
+    PointWeights, STRIDE_STEPS,
+};
+pub use model_pose::{BoneMatrix, ModelBox};
 pub use particles::{check_particle_frames, draw_particle_rgba8, particle_rgba8};
 pub use relief::{
     HeightRelief, NormalRelief, PLACE_STEPS, RELIEF_LEVEL, SHARE_STEPS, SHORT_PLACE, packed_way,

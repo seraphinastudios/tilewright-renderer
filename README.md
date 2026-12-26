@@ -81,6 +81,16 @@ cargo run --locked --package tilewright-render -- world view.json /tmp/ref.png -
 
 `--reference` renders with the CPU reference instead of the GPU.
 
+## Models
+
+`model` makes a [model file](docs/MODELS.md) from a `.glb` and a recipe. The
+renderer does not draw these files yet:
+
+```sh
+cargo run --locked --package tilewright-render -- model body.json person.glb body.twmodel
+cargo run --locked --package tilewright-render -- model coat.json person.glb coat.twmodel --body body.twmodel
+```
+
 ## Browsers
 
 The same renderer runs in browsers, compiled to WebAssembly and drawing with
@@ -98,7 +108,7 @@ tools/validate-web.sh
 
 Scenes are lists of textured quads; a quad can draw one frame of an atlas or
 sprite sheet, so layered character sheets share one texture. See the
-[scene contract](docs/SCENE.md), [particle effects](docs/EFFECTS.md), [figures and dyes](docs/FIGURES.md), [relief maps](docs/MATERIALS.md), [architecture and limits](docs/ARCHITECTURE.md), [GPU lifecycle](docs/GPU-LIFECYCLE.md),
+[scene contract](docs/SCENE.md), [particle effects](docs/EFFECTS.md), [figures and dyes](docs/FIGURES.md), [model files](docs/MODELS.md), [relief maps](docs/MATERIALS.md), [architecture and limits](docs/ARCHITECTURE.md), [GPU lifecycle](docs/GPU-LIFECYCLE.md),
 [corpus policy](corpus/README.md), and [provenance](PROVENANCE.md).
 
 The eight renderer libraries publish to crates.io from verified source-release

@@ -53,10 +53,10 @@ tools/validate-web.sh                # Clippy for wasm32, build, browser tests
 ```
 
 `TILEWRIGHT_WEB_TEST_HOOKS=1 tools/build-web.sh` builds the `full` bundle with
-the trap tests' hooks; never ship that build. `tools/validate-web.sh` builds
+the hooks of the trap and model tests; never ship that build. `tools/validate-web.sh` builds
 with the hooks for its tests and rebuilds without them on the way out, so
 the package directory never keeps the hook build. Without the hooks `npm
-test` skips the trap tests.
+test` skips those tests.
 
 The bundles hold no names of Rust functions, which would make them about a sixth
 larger to download. A stack trace shows `wasm-function[1034]:0x187c1b` instead;
