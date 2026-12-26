@@ -234,15 +234,29 @@ export interface WorldObjectInput {
    * How strongly standing art shows where other art covers it, 0 to 1; 0, not
    * at all, by default. The parts in sight stay as they are, and clicks still
    * pick what covers it. Art drawn at less than half `alpha`, or faded that
-   * far by the cutaway, does not count as a cover.
+   * far by the cutaway, does not count as a cover, and neither does art with
+   * `hides: false`.
    */
   readonly showThrough?: number;
   /**
+   * Shows only lines along the edge of standing art where other art covers it,
+   * under the same rules as `showThrough`, which it cannot be together with.
+   * The lines lie on the art, not around it. The object's `alpha` fades them;
+   * its `tint` and `grayscale` do not change them.
+   */
+  readonly hiddenLine?: HiddenLineInput;
+  /**
+   * False for standing art that does not count as a cover for `showThrough` and
+   * `hiddenLine`, such as grass and lamp posts, which hide nobody but would show
+   * specks of who stands behind. It still draws over them. True by default.
+   */
+  readonly hides?: boolean;
+  /**
    * Draws these flat faces, in this order, for things with a shape such as
    * walls and roofs; at most 1,024. Only for `standing` objects, and without
-   * `pivot`, `scale`, `rotation`, `glow`, `contact`, `showThrough` or
-   * `doubleDraw`. An object of several tiles draws strip by strip, as
-   * pictures do, so a long wall is best one object a tile.
+   * `pivot`, `scale`, `rotation`, `glow`, `contact`, `showThrough`,
+   * `hiddenLine` or `doubleDraw`. An object of several tiles draws strip by
+   * strip, as pictures do, so a long wall is best one object a tile.
    */
   readonly faces?: readonly FaceInput[];
   /**
@@ -251,6 +265,22 @@ export interface WorldObjectInput {
    * have the same rules.
    */
   readonly shapes?: readonly ShapeInput[];
+}
+
+/** The lines that `WorldObjectInput.hiddenLine` shows. */
+export interface HiddenLineInput {
+  /** The line at the edge of the art. */
+  readonly color: Color;
+  /** A second line right inside the first, such as a dark one that sets off a pale one; none by default. */
+  readonly inner?: Color;
+  /**
+   * How thick each line is, 0 to 16, in art pixels of the world whatever the
+   * object's `scale`; 1 by default. It is rounded to whole pixels of the screen,
+   * and is at least one.
+   */
+  readonly width?: number;
+  /** How much of the light and the fog on the object they take: 0 shines, by default, and 1 is lit as the art is. */
+  readonly light?: number;
 }
 
 /** Changes to an object; a field given as `undefined` goes back to its default. */
@@ -472,7 +502,7 @@ export interface WorldOptions {
   readonly cutAtFloors?: boolean;
 }
 
-const HEAD_WORDS = 42;
+const HEAD_WORDS = 52;
 const FRAME_WORDS = 17;
 const FACE_WORDS = 38 + FRAME_WORDS;
 const MAXIMUM_FACES = 1_024;
@@ -490,8 +520,12 @@ const FLAG_SHADOW = 1 << 9;
 const FLAG_CONTACT = 1 << 10;
 const FLAG_WATER = 1 << 11;
 const FLAG_PIVOTS = 1 << 12;
+const FLAG_HIDDEN_LINE = 1 << 14;
+const FLAG_HIDES_NOTHING = 1 << 15;
 const PIVOT_WORDS = 2;
 const MAXIMUM_PIVOT = 16_384;
+const MAXIMUM_LINE_WIDTH = 16;
+const NO_COLOR: Color = [0, 0, 0, 0];
 const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
@@ -573,6 +607,25 @@ function choice<T extends object>(table: T, value: string, name: string): T[keyo
   return table[value as keyof T];
 }
 
+/** A number from 0 to `highest`. */
+function upTo(value: unknown, name: string, highest: number): number {
+  const number = finite(value, name);
+  if (number < 0 || number > highest) {
+    throw new TilewrightError('invalid-argument', `${name} must be from 0 to ${highest}`);
+  }
+  return number;
+}
+
+/** Writes an object's hidden line. */
+function writeLine(floats: Float32Array, base: number, line: HiddenLineInput): void {
+  const { color, inner = NO_COLOR, width = 1, light = 0 } = line;
+  writeNumbers(floats, base, color, 4, 'hiddenLine color');
+  writeNumbers(floats, base + 4, inner, 4, 'hiddenLine inner');
+  for (let at = 0; at < 8; at += 1) upTo(floats[base + at], at < 4 ? 'hiddenLine color' : 'hiddenLine inner', 1);
+  floats[base + 8] = upTo(width, 'hiddenLine width', MAXIMUM_LINE_WIDTH);
+  floats[base + 9] = upTo(light, 'hiddenLine light', 1);
+}
+
 /** Writes a pivot, or twice NaN where a frame has none. */
 function writePivot(floats: Float32Array, base: number, pivot: Point | undefined): void {
   if (pivot === undefined) {
@@ -622,6 +675,19 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   if (object.anchor !== 'ground' && object.anchor !== 'standing') {
     throw new TilewrightError('invalid-argument', `unknown anchor ${String(object.anchor)}`);
   }
+  const { hiddenLine, hides = true } = object;
+  if (typeof hides !== 'boolean') {
+    throw new TilewrightError('invalid-argument', 'hides must be true or false');
+  }
+  if (object.anchor === 'ground' && (hiddenLine || !hides)) {
+    throw new TilewrightError('invalid-argument', `only standing objects take ${hiddenLine ? 'a hiddenLine' : 'hides'}`);
+  }
+  if (hiddenLine && object.showThrough) {
+    throw new TilewrightError('invalid-argument', 'an object takes a hiddenLine or showThrough, not both');
+  }
+  if (hiddenLine && faces.length + shapes.length > 0) {
+    throw new TilewrightError('invalid-argument', 'an object with shapes or faces takes no hiddenLine');
+  }
   const pivots = frames.some((frame) => frame.pivot !== undefined) ? frames : [];
   if (pivots.length > 0 && object.anchor === 'ground' && projection.kind === 'top-down') {
     throw new TilewrightError(
@@ -655,6 +721,8 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     (object.contact ? FLAG_CONTACT : 0) |
     (object.water ? FLAG_WATER : 0) |
     (pivots.length > 0 ? FLAG_PIVOTS : 0) |
+    (hiddenLine ? FLAG_HIDDEN_LINE : 0) |
+    (hides ? 0 : FLAG_HIDES_NOTHING) |
     choice(MODES, animation?.mode ?? 'loop', 'animation mode');
   const subLayer = integer(object.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
   words[2] = integer(object.rank ?? 0, 'rank', 0, 0xffff) | (subLayer << 16);
@@ -700,6 +768,7 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   floats[39] = finite(object.showThrough ?? 0, 'showThrough');
   words[40] = faces.length;
   words[41] = shapes.length;
+  if (hiddenLine) writeLine(floats, 42, hiddenLine);
   records.forEach((frame, index) => writeFrame(words, HEAD_WORDS + index * FRAME_WORDS, frame));
   pivots.forEach((frame, index) => writePivot(floats, pivotBase + index * PIVOT_WORDS, frame.pivot));
   faces.forEach((face, index) => {

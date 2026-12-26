@@ -148,7 +148,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { lit, storeys, sky, skyless, contact, water, lake, relit, unlit } = result;
     const { bloom, dull, covered, badBloom } = result;
     const { grade, warm, badGrade, mood, fogged, fogless, badFog } = result;
-    const { through, litThrough, groundThrough } = result;
+    const { through, litThrough, groundThrough, lines } = result;
     const { pivots, flatPivots, stretchedPivot } = result;
     const { faced, groundFaces, shaped, facing, badShape } = result;
     // Worlds built in TypeScript are the corpus worlds: the reference
@@ -163,6 +163,13 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.ok(litThrough.presentedDifference <= 2, `canvas differs by ${litThrough.presentedDifference}`);
     assert.notDeepEqual(litThrough.digests.rgba8, through.digests.rgba8);
     assert.equal(groundThrough, 'invalid-world');
+    assert.deepEqual(lines[0].digests, corpusCase('world-hidden-line').digests);
+    assert.notDeepEqual(lines[1].digests.rgba8, lines[0].digests.rgba8);
+    for (const line of lines) {
+      assert.ok(line.rgbaDifference <= 1, `RGBA differs by ${line.rgbaDifference}`);
+      assert.ok(line.presentedDifference <= 1, `canvas differs by ${line.presentedDifference}`);
+      assert.ok(line.semanticEqual && line.depthEqual && line.coverageEqual);
+    }
     assert.deepEqual(terrain.digests, corpusCase('world-terrain').digests);
     // Linking corners reaches the compiler, and closes the cracks of a hillside.
     for (const { semanticEqual, depthEqual, coverageEqual } of result.joined) {
@@ -268,7 +275,7 @@ for (const backend of ['webgl2', 'webgpu']) {
     // SwiftShader works out light and art beyond a face's edge less closely
     // than a card: measured, 6 to 12 pixels of 49,152 are up to 22 off.
     for (const [name, frame] of Object.entries(frames)) {
-      const [most, pixels] = name === 'show-through' ? [1, 0] : [22, 12];
+      const [most, pixels] = ['show-through', 'hidden line'].includes(name) ? [1, 0] : [22, 12];
       const { rgbaDifference, presentedDifference, shifted } = frame;
       assert.ok(shifted <= pixels, `smooth ${name}: ${shifted} pixels differ`);
       assert.ok(rgbaDifference <= most, `smooth ${name}: RGBA differs by ${rgbaDifference}`);

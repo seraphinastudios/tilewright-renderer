@@ -21,6 +21,7 @@ import {
   addBloom,
   addGrade,
   addRoundFog,
+  addHiddenLines,
   addShowThrough,
   addContacts,
   addFaces,
@@ -93,6 +94,10 @@ async function smoothEdges(renderer, canvas, textures, backend) {
   addShowThrough(crossed);
   renderer.submitWorld(crossed);
   await compare('show-through');
+  const lined = levelsWorld(renderer, textures);
+  addHiddenLines(lined);
+  renderer.submitWorld(lined);
+  await compare('hidden line');
   result.off = renderer.setSmoothEdges(false);
   renderer.resize(256, 192);
   const again = litWorld(renderer, textures);
@@ -281,6 +286,21 @@ async function run() {
     canvasPixels(canvas),
     renderer.renderReference().rgba,
   );
+  // The same figures as lines, by day and lit.
+  const outlined = levelsWorld(renderer, textures);
+  addHiddenLines(outlined);
+  const lines = [];
+  for (const lighting of [null, { ambient: [0.6, 0.6, 0.8] }]) {
+    outlined.setLighting(lighting);
+    renderer.submitWorld(outlined);
+    const frame = await comparison(renderer);
+    renderer.render();
+    frame.presentedDifference = colourDifference(
+      canvasPixels(canvas),
+      renderer.renderReference().rgba,
+    );
+    lines.push(frame);
+  }
   addBloom(crossed);
   crossed.setLighting({ ambient: [0.6, 0.6, 0.8] });
   renderer.submitWorld(crossed);
@@ -601,6 +621,7 @@ async function run() {
     levels,
     through,
     litThrough,
+    lines,
     groundThrough,
     faced,
     groundFaces,

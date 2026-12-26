@@ -62,6 +62,7 @@ export {
   type Corners,
   type Point3,
   type HeightsInput,
+  type HiddenLineInput,
   type LevelInput,
   type LightInput,
   type LightingInput,
