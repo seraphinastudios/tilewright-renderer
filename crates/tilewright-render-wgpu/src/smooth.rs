@@ -247,8 +247,10 @@ mod tests {
     /// The allowances are measured. Linear sampling, which slanted art needs to
     /// have no ties between texels, makes 2 steps of 1 on lavapipe without
     /// smooth edges too. Lavapipe works out what lies beyond a face's edge
-    /// less closely: at zoom 1.5, 3 pixels of the shapes are 2 off, and one of
-    /// the slanted ones 24. The RTX 3090 has neither.
+    /// less closely: at zoom 1.5, 3 pixels of the shapes are 2 off. And where a
+    /// sample lies within a thousandth of a pixel of an edge, it can give it to
+    /// the other side: one pixel of the slanted shapes is 24 off, and one of the
+    /// slanted art cut at floors 20. The RTX 3090 has none of these.
     fn compare(name: &str, scene: &SceneBundle, resources: &Resources) {
         let slanted = with_quads(scene, |quad| Quad {
             positions: quad.positions.map(|[x, y]| {
@@ -263,9 +265,9 @@ mod tests {
             scene.particle_runs().to_vec(),
             SceneLimits::default(),
         );
-        let shapes = name.starts_with("shapes");
+        let faces = if name.starts_with("shapes") { 3 } else { 0 };
         for (scene, allowance, exceptions, most) in
-            [(scene, 1, 3, 2), (&slanted.unwrap(), 2, 1, 24)]
+            [(scene, 1, faces, 2), (&slanted.unwrap(), 2, 1, 24)]
         {
             let Some(mut renderer) = renderer(scene) else {
                 return;
@@ -286,8 +288,7 @@ mod tests {
                 .chunks_exact(4)
                 .filter_map(|pixel| pixel.iter().copied().max().filter(|off| *off > allowance))
                 .collect();
-            let excused =
-                software && shapes && far.len() <= exceptions && far.iter().all(|off| *off <= most);
+            let excused = software && far.len() <= exceptions && far.iter().all(|off| *off <= most);
             assert!(
                 far.is_empty() || excused,
                 "{name}: {far:?} beyond {allowance}"
