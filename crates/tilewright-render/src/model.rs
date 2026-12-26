@@ -15,14 +15,20 @@ use crate::{
     },
 };
 use serde_json::{Map, Value};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 use tilewright_render_resources::{
     BonePose, COARSEST_MODEL_GRID, FINEST_MODEL_GRID, Finish, MAXIMUM_MODEL_BONES,
-    MAXIMUM_MODEL_BYTES, MAXIMUM_MODEL_NAME_BYTES, MAXIMUM_MODEL_POINTS, MAXIMUM_MODEL_POSES,
-    MAXIMUM_MOVEMENT_MILLIS, Model, ModelBone, ModelKind, ModelLevel, ModelParts, ModelPoint,
-    ModelSurface, Movement, NamedPoint, PointWeights, STRIDE_STEPS,
+    MAXIMUM_MODEL_BYTES, MAXIMUM_MODEL_LEVELS, MAXIMUM_MODEL_MOVEMENTS, MAXIMUM_MODEL_NAME_BYTES,
+    MAXIMUM_MODEL_POINTS, MAXIMUM_MODEL_POSES, MAXIMUM_MODEL_SURFACES, MAXIMUM_MODEL_TRIANGLES,
+    MAXIMUM_MOVEMENT_MILLIS, MAXIMUM_NAMED_POINTS, Model, ModelBone, ModelKind, ModelLevel,
+    ModelParts, ModelPoint, ModelSurface, Movement, NamedPoint, PointWeights, STRIDE_STEPS,
 };
 
+/// Most nodes of a `.glb` that are bones or above one. Each has a place in each pose.
+const MAXIMUM_BONE_NODES: usize = 1_024;
 const FORMAT: &str = "tilewright.model-recipe/1";
 const MAXIMUM_RECIPE_BYTES: u64 = 1024 * 1024;
 /// Poses a second, unless the recipe says otherwise.
@@ -131,14 +137,38 @@ fn name(name: &str, context: &str) -> Result<()> {
 }
 
 /// A list of the recipe, empty if it is missing.
-fn list<'a>(object: &'a Object, key: &str) -> Result<&'a [Value]> {
+fn list<'a>(object: &'a Object, key: &str, most: usize) -> Result<&'a [Value]> {
     match object.get(key) {
         None => Ok(&[]),
         Some(value) => value
             .as_array()
             .map(Vec::as_slice)
-            .ok_or_else(|| format!("recipe: \"{key}\" must be a list")),
+            .filter(|list| list.len() <= most)
+            .ok_or_else(|| format!("recipe: \"{key}\" must be a list of at most {most}")),
     }
+}
+
+/// Refuses a name that is twice in a list of the recipe.
+fn once<'a>(names: impl Iterator<Item = &'a String>, key: &str) -> Result<()> {
+    let mut known = HashSet::new();
+    for name in names {
+        if !known.insert(name) {
+            return Err(format!("recipe: \"{key}\": \"{name}\" is there twice"));
+        }
+    }
+    Ok(())
+}
+
+/// The licence, the author or the source.
+fn credit(recipe: &Object, key: &str) -> Result<String> {
+    let credit = text(recipe, key, "recipe")?;
+    if credit.len() > usize::from(u8::MAX) || credit.bytes().any(|byte| byte.is_ascii_control()) {
+        return Err(format!(
+            "recipe: \"{key}\" must be one line of at most {} bytes",
+            u8::MAX
+        ));
+    }
+    Ok(credit)
 }
 
 /// A colour as `#rrggbb`, white if it is missing.
@@ -198,8 +228,8 @@ impl Recipe {
             Some("-z") => 1.0,
             _ => return Err("recipe: \"looks\" must be \"+z\" or \"-z\"".to_owned()),
         };
-        let levels = list(recipe, "levels")?;
-        let movements = list(recipe, "movements")?;
+        let levels = list(recipe, "levels", MAXIMUM_MODEL_LEVELS)?;
+        let movements = list(recipe, "movements", MAXIMUM_MODEL_MOVEMENTS)?;
         if kind != ModelKind::Body && levels.is_empty() {
             return Err("recipe: \"levels\" must name the meshes".to_owned());
         }
@@ -207,12 +237,12 @@ impl Recipe {
             return Err("recipe: a body needs \"movements\"".to_owned());
         }
         let grids = (COARSEST_MODEL_GRID, FINEST_MODEL_GRID);
-        Ok(Self {
+        let made = Self {
             kind,
             credits: [
-                text(recipe, "license", "recipe")?,
-                text(recipe, "author", "recipe")?,
-                text(recipe, "source", "recipe")?,
+                credit(recipe, "license")?,
+                credit(recipe, "author")?,
+                credit(recipe, "source")?,
             ],
             scale,
             side,
@@ -227,13 +257,20 @@ impl Recipe {
             rate: small(recipe, "poses_per_second", USUAL_RATE, 1, 60, "recipe")?,
             ignore_alpha: flag(recipe, "ignore_alpha", "recipe")?,
             levels: levels.iter().map(read_level).collect::<Result<_>>()?,
-            surfaces: read_surfaces(list(recipe, "surfaces")?)?,
-            points: list(recipe, "named_points")?
+            surfaces: read_surfaces(list(recipe, "surfaces", MAXIMUM_MODEL_SURFACES)?)?,
+            points: list(recipe, "named_points", MAXIMUM_NAMED_POINTS)?
                 .iter()
                 .map(|value| read_point(value, kind))
                 .collect::<Result<_>>()?,
             movements: movements.iter().map(read_movement).collect::<Result<_>>()?,
-        })
+        };
+        for level in &made.levels {
+            once(level.iter(), "levels")?;
+        }
+        once(made.surfaces.iter().map(|(name, _)| name), "surfaces")?;
+        once(made.points.iter().map(|point| &point.name), "named_points")?;
+        once(made.movements.iter().map(|m| &m.name), "movements")?;
+        Ok(made)
     }
 }
 
@@ -273,9 +310,6 @@ fn read_surfaces(values: &[Value]) -> Result<Vec<(String, ModelSurface)>> {
             ],
             &context,
         )?;
-        if surfaces.iter().any(|(known, _)| *known == material) {
-            return Err(format!("{context} is there twice"));
-        }
         let area = small(surface, "area", 0, 1, 4, &context)?;
         if surface.contains_key("level") != (area > 0) {
             return Err(format!("{context}: \"area\" and \"level\" go together"));
@@ -402,6 +436,12 @@ struct Place {
     shift: [f64; 3],
 }
 
+/// Neither turned nor moved.
+const UNMOVED: Place = Place {
+    turn: [0.0, 0.0, 0.0, 1.0],
+    shift: [0.0; 3],
+};
+
 fn turned(turn: [f64; 4], place: [f64; 3]) -> [f64; 3] {
     let cross = |a: [f64; 3], b: [f64; 3]| {
         [
@@ -510,7 +550,9 @@ struct Track {
 impl Track {
     /// The two keys around a time, and how far it is between them.
     fn at(&self, time: f64) -> ([f64; 4], [f64; 4], f64) {
-        let next = self.times.partition_point(|key| *key <= time);
+        // The times of a .glb are rounded, so a step may seem to come a little late.
+        let reached = if self.steps { time + 1e-4 } else { time };
+        let next = self.times.partition_point(|key| *key <= reached);
         let after = next.min(self.times.len() - 1);
         let before = next.saturating_sub(1);
         let span = self.times[after] - self.times[before];
@@ -532,7 +574,9 @@ struct Tracks {
 struct Clip {
     /// For each node that moves.
     tracks: HashMap<usize, Tracks>,
-    length: f64,
+    /// The times of its first key and its last.
+    start: f64,
+    end: f64,
 }
 
 /// A bone of the `.glb`.
@@ -541,29 +585,34 @@ struct Joint {
     name: String,
     /// From the model at rest to the bone.
     back: Place,
-    /// Where it is at rest, in the file's axes and steps.
-    rest: [i16; 3],
 }
 
 struct Maker<'a> {
     recipe: &'a Recipe,
     glb: &'a Glb,
     nodes: Vec<Node>,
+    /// For each node, whether it is a bone or above one.
+    carries: Vec<bool>,
     joints: Vec<Joint>,
     /// The number of each joint in the file; none if a body lacks it.
     numbers: Vec<Option<u8>>,
+    /// From the space of the meshes on bones to the model at rest.
+    base: Place,
     parts: ModelParts,
 }
 
 impl<'a> Maker<'a> {
     fn new(recipe: &'a Recipe, glb: &'a Glb, body: Option<&Model>) -> Result<Self> {
         let [license, author, source] = recipe.credits.clone();
+        let nodes = glb.nodes()?;
         let mut maker = Self {
             recipe,
             glb,
-            nodes: glb.nodes()?,
+            carries: vec![false; nodes.len()],
+            nodes,
             joints: Vec::new(),
             numbers: Vec::new(),
+            base: UNMOVED,
             parts: ModelParts {
                 kind: recipe.kind,
                 grid: recipe.grid,
@@ -585,6 +634,11 @@ impl<'a> Maker<'a> {
         };
         if recipe.kind != ModelKind::Still {
             maker.read_joints()?;
+            maker.base = maker.base();
+            let out = maker.base.back();
+            for joint in &mut maker.joints {
+                joint.back = joint.back.after(out);
+            }
             maker.number_joints(body)?;
         }
         Ok(maker)
@@ -618,6 +672,7 @@ impl<'a> Maker<'a> {
         if joints.len() > MAXIMUM_MODEL_BONES {
             return Err(format!("more than {MAXIMUM_MODEL_BONES} bones"));
         }
+        let mut nodes = 0;
         for (node, matrix) in joints.into_iter().zip(matrices) {
             let raw = self.glb.name("nodes", node)?;
             let context = format!("bone \"{raw}\"");
@@ -629,7 +684,15 @@ impl<'a> Maker<'a> {
                 ));
             }
             let mut next = Some(node);
-            while let Some(index) = next {
+            // What is marked was looked at with another bone.
+            while let Some(index) = next.filter(|index| !self.carries[*index]) {
+                self.carries[index] = true;
+                nodes += 1;
+                if nodes > MAXIMUM_BONE_NODES {
+                    return Err(format!(
+                        "the bones and what they hang on are more than {MAXIMUM_BONE_NODES} nodes"
+                    ));
+                }
                 let above = self.nodes[index];
                 if above.scale.iter().any(|part| (part - 1.0).abs() > 1e-4) {
                     return Err(format!("{context} is scaled, or what it hangs on is"));
@@ -638,26 +701,65 @@ impl<'a> Maker<'a> {
             }
             let back = Place::of_matrix(&matrix)
                 .ok_or_else(|| format!("{context} is scaled or stretched at rest"))?;
-            let rest = self.place(back.back().shift, &context)?;
             self.joints.push(Joint {
                 node,
                 name: tidied,
                 back,
-                rest,
             });
         }
         Ok(())
+    }
+
+    /// Where a node is without a clip. Its bones have no scale.
+    fn at_rest(&self, node: usize) -> Place {
+        let mut at = UNMOVED;
+        let mut next = Some(node);
+        while let Some(index) = next {
+            let Node { turn, shift, .. } = self.nodes[index];
+            at = Place { turn, shift }.after(at);
+            next = self.nodes[index].parent;
+        }
+        at
+    }
+
+    /// Where the nodes above the skeleton put it, if the rest matrices leave that
+    /// out. A z-up skeleton under a node that turns it upright is such a one.
+    fn base(&self) -> Place {
+        let mut top = None;
+        let mut next = self.joints.first().map(|joint| joint.node);
+        while let Some(index) = next {
+            next = self.nodes[index].parent;
+            if self.joints.iter().any(|joint| joint.node == index) {
+                top = next;
+            }
+        }
+        let base = top.map_or(UNMOVED, |top| self.at_rest(top));
+        let same = |place: Place| {
+            let far = |part: f64| part.abs() > 1e-3;
+            !place.turn[..3].iter().any(|part| far(*part))
+                && !place.shift.iter().any(|part| far(part * self.recipe.scale))
+        };
+        let leaves_out = |joint: &Joint| {
+            let moved = self.at_rest(joint.node).after(joint.back);
+            same(base.back().after(moved))
+        };
+        if same(base) || !self.joints.iter().all(leaves_out) {
+            return UNMOVED;
+        }
+        base
     }
 
     /// A body's bones are those of the skin. A piece's are found in the body by
     /// their names, and must be at the same places.
     fn number_joints(&mut self, body: Option<&Model>) -> Result<()> {
         for (number, joint) in (0_u8..).zip(&self.joints) {
+            let context = format!("bone \"{}\"", joint.name);
+            let rest = self.place(joint.back.back().shift, &context)?;
             let Some(body) = body else {
                 self.numbers.push(Some(number));
                 self.parts.bones.push(ModelBone {
                     name: joint.name.clone(),
-                    place: joint.rest,
+                    place: rest,
                 });
                 continue;
             };
@@ -665,11 +767,8 @@ impl<'a> Maker<'a> {
             let found = bones.find(|(_, bone)| bone.name == joint.name);
             if let Some((_, bone)) = found {
                 let same = |(a, b): (&i16, &i16)| a.abs_diff(*b) <= 1;
-                if !bone.place.iter().zip(&joint.rest).all(same) {
-                    return Err(format!(
-                        "bone \"{}\" rests at another place than in the body",
-                        joint.name
-                    ));
+                if !bone.place.iter().zip(&rest).all(same) {
+                    return Err(format!("{context} rests at another place than in the body"));
                 }
             }
             self.numbers.push(found.map(|(number, _)| number));
@@ -708,6 +807,10 @@ impl<'a> Maker<'a> {
             let mut known = HashMap::new();
             for name in names {
                 self.mesh(name, &mut known, &mut corners)?;
+            }
+            let all = self.parts.corners.len() + corners.iter().map(Vec::len).sum::<usize>();
+            if all > 3 * MAXIMUM_MODEL_TRIANGLES {
+                return Err(format!("more than {MAXIMUM_MODEL_TRIANGLES} triangles"));
             }
             for (used, corners) in used.iter_mut().zip(&corners) {
                 *used |= !corners.is_empty();
@@ -753,7 +856,7 @@ impl<'a> Maker<'a> {
             _ => return Err(format!("the .glb has more than one {context}")),
         };
         let node = as_object(&nodes[index], &context)?;
-        // A mesh on bones is placed by them and not by its node.
+        // A mesh on bones is placed by them and not by its own node.
         let (at, scale) = if self.recipe.kind == ModelKind::Still {
             if node.contains_key("skin") {
                 return Err(format!("{context} hangs on bones, so it is no still thing"));
@@ -763,11 +866,7 @@ impl<'a> Maker<'a> {
             if !node.contains_key("skin") {
                 return Err(format!("{context} does not hang on the skeleton"));
             }
-            let at = Place {
-                turn: [0.0, 0.0, 0.0, 1.0],
-                shift: [0.0; 3],
-            };
-            (at, 1.0)
+            (self.base, 1.0)
         };
         let mesh: usize = bounded(field(node, "mesh", &context)?, &context)?;
         let primitives = self
@@ -812,10 +911,7 @@ impl<'a> Maker<'a> {
 
     /// Where a node of a still thing is, and how large.
     fn still_place(&self, node: usize, context: &str) -> Result<(Place, f64)> {
-        let mut at = Place {
-            turn: [0.0, 0.0, 0.0, 1.0],
-            shift: [0.0; 3],
-        };
+        let mut at = UNMOVED;
         let mut scale = 1.0;
         let mut next = Some(node);
         while let Some(index) = next {
@@ -1034,8 +1130,8 @@ impl<'a> Maker<'a> {
         for movement in &self.recipe.movements {
             let context = format!("movement \"{}\"", movement.name);
             let clip = self.clip(&movement.clip, &context)?;
-            let seconds = clip.length;
-            if seconds * 1_000.0 > f64::from(MAXIMUM_MOVEMENT_MILLIS) {
+            let seconds = clip.end - clip.start;
+            if (seconds * 1_000.0).round() > f64::from(MAXIMUM_MOVEMENT_MILLIS) {
                 return Err(format!("{context} takes longer than a minute"));
             }
             let rate = f64::from(self.recipe.rate);
@@ -1057,7 +1153,7 @@ impl<'a> Maker<'a> {
                 poses
             };
             for pose in 0..poses {
-                let time = seconds * f64::from(pose) / f64::from(spans);
+                let time = clip.start + seconds * f64::from(pose) / f64::from(spans);
                 self.pose(&clip, time, &context)?;
             }
             let length = if seconds > 0.0 { seconds } else { 1.0 / rate };
@@ -1074,19 +1170,19 @@ impl<'a> Maker<'a> {
 
     /// Adds the pose of all bones at a time of a clip.
     fn pose(&mut self, clip: &Clip, time: f64, context: &str) -> Result<()> {
-        let mut places: Vec<Option<Place>> = vec![None; self.nodes.len()];
+        let mut places: HashMap<usize, Place> = HashMap::new();
         for index in 0..self.joints.len() {
             let mut way = Vec::new();
             let mut next = Some(self.joints[index].node);
-            while let Some(node) = next.filter(|node| places[*node].is_none()) {
+            while let Some(node) = next.filter(|node| !places.contains_key(node)) {
                 way.push(node);
                 next = self.nodes[node].parent;
             }
-            let mut above = next.and_then(|node| places[node]);
+            let mut above = next.and_then(|node| places.get(&node).copied());
             for node in way.into_iter().rev() {
                 let own = self.node_place(clip, node, time);
                 let place = above.map_or(own, |above| above.after(own));
-                places[node] = Some(place);
+                places.insert(node, place);
                 above = Some(place);
             }
             let joint = &self.joints[index];
@@ -1145,7 +1241,8 @@ impl<'a> Maker<'a> {
         let samplers = array("samplers")?;
         let mut clip = Clip {
             tracks: HashMap::new(),
-            length: 0.0,
+            start: f64::INFINITY,
+            end: 0.0,
         };
         for channel in array("channels")? {
             let target = channel.get("target").ok_or_else(wrong)?;
@@ -1157,12 +1254,15 @@ impl<'a> Maker<'a> {
             let sampler: usize = bounded(channel.get("sampler").ok_or_else(wrong)?, context)?;
             let sampler = as_object(samplers.get(sampler).ok_or_else(wrong)?, context)?;
             let track = self.track(sampler, part, context)?;
-            if !self.carries(node) {
+            if self.carries.get(node) != Some(&true) {
                 return Err(format!(
                     "{context}: clip \"{name}\" moves node {node}, which holds no bone"
                 ));
             }
-            clip.length = track.times.last().copied().unwrap_or(0.0).max(clip.length);
+            for time in &track.times {
+                clip.start = clip.start.min(*time);
+                clip.end = clip.end.max(*time);
+            }
             let tracks = clip.tracks.entry(node).or_default();
             let slot = match part {
                 "translation" => &mut tracks.shift,
@@ -1179,21 +1279,9 @@ impl<'a> Maker<'a> {
                 return Err(wrong());
             }
         }
+        // Without a channel there is no first key.
+        clip.start = clip.start.min(clip.end);
         Ok(clip)
-    }
-
-    /// Whether a node is a bone or above one.
-    fn carries(&self, node: usize) -> bool {
-        self.joints.iter().any(|joint| {
-            let mut next = Some(joint.node);
-            while let Some(index) = next {
-                if index == node {
-                    return true;
-                }
-                next = self.nodes[index].parent;
-            }
-            false
-        })
     }
 
     fn track(&self, sampler: &Object, part: &str, context: &str) -> Result<Track> {
@@ -1273,11 +1361,13 @@ fn texture_places(rows: &[[f64; 2]], repeat: u8, context: &str) -> Result<Vec<[u
             .iter()
             .map(|row| row[axis])
             .fold(f64::NEG_INFINITY, f64::max);
-        let inside = |low: f64, high: f64| low >= -1e-4 && high <= reach + 1e-4;
-        let move_by = if inside(low, high) { 0.0 } else { low.floor() };
-        if !inside(low - move_by, high - move_by) {
+        // On the first copies it stays, also if all of it lies on their last edge.
+        let inside = low >= -1e-4 && high <= reach + 1e-4;
+        let move_by = if inside { 0.0 } else { (low + 1e-4).floor() };
+        let needed = (high - move_by - 1e-4).ceil();
+        if needed > reach {
             return Err(format!(
-                "{context} shows its picture more than {repeat} times; see \"repeat\""
+                "{context} runs over the edge of its picture; it needs a \"repeat\" of {needed}"
             ));
         }
         for (place, row) in places.iter_mut().zip(rows) {

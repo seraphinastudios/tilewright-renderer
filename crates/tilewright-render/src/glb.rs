@@ -6,12 +6,14 @@
 
 use crate::view_file::{Result, as_object, bounded, field, number, optional, strict_json};
 use serde_json::{Map, Value};
+use std::cell::Cell;
 
 /// Largest accepted file.
 pub const MAXIMUM_GLB_BYTES: u64 = 256 * 1024 * 1024;
-/// Most numbers that one accessor may hold. It bounds the memory for a file
-/// whose accessors all share the same bytes.
-const MAXIMUM_NUMBERS: usize = 1 << 24;
+/// Most numbers that are read from one file. What is listed twice counts twice, so
+/// a small file cannot ask for work without an end. A body with 128 bones and 2,048
+/// poses, baked at 60 keys a second, takes little more than half of them.
+pub const MAXIMUM_NUMBERS: usize = 1 << 25;
 
 type Object = Map<String, Value>;
 
@@ -19,6 +21,8 @@ type Object = Map<String, Value>;
 pub struct Glb {
     json: Value,
     binary: Vec<u8>,
+    /// How many numbers may still be read.
+    left: Cell<usize>,
 }
 
 /// A place in the tree of nodes.
@@ -87,6 +91,7 @@ impl Glb {
         let glb = Self {
             json,
             binary: binary.to_vec(),
+            left: Cell::new(MAXIMUM_NUMBERS),
         };
         let buffers = glb.list("buffers")?;
         let [buffer] = buffers else {
@@ -247,12 +252,16 @@ impl Glb {
             stride if stride >= row => stride,
             _ => return Err(format!("{context}: \"byteStride\" is too small")),
         };
-        if count
+        let left = count
             .checked_mul(width)
-            .is_none_or(|all| all > MAXIMUM_NUMBERS)
-        {
-            return Err(format!("{context}: too many numbers"));
-        }
+            .and_then(|numbers| self.left.get().checked_sub(numbers))
+            .ok_or_else(|| {
+                format!(
+                    "what is used of the .glb has more than {MAXIMUM_NUMBERS} numbers; what is \
+                     used twice counts twice"
+                )
+            })?;
+        self.left.set(left);
         let outside = || format!("{context} reaches out of the file");
         let start = whole(view, "byteOffset")?;
         let bytes = start

@@ -558,7 +558,7 @@ A surface has these keys. All but the first can be left out:
 | `area`, `level` | [Dye area](#colour-and-dyes) and dye level; both or neither |
 | `finish` | `plain`, `cloth`, `trim`, `metal`, `leather` or `wood` |
 | `both_sides`, `cut_out` | [Sides and holes](#sides-and-holes) |
-| `repeat` | How many times the picture runs across the surface at most, usually 1 |
+| `repeat` | How many copies of the picture, edge to edge, each mesh lies on at most, usually 1. A mesh from 0.6 to 1.5 lies on two |
 
 An unknown key is an error, and so is all in the used parts of the `.glb` that would
 get lost: required extensions, shapes that change by themselves (morph targets), more
@@ -566,13 +566,19 @@ than four bones for a point, stretched bones, curved keys, a second picture layo
 tangents, a coloured `COLOR_0`. That attribute is the shade, so it must be grey. Bake
 such clips, apply such scales and leave out such data before the export.
 
+The bones and all nodes that they hang on may be 1,024 at most. What is used of the
+`.glb` may have 33,554,432 numbers at most, and what is used twice counts twice, for
+instance a clip of two movements.
+
 What the tool does by itself:
 
 - Names of bones get small letters, and `_` for what a name cannot have.
 - A piece's bones are found in the body by their names, and must rest at the same
   places. Bones that hold nothing may be missing there.
 - A movement that begins again has its poses at equal steps, without the end, which is
-  its beginning. One that stops has its last pose at its end. A clip of one moment is
-  one pose.
-- Points that are the same become one, and triangles without an area go.
+  its beginning. One that stops has its last pose at its end. A clip begins at its
+  first key, whatever its time, so a clip of one moment is one pose.
+- Points that are the same become one, and a triangle that has one of them twice goes.
+- If the rest matrices leave out how the nodes above the skeleton turn and move it, as
+  with some models whose z is up, the whole model at rest is turned and moved like that.
 - Weights that miss 1 by less than a hundredth are put right.

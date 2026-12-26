@@ -4,7 +4,10 @@
 //! Models made of small `.glb` files that are written here, right ones and
 //! broken ones.
 
-use crate::{glb::Glb, model::make};
+use crate::{
+    glb::{BYTE, Glb, MAXIMUM_NUMBERS},
+    model::make,
+};
 use serde_json::{Value, json};
 use tilewright_render_resources::{Finish, Model, ModelKind, STRIDE_STEPS};
 
@@ -43,6 +46,7 @@ impl File {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Small test numbers.
         for number in rows.iter().flat_map(AsRef::as_ref).copied() {
             match component {
+                5_120 => self.binary.extend((number as i8).to_le_bytes()),
                 5_121 => self.binary.push(number as u8),
                 5_123 => self.binary.extend((number as u16).to_le_bytes()),
                 5_125 => self.binary.extend((number as u32).to_le_bytes()),
@@ -110,7 +114,7 @@ fn square(bones: bool) -> File {
         ],
     );
     let color = file.numbers("VEC4", 5_121, true, &[&[200.0, 200.0, 200.0, 255.0]; 6]);
-    // Two triangles, and one without an area.
+    // Two triangles, and three with one point twice.
     let indices = file.numbers(
         "SCALAR",
         5_123,
@@ -125,6 +129,12 @@ fn square(bones: bool) -> File {
             &[0.0],
             &[4.0],
             &[1.0],
+            &[1.0],
+            &[0.0],
+            &[4.0],
+            &[0.0],
+            &[1.0],
+            &[4.0],
         ],
     );
     let mut attributes = json!({
@@ -387,9 +397,14 @@ fn a_piece_finds_its_bones_in_the_body() {
         "{error}"
     );
     let mut longer = arm_file();
-    let bytes = (-1.001_f32).to_le_bytes();
-    longer.binary[start + 64 + 48..start + 64 + 52].copy_from_slice(&bytes);
-    refused(&longer, "bone \"lower_l\" rests at another place");
+    // One step of 1/4096 may be from rounding, two are not.
+    let mut rests = |steps: f32| {
+        let bytes = (-1.0 - steps / 4_096.0).to_le_bytes();
+        longer.binary[start + 64 + 48..start + 64 + 52].copy_from_slice(&bytes);
+        longer.clone()
+    };
+    assert!(made(&piece_recipe(), &rests(1.0), Some(&body)).is_ok());
+    refused(&rests(2.0), "bone \"lower_l\" rests at another place");
     assert!(made(&piece_recipe(), &arm_file(), None).is_err());
     assert!(made(&arm_recipe(), &arm_file(), Some(&body)).is_err());
 }
@@ -513,12 +528,56 @@ fn a_recipe_is_strict() {
     let mut recipe = arm_recipe();
     recipe["movements"][1]["name"] = json!("bend");
     let error = made(&recipe, &arm_file(), None).expect_err("a movement twice");
-    assert!(error.contains("\"bad-movement\""), "{error}");
+    assert!(error.contains("\"bend\" is there twice"), "{error}");
+}
+
+#[test]
+fn a_recipe_asks_for_no_more_than_a_file_holds() {
+    let cases: [Break; 9] = [
+        ("\"levels\" must be a list of at most 3", |r| {
+            r["levels"] = json!([["Sleeve"], ["Sleeve"], ["Sleeve"], ["Sleeve"]]);
+        }),
+        ("\"surfaces\" must be a list of at most 16", |r| {
+            r["surfaces"] = json!(vec![r["surfaces"][0].clone(); 17]);
+        }),
+        ("\"named_points\" must be a list of at most 64", |r| {
+            r["named_points"] = json!(vec![r["named_points"][0].clone(); 65]);
+        }),
+        ("\"movements\" must be a list of at most 64", |r| {
+            r["movements"] = json!(vec![r["movements"][0].clone(); 65]);
+        }),
+        ("\"levels\": \"Sleeve\" is there twice", |r| {
+            r["levels"] = json!([["Sleeve", "Sleeve"]]);
+        }),
+        ("\"named_points\": \"hand\" is there twice", |r| {
+            r["named_points"] = json!(vec![r["named_points"][0].clone(); 2]);
+        }),
+        ("\"author\" must be one line", |r| {
+            r["author"] = json!("A\nB");
+        }),
+        ("\"source\" must be one line", |r| {
+            r["source"] = json!("\u{e9}".repeat(128));
+        }),
+        ("more than 2048 poses", |r| {
+            r["poses_per_second"] = json!(60);
+        }),
+    ];
+    // A clip of a minute, which is not too long.
+    let half = 0.5_f64.sqrt();
+    let turns = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, half, half]];
+    let long = with_turns(&[[0.0], [60.0]], &turns);
+    assert!(made(&arm_recipe(), &long, None).is_ok());
+    for (words, change) in cases {
+        let mut recipe = arm_recipe();
+        change(&mut recipe);
+        let error = made(&recipe, &long, None).expect_err(words);
+        assert!(error.contains(words), "{words}: {error}");
+    }
 }
 
 #[test]
 fn what_a_model_cannot_hold_is_refused() {
-    let cases: [Break; 24] = [
+    let cases: [Break; 27] = [
         ("without extensions", |j| {
             j["extensionsRequired"] = json!(["X_squeezed"]);
         }),
@@ -548,6 +607,11 @@ fn what_a_model_cannot_hold_is_refused() {
             j["nodes"][0]["matrix"] = json!([]);
         }),
         ("is scaled", |j| j["nodes"][0]["scale"] = json!([2, 2, 2])),
+        ("is scaled", |j| j["nodes"][0]["scale"] = json!([1, 2, 1])),
+        ("is scaled", |j| j["nodes"][0]["scale"] = json!([1, 1, 2])),
+        ("more than one clip \"Bend\"", |j| {
+            j["animations"][1]["name"] = json!("Bend");
+        }),
         ("hangs on itself", |j| {
             j["nodes"][2]["children"] = json!([0]);
         }),
@@ -580,7 +644,7 @@ fn what_a_model_cannot_hold_is_refused() {
         ("reaches out of the file", |j| {
             j["accessors"][0]["count"] = json!(7);
         }),
-        ("too many numbers", |j| {
+        ("more than 33554432 numbers", |j| {
             j["accessors"][0]["count"] = json!(1_u64 << 40);
         }),
     ];
@@ -603,7 +667,7 @@ fn with(attribute: &str, kind: &str, rows: &[impl AsRef<[f64]>]) -> File {
 #[test]
 fn numbers_out_of_place_are_refused() {
     let red: &[f64] = &[1.0, 0.0, 0.0, 1.0];
-    let thin: &[f64] = &[1.0, 1.0, 1.0, 0.5];
+    let thin: &[f64] = &[1.0, 1.0, 1.0, 0.9];
     let light: &[f64] = &[0.5, 0.0, 0.0, 0.0];
     let below: &[f64] = &[1.2, -0.2, 0.0, 0.0];
     let refused = |file: &File, words: &str| {
@@ -611,6 +675,8 @@ fn numbers_out_of_place_are_refused() {
         assert!(error.contains(words), "{words}: {error}");
     };
     refused(&with("COLOR_0", "VEC4", &[red; 6]), "must be grey");
+    let blue: &[f64] = &[0.5, 0.5, 0.9, 1.0];
+    refused(&with("COLOR_0", "VEC4", &[blue; 6]), "must be grey");
     refused(&with("COLOR_0", "VEC4", &[thin; 6]), "has alpha");
     refused(&with("WEIGHTS_0", "VEC4", &[light; 6]), "make 0.500");
     refused(&with("WEIGHTS_0", "VEC4", &[below; 6]), "make 1.000");
@@ -671,13 +737,6 @@ fn numbers_out_of_place_are_refused() {
         Some([129, 126, 0, 0])
     );
 
-    let mut stretched = still_file();
-    stretched.json["nodes"][0]["scale"] = json!([2, 1, 2]);
-    let error = made(&still_recipe(), &stretched, None).expect_err("stretched");
-    assert!(error.contains("stretched or mirrored"), "{error}");
-    let mut mirrored = still_file();
-    mirrored.json["nodes"][0]["scale"] = json!([-1, -1, -1]);
-    assert!(made(&still_recipe(), &mirrored, None).is_err());
     let error = made(&still_recipe(), &arm_file(), None).expect_err("no such mesh");
     assert!(error.contains("no mesh \"Chest\""), "{error}");
     let mut recipe = still_recipe();
@@ -698,7 +757,7 @@ fn numbers_out_of_place_are_refused() {
     let index = file.floats("VEC2", &rows);
     file.json["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = json!(index);
     let error = made(&wide, &file, None).expect_err("wide");
-    assert!(error.contains("more than 1 times"), "{error}");
+    assert!(error.contains("a \"repeat\" of 2"), "{error}");
     let attributes = &mut file.json["meshes"][0]["primitives"][0]["attributes"];
     attributes
         .as_object_mut()
@@ -843,6 +902,10 @@ fn a_bone_stretched_at_rest_is_refused() {
     file.json["skins"][0]["inverseBindMatrices"] = json!(index);
     let error = made(&arm_recipe(), &file, None).expect_err("a wide bone");
     assert!(error.contains("stretched at rest"), "{error}");
+    let index = file.floats("MAT4", &vec![wide; 129]);
+    file.json["skins"] = json!([{"joints": vec![1; 129], "inverseBindMatrices": index}]);
+    let error = made(&arm_recipe(), &file, None).expect_err("a bone too many");
+    assert!(error.contains("more than 128 bones"), "{error}");
 }
 
 #[test]
@@ -892,4 +955,472 @@ fn numbers_may_lie_between_others() {
         |j| j["buffers"][0]["byteLength"] = json!(1 << 20),
         "hold its buffer itself",
     );
+}
+
+#[test]
+fn a_stepped_key_shows_from_its_time_on() {
+    // Times such as 1/12 lie a little beside the true ones in a .glb.
+    for (keys, rate) in [(12_u16, 12_u16), (24, 12), (10, 10), (30, 15), (60, 12)] {
+        let mut file = arm_file();
+        let share = |key: u16| f64::from(key) / f64::from(keys);
+        let times: Vec<_> = (0..=keys).map(|key| [share(key)]).collect();
+        let rise: Vec<_> = (0..=keys).map(|key| [0.0, share(key), 0.0]).collect();
+        let input = file.floats("SCALAR", &times);
+        let output = file.floats("VEC3", &rise);
+        file.json["animations"][0]["samplers"][1] =
+            json!({"input": input, "output": output, "interpolation": "STEP"});
+        let mut recipe = arm_recipe();
+        recipe["poses_per_second"] = json!(rate);
+        let arm = made(&recipe, &file, None).expect("the arm");
+        for pose in 0..rate {
+            let shown = arm.bone_pose(usize::from(pose), 0).map(|pose| pose.shift);
+            let wanted = (4_096.0 * share(pose * keys / rate)).round();
+            let height = shown.map(|shift| f64::from(shift[1]));
+            assert_eq!(height, Some(wanted), "{keys} keys, {rate} poses, {pose}");
+        }
+    }
+}
+
+#[test]
+fn a_clip_begins_at_its_first_key() {
+    let half = 0.5_f64.sqrt();
+    let mut file = with_turns(
+        &[[1.0], [2.0]],
+        &[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, half, half]],
+    );
+    // The rise waits for its own first key.
+    let input = file.floats("SCALAR", &[[1.5], [2.0]]);
+    let output = file.floats("VEC3", &[[0.0, 0.25, 0.0], [0.0, 1.25, 0.0]]);
+    file.json["animations"][0]["samplers"][1] = json!({"input": input, "output": output});
+    let once = file.floats("SCALAR", &[[1.0]]);
+    file.json["animations"][1]["samplers"][0]["input"] = json!(once);
+    let arm = made(&arm_recipe(), &file, None).expect("the arm");
+    let lengths: Vec<_> = arm
+        .movements()
+        .iter()
+        .map(|m| (m.millis, m.poses))
+        .collect();
+    assert_eq!(lengths, [(1_000, 4), (1_000, 4), (250, 1)]);
+    let heights: Vec<_> = (0..4)
+        .filter_map(|pose| arm.bone_pose(pose, 0))
+        .map(|pose| pose.shift[1])
+        .collect();
+    assert_eq!(heights, [1_024, 1_024, 1_024, 3_072]);
+    assert_eq!(arm.bone_pose(0, 1).map(|pose| pose.turn[2]), Some(0));
+    // A clip that moves nothing has no first key.
+    file.json["animations"][1]["channels"] = json!([]);
+    let arm = made(&arm_recipe(), &file, None).expect("the arm");
+    assert_eq!(arm.movements()[2].poses, 1);
+}
+
+/// Row by row, worked out here in another way than in the converter.
+type Matrix = [[f64; 4]; 4];
+
+fn matrix(turn: [f64; 4], shift: [f64; 3]) -> Matrix {
+    let [x, y, z, w] = long_one(turn);
+    [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - z * w),
+            2.0 * (x * z + y * w),
+            shift[0],
+        ],
+        [
+            2.0 * (x * y + z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - x * w),
+            shift[1],
+        ],
+        [
+            2.0 * (x * z - y * w),
+            2.0 * (y * z + x * w),
+            1.0 - 2.0 * (x * x + y * y),
+            shift[2],
+        ],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
+fn long_one(turn: [f64; 4]) -> [f64; 4] {
+    let length = turn.iter().map(|part| part * part).sum::<f64>().sqrt();
+    turn.map(|part| part / length)
+}
+
+fn product(a: &Matrix, b: &Matrix) -> Matrix {
+    std::array::from_fn(|row| {
+        std::array::from_fn(|column| (0..4).map(|at| a[row][at] * b[at][column]).sum())
+    })
+}
+
+fn inverse(m: &Matrix) -> Matrix {
+    let mut back = [[0.0, 0.0, 0.0, 0.0]; 4];
+    back[3][3] = 1.0;
+    for row in 0..3 {
+        for column in 0..3 {
+            back[row][column] = m[column][row];
+        }
+        back[row][3] = -(0..3).map(|at| m[at][row] * m[at][3]).sum::<f64>();
+    }
+    back
+}
+
+fn applied(m: &Matrix, [x, y, z]: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|row| m[row][0] * x + m[row][1] * y + m[row][2] * z + m[row][3])
+}
+
+/// At an even speed from one turn to another, the short way.
+fn part_way(from: [f64; 4], to: [f64; 4], share: f64) -> [f64; 4] {
+    let (from, mut to) = (long_one(from), long_one(to));
+    let mut along: f64 = from.iter().zip(to).map(|(a, b)| a * b).sum();
+    if along < 0.0 {
+        to = to.map(|part| -part);
+        along = -along;
+    }
+    let angle = along.acos();
+    let (a, b) = (((1.0 - share) * angle).sin(), (share * angle).sin());
+    std::array::from_fn(|at| (a * from[at] + b * to[at]) / angle.sin())
+}
+
+/// Where a node is at rest, and where its two keys take it in one second.
+type Way = [([f64; 4], [f64; 3]); 3];
+
+/// A node above the skeleton, turned from z-up to y-up and moved, and three bones
+/// in a row that rest turned by almost a half around x, y and z.
+const CHAIN: [Way; 4] = [
+    [
+        ([-1.0, 0.0, 0.0, 1.0], [0.5, 0.25, -0.5]),
+        ([-1.0, 0.0, 0.0, 1.0], [0.5, 0.25, -0.5]),
+        ([-1.0, 0.2, 0.1, 1.0], [0.5, 1.25, 0.0]),
+    ],
+    [
+        ([1.0, 0.2, 0.1, 0.15], [0.1, 0.2, 0.5]),
+        ([1.0, 0.2, 0.1, 0.15], [0.1, 0.2, 0.5]),
+        ([1.0, 0.5, -0.3, 0.6], [0.4, 0.2, 0.5]),
+    ],
+    [
+        ([0.1, 0.1, 1.0, 0.1], [0.0, 0.7, 0.1]),
+        ([0.3, 0.1, 1.0, 0.1], [0.0, 0.7, 0.3]),
+        ([-0.3, 0.6, 1.0, 0.4], [0.2, 0.7, 0.1]),
+    ],
+    [
+        ([1.0, 0.1, -0.1, 0.1], [0.2, 0.5, 0.0]),
+        ([1.0, 0.1, 0.4, 0.1], [0.2, 0.5, 0.0]),
+        ([0.2, 1.0, 0.4, -0.7], [0.2, 0.5, 0.2]),
+    ],
+];
+
+const CHAIN_PLACES: [[f64; 3]; 4] = [
+    [0.1, 0.2, 0.3],
+    [1.0, -0.2, 0.4],
+    [0.9, 0.3, 1.5],
+    [-0.4, 0.6, 1.2],
+];
+
+/// Where all nodes of the chain are: at rest, or at a share of the clip.
+fn chain_nodes(share: Option<f64>) -> Vec<Matrix> {
+    let mut nodes: Vec<Matrix> = Vec::new();
+    for [rest, from, to] in CHAIN {
+        let own = share.map_or(matrix(rest.0, rest.1), |share| {
+            let shift = |at: usize| from.1[at] * (1.0 - share) + to.1[at] * share;
+            matrix(part_way(from.0, to.0, share), std::array::from_fn(shift))
+        });
+        nodes.push(nodes.last().map_or(own, |above| product(above, &own)));
+    }
+    nodes
+}
+
+/// The chain. The rest matrices count from the node above the skeleton, or from
+/// the scene if `scene`.
+fn chain_file(scene: bool) -> File {
+    let mut file = arm_file();
+    let [a, b, c, d] = CHAIN_PLACES;
+    let position = file.floats("VEC3", &[a, b, c, d, a, c]);
+    let normal = file.floats("VEC3", &[[0.0, 0.0, 1.0]; 6]);
+    let joints = file.numbers("VEC4", 5_123, false, &[[0.0, 1.0, 2.0, 0.0]; 6]);
+    let weights = file.numbers("VEC4", 5_121, true, &[[100.0, 100.0, 55.0, 0.0]; 6]);
+    let attributes = &mut file.json["meshes"][0]["primitives"][0]["attributes"];
+    attributes["POSITION"] = json!(position);
+    attributes["NORMAL"] = json!(normal);
+    attributes["JOINTS_0"] = json!(joints);
+    attributes["WEIGHTS_0"] = json!(weights);
+    let rest = chain_nodes(None);
+    let backs: Vec<Vec<f64>> = rest[1..]
+        .iter()
+        .map(|bone| {
+            let above = if scene {
+                inverse(bone)
+            } else {
+                product(&inverse(bone), &rest[0])
+            };
+            (0..16).map(|at| above[at % 4][at / 4]).collect()
+        })
+        .collect();
+    let matrices = file.floats("MAT4", &backs);
+    file.json["skins"] = json!([{"joints": [1, 2, 3], "inverseBindMatrices": matrices}]);
+    file.json["nodes"] = json!([{"name": "Sleeve", "mesh": 0, "skin": 0}]);
+    let times = file.floats("SCALAR", &[[0.0], [1.0]]);
+    let mut nodes = Vec::new();
+    let (mut samplers, mut channels) = (Vec::new(), Vec::new());
+    for (index, [rest, from, to]) in CHAIN.into_iter().enumerate() {
+        nodes.push(
+            json!({"name": format!("Bone {index}"), "rotation": long_one(rest.0),
+            "translation": rest.1, "children": if index < 3 { vec![index + 1] } else { vec![] }}),
+        );
+        let turns = file.floats("VEC4", &[from.0, to.0]);
+        let shifts = file.floats("VEC3", &[from.1, to.1]);
+        for (path, output) in [("rotation", turns), ("translation", shifts)] {
+            channels.push(json!({"sampler": samplers.len(),
+                "target": {"node": index, "path": path}}));
+            samplers.push(json!({"input": times, "output": output}));
+        }
+    }
+    nodes.push(json!({"name": "Sleeve", "mesh": 0, "skin": 0}));
+    file.json["nodes"] = json!(nodes);
+    file.json["animations"] = json!([{"name": "Bend", "samplers": samplers, "channels": channels}]);
+    file
+}
+
+#[test]
+fn a_turned_skeleton_moves_as_in_the_glb() {
+    #[allow(clippy::cast_possible_truncation)] // Compared roughly.
+    let near = |place: [f32; 3], wanted: [f64; 3], what: &str| {
+        let close = |(a, b): (&f32, &f64)| (a - *b as f32).abs() < 0.001;
+        let all = place.iter().zip(&wanted).all(close);
+        assert!(all, "{what}: {place:?} and not {wanted:?}");
+    };
+    let mut recipe = arm_recipe();
+    recipe["looks"] = json!("-z");
+    recipe["movements"] = json!([{"name": "bend", "clip": "Bend"}]);
+    let hand = [0.3, 1.0, -0.4];
+    recipe["named_points"] = json!([{"name": "hand", "bone": "Bone 3", "place": hand}]);
+    let rest = chain_nodes(None);
+    let bodies = [false, true].map(|scene| {
+        let model = made(&recipe, &chain_file(scene), None).expect("the chain");
+        for (number, bone) in model.bones().iter().enumerate() {
+            let place = bone.place.map(|part| f32::from(part) / 4_096.0);
+            near(
+                place,
+                applied(&rest[number + 1], [0.0; 3]),
+                "a bone at rest",
+            );
+        }
+        // At rest a model is as the .glb shows it without a clip.
+        for (index, place) in CHAIN_PLACES.into_iter().enumerate() {
+            let point = model.point(index).expect("a point");
+            let stands = if scene {
+                place
+            } else {
+                applied(&rest[0], place)
+            };
+            near(
+                point.place.map(|part| f32::from(part) / 4_096.0),
+                stands,
+                "a point at rest",
+            );
+            let up = if scene { [0, 0, 127] } else { [0, 127, 0] };
+            assert_eq!(point.facing, up);
+        }
+        for pose in 0..4_u8 {
+            let nodes = chain_nodes(Some(f64::from(pose) / 4.0));
+            let matrices = model.matrices(usize::from(pose)).expect("a pose");
+            let moves: Vec<_> = (1..4)
+                .map(|bone| product(&nodes[bone], &inverse(&rest[bone])))
+                .collect();
+            let seen = model.named_place(&matrices, "hand").expect("the hand");
+            near(seen, applied(&moves[2], hand), "the hand");
+            for (index, place) in CHAIN_PLACES.into_iter().enumerate() {
+                let stands = if scene {
+                    place
+                } else {
+                    applied(&rest[0], place)
+                };
+                let mut wanted = [0.0; 3];
+                for (bone, share) in moves.iter().zip([100.0, 100.0, 55.0]) {
+                    for (sum, part) in wanted.iter_mut().zip(applied(bone, stands)) {
+                        *sum += part * share / 255.0;
+                    }
+                }
+                let seen = model.place(&matrices, index).expect("a point");
+                near(seen, wanted, "a point in a pose");
+            }
+        }
+        model
+    });
+    // So a piece of one fits a body of the other.
+    let mut piece = piece_recipe();
+    piece["looks"] = json!("-z");
+    piece["named_points"] = json!([]);
+    for (scene, body) in [true, false].into_iter().zip(&bodies) {
+        made(&piece, &chain_file(scene), Some(body)).expect("a piece");
+    }
+}
+
+#[test]
+fn the_work_for_a_file_has_an_end() {
+    // One shape, listed again and again.
+    let mut file = still_file();
+    let corners = [[0.0], [1.0], [2.0]].repeat(20_000);
+    let indices = file.numbers("SCALAR", 5_121, false, &corners);
+    let primitives = &mut file.json["meshes"][0]["primitives"];
+    primitives[0]["indices"] = json!(indices);
+    *primitives = json!(vec![primitives[0].clone(); 7]);
+    let error = made(&still_recipe(), &file, None).expect_err("140,000 triangles");
+    assert!(error.contains("more than 131072 triangles"), "{error}");
+    // All that is read counts together.
+    let glb = Glb::parse(&file.bytes()).expect("a .glb");
+    let read = || glb.accessor::<1>(indices, &["SCALAR"], &[BYTE]);
+    let times = (0..1_000).take_while(|_| read().is_ok()).count();
+    assert_eq!(times, MAXIMUM_NUMBERS / 60_000);
+    let error = read().expect_err("too many");
+    assert!(error.contains("more than 33554432 numbers"), "{error}");
+
+    let mut file = still_file();
+    let many = 65_535_u32;
+    let places: Vec<_> = (0..=many)
+        .map(|at| {
+            [
+                f64::from(at % 256) / 256.0,
+                f64::from(at / 256) / 256.0,
+                0.0,
+            ]
+        })
+        .collect();
+    let normals = vec![[0.0, 0.0, 1.0]; places.len()];
+    let corners: Vec<_> = (0..many).map(|at| [f64::from(at)]).collect();
+    let (position, normal) = (file.floats("VEC3", &places), file.floats("VEC3", &normals));
+    let indices = file.numbers("SCALAR", 5_125, false, &corners);
+    let primitive = &mut file.json["meshes"][0]["primitives"][0];
+    primitive["attributes"] = json!({"POSITION": position, "NORMAL": normal});
+    primitive["indices"] = json!(indices);
+    let mut recipe = still_recipe();
+    recipe["surfaces"] = json!([{"material": "Oak"}]);
+    // 65,535 points are the most, and all of them are used.
+    made(&recipe, &file, None).expect("as many points as there can be");
+    let one_more: Vec<_> = (0..many + 3).map(|at| [f64::from(at.min(many))]).collect();
+    let indices = file.numbers("SCALAR", 5_125, false, &one_more);
+    file.json["meshes"][0]["primitives"][0]["indices"] = json!(indices);
+    let error = made(&recipe, &file, None).expect_err("a point more");
+    assert!(error.contains("more than 65535 points"), "{error}");
+}
+
+#[test]
+fn small_numbers_are_shares() {
+    // -128 is -1, as -127 is.
+    let mut file = still_file();
+    let normal = file.numbers("VEC3", 5_120, true, &[[-128.0, 64.0, 0.0]; 6]);
+    let color = file.numbers(
+        "VEC4",
+        5_123,
+        true,
+        &[[51_529.0, 51_529.0, 51_529.0, 65_535.0]; 6],
+    );
+    let attributes = &mut file.json["meshes"][0]["primitives"][0]["attributes"];
+    attributes["NORMAL"] = json!(normal);
+    attributes["COLOR_0"] = json!(color);
+    file.json["nodes"][1]["rotation"] = json!([0, 0, 0, 1]);
+    let chest = made(&still_recipe(), &file, None).expect("the chest");
+    let point = chest.point(0).expect("a point");
+    assert_eq!((point.facing, point.shade), ([-113, 57, 0], 201));
+}
+
+#[test]
+fn a_mesh_lies_on_so_many_copies_of_its_picture() {
+    let make_with = |low: f64, high: f64| {
+        let mut file = still_file();
+        let rows = [
+            [low; 2], [high; 2], [high; 2], [low; 2], [low; 2], [high; 2],
+        ];
+        let texture = file.floats("VEC2", &rows);
+        file.json["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = json!(texture);
+        let mut recipe = still_recipe();
+        recipe["surfaces"][0]["repeat"] = json!(1);
+        made(&recipe, &file, None)
+    };
+    // Rounding is allowed at every edge.
+    for (low, high) in [(-0.000_01, 1.0), (0.999_999_9, 2.0), (-1.000_01, 0.0)] {
+        let chest = make_with(low, high).expect("one picture");
+        let places = [0, 1].map(|at| chest.point(at).map(|point| point.texture[0]));
+        assert_eq!(places, [Some(0), Some(65_535)], "{low} to {high}");
+    }
+    // One that lies on the last edge of its picture does not jump to the first.
+    let edge = make_with(1.0, 1.0).expect("one edge");
+    assert_eq!(edge.point(0).map(|point| point.texture), Some([65_535; 2]));
+    for (low, high, needed) in [(0.6, 1.5, 2), (-0.5, 0.4, 2), (0.0, 2.5, 3)] {
+        let error = make_with(low, high).expect_err("an edge");
+        let words = format!("a \"repeat\" of {needed}");
+        assert!(error.contains(&words), "{low} to {high}: {error}");
+    }
+}
+
+#[test]
+fn a_stretched_still_thing_is_refused() {
+    for scale in [[2, 1, 2], [2, 2, 1], [-1, -1, -1]] {
+        let mut file = still_file();
+        file.json["nodes"][0]["scale"] = json!(scale);
+        let error = made(&still_recipe(), &file, None).expect_err("stretched");
+        assert!(error.contains("stretched or mirrored"), "{error}");
+    }
+}
+
+#[test]
+fn a_bone_hangs_on_so_many_nodes() {
+    // The arm has two bones and one node above them.
+    for (above, fits) in [(1_021, true), (1_022, false)] {
+        let mut file = arm_file();
+        let nodes = file.json["nodes"].as_array_mut().expect("a list");
+        let first = nodes.len();
+        for number in 0..above {
+            let next = if number + 1 < above {
+                first + number + 1
+            } else {
+                0
+            };
+            nodes.push(json!({"children": [next]}));
+        }
+        let result = made(&arm_recipe(), &file, None);
+        assert_eq!(result.is_ok(), fits, "{above} nodes");
+        if let Err(error) = result {
+            assert!(error.contains("more than 1024 nodes"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_node_above_a_little_off_changes_nothing() {
+    // Scales and turns that are only rounding are neither refused nor applied.
+    let mut file = arm_file();
+    file.json["nodes"][0]["scale"] = json!([0.999_93, 1.000_07, 1.0]);
+    let above = file.push(
+        "nodes",
+        json!({"children": [0], "rotation": [0, 0, 0.000_4, 1], "scale": [1.000_07, 0.999_93, 1]}),
+    );
+    let arm = made(&arm_recipe(), &file, None).expect("the arm");
+    file.json["nodes"][above]["rotation"] = json!([0, 0, 0, 1]);
+    let still = made(&arm_recipe(), &file, None).expect("the arm");
+    let places = |model: &Model| model.bones().to_vec();
+    assert_eq!(places(&arm), places(&still));
+    assert_eq!(arm.point(0), still.point(0));
+}
+
+#[test]
+fn a_minute_may_begin_later() {
+    // In 32 bits the end is a little more than a minute after the start.
+    let start = 1.0 / 24.0;
+    let half = 0.5_f64.sqrt();
+    let turns = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, half, half]];
+    let mut file = with_turns(&[[start], [60.0 + start]], &turns);
+    let channels = file.json["animations"][0]["channels"].as_array_mut();
+    channels.expect("a list").truncate(1);
+    for stops in [false, true] {
+        let mut recipe = arm_recipe();
+        recipe["movements"] =
+            json!([{"name": "bend", "clip": "Bend", "stops": stops, "stride": 2}]);
+        let arm = made(&recipe, &file, None).expect("the arm");
+        let movement = &arm.movements()[0];
+        assert_eq!((movement.millis, movement.stride), (60_000, 512));
+        let last = usize::from(movement.poses) - 1;
+        let bend = |pose| arm.bone_pose(pose, 1).map(|pose| pose.turn[2].abs());
+        assert_eq!(bend(0), Some(0));
+        assert_eq!(bend(last) == Some(23_170), stops);
+    }
 }
