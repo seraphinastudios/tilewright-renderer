@@ -410,11 +410,11 @@ between pixels has its quads made for that frame alone.
     shadows on the storeys nearer the light alone. The field covers the
     tiles in view, in steps of 4. When a light, its flicker, a wall, the fog or
     the ambient light changes, or other tiles show, a kept world writes only the
-    squares of 4 × 4 tiles which that can reach and copies the others from
+    squares of 4 × 4 tiles which that can reach and shares the others with
     its last field, bit for bit what a fresh view gives. Light is only worked out
     for the squares of 4 × 4 tiles that a quad takes light from: an isometric
     view shows about half the tiles of its rectangle, and upper levels mostly
-    a few roofs. The field's other samples are 0. A view
+    a few roofs. The field has no other squares: light there is 0. A view
     too wide for its samples uses fewer a tile, and past that lights only the
     tiles around the camera, giving the rest the light of the nearest edge. It
     holds at most 1,024 lights, of radius 32 or less, that reach 2,097,152
@@ -818,6 +818,15 @@ groups are created only on cache misses, and consecutive quads of one texture
 with the same sampling, the same relief map, or none, and, in a scene with copies,
 the same effect on the marks, such as layered characters drawn from one atlas, share
 a draw call whether they draw the whole texture or different frames.
+
+A light field goes into one texture that stays from scene to scene. It has room
+for two more squares of 4 × 4 tiles along each side than the field that it was
+made for, and for a quarter more levels, unless that comes to more than the
+largest field, 32 MiB. Every square of the world has a fixed place there, which
+begins again at the first after the last (`light.rs`). The renderer keeps what
+it wrote to each place, shared with the fields, and writes only squares that
+another one takes the place of, neighbours together. A field that does not fit,
+or needs less than a quarter of the texture, gets a new one.
 
 Particles take 32 bytes each in a buffer of their own, and a draw call for each
 run. Their shader, pipeline and buffer are made when a scene first has some; a

@@ -15,7 +15,7 @@ pub const SHADER: &str = concat!(include_str!("shader.wgsl"), include_str!("reli
 /// The smallest field there is. The relief pipelines always bind one, so a
 /// scene without light that has relief gets this one; its quads use none.
 static NO_LIGHT: LazyLock<Option<Arc<LightField>>> = LazyLock::new(|| {
-    LightField::new(1, 1, 1, 2, vec![[0; 4]; 8])
+    LightField::from_squares([1, 1], 1, 2, [0, 0], vec![None])
         .ok()
         .map(Arc::new)
 });
@@ -548,12 +548,12 @@ mod tests {
         let frame = renderer.render(RenderRequest { scene, resources }).unwrap();
         let small = [relief_art(), relief_map().unwrap(), blocks([[0; 2]; 4])];
         let small = small.map(|envelope| envelope.len() as u64 - 12);
-        // The least light field there is comes with every relief.
-        let field = 64;
+        // The least light field there is comes with every relief. It is dark, so
+        // nothing of it is written.
         assert_eq!(frame.metrics.resource_requests, 5);
         assert_eq!(
             frame.metrics.uploaded_bytes,
-            bytes.iter().chain(&small).sum::<u64>() + field
+            bytes.iter().chain(&small).sum::<u64>()
         );
     }
 

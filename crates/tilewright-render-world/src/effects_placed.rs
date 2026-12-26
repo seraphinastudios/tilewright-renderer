@@ -1827,32 +1827,25 @@ const PROBE: [[f64; 3]; 4] = [
     clippy::cast_precision_loss
 )]
 fn sample(field: &LightField, probe: &QuadLight, [x, y, lift]: [f64; 3]) -> [f64; 4] {
-    let steps = field.steps() as usize;
-    let [tile_x, tile_y, ..] = probe.tiles.map(usize::from);
-    let along = |inside: f64| {
-        let point = inside.clamp(0.0, 1.0) * (steps - 1) as f64;
-        let low = point.floor().min((steps - 2) as f64);
-        (low as usize, point - low)
+    let steps = field.steps();
+    let [tile_x, tile_y, ..] = probe.tiles.map(u32::from);
+    let along = |tile: u32, inside: f64| {
+        let point = inside.clamp(0.0, 1.0) * f64::from(steps - 1);
+        let low = point.floor().min(f64::from(steps - 2));
+        (tile * steps + low as u32, point - low)
     };
-    let ((column, right), (row, below)) = (along(x), along(y));
-    let [width, height] = field.size().map(|side| side as usize * steps);
-    let first = |plane: usize| {
-        ((usize::from(probe.level) * 2 + plane) * height + tile_y * steps + row) * width
-            + tile_x * steps
-            + column
-    };
+    let ((column, right), (row, below)) = (along(tile_x, x), along(tile_y, y));
     // All four channels at once.
     let mix = |from: [f64; 4], to: [f64; 4], part: f64| -> [f64; 4] {
         std::array::from_fn(|channel| from[channel] + (to[channel] - from[channel]) * part)
     };
-    let row = |at: usize| {
-        let samples = &field.samples()[at..at + 2];
-        let [from, to] = [samples[0], samples[1]].map(|sample| sample.map(f64::from));
+    let across = |plane: u32, row: u32| {
+        let [from, to] = [column, column + 1].map(|x| field.sample(plane, [x, row]).map(f64::from));
         mix(from, to, right)
     };
     let [ground, raised] = [0, 1].map(|plane| {
-        let at = first(plane);
-        mix(row(at), row(at + width), below)
+        let plane = u32::from(probe.level) * 2 + plane;
+        mix(across(plane, row), across(plane, row + 1), below)
     });
     mix(ground, raised, lift.clamp(0.0, 1.0)).map(|light| light / f64::from(LIGHT_STEPS))
 }

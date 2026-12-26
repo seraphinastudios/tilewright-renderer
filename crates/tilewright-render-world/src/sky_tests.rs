@@ -604,6 +604,14 @@ fn a_view_has_so_many_shadows_wherever_it_looks() {
     assert_eq!(check(&view), None);
 }
 
+/// The light on the ground of the first level, square by square of 4 × 4 tiles.
+fn ground(cache: &SkyCache) -> Vec<[f32; 3]> {
+    let level = &cache.levels()[0];
+    (0..4)
+        .flat_map(|place| level.square(place).unwrap().planes[0].clone())
+        .collect()
+}
+
 #[test]
 fn a_cache_keeps_what_is_in_view_and_works_ahead_in_time() {
     let wall = Wall {
@@ -659,12 +667,12 @@ fn a_cache_keeps_what_is_in_view_and_works_ahead_in_time() {
     let mut lit = |tiles| {
         inputs.view_tiles = tiles;
         cache.update(&inputs, Vec::new());
-        cache.levels()[0].planes[0].clone()
+        ground(&cache)
     };
     let (fine, coarse) = (lit(65_536), lit(65_537));
     assert_ne!(fine, coarse);
-    for tile in coarse.chunks_exact(8 * 4 * 4) {
-        for corner in 0..8 {
+    for tile in coarse.chunks_exact(4 * 4 * 4) {
+        for corner in 0..4 {
             let [a, b, _, d] = [0, 1, 2, 3].map(|step| tile[corner * 4 + step][0]);
             assert!((a + (d - a) / 3.0 - b).abs() < 1e-5);
         }
@@ -745,7 +753,7 @@ fn how_fine_the_light_is_does_not_depend_on_the_levels_in_view() {
         inputs.view_tiles = tiles;
         let mut cache = SkyCache::default();
         cache.update(&inputs, Vec::new());
-        cache.levels()[0].planes[0].clone()
+        ground(&cache)
     };
     let coarse = lit(1 << 21);
     // The limit with 64 levels, though one shows.

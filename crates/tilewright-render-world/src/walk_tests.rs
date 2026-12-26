@@ -12,15 +12,15 @@
 )]
 
 use crate::{
-    AmbientField, Anchor, FogField, FogStyle, HeightField, Level, Light, Projection, RetainedWorld,
-    Shadow, Sky, SkyLight, UpdateError, Visibility, Wall, WallField, WorldObject, WorldUpdate,
-    WorldView, compile,
+    AmbientField, Anchor, Cutaway, Flicker, FogField, FogStyle, HeightField, Level, Light,
+    Projection, RetainedWorld, Shadow, Sky, SkyLight, UpdateError, Visibility, Wall, WallField,
+    WorldObject, WorldUpdate, WorldView, compile,
     light::WRITTEN,
-    light_tests::{OPAQUE, changes, dark, scene, texture},
+    light_tests::{OPAQUE, changes, dark, flat, scene, side, texture},
     sky::{Area, Marks, TRACED},
 };
 use std::sync::Arc;
-use tilewright_scene::{SceneLimits, SemanticId};
+use tilewright_scene::{LightField, SceneLimits, SemanticId};
 
 /// Tiles along a side of what the fields show, and by how many they move on.
 const SHOWN: i64 = 48;
@@ -470,6 +470,235 @@ fn whatever_changes_a_kept_world_is_a_fresh_view() {
 #[test]
 fn whatever_changes_a_kept_isometric_world_is_a_fresh_view() {
     at_random(2);
+}
+
+/// How many squares with light a field has, and how many of them it shares with
+/// another field, at the same place of the world.
+fn shared(field: &LightField, last: &LightField) -> [usize; 2] {
+    let first = |field: &LightField| field.place().map(|side| side.div_euclid(4));
+    let ([across, down], from, to) = (field.squares_across(), first(field), first(last));
+    let size = last.squares_across().map(i64::from);
+    let mut counts = [0; 2];
+    for (index, square) in (0..).zip(field.squares()) {
+        let Some(square) = square else { continue };
+        counts[0] += 1;
+        let (level, place) = (index / (across * down), index % (across * down));
+        let x = i64::from(place % across) + from[0] - to[0];
+        let y = i64::from(place / across) + from[1] - to[1];
+        if (0..size[0]).contains(&x) && (0..size[1]).contains(&y) {
+            let place = (i64::from(level) * size[1] + y) * size[0] + x;
+            let last = last.squares().get(place as usize).and_then(Option::as_ref);
+            counts[1] += usize::from(last.is_some_and(|last| Arc::ptr_eq(last, square)));
+        }
+    }
+    counts
+}
+
+/// The camera goes to all sides by whole tiles, nearer and farther, over a town
+/// with walls whose tops show, where lamps flicker, somebody casts a shadow and
+/// anything else may change.
+#[test]
+#[allow(clippy::too_many_lines)] // One walk.
+fn light_that_moves_with_a_camera_is_that_of_a_fresh_view() {
+    for seed in 1..=4_u32 {
+        let mut dice = Dice(u64::from(seed) * 0x5851_f42d);
+        let mut view = town(2 + seed % 3);
+        view.camera.projection = if seed == 1 {
+            Projection::TopDown { tile_size: 16 }
+        } else {
+            Projection::Isometric {
+                tile_width: 32,
+                tile_height: 16,
+            }
+        };
+        let lighting = view.lighting.as_mut().unwrap();
+        (lighting.facing, lighting.fade_height) = (true, 32.0);
+        for (id, lamp) in &mut view.lights {
+            lamp.flicker = (id % 3 == 0).then_some(Flicker {
+                depth: 0.5,
+                millis: 90,
+            });
+        }
+        for index in 0..60 {
+            let tile = [30 + index * 7 % 44, 34 + index * 5 % 28];
+            view.objects.push(WorldObject {
+                level: i16::from(index % 4 == 0),
+                faces: vec![flat(32.0, true), side(0), side(1)],
+                ..WorldObject::new(
+                    SemanticId(80_000 + index as u32),
+                    tile,
+                    3,
+                    Anchor::Standing,
+                    texture(16, 16),
+                )
+            });
+        }
+        let mut center = [48.5, 46.5];
+        let first = look(&mut view, Town::default(), center, true);
+        let mut world = world(&mut view, first);
+        let mut camera = view.camera;
+        let mut last: Option<Arc<LightField>> = None;
+        let mut counts = [0; 2];
+        // The storey between two others, while nothing of it shows.
+        let mut storey: Vec<WorldObject> = Vec::new();
+        for step in 0..48_u64 {
+            let mut update = WorldUpdate::default();
+            if dice.roll(3) == 0 {
+                chance(&mut dice, &mut world.view(), &mut update);
+            }
+            if dice.roll(6) == 0 {
+                camera.zoom = [0.5, 1.0, 1.5, 2.0][dice.roll(4) as usize];
+                camera.width = 200 + dice.roll(300) as u32;
+                camera.height = 150 + dice.roll(200) as u32;
+            }
+            if dice.roll(5) == 0 {
+                let cutaway = Cutaway {
+                    tile: center.map(|side| side as i64),
+                    level: 0,
+                    opacity: [0.0, 0.4][dice.roll(2) as usize],
+                };
+                update.cutaway = Some((dice.roll(3) > 0).then_some(cutaway));
+            }
+            if dice.roll(6) == 0 {
+                if storey.is_empty() {
+                    let objects = world.view().objects;
+                    storey = objects.into_iter().filter(|one| one.level == 1).collect();
+                    for object in &storey {
+                        update.remove(object.semantic_id);
+                    }
+                } else {
+                    for object in storey.drain(..) {
+                        update.put(object);
+                    }
+                }
+            }
+            let far = [1.0, 1.0, 1.0, 6.0][dice.roll(4) as usize];
+            for side in &mut center {
+                *side = (*side + (dice.roll(3) as f64 - 1.0) * far).clamp(36.5, 60.5);
+            }
+            camera.center = center;
+            update.put(caster(
+                SemanticId(95_000),
+                center.map(|side| side.floor() as i64),
+            ));
+            let kept = world.frame(update, camera, step * 40).unwrap();
+            let fresh = scene(&world.view());
+            let [light, expected] = [&kept, &fresh].map(|scene| scene.light().unwrap());
+            assert!(light == expected, "seed {seed}, step {step}");
+            assert!(
+                light.place() == expected.place(),
+                "seed {seed}, step {step}"
+            );
+            assert!(kept.quads() == fresh.quads(), "seed {seed}, step {step}");
+            // What is dark is told apart from what is not there.
+            let there = |field: &LightField| -> Vec<bool> {
+                field.squares().iter().map(Option::is_some).collect()
+            };
+            assert!(there(light) == there(expected), "seed {seed}, step {step}");
+            if let Some(last) = &last {
+                let [all, same] = shared(light, last);
+                counts = [counts[0] + all, counts[1] + same];
+            }
+            last = Some(Arc::clone(light));
+        }
+        // Even so, many squares stay.
+        assert!(counts[1] * 4 > counts[0], "{counts:?}, seed {seed}");
+    }
+}
+
+/// With so many levels in view only the tiles around the camera have light of
+/// their own, and those do not begin with a square.
+#[test]
+fn a_field_that_begins_within_a_square_is_that_of_a_fresh_view() {
+    let mut view = town(2);
+    view.camera.projection = Projection::TopDown { tile_size: 16 };
+    (view.camera.width, view.camera.height) = (96 * 16, 96 * 16);
+    let mut center = [48.5, 46.5];
+    let first = look(&mut view, Town::default(), center, true);
+    for level in 3..40 {
+        let storey = Level {
+            elevation: 64 + 4 * i32::from(level),
+            heights: HeightField::empty(),
+        };
+        view.levels.insert(level, Arc::new(storey));
+        let object = ground(level, |tile| tile == [50, 48]);
+        view.objects.extend(object);
+    }
+    for [x, y] in [[3, 1], [92, 1], [3, 92], [92, 92]] {
+        let id = SemanticId(70_000 + x * 2 + y);
+        let tile = [x, y].map(i64::from);
+        view.objects.push(WorldObject::new(
+            id,
+            tile,
+            1,
+            Anchor::Ground,
+            texture(16, 16),
+        ));
+    }
+    let mut first = first;
+    first.levels = view
+        .levels
+        .iter()
+        .map(|(level, storey)| (*level, Some(Arc::clone(storey))))
+        .collect();
+    let mut world = world(&mut view, first);
+    let mut camera = view.camera;
+    let mut within = 0;
+    for step in 0..24_i64 {
+        let mut update = WorldUpdate::default();
+        // At the edge, where a step hides a part of its shadow or shows it.
+        update.put(caster(SemanticId(95_000), [10, 20 + step / 6]));
+        center[usize::from(step % 4 == 3)] += [1.0, 1.0, -1.0, 1.0][step as usize % 4];
+        camera.center = center;
+        let kept = world.frame(update, camera, 0).unwrap();
+        let fresh = scene(&world.view());
+        assert!(kept.light() == fresh.light(), "step {step}");
+        let place = kept.light().unwrap().place();
+        within += u32::from(place.iter().any(|side| side.rem_euclid(4) != 0));
+    }
+    assert!(within > 12, "{within}");
+}
+
+/// A camera that goes on by a tile makes only the squares anew that come into
+/// view, and one that stays makes none.
+#[test]
+fn a_step_shares_nearly_all_light_with_the_last_field() {
+    let mut view = town(4);
+    let first = look(&mut view, Town::default(), [48.5, 46.5], true);
+    let mut world = world(&mut view, first);
+    let mut camera = view.camera;
+    let frame = |world: &mut RetainedWorld, camera| {
+        let scene = world.frame(WorldUpdate::default(), camera, 0).unwrap();
+        Arc::clone(scene.light().unwrap())
+    };
+    let mut last = frame(&mut world, camera);
+    let mut places = std::collections::BTreeSet::new();
+    for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+        for _ in 0..6 {
+            camera.center = [camera.center[0] + x, camera.center[1] + y];
+            let light = frame(&mut world, camera);
+            let [all, same] = shared(&light, &last);
+            // At most a row and a column of every level.
+            let [across, down] = light.squares_across();
+            let new = ((across + down) * light.levels()) as usize;
+            assert!(all - same <= new, "{same} of {all}");
+            assert_eq!(shared(&frame(&mut world, camera), &light), [all, all]);
+            places.insert(light.place());
+            last = light;
+        }
+    }
+    assert!(places.len() > 3, "{places:?}");
+
+    // Squares that are written again and turn out the same are still the last
+    // field's: here a lamp is lit that gives no light.
+    let mut update = WorldUpdate::default();
+    let black = Light::new(camera.center, 4.0, [0.0; 3]);
+    update.lights.insert(500, Some(black));
+    WRITTEN.set(0);
+    let scene = world.frame(update, camera, 0).unwrap();
+    assert!(WRITTEN.get() > 0);
+    let [all, same] = shared(scene.light().unwrap(), &last);
+    assert_eq!(all, same);
 }
 
 /// Shows a view in a world, then changes both and expects other light, which

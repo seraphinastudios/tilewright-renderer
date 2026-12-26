@@ -837,12 +837,10 @@ pub fn sample_light(field: &LightField, light: &QuadLight, at: [f32; 3]) -> [f32
     };
     let (column, right) = along(at[0], first_x, end_x);
     let (row, below) = along(at[1], first_y, end_y);
-    let [width, height] = field.size().map(|side| (side * steps) as usize);
-    let plane = |raised: usize| -> [f32; 4] {
-        let first = ((usize::from(light.level) * 2 + raised) * height + row as usize) * width
-            + column as usize;
-        let sample = |offset: usize| field.samples()[first + offset].map(f32::from);
-        let (top, bottom) = ([0, 1].map(sample), [width, width + 1].map(sample));
+    let plane = |raised: u32| -> [f32; 4] {
+        let plane = u32::from(light.level) * 2 + raised;
+        let sample = |x, y| field.sample(plane, [column + x, row + y]).map(f32::from);
+        let [top, bottom] = [0, 1].map(|y| [0, 1].map(|x| sample(x, y)));
         std::array::from_fn(|channel| {
             let across = |pair: [[f32; 4]; 2]| {
                 pair[0][channel] + (pair[1][channel] - pair[0][channel]) * right

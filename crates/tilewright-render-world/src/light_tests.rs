@@ -1150,7 +1150,7 @@ fn light_on_one_level_keeps_its_exact_values() {
 
 /// An upright side of a tile, towards higher y (`axis` 1) or x (0), that shows
 /// the light of the tile in front of it.
-fn side(axis: usize) -> ObjectFace {
+pub(crate) fn side(axis: usize) -> ObjectFace {
     let mut normal = [0.0; 3];
     normal[axis] = 1.0;
     let corner = |along: f32, up: f32| {
