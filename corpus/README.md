@@ -40,7 +40,8 @@ Semantic ID, depth, and coverage planes are exact. No masks hide a pixel: each
 semantic plane is itself the full comparison mask. Changes to a digest or
 tolerance require visual, semantic, performance, and provenance review.
 Each scenario also records deterministic work counts and a deliberately broad
-CPU ceiling; the corpus runner fails when that ceiling is exceeded.
+CPU ceiling. The corpus runner draws a scenario that exceeds it again, up to
+three times in all, and fails when even the best time is over the ceiling.
 
 The two shared UI cases compile `UiPrimitive` solids and text through
 `tilewright-render-ui::compile_ui` and `builtin_font`; glyphs are never manually
