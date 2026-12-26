@@ -1217,7 +1217,7 @@ impl Random {
         f64::from(self.roll(1_000)) / 1_000.0
     }
 
-    fn step(&mut self) -> EffectMove {
+    pub(super) fn step(&mut self) -> EffectMove {
         EffectMove {
             tile: [0, 1].map(|_| self.part() * 9.0),
             height: (self.roll(2) == 0).then(|| self.part() * 60.0),
@@ -1276,7 +1276,7 @@ impl Random {
         }
     }
 
-    fn effect(&mut self) -> PlacedEffect {
+    pub(super) fn effect(&mut self) -> PlacedEffect {
         let emitters = (0..=self.roll(3)).map(|_| self.emitter()).collect();
         let spec = EffectSpec {
             emitters,
