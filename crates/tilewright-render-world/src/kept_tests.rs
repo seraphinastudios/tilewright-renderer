@@ -768,7 +768,6 @@ fn limits_do_not_depend_on_what_is_kept() {
 fn a_camera_moved_onto_whole_pixels_is_on_them() {
     let mut dice = Dice(80);
     let sizes = [2, 3, 31, 48, 64, 255, 1_024];
-    let mut far = 0;
     for _ in 0..40_000 {
         let reach = dice.pick(&[1.0, 100.0, 1e4, 1e6, 1e8]);
         let any = 0.01 + dice.share() as f32 * 7.9;
@@ -798,23 +797,15 @@ fn a_camera_moved_onto_whole_pixels_is_on_them() {
         let center = camera.center;
         camera = camera.on_whole_pixels();
         let (corner, projector) = on(camera);
-        // The largest tiles at the highest zoom give out first.
-        if reach >= 1e8 {
-            far += usize::from(corner.is_some());
-        } else {
-            assert!(corner.is_some(), "{camera:?} from {center:?}");
-        }
+        assert!(corner.is_some(), "{camera:?} from {center:?}");
         for axis in 0..2 {
             let moved = (projector.camera_world[axis] - raw.camera_world[axis]) * raw.zoom;
             assert!(moved.abs() < 0.501, "{moved}");
         }
         // Moved again, it stays where it is, but for rounding.
         let again = camera.on_whole_pixels();
-        if let Some(corner) = corner {
-            assert_eq!(on(again).0, Some(corner));
-        }
+        assert_eq!(on(again).0, corner);
     }
-    assert!(far > 4_000, "{far}");
     // One that no view takes is left alone.
     let mut camera = Land {
         projection: TOP_DOWN,
@@ -823,4 +814,252 @@ fn a_camera_moved_onto_whole_pixels_is_on_them() {
     .camera(&mut dice);
     camera.zoom = 0.0;
     assert_eq!(camera.on_whole_pixels(), camera);
+}
+
+/// How far from a whole pixel a camera may lie grows with its way from the
+/// origin, up to where numbers are too coarse.
+#[test]
+fn far_cameras_count_as_whole_as_far_as_numbers_reach() {
+    let on = |tile_size, zoom, center| {
+        let camera = Camera {
+            projection: Projection::TopDown { tile_size },
+            center,
+            zoom,
+            width: 200,
+            height: 141,
+            sampling: Sampling::Nearest,
+        };
+        let view = RetainedWorld::new(camera, SceneLimits::default()).view();
+        let projector = Projector::new(&view, SceneLimits::default());
+        projector.whole_pixels(&camera).is_some()
+    };
+    let part = |power: i32| 2_f64.powi(-power);
+    assert!(on(1, 1.0, [part(21), 0.0]));
+    assert!(!on(1, 1.0, [part(19), 0.0]));
+    // The largest tiles at the highest zoom, where one step of a number is
+    // 1/4,096 of a pixel.
+    let far = 2_f64.powi(27);
+    assert!(on(1_024, 8.0, [far + part(25), far - 524_288.0]));
+    assert!(!on(1_024, 8.0, [far, far]));
+}
+
+/// A centre between two pixels goes the same way all along a walk.
+#[test]
+fn a_walk_along_a_row_of_the_screen_stays_on_it() {
+    for (zoom, height, start) in [(1.5, 5.0, 10.0), (0.5, 5.0, 10.0), (2.5, 7.0, 84.0)] {
+        let up = height / 24.0;
+        let mut rows = (0..=240).map(|frame| {
+            let along = f64::from(frame) / 60.0;
+            let camera = Camera {
+                projection: ISOMETRIC,
+                center: [along + 0.5 - up, start - along + 0.5 - up],
+                zoom,
+                width: 200,
+                height: 141,
+                sampling: Sampling::Nearest,
+            };
+            let [u, v] = camera.on_whole_pixels().center;
+            ((u + v) * 12.0 * f64::from(zoom)).round() as i64
+        });
+        let first = rows.next().unwrap();
+        assert!(rows.all(|row| row == first), "zoom {zoom}");
+    }
+    // Upwards on both sides of the origin, as in the browser package.
+    let camera = Camera {
+        projection: Projection::TopDown { tile_size: 1 },
+        center: [-2.5, 2.5],
+        zoom: 1.0,
+        width: 200,
+        height: 141,
+        sampling: Sampling::Nearest,
+    };
+    let center = camera.on_whole_pixels().center;
+    assert_eq!(center.map(|at| (at * 4.0) as i64), [-8, 12]);
+}
+
+/// A view from above of 320 by 320 pixels, or 10 by 10 tiles.
+fn from_above(center: [f64; 2]) -> Camera {
+    Camera {
+        projection: TOP_DOWN,
+        center,
+        zoom: 1.0,
+        width: 320,
+        height: 320,
+        sampling: Sampling::Nearest,
+    }
+}
+
+#[test]
+fn a_frame_begins_to_keep_only_so_many_quads() {
+    // 1,600 tiles of one quad each, all in view, and people of five faces.
+    let camera = Camera {
+        width: 1_400,
+        height: 1_400,
+        ..from_above([20.0, 20.0])
+    };
+    for faces in [0, 5] {
+        let mut dice = Dice(82);
+        let mut update = WorldUpdate::default();
+        for index in 0..1_600 {
+            let tile = [index % 40, index / 40];
+            let id = SemanticId(index as u32 + 1);
+            let mut object = WorldObject::new(id, tile, 0, Anchor::Ground, texture(32, 32));
+            if faces > 0 {
+                object.anchor = Anchor::Standing;
+                object.faces = (0..faces).map(|_| face(&mut dice)).collect();
+            }
+            update.put(object);
+        }
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        world.frame(update, camera, 0).unwrap();
+        for frame in 1..4 {
+            let [_, quads] = world.kept();
+            // The last draw that gets a place may have more quads than one.
+            let most = frame * (256 + 5);
+            assert!((frame * 256..=most).contains(&quads), "{faces}: {quads}");
+            world.frame(WorldUpdate::default(), camera, 0).unwrap();
+        }
+    }
+}
+
+#[test]
+fn draws_are_made_before_they_come_in_and_given_up_far_away() {
+    let mut update = WorldUpdate::default();
+    // One in view, one 96 pixels beside it and one 320.
+    for (id, x) in [(1, 5), (2, 13), (3, 20)] {
+        let ground = texture(32, 32);
+        update.put(WorldObject::new(
+            SemanticId(id),
+            [x, 5],
+            0,
+            Anchor::Ground,
+            ground,
+        ));
+    }
+    let start = from_above([5.0, 5.0]);
+    let mut world = RetainedWorld::new(start, SceneLimits::default());
+    world.frame(update, start, 0).unwrap();
+    assert_eq!(world.kept(), [3, 2]);
+    // The second one comes in, and the third one comes near.
+    assert_eq!(counted(&mut world, from_above([9.0, 5.0]), 0), [2, 1]);
+    assert_eq!(world.kept(), [3, 3]);
+    assert_eq!(counted(&mut world, from_above([16.0, 5.0]), 0), [3, 0]);
+    counted(&mut world, from_above([400.0, 5.0]), 0);
+    assert_eq!(world.kept(), [3, 0]);
+}
+
+/// A wall stays while the floor over it goes and comes back as another one.
+#[test]
+fn draws_under_floors_that_went_are_dropped() {
+    let mut dice = Dice(83);
+    let land = Land {
+        projection: ISOMETRIC,
+        origin: [0, 0],
+    };
+    let camera = Camera {
+        center: [4.0, 4.0],
+        ..land.camera(&mut dice)
+    }
+    .on_whole_pixels();
+    let mut update = WorldUpdate {
+        cut_at_floors: Some(true),
+        ..WorldUpdate::default()
+    };
+    update.levels.insert(1, Some(Arc::new(storey(48))));
+    let wall = texture(48, 90);
+    update.put(WorldObject::new(
+        SemanticId(1),
+        [4, 4],
+        3,
+        Anchor::Standing,
+        wall,
+    ));
+    let mut world = RetainedWorld::new(camera, SceneLimits::default());
+    let mut most = 0;
+    for id in 100..200 {
+        update.remove(SemanticId(id - 1));
+        let floor = WorldObject::new(SemanticId(id), [4, 4], 0, Anchor::Ground, texture(48, 23));
+        update.put(WorldObject { level: 1, ..floor });
+        world.frame(update, camera, 0).unwrap();
+        update = WorldUpdate::default();
+        most = most.max(world.kept()[0]);
+    }
+    // The wall, the floor, and the last pixels under it and the one before.
+    assert!((3..=6).contains(&most), "{most}");
+}
+
+/// Ground that goes so far away that nobody compares it.
+#[test]
+fn heights_that_move_far_away_leave_the_ground_behind() {
+    let mut dice = Dice(84);
+    let land = Land {
+        projection: ISOMETRIC,
+        origin: [0, 0],
+    };
+    let camera = Camera {
+        center: [3.0, 3.0],
+        ..land.camera(&mut dice)
+    }
+    .on_whole_pixels();
+    let field = |x| HeightField {
+        origin: [x, 0],
+        width: 6,
+        height: 6,
+        heights: vec![Some(30); 36],
+    };
+    let mut update = WorldUpdate {
+        stretch: Some(Stretch {
+            pixels_per_unit: 1.0,
+            ..Stretch::default()
+        }),
+        heights: Some(field(0)),
+        ..WorldUpdate::default()
+    };
+    update.put(land.ground(&mut dice, [3, 3]));
+    let mut world = RetainedWorld::new(camera, SceneLimits::default());
+    world.frame(update, camera, 0).unwrap();
+    let update = WorldUpdate {
+        heights: Some(field(500)),
+        ..WorldUpdate::default()
+    };
+    let kept = world.frame(update, camera, 0).unwrap();
+    let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+    assert!(kept == fresh, "the ground stayed as it was");
+}
+
+/// The limits look at frames of other sizes too, whose water is not shown.
+#[test]
+fn water_whose_pictures_have_many_sizes_runs_on() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let land = Land {
+            projection,
+            origin: [0, 0],
+        };
+        let mut dice = Dice(85);
+        let camera = Camera {
+            center: [3.0, 3.0],
+            ..land.camera(&mut dice)
+        }
+        .on_whole_pixels();
+        let mut update = WorldUpdate::default();
+        update.put(WorldObject {
+            animation: Animation::uniform(
+                [[48, 24], [48, 40], [64, 32]].map(|[w, h]| texture(w, h)),
+                1_000,
+                0,
+            ),
+            water: Some(Water {
+                flow: [0.4, 0.3],
+                ..Water::default()
+            }),
+            ..land.ground(&mut dice, [3, 3])
+        });
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        world.frame(update, camera, 0).unwrap();
+        for clock in [100, 200, 1_100, 1_300, 2_500, 2_600] {
+            let kept = world.frame(WorldUpdate::default(), camera, clock).unwrap();
+            let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+            assert!(kept == fresh, "{projection:?} at {clock}");
+        }
+    }
 }

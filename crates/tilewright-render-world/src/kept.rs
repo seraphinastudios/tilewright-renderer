@@ -11,7 +11,7 @@
 
 use crate::{
     Camera, Draw, HeightField, Lighting, Projection, Projector, Sight, SlopeLight, Stretch,
-    WorldObject, WorldView, collapsed, large::Part, storeys::Edge, surfaces::SurfaceKey,
+    WorldObject, WorldView, collapsed, large::Part, snap, storeys::Edge, surfaces::SurfaceKey,
 };
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 use tilewright_scene::{Quad, SemanticId};
@@ -97,7 +97,7 @@ fn noise(camera: &Camera) -> f64 {
 
 impl Camera {
     /// This camera with its centre moved to the nearest whole pixel of the
-    /// screen, by at most half a pixel along each axis.
+    /// screen, by half a pixel at most along each axis, but for rounding.
     ///
     /// Everything in a view then moves together, by whole pixels, and a
     /// [`RetainedWorld`](crate::RetainedWorld) keeps what it made for the frame
@@ -109,13 +109,17 @@ impl Camera {
     /// to half a pixel from the middle of the view, now on one side and now on
     /// the other, and jumps to and fro while the ground glides.
     ///
+    /// A centre between two pixels always goes the same way, whatever rounding
+    /// adds to it: a walk along a row of the screen stays on that row.
+    ///
     /// It is one for this zoom and projection only. Beyond some billions of
-    /// tiles from the origin, numbers are too coarse for that, and a view
-    /// takes it as any other.
+    /// tiles from the origin, or some hundred millions with the largest tiles
+    /// at the highest zoom, numbers are too coarse for that, and a view takes
+    /// it as any other.
     #[must_use]
     pub fn on_whole_pixels(self) -> Self {
         let zoom = f64::from(self.zoom);
-        let whole = |world: f64| (world * zoom).round() / zoom;
+        let whole = |world: f64| snap(world * zoom) / zoom;
         let [u, v] = self.center;
         let center = match self.projection {
             Projection::Isometric {
@@ -259,6 +263,8 @@ pub(crate) struct KeptDraw {
     /// The box around it, from its base.
     bounds: [[f64; 2]; 2],
     base: [f64; 2],
+    /// The last frame that asked for it.
+    asked: u64,
     /// `None` while it is out of view.
     quads: Option<Quads>,
 }
@@ -286,6 +292,8 @@ enum Place {
 pub(crate) struct Kept {
     made: Option<Made>,
     objects: Vec<Vec<KeptDraw>>,
+    /// Counts the frames.
+    frame: u64,
     /// How many quads the last frame had.
     pub in_view: usize,
     /// How many quads this frame may still begin to keep.
@@ -302,6 +310,7 @@ impl Kept {
             self.objects.clear();
             self.objects.resize_with(objects, Vec::new);
         }
+        self.frame += 1;
         self.room = MOST_NEW;
     }
 
@@ -363,10 +372,20 @@ impl Kept {
         let draws = &mut self.objects[object];
         let place = draws.iter().position(|draw| draw.name == name)?;
         let same = draws[place].cause == *cause && (!counts || draws[place].samples.is_some());
-        if !same {
+        if same {
+            draws[place].asked = self.frame;
+        } else {
             draws.swap_remove(place);
         }
         same.then_some(place)
+    }
+
+    /// How many draws it knows, and how many quads it holds.
+    #[cfg(test)]
+    pub fn sizes(&self) -> [usize; 2] {
+        let draws = || self.objects.iter().flatten();
+        let held = draws().filter_map(|draw| draw.quads.as_ref());
+        [draws().count(), held.map(|quads| quads.all.len()).sum()]
     }
 }
 
@@ -698,11 +717,14 @@ pub(crate) fn show<E>(
             samples,
             bounds,
             base: local.base,
+            asked: kept.frame,
             quads: held,
         };
         if let Some(known) = known {
             draws[known] = draw;
         } else {
+            // Those under floors that went are not asked for any more.
+            draws.retain(|draw| draw.asked + 1 >= kept.frame);
             // Most objects have a single draw.
             draws.reserve_exact(1);
             draws.push(draw);

@@ -874,8 +874,8 @@ export class World {
   }
 
   /**
-   * `camera` with its centre moved to the nearest whole pixel of the screen, by at most half a
-   * pixel along each axis, for this world's projection and that zoom.
+   * `camera` with its centre moved to the nearest whole pixel of the screen, by half a pixel
+   * at most along each axis, but for rounding, for this world's projection and that zoom.
    *
    * Everything in the view then moves together, and the world keeps most of what it made for the
    * last frame, which takes much less time than any other camera. Use the returned centre for
@@ -884,7 +884,8 @@ export class World {
   onWholePixels(camera: CameraInput): CameraInput {
     // The renderer holds the zoom in 32 bits.
     const zoom = Math.fround(finite(camera.zoom ?? 1, 'zoom'));
-    const whole = (world: number): number => Math.round(world * zoom) / zoom;
+    // As the renderer snaps edges: what lies between two pixels but for rounding always goes the same way.
+    const whole = (world: number): number => Math.floor(Math.floor(world * zoom * 1024 + 0.5) / 1024 + 0.5) / zoom;
     const [u, v] = camera.center;
     const tiles = this.#projection;
     let center: Point;

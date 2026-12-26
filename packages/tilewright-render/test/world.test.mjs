@@ -611,5 +611,19 @@ test('a camera moves onto whole pixels', () => {
       }
     }
   }
-  assert.throws(() => subject({ projection: iso }).world.onWholePixels({ center: [0, 0], zoom: Number.NaN }));
+  const { world } = subject({ projection: iso });
+  assert.throws(() => world.onWholePixels({ center: [0, 0], zoom: Number.NaN }));
+  assert.deepEqual(world.onWholePixels({ center: [1, 2], zoom: 0 }).center, [1, 2]);
+  // A walk along a row of the screen that lies between two pixels stays on it.
+  for (const [zoom, height, start] of [[1.5, 5, 10], [0.5, 5, 10], [2.5, 7, 84]]) {
+    const up = height / 24;
+    const rows = Array.from({ length: 241 }, (_, frame) => {
+      const { center: [u, v] } = world.onWholePixels({ center: [frame / 60 + 0.5 - up, start - frame / 60 + 0.5 - up], zoom });
+      return Math.round((u + v) * 12 * zoom);
+    });
+    assert.equal(new Set(rows).size, 1);
+  }
+  // Upwards on both sides of the origin, as in the renderer.
+  const small = subject({ projection: { kind: 'top-down', tileSize: 1 } }).world;
+  assert.deepEqual(small.onWholePixels({ center: [-2.5, 2.5] }).center, [-2, 3]);
 });

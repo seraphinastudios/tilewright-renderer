@@ -128,7 +128,7 @@ impl std::error::Error for UpdateError {}
 /// For a camera on whole pixels, see [`Camera::on_whole_pixels`], the quads of
 /// what did not change are kept too and only placed again, which takes much
 /// less time. This needs some memory: about 400 bytes for each quad in and near
-/// the view.
+/// the view, and about 270 for each draw of the world wherever it lies.
 ///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
 /// on what the world holds and never on the order of past updates.
@@ -200,6 +200,12 @@ impl RetainedWorld {
     #[cfg(test)]
     pub(crate) fn charges(&self) -> &Charges {
         &self.charges
+    }
+
+    /// How many draws it keeps, and how many quads.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> [usize; 2] {
+        self.quads.sizes()
     }
 
     /// The number of objects held.
