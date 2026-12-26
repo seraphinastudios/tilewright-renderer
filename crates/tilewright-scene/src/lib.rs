@@ -37,9 +37,10 @@ pub use relief::{
 };
 pub use reveal::{EdgeLine, LinePlace, MAXIMUM_SCENE_LINES, Reveal};
 pub use solid::{
-    MAXIMUM_SCALE, MAXIMUM_SOLID_MODELS, MAXIMUM_SOLID_TEXTURES, MAXIMUM_SOLID_THINGS,
-    MAXIMUM_SOLID_TRIANGLES, MAXIMUM_TILT, PLACE_STEPS_PER_TILE, READING_STEPS, SCALE_STEPS,
-    SolidCamera, SolidModel, SolidReading, SolidScene, SolidThing,
+    MAXIMUM_SCALE, MAXIMUM_SOLID_MODELS, MAXIMUM_SOLID_SPRITES, MAXIMUM_SOLID_TEXTURES,
+    MAXIMUM_SOLID_THINGS, MAXIMUM_SOLID_TRIANGLES, MAXIMUM_SPRITE_SIDE, MAXIMUM_TILT,
+    PLACE_STEPS_PER_TILE, READING_STEPS, SCALE_STEPS, STEP_BACK_END, SolidArt, SolidCamera,
+    SolidModel, SolidReading, SolidScene, SolidSprite, SolidThing, Stands,
 };
 use std::{collections::HashSet, fmt, sync::Arc};
 pub use vignette::{MAXIMUM_VIGNETTE_CENTER, MAXIMUM_VIGNETTE_RADIUS, Vignette};

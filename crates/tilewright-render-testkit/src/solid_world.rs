@@ -13,16 +13,15 @@ use std::sync::Arc;
 use tilewright_render_api::{RenderRequest, Renderer};
 use tilewright_render_resources::{Finish, Model, ModelError, ModelKind};
 use tilewright_scene::{
-    Digest256, Error as SceneError, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidCamera,
-    SolidModel, SolidReading, SolidScene, SolidThing, TextureIdentity, Viewport,
+    Digest256, Error as SceneError, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidArt,
+    SolidCamera, SolidModel, SolidReading, SolidScene, SolidThing, TextureIdentity, Viewport,
 };
 
-/// The scale at which a tile is 48 pixels wide in an isometric view: 24 times the
-/// square root of 2 for a tile side.
-pub const ISOMETRIC_SCALE: u32 = 142_359_398;
+/// The scale at which a tile is 48 pixels wide in an isometric view.
+pub const ISOMETRIC_SCALE: u32 = SolidArt::ISOMETRIC.scale;
 
 /// The turn of an isometric view: to the north-west.
-pub const ISOMETRIC_TURN: u16 = 57_344;
+pub const ISOMETRIC_TURN: u16 = SolidArt::ISOMETRIC.turn;
 
 /// Which way the camera of an isometric world looks, at a place in the world.
 #[must_use]
@@ -214,6 +213,8 @@ pub fn solid_world() -> Result<SolidScene, ModelError> {
         ..arm
     };
     Ok(SolidScene {
+        art: SolidArt::ISOMETRIC,
+        sprites: Vec::new(),
         camera: isometric_camera([0; 3]),
         reading: SolidReading::default(),
         models: Parts::new()?.named(),

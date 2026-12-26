@@ -16,9 +16,9 @@ pub const DEPTH_STEPS: i64 = 16_384;
 pub const MIDDLE_DEPTH: i64 = 1 << 23;
 
 /// Steps of a tile side for places in the world.
-const WORLD: i64 = 65_536;
+pub(crate) const WORLD: i64 = 65_536;
 /// Steps of 1 in sines and cosines.
-const ONE: u32 = 30;
+pub(crate) const ONE: u32 = 30;
 /// A whole turn, in a unit that makes whole numbers of both 65,536ths of a turn
 /// and hundredths of a degree.
 const TURN: i64 = 73_728_000;
@@ -26,7 +26,7 @@ const TURN: i64 = 73_728_000;
 const TAU: i128 = 7_244_019_458_077_122_842;
 /// What [`SolidView::project`] keeps of a depth step, so that slanted surfaces
 /// round only once.
-const DEPTH_PARTS: i64 = 256;
+pub(crate) const DEPTH_PARTS: i64 = 256;
 /// Bits of a depth step in [`SolidView::seen`]: 16 of the place and 30 of each
 /// angle, less 14.
 const DEPTH_BITS: u32 = 16 + 2 * ONE - 14;
@@ -72,6 +72,11 @@ pub(crate) fn turned(turn: u16) -> [i64; 2] {
     sine_cosine(i64::from(turn) * (TURN / 65_536))
 }
 
+/// A tilt in hundredths of a degree as an angle.
+pub(crate) fn tilt_angle(tilt: u16) -> i64 {
+    i64::from(tilt) * (TURN / 36_000)
+}
+
 /// Divides by a power of two and rounds to the nearest, halves up.
 fn shifted(value: i128, bits: u32) -> i64 {
     // Places are far below the limits of 64 bits.
@@ -113,7 +118,7 @@ impl SolidView {
     pub fn new(camera: &SolidCamera, width: u32, height: u32) -> Self {
         let mut view = Self {
             turn: turned(camera.turn),
-            tilt: sine_cosine(i64::from(camera.tilt) * (TURN / 36_000)),
+            tilt: sine_cosine(tilt_angle(camera.tilt)),
             scale: i64::from(camera.scale),
             middle: [0; 2],
             middle_depth: 0,
@@ -127,6 +132,14 @@ impl SolidView {
         view.middle = [pixel(x, width), pixel(y, height)];
         view.middle_depth = i128::from(shifted(depth, DEPTH_BITS)) << DEPTH_BITS;
         view
+    }
+
+    pub(crate) const fn turn(&self) -> [i64; 2] {
+        self.turn
+    }
+
+    pub(crate) const fn tilt(&self) -> [i64; 2] {
+        self.tilt
     }
 
     /// Where a place is, in subpixels from the one that shows the world's origin,
@@ -194,7 +207,7 @@ impl SolidView {
     }
 }
 
-fn in_world(step: i32) -> i64 {
+pub(crate) fn in_world(step: i32) -> i64 {
     i64::from(step) * (WORLD / i64::from(PLACE_STEPS_PER_TILE))
 }
 
