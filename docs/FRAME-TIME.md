@@ -86,7 +86,8 @@ npm run bench -- --gpu --backend webgl2 --mode raf
 How long a kept world takes on the processor alone, with and without
 `cut_at_floors`, when nothing but the camera, a few people or a row of tiles
 changes. In its town three quarters of the walls and pillars stand under a floor
-and are cut:
+and are cut. Its camera lies on whole pixels, so quads are kept; with `--raw` it lies
+between them:
 
 ```sh
 cargo run --release -p tilewright-render-testkit --example town_frames -- --zoom 1

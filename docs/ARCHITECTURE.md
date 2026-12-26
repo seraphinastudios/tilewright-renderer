@@ -159,6 +159,20 @@ heights, levels, surfaces, stretch, slope light, ground ranks, projection, zoom
 or viewport size, or light begins or ends. Objects count as listed in ascending
 semantic ID, so a scene never depends on the order of earlier updates.
 
+A camera on a whole pixel moves all it sees by whole pixels. For such a camera
+quads are made around their object's tile and then placed (`kept.rs`), by
+`compile` too, so both give the same bits. `RetainedWorld` keeps the quads of
+draws in and near the view and only places them again, until their object, its
+animation frame, its fog or cutaway, the floors that cut it or the ground
+within two tiles of it changes, or their level gets another elevation or place
+among the levels. Heights elsewhere, other objects and levels, lights, the sky,
+effects and the clock leave them alone; water and glows only get their new time.
+The projection, zoom, view size, stretch, slope light, smooth edges, and the
+fade height and facing of light drop them all. A frame begins to keep only so
+many quads, so that one that is all new does not take much longer for it. The light field, the draw order and
+the checks of the scene are as for any camera. A camera between pixels has its
+quads made for that frame alone. `Camera::on_whole_pixels` moves one onto them.
+
 - **Projection.** Isometric tiles step by half the tile size along each axis;
   top-down tiles step by the tile size. Switching projection changes only the
   camera.

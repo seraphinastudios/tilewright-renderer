@@ -2425,3 +2425,73 @@ fn a_step_into_too_many_strips_is_refused() {
     assert!(takes(&start, limits, aside(-600.0)));
     assert!(!takes(&start, limits, aside(-3_000.0)));
 }
+
+/// The smallest sample limit that a view fits in.
+fn least_samples(view: &WorldView) -> u64 {
+    let (mut low, mut high) = (0_u64, 1 << 30);
+    while low + 1 < high {
+        let middle = u64::midpoint(low, high);
+        let limits = SceneLimits {
+            maximum_raster_samples: middle,
+            ..SceneLimits::default()
+        };
+        let fits = compile(view, limits).is_ok();
+        *(if fits { &mut high } else { &mut low }) = middle;
+    }
+    high
+}
+
+/// Whole art counts what it covers once, whether or not a floor is near that
+/// might cut it but does not.
+#[test]
+fn every_object_counts_towards_the_limits_once() {
+    // What these towns counted before any quads were kept, whole and with a
+    // cutaway, which draws some floors no more.
+    let known = [
+        [222_979, 209_651],
+        [252_488, 189_317],
+        [292_604, 285_046],
+        [333_809, 250_795],
+        [331_139, 306_911],
+        [336_948, 305_886],
+    ];
+    let mut numbers = Numbers(23);
+    for (town, known) in known.into_iter().enumerate() {
+        let mut view = view((1..40).map(|id| anything(&mut numbers, id)).collect());
+        let second = Level {
+            elevation: 2 * STOREY,
+            heights: HeightField::empty(),
+        };
+        view.levels.insert(2, Arc::new(second));
+        let all = least_samples(&view);
+        let mut open = view.clone();
+        open.cutaway = Some(Cutaway {
+            tile: [2, 2],
+            level: 0,
+            opacity: 0.0,
+        });
+        assert_eq!([all, least_samples(&open)], known, "{town}");
+        // Floors cut others, so what one counts shows only for what stands.
+        let standing = |index: &usize| view.objects[*index].anchor == Anchor::Standing;
+        for index in (0..view.objects.len()).filter(standing) {
+            let mut view = view.clone();
+            view.objects.remove(index);
+            assert!(least_samples(&view) < all, "{town}, {index}");
+        }
+    }
+}
+
+/// Cameras on whole pixels place quads made around their objects, which a kept
+/// world does not make again.
+#[test]
+fn quads_kept_around_their_objects_are_those_of_a_fresh_view() {
+    let (whole, found) = (&crate::kept::ALL_WHOLE, &crate::kept::PLACED);
+    whole.set(true);
+    let before = found.get();
+    a_kept_world_is_a_fresh_one_wherever_the_camera_goes();
+    a_kept_town_is_a_fresh_one_whatever_changes();
+    a_kept_world_cuts_as_a_fresh_one();
+    crate::effects_placed_tests::a_kept_world_with_effects_is_a_fresh_one_bit_for_bit();
+    whole.set(false);
+    assert!(found.get() - before > 10_000, "{}", found.get() - before);
+}

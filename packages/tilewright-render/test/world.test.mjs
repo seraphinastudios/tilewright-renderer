@@ -585,3 +585,31 @@ test('grids reach the bindings as they were given', () => {
     assert.deepEqual(last('setHeights'), [-(2 ** 31), 2 ** 31 - 1]);
   }
 });
+
+test('a camera moves onto whole pixels', () => {
+  const iso = { kind: 'isometric', tileWidth: 48, tileHeight: 24 };
+  const pixels = {
+    isometric: ([u, v], { tileWidth, tileHeight }) => [((u - v) * tileWidth) / 2, ((u + v) * tileHeight) / 2],
+    'top-down': ([u, v], { tileSize }) => [u * tileSize, v * tileSize],
+  };
+  for (const projection of [iso, { ...iso, tileWidth: 31, tileHeight: 17 }, { kind: 'top-down', tileSize: 33 }]) {
+    const { world } = subject({ projection });
+    for (const zoom of [undefined, 1, 2, 1.1, 0.7, 8]) {
+      const scale = Math.fround(zoom ?? 1);
+      for (const center of [[0, 0], [17.013, 20.4], [-3.77, 900.123], [1_000_000.3, -2_000_000.7]]) {
+        const camera = world.onWholePixels({ center, zoom, sampling: 'linear' });
+        assert.deepEqual([camera.zoom, camera.sampling], [zoom, 'linear']);
+        const [before, after] = [center, camera.center].map((at) =>
+          pixels[projection.kind](at, projection).map((value) => value * scale),
+        );
+        for (const axis of [0, 1]) {
+          assert.ok(Math.abs(after[axis] - before[axis]) < 0.501);
+          // What the renderer takes for rounding near the origin.
+          assert.ok(Math.abs(after[axis] - Math.round(after[axis])) < 1e-6);
+        }
+        world.setCamera(camera);
+      }
+    }
+  }
+  assert.throws(() => subject({ projection: iso }).world.onWholePixels({ center: [0, 0], zoom: Number.NaN }));
+});

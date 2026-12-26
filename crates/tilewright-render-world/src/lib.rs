@@ -13,6 +13,7 @@ mod effects;
 mod effects_placed;
 mod effects_way;
 mod faces;
+mod kept;
 mod large;
 mod levels;
 mod light;
@@ -55,6 +56,7 @@ pub use sky::{MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Sky, SkyLight};
 pub use surfaces::MAXIMUM_SURFACES;
 pub use terrain::{CliffArt, SlopeLight};
 
+use kept::{Kept, Name, Wanted};
 use large::{AllStrips, Part};
 use levels::{cut_away, levels_ok, sight_ok};
 use light::{LightCache, TILE_OFFSET, level_name, light_ok, light_quads};
@@ -1090,7 +1092,9 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
     let mut light = LightCache::default();
     let mut charges = Charges::default();
     let check = Some(&mut charges);
-    emit_scene(view, &objects, &order, &cut, check, &mut light, limits)
+    emit_scene(
+        view, &objects, &order, &cut, check, None, &mut light, limits,
+    )
 }
 
 /// One draw of an object, by its index in the view's object list.
@@ -1203,8 +1207,9 @@ fn draw_order(
     })
 }
 
-/// The quads of an object in strips, each with the part it belongs to.
-type Pieces = (Vec<Part>, Vec<Quad>);
+/// The quads of an object in strips, each with the part it belongs to and,
+/// if they are made around it, its corners.
+type Pieces = (Vec<Part>, Vec<Quad>, Vec<kept::Corners>);
 
 /// Projects a view's draws into a scene.
 ///
@@ -1213,18 +1218,27 @@ type Pieces = (Vec<Part>, Vec<Quad>);
 /// charges for cut art. A retained world passes `None` when only the camera
 /// centre or the clock has moved since a checked frame: neither changes what
 /// those checks see.
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn emit_scene(
     view: &WorldView,
     objects: &[&WorldObject],
     order: &Order,
     cut: &[bool],
     check: Option<&mut Charges>,
+    mut kept: Option<&mut Kept>,
     light: &mut LightCache,
     limits: SceneLimits,
 ) -> Result<SceneBundle, Error> {
     let projector = Projector::new(view, limits);
-    let mut quads = Vec::new();
+    let whole = projector.whole_pixels(&view.camera);
+    let mut around = whole.map(|_| projector.around_objects());
+    if let (Some(kept), Some(_)) = (&mut kept, whole) {
+        kept.begin(view, objects.len());
+    }
+    // Moving them to a larger place again and again takes long.
+    let mut quads = Vec::with_capacity(kept.as_ref().map_or(0, |kept| {
+        (kept.in_view + kept.in_view / 16).min(limits.maximum_quads)
+    }));
     // Copies of art that shows through what covers it.
     let mut copies = Vec::new();
     // Running sums of one animation's frame durations, reused by every
@@ -1274,87 +1288,96 @@ fn emit_scene(
         // works out all of them.
         let repeat = usize::from(draw.repeat);
         let first = quads.len();
-        if split.is_none_or(|place| worked[place][repeat].is_none()) {
-            let animation = &object.animation;
-            animation.ends_into(&mut ends);
-            let shown = animation.frames[animation.locate(&ends, view.clock_millis).0];
-            let part = draw.part;
-            let mut cutter = (sides.is_some() || strips.is_some())
-                .then(|| projector.cutter(view, object, sides, strips, part))
-                .flatten();
-            if cutter.is_none() && last_pixels {
-                continue;
-            }
-            // A faded object draws once: its repeat would composite over it.
-            let visible = sight.opacity >= 1.0 || (sight.opacity > 0.0 && !draw.repeat);
-            // Faces do not change with the frame.
-            let faces = projector.emit_faces(
-                view,
-                object,
-                painter_order,
-                draw.repeat,
-                sight,
-                visible.then_some(&mut quads),
-            )?;
-            let mut made = Vec::new();
-            let target = if split.is_some() {
-                &mut made
-            } else {
-                &mut quads
-            };
-            let mut costliest = projector.emit(
-                view,
-                object,
-                shown,
-                painter_order,
-                draw.repeat,
-                sight,
-                cutter.as_mut(),
-                visible.then_some(target),
-            )?;
-            if let (Some(place), Some(cutter)) = (split, &mut cutter) {
-                let parts = std::mem::take(&mut cutter.parts);
-                worked[place][repeat] = Some((parts, made));
-            }
-            // What is in pieces is charged already.
-            if checks && !draw.repeat && cutter.is_none() {
-                // Frames of other kinds give other quads at another clock, so
-                // check those quads too, without drawing them.
-                if animation.frames.len() > 1 {
-                    let mut kinds = HashSet::from([projector.kind(object, shown, false)]);
-                    for frame in &animation.frames {
-                        if kinds.insert(projector.kind(object, *frame, false)) {
-                            let samples = projector.emit(
-                                view,
-                                object,
-                                *frame,
-                                painter_order,
-                                false,
-                                sight,
-                                None,
-                                None,
-                            )?;
-                            costliest = costliest.max(samples);
-                        }
-                    }
-                }
-                let draws = projector.draws(object) as u64;
-                raster_samples = raster_samples
-                    .saturating_add(costliest.saturating_add(faces).saturating_mul(draws));
-                if raster_samples > limits.maximum_raster_samples {
-                    return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
-                }
-            }
-        }
-        if let Some((parts, made)) = split.and_then(|place| worked[place][repeat].as_ref()) {
-            let own = parts
+        let shown = if object.animation.frames.len() > 1 {
+            object.animation.ends_into(&mut ends);
+            object.animation.locate(&ends, view.clock_millis).0
+        } else {
+            0
+        };
+        // What is in pieces is charged already.
+        let in_pieces = strips.is_some()
+            || sides
                 .iter()
-                .zip(made)
-                .filter(|(part, _)| **part == draw.part);
-            quads.extend(own.map(|(_, quad)| Quad {
-                painter_order,
-                ..*quad
-            }));
+                .flatten()
+                .copied()
+                .flatten()
+                .any(Option::is_some);
+        let counts = checks && !draw.repeat && !last_pixels && !in_pieces;
+        let making = Making {
+            view,
+            object,
+            draw: *draw,
+            shown,
+            painter_order,
+            sight,
+            sides,
+            strips,
+            counts,
+        };
+        let mut make = |projector: &Projector, quads: &mut Vec<Quad>| {
+            let Some(place) = split else {
+                return making.quads(projector, quads).map(|(samples, _)| samples);
+            };
+            let corners = || projector.local.as_ref().map(|local| local.corners.take());
+            let (parts, made, all) = if let Some(pieces) = &worked[place][repeat] {
+                pieces
+            } else {
+                let mut made = Vec::new();
+                let (_, parts) = making.quads(projector, &mut made)?;
+                let corners = corners().unwrap_or_default();
+                worked[place][repeat].insert((parts, made, corners))
+            };
+            let own = |index: &usize| parts.get(*index) == Some(&draw.part);
+            for index in (0..made.len()).filter(own) {
+                quads.push(Quad {
+                    painter_order,
+                    ..made[index]
+                });
+                if let Some(local) = &projector.local {
+                    local.made(all[index]);
+                }
+            }
+            Ok(None)
+        };
+        let samples = match (whole, &mut around) {
+            (Some(corner), Some(around)) => {
+                let floor = match draw.part {
+                    Part::LastPixels(_, _, floor) => Some(objects[floor as usize].semantic_id),
+                    _ => None,
+                };
+                let wanted = Wanted {
+                    index,
+                    object,
+                    name: Name::new(draw, floor),
+                    cause: kept::Cause::new(
+                        objects,
+                        shown,
+                        sight,
+                        kept::Storey::of(view, &projector, object.level),
+                        sides.into_iter().flatten().flatten(),
+                    ),
+                    counts,
+                    painter_order,
+                };
+                kept::show(
+                    kept.as_deref_mut(),
+                    &projector,
+                    around,
+                    corner,
+                    wanted,
+                    &mut quads,
+                    make,
+                )?
+            }
+            _ => make(&projector, &mut quads)?,
+        };
+        if counts {
+            let draws = projector.draws(object) as u64;
+            raster_samples =
+                raster_samples.saturating_add(samples.unwrap_or(0).saturating_mul(draws));
+            if raster_samples > limits.maximum_raster_samples {
+                return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
+            }
         }
         // Art the cutaway opens is itself in the way.
         if object.show_through > 0.0 && !draw.repeat && !last_pixels && !sight.cut {
@@ -1370,6 +1393,9 @@ fn emit_scene(
         }
     }
     quads.append(&mut copies);
+    if let Some(kept) = &mut kept {
+        kept.in_view = quads.len();
+    }
     let mut particles = Particles::new(view, objects, &projector, order, cut, &mut quads);
     let light = light_quads(view, objects, projector.light_origin, &mut quads, light)?;
     particles.light(&mut quads, light.as_deref());
@@ -1398,6 +1424,99 @@ fn emit_scene(
     .and_then(|scene| scene.with_vignette(view.round_fog.map(|fog| fog.vignette(&projector))))
     .and_then(|scene| particles.add_to(scene, limits))
     .map_err(Error::Scene)
+}
+
+/// A draw whose quads are made.
+struct Making<'a> {
+    view: &'a WorldView,
+    object: &'a WorldObject,
+    draw: Draw,
+    /// The frame of its animation.
+    shown: usize,
+    painter_order: u32,
+    sight: Sight,
+    sides: Option<storeys::Sides<'a>>,
+    strips: Option<large::Strips>,
+    /// Whether its samples are asked for.
+    counts: bool,
+}
+
+impl Making<'_> {
+    /// Adds the quads of the draw. Returns its samples, those of an animated
+    /// object only if they are asked for, and which part each quad belongs to
+    /// if the object draws in strips.
+    fn quads(
+        &self,
+        projector: &Projector,
+        quads: &mut Vec<Quad>,
+    ) -> Result<(Option<u64>, Vec<Part>), Error> {
+        let Self {
+            view,
+            object,
+            draw: Draw { repeat, part, .. },
+            painter_order,
+            sight,
+            ..
+        } = *self;
+        let frames = &object.animation.frames;
+        let shown = frames[self.shown];
+        let mut cutter = (self.sides.is_some() || self.strips.is_some())
+            .then(|| projector.cutter(view, object, self.sides, self.strips, part))
+            .flatten();
+        if cutter.is_none() && matches!(part, Part::LastPixels(..)) {
+            return Ok((None, Vec::new()));
+        }
+        // A faded object draws once: its repeat would composite over it.
+        let visible = sight.opacity >= 1.0 || (sight.opacity > 0.0 && !repeat);
+        // Faces do not change with the frame.
+        let faces = projector.emit_faces(
+            view,
+            object,
+            painter_order,
+            repeat,
+            sight,
+            visible.then_some(&mut *quads),
+        )?;
+        let mut costliest = projector.emit(
+            view,
+            object,
+            shown,
+            painter_order,
+            repeat,
+            sight,
+            cutter.as_mut(),
+            visible.then_some(&mut *quads),
+        )?;
+        let animated = frames.len() > 1;
+        if self.counts && animated {
+            // Those of the frames checked here are no part of the draw.
+            let waters = projector.local.as_ref().map(|local| local.waters.take());
+            // Frames of other kinds give other quads at another clock, so
+            // check those quads too, without drawing them.
+            let mut kinds = HashSet::from([projector.kind(object, shown, false)]);
+            for frame in frames {
+                if kinds.insert(projector.kind(object, *frame, false)) {
+                    let samples = projector.emit(
+                        view,
+                        object,
+                        *frame,
+                        painter_order,
+                        false,
+                        sight,
+                        None,
+                        None,
+                    )?;
+                    costliest = costliest.max(samples);
+                }
+            }
+            if let (Some(local), Some(waters)) = (&projector.local, waters) {
+                local.waters.replace(waters);
+            }
+        }
+        let samples = (self.counts || !animated).then(|| costliest.saturating_add(faces));
+        let parts = cutter.map(|cutter| cutter.parts);
+        Ok((samples, parts.unwrap_or_default()))
+    }
 }
 
 /// The copy of a quad that shows where other art covers it. Copies draw after
@@ -1690,6 +1809,8 @@ fn validate(
 
 #[derive(Clone)]
 struct Projector {
+    /// Set if quads are made around their objects, not for the camera.
+    local: Option<kept::Local>,
     projection: Projection,
     camera_world: [f64; 2],
     zoom: f64,
@@ -1752,6 +1873,7 @@ impl Projector {
     fn new(view: &WorldView, limits: SceneLimits) -> Self {
         let projection = view.camera.projection;
         let mut projector = Self {
+            local: None,
             projection,
             camera_world: [0.0, 0.0],
             zoom: f64::from(view.camera.zoom),
@@ -1798,6 +1920,9 @@ impl Projector {
     }
 
     fn screen(&self, world: [f64; 2]) -> [f64; 2] {
+        if let Some(local) = &self.local {
+            return std::array::from_fn(|axis| local.at(axis, world[axis], self.zoom));
+        }
         [
             (world[0] - self.camera_world[0]) * self.zoom + self.half_viewport[0],
             (world[1] - self.camera_world[1]) * self.zoom + self.half_viewport[1],
@@ -1898,6 +2023,11 @@ impl Projector {
     fn ground_shift(&self, index: usize, edge: f64, rise: f64) -> f64 {
         if self.zoom.fract() != 0.0 {
             return -GROUND_TIE_OFFSET_PX;
+        }
+        if let Some(local) = &self.local {
+            let point = edge.rem_euclid(1.0) - if index == 1 { rise } else { 0.0 };
+            let reference = local.anywhere(index, point, self.zoom);
+            return snap(reference) - reference;
         }
         let mut point = self.camera_world;
         point[index] = point[index].floor() + edge.rem_euclid(1.0);
@@ -2547,6 +2677,9 @@ impl Projector {
     /// counted in tiles from its head tile.
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     fn water(&self, object: &WorldObject, water: Water, at: [[f64; 2]; 4]) -> QuadWater {
+        if let Some(local) = &self.local {
+            local.made_water(at);
+        }
         let seconds = self.clock_millis as f64 / 1_000.0;
         let size = f64::from(water.size);
         // From the nearest repeat, so that far tiles are as exact as near ones.
@@ -2594,7 +2727,13 @@ impl Projector {
         {
             return Err(Error::InvalidValue);
         }
-        if let Some(quads) = quads
+        if let Some(local) = &self.local {
+            // What is out of view is dropped once the quad is placed.
+            if let Some(quads) = quads {
+                quads.push(quad);
+                local.made(corners);
+            }
+        } else if let Some(quads) = quads
             && self.visible(&quad)
             && !collapsed(&quad)
         {
@@ -3071,14 +3210,6 @@ impl Projector {
             })
         };
         if let Some(glow) = object.glow {
-            let strength = if glow.pulse_millis == 0 {
-                1.0
-            } else {
-                let period = u64::from(glow.pulse_millis);
-                #[allow(clippy::cast_precision_loss)]
-                let phase = (self.clock_millis % period) as f64 / period as f64;
-                0.4 + 0.6 * (1.0 - (2.0 * phase - 1.0).abs())
-            };
             let radius = f64::from(glow.radius_px);
             let pad_x = radius * f64::from(object.scale[0]) * self.zoom;
             let pad_y = radius * f64::from(object.scale[1]) * self.zoom;
@@ -3101,10 +3232,7 @@ impl Projector {
                         glow.color[0] * sight.tint[0],
                         glow.color[1] * sight.tint[1],
                         glow.color[2] * sight.tint[2],
-                        (f64::from(glow.color[3])
-                            * strength
-                            * f64::from(object.alpha)
-                            * f64::from(sight.opacity)) as f32,
+                        self.glow_alpha(object, glow, sight),
                     ],
                     // Validation keeps the radius within the art, so this
                     // is the full radius.
@@ -3200,6 +3328,20 @@ impl Projector {
             )?;
         }
         Ok(samples)
+    }
+
+    /// How opaque the glow of an object is at the view's clock.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn glow_alpha(&self, object: &WorldObject, glow: GlowEffect, sight: Sight) -> f32 {
+        let strength = if glow.pulse_millis == 0 {
+            1.0
+        } else {
+            let period = u64::from(glow.pulse_millis);
+            let phase = (self.clock_millis % period) as f64 / period as f64;
+            0.4 + 0.6 * (1.0 - (2.0 * phase - 1.0).abs())
+        };
+        (f64::from(glow.color[3]) * strength * f64::from(object.alpha) * f64::from(sight.opacity))
+            as f32
     }
 
     /// The square around an object's contact shadow, laid on its ground, and
@@ -3463,7 +3605,7 @@ fn holds_back(
 }
 
 /// How a view's cutaway and fog change one object.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Sight {
     cut: bool,
     opacity: f32,
@@ -3704,6 +3846,8 @@ mod effects_tests;
 mod effects_way_tests;
 #[cfg(test)]
 mod face_tests;
+#[cfg(test)]
+mod kept_tests;
 #[cfg(test)]
 mod large_tests;
 #[cfg(test)]

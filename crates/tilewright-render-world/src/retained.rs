@@ -3,6 +3,7 @@
 
 //! A world kept between frames, so a frame costs only what changed.
 
+use crate::kept::Kept;
 use crate::repair::{Changed, MOST, repairable};
 use crate::{
     AmbientField, Anchor, Camera, Charges, Cutaway, EffectMove, EffectStyle, Error, FogField,
@@ -124,6 +125,11 @@ impl std::error::Error for UpdateError {}
 /// few standing objects changed, but not their footprint, level or surface, it
 /// is repaired.
 ///
+/// For a camera on whole pixels, see [`Camera::on_whole_pixels`], the quads of
+/// what did not change are kept too and only placed again, which takes much
+/// less time. This needs some memory: about 400 bytes for each quad in and near
+/// the view.
+///
 /// Objects draw as if listed by ascending semantic ID, so the scene depends
 /// on what the world holds and never on the order of past updates.
 #[derive(Clone, Debug)]
@@ -140,6 +146,8 @@ pub struct RetainedWorld {
     charges: Charges,
     /// Light worked out for earlier frames.
     light: LightCache,
+    /// The quads of the last frame, around their objects.
+    quads: Kept,
     /// Effects that go by themselves, and the clock from which they are over.
     leaving: BTreeMap<u32, u64>,
     limits: SceneLimits,
@@ -183,6 +191,7 @@ impl RetainedWorld {
             cut: Vec::new(),
             charges: Charges::default(),
             light: LightCache::default(),
+            quads: Kept::default(),
             leaving: BTreeMap::new(),
             limits,
         }
@@ -333,6 +342,26 @@ impl RetainedWorld {
         settings.heights = heights;
         let mut light = std::mem::take(&mut self.light);
         let mut order = self.order.take();
+        // They come back only from a frame that is not refused.
+        let mut quads = std::mem::take(&mut self.quads);
+        if let Some(objects) = &objects {
+            quads.follow(&self.objects, objects);
+        }
+        let ground = {
+            let base = replaces_heights.then_some(((0, 0), &spare, &settings.heights));
+            let levels = settings.levels.iter().filter_map(|(number, level)| {
+                let last = self.settings.levels.get(number)?;
+                let new = !Arc::ptr_eq(last, level);
+                new.then_some(((*number, 0), &last.heights, &level.heights))
+            });
+            let surfaces = settings.surfaces.iter().filter_map(|(key, heights)| {
+                let last = self.settings.surfaces.get(key)?;
+                (!Arc::ptr_eq(last, heights)).then_some((*key, &**last, &**heights))
+            });
+            base.into_iter().chain(levels).chain(surfaces)
+        };
+        let list = objects.as_ref().unwrap_or(&self.objects);
+        quads.follow_ground(ground, list.iter().map(|object| &**object));
         let result = {
             let list: Vec<&WorldObject> = objects
                 .as_ref()
@@ -348,6 +377,7 @@ impl RetainedWorld {
                 [keeps_cut, keeps_cost],
                 &mut charges,
                 &mut light,
+                &mut quads,
             )
         };
         self.light = light;
@@ -356,6 +386,7 @@ impl RetainedWorld {
                 self.settings = settings;
                 self.leaving = leaving;
                 self.charges = charges;
+                self.quads = quads;
                 if let Some(objects) = objects {
                     self.objects = objects;
                 }
@@ -436,6 +467,7 @@ impl RetainedWorld {
         [keeps_cut, keeps_cost]: [bool; 2],
         charges: &mut Charges,
         light: &mut LightCache,
+        quads: &mut Kept,
     ) -> Result<(SceneBundle, Option<Vec<bool>>), Error> {
         let mut kept = false;
         if let (Some(order), Some(changed)) = (&mut *order, changed) {
@@ -467,6 +499,7 @@ impl RetainedWorld {
             order,
             cut.as_deref().unwrap_or(&self.cut),
             check.then_some(charges),
+            Some(quads),
             light,
             self.limits,
         )?;

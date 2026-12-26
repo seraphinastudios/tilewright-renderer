@@ -154,6 +154,7 @@ struct Options {
     frames: u32,
     light: bool,
     check: bool,
+    raw: bool,
 }
 
 fn options() -> Result<Options, String> {
@@ -163,6 +164,7 @@ fn options() -> Result<Options, String> {
         frames: 300,
         light: false,
         check: false,
+        raw: false,
     };
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -179,6 +181,8 @@ fn options() -> Result<Options, String> {
             "--height" => options.size[1] = number()?,
             "--frames" => options.frames = number()?.max(1),
             "--light" => options.light = true,
+            // Leaves the camera between pixels.
+            "--raw" => options.raw = true,
             // Compares every frame with a fresh compile. Say nothing of times.
             "--check" => options.check = true,
             _ => return Err(format!("unknown argument {argument}")),
@@ -203,7 +207,7 @@ fn run(options: &Options, cut: bool, change: Change) -> (Vec<f64>, Arc<SceneBund
         maximum_raster_samples: 1 << 32,
         ..SceneLimits::default()
     };
-    let camera = |frame: u32| Camera {
+    let at = |frame: u32| Camera {
         projection: Projection::Isometric {
             tile_width: 48,
             tile_height: 24,
@@ -216,6 +220,13 @@ fn run(options: &Options, cut: bool, change: Change) -> (Vec<f64>, Arc<SceneBund
         width: options.size[0],
         height: options.size[1],
         sampling: Sampling::Nearest,
+    };
+    let camera = |frame| {
+        if options.raw {
+            at(frame)
+        } else {
+            at(frame).on_whole_pixels()
+        }
     };
     let mut world = RetainedWorld::new(camera(0), limits);
     let mut start = town();

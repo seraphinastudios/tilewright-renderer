@@ -873,6 +873,31 @@ export class World {
     return this;
   }
 
+  /**
+   * `camera` with its centre moved to the nearest whole pixel of the screen, by at most half a
+   * pixel along each axis, for this world's projection and that zoom.
+   *
+   * Everything in the view then moves together, and the world keeps most of what it made for the
+   * last frame, which takes much less time than any other camera. Use the returned centre for
+   * whatever is placed over the view, such as names, too.
+   */
+  onWholePixels(camera: CameraInput): CameraInput {
+    // The renderer holds the zoom in 32 bits.
+    const zoom = Math.fround(finite(camera.zoom ?? 1, 'zoom'));
+    const whole = (world: number): number => Math.round(world * zoom) / zoom;
+    const [u, v] = camera.center;
+    const tiles = this.#projection;
+    let center: Point;
+    if (tiles.kind === 'isometric') {
+      const [half, tall] = [tiles.tileWidth / 2, tiles.tileHeight / 2];
+      const [x, y] = [whole((u - v) * half) / half, whole((u + v) * tall) / tall];
+      center = [(x + y) / 2, (y - x) / 2];
+    } else {
+      center = [whole(u * tiles.tileSize) / tiles.tileSize, whole(v * tiles.tileSize) / tiles.tileSize];
+    }
+    return { ...camera, center: center.every(Number.isFinite) ? center : camera.center };
+  }
+
   setCamera(camera: CameraInput): this {
     const sampling = camera.sampling ?? 'nearest';
     if (sampling !== 'nearest' && sampling !== 'linear') {

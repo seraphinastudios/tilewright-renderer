@@ -217,6 +217,10 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.deepEqual(pivots.takenAway, pivots.anew);
     assert.equal(stretchedPivot, 'invalid-world');
     assert.deepEqual(water.digests, corpusCase('world-water').digests);
+    // Kept quads show what a world built anew does, and what the reference draws.
+    assert.deepEqual(result.walk.kept, result.walk.anew);
+    assert.equal(new Set(result.walk.kept.map(({ rgba8 }) => rgba8)).size, 5);
+    assert.ok(result.walk.frames.semanticEqual && result.walk.frames.depthEqual);
     assert.notDeepEqual(lake.digests.rgba8, dull.digests.rgba8);
     assert.ok(lake.rgbaDifference <= 1, `RGBA differs by ${lake.rgbaDifference}`);
     assert.deepEqual(bloom.digests, corpusCase('world-bloom').digests);
