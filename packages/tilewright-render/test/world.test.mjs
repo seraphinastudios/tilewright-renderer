@@ -317,10 +317,14 @@ test('wrong hidden lines are refused, and the message names the field', () => {
   refusal({ hiddenLine, anchor: 'ground' }, /hiddenLine/);
   refusal({ hides: false, anchor: 'ground' }, /hides/);
   refusal({ hides: 0 }, /hides/);
+  refusal({ hides: null }, /hides/);
   const corners = [[0, 1, 0], [1, 1, 0], [1, 1, 8], [0, 1, 8]];
   const face = { texture, corners, uvs: [[0, 1], [1, 1], [1, 0], [0, 0]] };
   const faced = { id: 1, tile: [1, 2], anchor: 'standing', faces: [face], hiddenLine };
   assert.throws(() => world.put(faced), /hiddenLine/);
+  const material = { texture, rise: 32 };
+  const shapes = [{ kind: 'wall', south: 'solid', height: 48, material }];
+  assert.throws(() => world.put({ ...faced, faces: undefined, shapes }), /hiddenLine/);
   assert.equal(world.size, 0);
 });
 

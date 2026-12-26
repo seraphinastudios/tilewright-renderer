@@ -279,7 +279,10 @@ export interface HiddenLineInput {
    * and is at least one.
    */
   readonly width?: number;
-  /** How much of the light and the fog on the object they take: 0 shines, by default, and 1 is lit as the art is. */
+  /**
+   * How much of the light on the object and of the fog's `tint` they take, from 0,
+   * where they shine, by default, to 1. The fog's `grayscale` does not change them.
+   */
   readonly light?: number;
 }
 

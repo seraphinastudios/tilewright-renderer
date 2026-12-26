@@ -1022,6 +1022,13 @@ mod tests {
         assert!(with_word(1, 4 | 1 << 9).contains("contact values without"));
         assert!(with_word(1, 4 | 1 << 9 | 1 << 10).contains("water values without"));
         assert!(with_word(1, 4 | 7 << 9).contains("line values without"));
+        let plain = WorldObject::new(SemanticId(1), [0, 0], 1, Anchor::Standing, texture);
+        for word in 42..52 {
+            let mut bytes = encode_object(&plain);
+            bytes[word * 4] = 1;
+            let refused = decode(&bytes, &textures).unwrap_err();
+            assert!(refused.contains("line values without"), "{word}: {refused}");
+        }
         // The count is checked before frames are read or allocated.
         assert!(with_word(26, u32::MAX).starts_with("limit-exceeded"));
         let tile = |value: f64| {

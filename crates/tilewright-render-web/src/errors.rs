@@ -101,7 +101,11 @@ impl From<UpdateError> for CodedError {
                 Self::new("invalid-world", format!("object {} is invalid", id.0))
             }
             UpdateError::World(WorldError::Scene(tilewright_scene::Error::LimitExceeded)) => {
-                Self::new("limit-exceeded", "the world exceeds a scene limit")
+                Self::new(
+                    "limit-exceeded",
+                    "the world exceeds a scene limit: too many quads, lights or map cells, \
+                     for example, or more raster samples than maximumRasterSamples allows",
+                )
             }
             UpdateError::World(
                 error @ WorldError::Scene(tilewright_scene::Error::TooManyLines),
@@ -215,6 +219,12 @@ mod tests {
             ))
             .message(),
             "invalid-scene: DuplicateSemanticId"
+        );
+        let full = tilewright_render_world::Error::Scene(tilewright_scene::Error::LimitExceeded);
+        assert_eq!(
+            CodedError::from(tilewright_render_world::UpdateError::World(full)).message(),
+            "limit-exceeded: the world exceeds a scene limit: too many quads, lights or map \
+             cells, for example, or more raster samples than maximumRasterSamples allows"
         );
         let lines = tilewright_render_world::Error::Scene(tilewright_scene::Error::TooManyLines);
         assert_eq!(

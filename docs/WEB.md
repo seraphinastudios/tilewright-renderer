@@ -907,12 +907,19 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 
   `inner` is a second line right inside the first; a dark one sets off a pale one on
   any ground. `width` is how thick each is, from 0 to 16 art pixels, rounded to whole
-  pixels of the screen and at least one. `light` is how much of the light and fog on
-  the object they take, from 0, where they shine, to 1. They lie on the art, so
-  nothing appears around someone in plain sight. Each such object counts for 10
-  times the raster samples of its art, or 26 times with `inner`, wherever it is: the
-  most that drawing it can take if all of it is covered. Near the limit, give it to
-  fewer objects or raise `maximumRasterSamples`. A world takes at most 65,535 of them.
+  pixels of the screen and at least one. `light` is how much of the light on the
+  object and of the fog's `tint` they take, from 0, where they shine, to 1; the fog's
+  `grayscale` does not change them. They lie on the art, so nothing appears around
+  someone in plain sight. `update(id, { hiddenLine: undefined })` takes them away. To change over from `showThrough`, give
+  `{ showThrough: undefined, hiddenLine: { … } }` in one update.
+
+  Each such object counts for 10 times the raster samples of its art, or 26 times with
+  `inner`, wherever it is: the most that drawing it can take if all of it is covered.
+  `doubleDraw` adds the art once more, but no second line. That grows with the square of
+  the zoom: 100 people of 48 × 64 pixels with `inner` take about 130 million at zoom 4
+  and 290 million at zoom 6, which is above the default limit, so `submitWorld` fails
+  with `limit-exceeded`. Give `hiddenLine` to fewer objects then, or raise
+  [`maximumRasterSamples`](#limits). A world takes at most 65,535 such objects.
 - `hides: false` on a standing object keeps it from counting as a cover for either.
   Give it to grass, lamp posts and other small things: they hide nobody, but would
   show specks of who stands behind.
@@ -1025,7 +1032,7 @@ use `tilewright_render_web::world::encode_object`.
 | 46–49 | hidden line inner colour (`f32` RGBA) |
 | 50–51 | hidden line width and light (`f32`) |
 
-Up to 0.42, the head had 168 bytes, without words 42 to 51.
+Up to 0.43, the head had 168 bytes, without words 42 to 51.
 
 Up to 0.28, word 27 was the level alone, as an `i32`. For level 0 and above such
 a record still reads the same; one below 0 now names surface 65535 and is
