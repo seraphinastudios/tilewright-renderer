@@ -30,8 +30,8 @@ Default limits are 131,072 quads, 8,192 pixels on either axis, 16,777,216 total
 pixels, 8× scale, 268,435,456 raster samples, and 16 MiB per resource request.
 Raster samples bound overdraw: an axis-aligned quad counts its viewport-clipped
 bounding box in pixels and any other quad the boxes of both its triangles, 33
-times over for a glow quad with a nonzero radius and twice for one with a relief
-map. The GPU device is created with
+times over for a glow quad with a nonzero radius, twice for one with a relief
+map, and 9 or 25 times for one that draws lines. The GPU device is created with
 downlevel limits except for the 2D texture dimension, which follows the adapter
 up to the same 8,192 bound; targets and textures beyond the device's bound are
 rejected with a typed error. All float inputs must be finite; color channels are
@@ -215,10 +215,10 @@ between pixels has its quads made for that frame alone.
   nearer the viewer, which a cutaway leaves alone. It shows its own art, in its
   own light, at that share of its opacity. Parts in sight stay exactly as they
   are, and picking still finds what covers it. Art that the object's `alpha` or
-  the cutaway's opacity draws at less than half does not count as a cover, but
-  the translucent parts of a texture do. Neither does art with `hides: false`,
-  such as grass, which would show specks of who stands behind it. Where several such objects are
-  covered, the front one shows, and none shows through another in sight. A
+  the cutaway's opacity draws at less than half does not count as a cover, and
+  neither does art with `hides: false`, such as grass, which would show specks of
+  who stands behind it, but the translucent parts of a texture do. Where several
+  such objects are covered, the front one shows, and none shows through another in sight. A
   glow and a contact shadow do not show through, nor does an object that the
   cutaway opens or the fog hides. The object's quads count once more towards
   the view's limits.
@@ -228,8 +228,8 @@ between pixels has its quads made for that frame alone.
   pixels of the screen and at least one, whatever the object's scale and the
   texture's size, so it is the same on art with one or two texels to a pixel. It fades
   with the object's `alpha`, and its `light` sets its share of the object's light and
-  fog. The edge is that of the whole art: cutting it into strips or at floors adds
-  no lines. Each pixel of the copy takes up to 9 samples, or 25 with the inner line. That
+  of the fog's tint; the fog's greyscale does not change it. The edge is that of the
+  whole art: cutting it into strips or at floors adds no lines. Each pixel of the copy takes up to 9 samples, or 25 with the inner line. That
   many are charged for the whole object ahead of time, in view and covered or not, so
   walking behind a house cannot exceed the limit. The lines are made anew for every
   frame, one entry of `SceneTables::lines` for each object that shows any, so kept quads

@@ -1594,14 +1594,26 @@ mod tests {
             line: LinePlace::new(1),
             ..Quad::from(sprite(0, 0))
         };
-        let scene = |lines, quad| {
+        let relief = super::QuadRelief {
+            resource_id: ResourceId(2),
+            resource_revision: 1,
+            resource_digest: Digest256([2; 32]),
+            origin: [0; 2],
+            ways: [[[0.0, 0.0, 8.0, 2.0]; 3]; 4],
+        };
+        let limited = |lines, quad, maximum_quads| {
             let tables = SceneTables {
+                reliefs: vec![relief],
                 lines,
                 ..SceneTables::default()
             };
-            let limits = SceneLimits::default();
+            let limits = SceneLimits {
+                maximum_quads,
+                ..SceneLimits::default()
+            };
             SceneBundle::from_tables(1, 0, viewport(), [0.0; 4], tables, [quad], limits)
         };
+        let scene = |lines, quad| limited(lines, quad, SceneLimits::default().maximum_quads);
         let one = super::EdgeLine {
             inner: [0.0; 4],
             ..line
@@ -1640,6 +1652,19 @@ mod tests {
                 grayscale: 0.5,
                 ..copy
             },
+            Quad {
+                water: Some(super::QuadWater {
+                    at: [[0.0; 2]; 4],
+                    time: 0.0,
+                    ripple: 0.0,
+                    glint: 0.0,
+                }),
+                ..copy
+            },
+            Quad {
+                relief: Some(0),
+                ..copy
+            },
         ];
         bad.extend(
             [Reveal::None, Reveal::Seen, Reveal::Aside].map(|reveal| Quad { reveal, ..copy }),
@@ -1651,6 +1676,10 @@ mod tests {
         });
         let lights = wrong.map(|light| super::EdgeLine { light, ..line });
         let colors = wrong.map(|red| super::EdgeLine {
+            color: [red, 0.0, 0.0, 1.0],
+            ..line
+        });
+        let inner = wrong.map(|red| super::EdgeLine {
             inner: [red, 0.0, 0.0, 1.0],
             ..line
         });
@@ -1659,7 +1688,7 @@ mod tests {
             assert_eq!(refused, Err(super::Error::InvalidValue), "{quad:?}");
         }
         // Whether a quad uses them or not.
-        for bad in steps.chain(lights).chain(colors) {
+        for bad in steps.chain(lights).chain(colors).chain(inner) {
             let refused = scene(vec![one, line, bad], copy);
             assert_eq!(refused, Err(super::Error::InvalidValue), "{bad:?}");
         }
@@ -1670,6 +1699,10 @@ mod tests {
             refused.to_string(),
             "a scene holds at most 65535 hidden lines"
         );
+        // The list is bounded as quads are too.
+        assert!(limited(lines(), copy, 2).is_ok());
+        let refused = limited(vec![line; 3], copy, 2);
+        assert_eq!(refused, Err(super::Error::LimitExceeded));
         let places = [0, 65_534].map(|index| LinePlace::new(index).map(LinePlace::index));
         assert_eq!(places, [Some(0), Some(65_534)]);
         assert_eq!(LinePlace::new(65_535), None);

@@ -181,9 +181,8 @@ first do not add up: a pixel shows one at most. A `None` quad whose colour alpha
 is below 0.5 leaves the marks alone, since what is behind it is still in sight.
 Only the quad's alpha counts, so a texture's own translucent parts still cover.
 Each quad is judged alone, so several faint ones together do not cover either.
-Glow quads and spots also leave the marks alone, and like interface quads they
-cannot be `Seen` or `Copy`. A copy
-cannot be pickable, so picking stays as it is. Copies count as quads and in
+Glow quads and spots also leave the marks alone, and like interface quads their
+`reveal` can only be `None`. A copy cannot be pickable, so picking stays as it is. Copies count as quads and in
 `maximum_raster_samples` like any other. A scene without copies costs nothing
 extra. In one with copies, the GPU keeps the marks in the stencil buffer.
 
@@ -193,9 +192,9 @@ A copy with a `line` draws one or two lines along the edge of its art, and not t
 art. The lines are an `EdgeLine` in `SceneTables::lines`, and `line` is a
 `LinePlace`, its place in that list. As for reliefs, several quads may name one entry,
 entries that no quad names are allowed, and quads joined from two scenes need their
-lists joined too. The list holds at most 65,535 entries, and no more than
-`maximum_quads`; a longer one is `Error::TooManyLines`. `step_uv` is how thick each is, in texture coordinates of the
-quad's frame. The art is there where its alpha is at least a half:
+lists joined too. More than 65,535 entries are `Error::TooManyLines`, and more than
+`maximum_quads` are `Error::LimitExceeded`. `step_uv` is how thick each is, in texture
+coordinates of the quad's frame. The art is there where its alpha is at least a half:
 
 - A point of the art is on the first line, in `color`, if the art is missing one
   step to the left, right, above or below, and also two steps further that way.
