@@ -4,9 +4,9 @@
 // Headless Chromium smoke tests: the corpus atlas scene, built with the
 // TypeScript API, and world views kept in the renderer, rendered with WebGPU
 // and with WebGL2, against the CPU reference; the page helpers; lost WebGL2
-// contexts; and traps. Both backends are required:
+// contexts; traps; and the poses of models. Both backends are required:
 // set TILEWRIGHT_REQUIRE_WEBGPU=0 to skip, rather than fail, WebGPU where the
-// browser offers no adapter. The trap tests need a full bundle built with
+// browser offers no adapter. The last two need a full bundle built with
 // TILEWRIGHT_WEB_TEST_HOOKS=1, as tools/validate-web.sh builds it; with that
 // variable set they fail rather than skip without the hooks.
 
@@ -481,3 +481,18 @@ for (const point of ['submit', 'readback', 'create']) {
     }
   });
 }
+
+// The digest that `poses_have_the_same_bits_everywhere` in
+// crates/tilewright-render-testkit/src/model_tests.rs expects natively.
+const MODEL_PROBE = 'bab792e6ef6df6288120d0deb1c015a59562d40c5ee241cf1d307d0b52a8e87f';
+
+test('models have the same poses as natively, bit by bit', TIMEOUT, async (context) => {
+  const { result, messages } = await visit('models.html', 'modelsResult');
+  assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
+  if (!result.hooks) {
+    assert.notEqual(process.env.TILEWRIGHT_WEB_TEST_HOOKS, '1', 'the full bundle has no test hooks');
+    context.skip('the full bundle has no test hooks; build it with TILEWRIGHT_WEB_TEST_HOOKS=1');
+    return;
+  }
+  assert.equal(result.probe, MODEL_PROBE);
+});
