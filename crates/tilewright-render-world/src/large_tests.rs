@@ -276,7 +276,7 @@ fn least_quads(view: &WorldView) -> usize {
 }
 
 /// The fewest raster samples that a view compiles with.
-fn charge(view: &WorldView) -> u64 {
+pub(crate) fn charge(view: &WorldView) -> u64 {
     let fits = |most| {
         let limits = SceneLimits {
             maximum_raster_samples: most,
@@ -458,5 +458,45 @@ fn a_camera_move_brings_out_no_more_of_large_art_than_was_charged() {
         view.camera.center = centers[1];
         let frame = world.frame(WorldUpdate::default(), view.camera, 0);
         assert!(frame.is_ok(), "zoom {zoom}: {frame:?}");
+    }
+}
+
+/// With smooth edges the last pixels reach half a pixel further up and no more.
+/// At whole zooms of 2:1 tiles nothing needs that.
+#[test]
+fn smooth_edges_overlap_strips_by_half_a_pixel() {
+    let mut view = view(vec![thing(1, [0, 0], [2, 2], [96, 100])]);
+    for (tile_height, zoom, most) in [
+        (24, 1.5, 0.5),
+        (24, 0.75, 0.5),
+        (24, 1.0, 0.0),
+        (24, 2.0, 0.0),
+        (30, 2.0, 0.5),
+    ] {
+        view.camera.projection = Projection::Isometric {
+            tile_width: 48,
+            tile_height,
+        };
+        view.camera.zoom = zoom;
+        view.smooth_edges = false;
+        let plain = quads(&view);
+        view.smooth_edges = true;
+        let smooth = quads(&view);
+        assert_eq!(plain.len(), smooth.len());
+        let top = |quad: &Quad| {
+            let heights = quad.positions.iter().map(|at| at[1]);
+            heights.fold(f32::MAX, f32::min)
+        };
+        let further = plain.iter().zip(&smooth).map(|(plain, smooth)| {
+            assert_eq!(plain.part, smooth.part);
+            let further = top(plain) - top(smooth);
+            assert!(further >= 0.0, "{tile_height} high, zoom {zoom}");
+            further
+        });
+        let further = further.fold(0.0, f32::max);
+        assert!(
+            (further - most).abs() < 0.01,
+            "{tile_height} high, zoom {zoom}: {further}"
+        );
     }
 }

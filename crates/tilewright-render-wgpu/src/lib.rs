@@ -2813,7 +2813,7 @@ struct FrameWork {
     readback_bytes: u64,
 }
 
-#[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+#[allow(clippy::cast_precision_loss)]
 fn vertices(
     scene: &SceneBundle,
     prepared: &[PreparedSprite],
@@ -2858,8 +2858,10 @@ fn vertices(
         } else {
             [0.0; 2]
         };
-        // A held quad whose shade changes has its bounds in the rectangle's place.
-        let rect = snapped.aligned_rect().filter(|_| !held || low == high);
+        // They go in the rectangle's place, or beside one in that of the texture
+        // coordinates, which it gives.
+        let rect = snapped.aligned_rect();
+        let bounds = rect.filter(|_| held).map(|_| [low, high]);
         let (screen_rect, uv_rect) = rect.map_or(([low, high, 0.0, 0.0], [0.0; 4]), |rect| {
             flags |= FLAG_ALIGNED;
             (
@@ -2894,7 +2896,7 @@ fn vertices(
                     z,
                 ],
                 color: quad.color,
-                uv: quad.uvs[corner],
+                uv: bounds.unwrap_or(quad.uvs[corner]),
                 effect,
                 grayscale: quad.grayscale,
                 glow_color,

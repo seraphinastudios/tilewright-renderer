@@ -7,7 +7,7 @@ use super::{
     Anchor, Animation, Camera, ContactShadow, Error, FogField, GlowEffect, HeightField, Lighting,
     MAXIMUM_OBJECT_FACES, Material, ObjectFace, Projection, RetainedWorld, Shape, ShapeArt,
     ShapePlace, SlopeLight, TextureRef, Visibility, WallShape, WallSide, WorldObject, WorldUpdate,
-    WorldView, compile, shape_faces,
+    WorldView, compile, large_tests::charge, shape_faces,
 };
 use std::sync::Arc;
 use tilewright_scene::{
@@ -591,4 +591,66 @@ fn smooth_edges_raise_faces_alone_by_a_quarter_pixel() {
     assert_eq!(frame(Some(true), Vec::new()), low - 0.25);
     assert_eq!(frame(None, Vec::new()), low - 0.25);
     assert_eq!(frame(Some(false), Vec::new()), low);
+}
+
+/// Below zoom 1 the top of a side moves up for smooth edges and its foot does
+/// not, so it is taller than its corners say.
+#[test]
+fn a_camera_move_brings_out_no_more_of_faces_than_was_charged() {
+    let side = ObjectFace {
+        corners: [
+            [0.0, 1.0, 17.0],
+            [1.0, 1.0, 17.0],
+            [1.0, 1.0, -1.0],
+            [0.0, 1.0, -1.0],
+        ],
+        ..south(17.0)
+    };
+    let mut view = view(vec![object(1, [2, 2], vec![side])]);
+    view.camera.zoom = 0.5;
+    view.smooth_edges = true;
+    let limits = SceneLimits {
+        maximum_raster_samples: charge(&view),
+        ..SceneLimits::default()
+    };
+    for step in 0_u8..70 {
+        view.camera.center[1] = 3.0 + f64::from(step) / 400.0;
+        assert!(compile(&view, limits).is_ok(), "{step}");
+    }
+}
+
+/// Its art is not stretched, so nothing about it changes.
+#[test]
+fn smooth_edges_leave_level_ground_and_its_light_alone() {
+    let mut view = view(vec![ground(1, [2, 2]), ground(2, [3, 2])]);
+    view.lighting = Some(Lighting {
+        ambient: [0.1; 3],
+        ..Lighting::default()
+    });
+    for zoom in [0.25, 0.5, 1.0, 1.5] {
+        view.camera.zoom = zoom;
+        view.smooth_edges = false;
+        let plain = quads(&view);
+        assert!(plain.iter().all(|quad| quad.light.is_some()));
+        view.smooth_edges = true;
+        assert_eq!(plain, quads(&view), "zoom {zoom}");
+    }
+}
+
+/// However far out, bent ground reaches at most half a tile past its own.
+#[test]
+fn smooth_edges_never_turn_bent_ground_over() {
+    let mut view = view(vec![ground(1, [2, 2])]);
+    view.heights = heights([4, 0, 0, 0]);
+    view.smooth_edges = true;
+    for zoom in [0.5_f32, 0.1, 0.04, 0.02] {
+        view.camera.zoom = zoom;
+        let quads = quads(&view);
+        let across = quads.iter().flat_map(|quad| quad.positions).map(|at| at[0]);
+        let [low, high] = [
+            across.clone().fold(f32::MAX, f32::min),
+            across.fold(f32::MIN, f32::max),
+        ];
+        assert!(high - low <= 2.0 * 48.0 * zoom + 0.1, "zoom {zoom}");
+    }
 }

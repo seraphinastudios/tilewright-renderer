@@ -2782,7 +2782,12 @@ impl Projector {
                     // Bent tiles map their art onto a diamond one art pixel larger than the
                     // lattice cell, so neighbouring meshes overlap instead of leaving
                     // hairline gaps where the art's stepped edges no longer interlock.
-                    let bleed = self.seam_bleed();
+                    // Level ones do not, so smooth edges change nothing about them.
+                    let bleed = if flat(&heights) {
+                        SEAM_BLEED_PX
+                    } else {
+                        self.seam_bleed()
+                    };
                     let half_w = f64::from(tile_width) / 2.0 - bleed;
                     let half_h = f64::from(diamond_height) / 2.0 - bleed / 2.0;
                     let place = |image: [f64; 2], [half_w, half_h]: [f64; 2]| {

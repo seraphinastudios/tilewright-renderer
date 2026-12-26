@@ -880,6 +880,11 @@ impl Projector {
         });
         let [near, far] = heights.unwrap_or([0.0; 2]);
         let line = [point(index, near), point(index + 1, far)];
+        // Ground that draws between the parts covers whole pixels, and with
+        // smooth edges what draws after it only samples of them. At whole zooms
+        // the edges of 2:1 tiles keep clear of the samples.
+        #[allow(clippy::float_cmp)]
+        let overlaps = self.smooth_edges && (self.zoom.fract() != 0.0 || tilt != 0.5);
         Strip {
             // On whole pixels, so that no pixel's middle lies between two.
             between: if side == 0 {
@@ -891,13 +896,7 @@ impl Projector {
             line: heights.map(|_| line),
             slot: inner,
             low,
-            // Ground that draws between them covers whole pixels, and with
-            // smooth edges what draws after it only samples of them.
-            overlap: if self.smooth_edges && self.zoom.fract() != 0.0 {
-                SMOOTH_OVERLAP_PX
-            } else {
-                0.0
-            },
+            overlap: if overlaps { SMOOTH_OVERLAP_PX } else { 0.0 },
             sorts,
             side,
             floor: ends[inner].map(|(object, _)| object),

@@ -93,9 +93,10 @@ whole zooms, where faces are on the pixel grid; at other zooms an edge can
 change between smooth and stepped while the view glides. Below zoom 1, ground
 that follows its corners also overlaps its neighbours by a whole pixel of the
 screen, so that no sample between two tiles goes without. At zooms that are not
-whole, the parts of large art overlap by half a pixel where ground draws between
-them, or that ground would show through in a dotted line; where the art is half
-clear, that line is a little denser. The flag belongs to the view, not the scene: set it to
+whole, and at all zooms where tiles are not twice as wide as high, the parts of
+large art overlap by half a pixel where ground draws between them, or that ground
+would show through in a dotted line; where the art is half clear, that line is a
+little denser. The flag belongs to the view, not the scene: set it to
 what `WgpuRenderer::smooth_edges` returns each frame, and leave it off for
 scenes that no smooth renderer draws.
 

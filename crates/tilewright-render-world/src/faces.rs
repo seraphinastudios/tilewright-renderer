@@ -240,7 +240,8 @@ impl Projector {
             // From their own geometry, so that it does not depend on the place.
             let local = points.map(|[x, y, z]| {
                 let [across, down] = self.world(x, y, 0.0);
-                [across * self.zoom, (down - z) * self.zoom]
+                let rise = self.smooth_rise(&points, [x, y, z]);
+                [across * self.zoom, (down - z) * self.zoom - rise]
             });
             let shades = face
                 .normals

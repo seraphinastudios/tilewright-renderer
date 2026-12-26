@@ -224,8 +224,9 @@ fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     }
     if ((input.flags & FLAG_SHADED) != 0u) {
         var shade = input.shade.x;
-        if ((input.flags & (FLAG_HELD | FLAG_ALIGNED)) == FLAG_HELD) {
-            shade = clamp(shade, input.screen_rect.x, input.screen_rect.y);
+        if ((input.flags & FLAG_HELD) != 0u) {
+            let bounds = select(input.screen_rect.xy, input.uv, (input.flags & FLAG_ALIGNED) != 0u);
+            shade = clamp(shade, bounds.x, bounds.y);
         }
         output = vec4<f32>(output.rgb * shade, output.a);
     }

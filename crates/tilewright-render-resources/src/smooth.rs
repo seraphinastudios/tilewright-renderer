@@ -83,8 +83,7 @@ pub fn for_each_smooth_pixel(
     let waters = quad.water.map(|water| water.at);
     let reliefs = relief.map(|relief| relief.ways.map(|ways| ways.map(relief::stored_way)));
     let [low, high] = shade_bounds(shades);
-    // As GPUs draw it: there the bounds take the rectangle's place.
-    let rect = quad.aligned_rect().filter(|_| !held || low == high);
+    let rect = quad.aligned_rect();
     for triangle in [[0_usize, 1, 2], [0, 2, 3]] {
         let mut order = triangle;
         let mut points = triangle.map(|corner| {

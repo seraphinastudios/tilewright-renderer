@@ -607,4 +607,63 @@ mod tests {
             assert!(bytes.all(|(one, other)| one.abs_diff(*other) <= 1));
         }
     }
+
+    /// Where pixels' centres fall right between two texels, a straight quad
+    /// takes the same one as the reference, though its shade changes. That holds
+    /// between those of its corners, also in a sliver.
+    #[test]
+    fn straight_quads_with_uneven_shade_keep_to_their_texels() {
+        let noise = |index: u32| (index.wrapping_mul(2_654_435_761) >> 13).to_le_bytes();
+        let pixels: Vec<_> = (0..32 * 32)
+            .map(|index| {
+                let [red, green, blue, _] = noise(index);
+                [red, green, blue, 255]
+            })
+            .collect();
+        let (art, resource_digest) = texture_envelope(32, 32, &pixels);
+        let resources = Arc::new(FakeResourceProvider::default());
+        resources.insert(ResourceId(1), 1, art).unwrap();
+        let plain = synthetic_scene(200, 104).unwrap();
+        for [width, height] in [[20.0_f32; 2], [40.0; 2], [48.0; 2], [40.0, 0.25]] {
+            let quads = (0_u8..6).map(|index| {
+                let left = f32::from(index % 3) * 53.0 + 7.0;
+                let top = f32::from(index / 3) * 51.0 + 2.0;
+                let (right, bottom) = (left + width, top + height);
+                Quad {
+                    semantic_id: tilewright_scene::SemanticId(u32::from(index) + 1),
+                    painter_order: index.into(),
+                    positions: [[left, top], [right, top], [right, bottom], [left, bottom]],
+                    shade: if index % 2 == 0 {
+                        [1.0, 1.0, 0.5, 0.5]
+                    } else {
+                        [0.9, 1.0, 1.0, 0.9]
+                    },
+                    resource_digest,
+                    frame: None,
+                    color: [1.0; 4],
+                    sampling: Sampling::Nearest,
+                    layer: Layer::World,
+                    ..plain.quads()[0]
+                }
+            });
+            let (clear, limits) = ([0.0, 0.0, 0.0, 1.0], SceneLimits::default());
+            let scene = SceneBundle::from_quads(1, 0, plain.viewport(), clear, quads, limits);
+            let scene = scene.unwrap();
+            let Some(mut renderer) = renderer(&scene) else {
+                return;
+            };
+            let mut reference = ReferenceRenderer::new(renderer.target()).unwrap();
+            for on in [false, true] {
+                assert_eq!(renderer.set_smooth_edges(on), on);
+                reference.set_smooth_edges(on);
+                let [frame, expected] = [
+                    draw(&mut renderer, &scene, &resources),
+                    draw(&mut reference, &scene, &resources),
+                ];
+                let bytes = frame.rgba8.iter().zip(&expected.rgba8);
+                let far = bytes.filter(|(one, other)| one.abs_diff(**other) > 1);
+                assert_eq!(far.count(), 0, "{width} by {height}, smooth edges {on}");
+            }
+        }
+    }
 }

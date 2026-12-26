@@ -380,9 +380,15 @@ mod tests {
             frame: Some(large),
             ..quad
         });
+        // The map of a run's first quad comes before the art of its second.
+        let map_first = row(vec![scene.reliefs()[0]], &[Some(0), None], |quad| Quad {
+            frame: quad.relief.map_or(Some(large), |_| quad.frame),
+            ..quad
+        });
         for (scene, resources) in [
             (&run_first.unwrap(), provider(&[RELIEF_MAP_ID])),
             (&art_first.unwrap(), provider(&[RELIEF_ART_ID])),
+            (&map_first, provider(&[RELIEF_ART_ID])),
             (&scene, provider(&[RELIEF_ART_ID])),
             (&scene, provider(&[RELIEF_MAP_ID])),
             (&origin([40, 0]), provider(&all)),
@@ -480,6 +486,75 @@ mod tests {
         let reliefs = vec![scene().reliefs()[0], other];
         let places = [None, Some(0), None, Some(0), Some(1), None];
         assert_matches_reference(&row(reliefs, &places, |quad| quad), &resources);
+    }
+
+    /// Runs of two pictures, each with a map of its own size and leans, on some
+    /// quads of the run or on all.
+    #[test]
+    fn runs_of_other_art_draw_with_their_own_maps() {
+        let (resources, other) = with_map(blocks([[230, 128], [128, 230], [26, 128], [128, 26]]));
+        // A picture and a map larger than the scene's.
+        let texels = |change: u32| {
+            let texels = (0..60 * 40).map(|index| {
+                let [red, green, blue, _] =
+                    (index * change).wrapping_mul(2_654_435_761).to_le_bytes();
+                [red, green, blue, 255]
+            });
+            tilewright_render_testkit::texture_envelope(60, 40, &texels.collect::<Vec<_>>())
+        };
+        let ((art, art_digest), (map, map_digest)) = (texels(1), texels(7));
+        let bytes = [&art, &map].map(|envelope| envelope.len() as u64 - 12);
+        resources.insert(ResourceId(501), 1, art).unwrap();
+        resources.insert(ResourceId(502), 1, map).unwrap();
+        let large = QuadRelief {
+            resource_id: ResourceId(502),
+            resource_digest: map_digest,
+            origin: [0; 2],
+            ways: [[[2.0, -1.0, 0.5, 1.0]; 3]; 4],
+            ..other
+        };
+        let first = scene().reliefs()[0];
+        // Its last quad's part reaches to the end of the map, for which the frame
+        // before is too large.
+        let corner = QuadRelief {
+            origin: [10, 10],
+            ..large
+        };
+        let places = [Some(0), Some(1), None, None, Some(2), Some(3)];
+        let scene = row(vec![first, other, large, corner], &places, |quad| {
+            if quad.semantic_id.0 <= 3 {
+                return quad;
+            }
+            Quad {
+                resource_id: ResourceId(501),
+                resource_digest: art_digest,
+                frame: (quad.semantic_id.0 != 5).then_some(TextureRect {
+                    x: 7,
+                    y: 5,
+                    width: 50,
+                    height: 30,
+                }),
+                ..quad
+            }
+        });
+        assert_matches_reference(&scene, &resources);
+        let viewport = scene.viewport();
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(viewport.width, viewport.height))
+        else {
+            eprintln!("skipping GPU comparison: no supported adapter");
+            return;
+        };
+        let scene = &scene;
+        let frame = renderer.render(RenderRequest { scene, resources }).unwrap();
+        let small = [relief_art(), relief_map().unwrap(), blocks([[0; 2]; 4])];
+        let small = small.map(|envelope| envelope.len() as u64 - 12);
+        // The least light field there is comes with every relief.
+        let field = 64;
+        assert_eq!(frame.metrics.resource_requests, 5);
+        assert_eq!(
+            frame.metrics.uploaded_bytes,
+            bytes.iter().chain(&small).sum::<u64>() + field
+        );
     }
 
     /// Particles change what a pass has bound, and split the batches.
