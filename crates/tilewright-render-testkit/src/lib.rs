@@ -13,6 +13,9 @@ mod figure_worlds;
 mod ground_first;
 mod large_art;
 mod large_seams;
+#[cfg(test)]
+mod model_tests;
+mod models;
 mod particles;
 #[cfg(test)]
 mod pivots;
@@ -38,6 +41,9 @@ pub use crowd::{
 pub use effects::{effects_world_scene, moving_effects_world_scene};
 pub use large_art::large_art_world_scene;
 pub use large_seams::{SeamCase, seam_cases};
+pub use models::{
+    arm_model, blades_model, box_model, model_probe, model_probe_digest, sleeve_model, stairs_model,
+};
 pub use particles::{art_and_quad_scenes, particles_scene};
 pub use relief::{
     LEVEL_MAP_ID, RELIEF_ART_ID, RELIEF_MAP_ID, digest_of, level_map, leveled, relief_art,

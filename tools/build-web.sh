@@ -4,7 +4,7 @@
 # size. Requires the wasm32-unknown-unknown target, a wasm-bindgen CLI of
 # exactly the locked wasm-bindgen version, and Node with npm.
 # TILEWRIGHT_WEB_TEST_HOOKS=1 builds the `full` bundle with the browser
-# tests' trap hooks; never ship such a build. TILEWRIGHT_WEB_NAMES=1 keeps the
+# tests' hooks; never ship such a build. TILEWRIGHT_WEB_NAMES=1 keeps the
 # function names in the bundles, for debugging and profiling.
 set -euo pipefail
 

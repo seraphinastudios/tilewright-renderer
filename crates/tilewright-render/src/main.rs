@@ -3,6 +3,10 @@
 
 #![forbid(unsafe_code)]
 
+mod glb;
+mod model;
+#[cfg(test)]
+mod model_tests;
 mod view_file;
 
 use std::{env, io::Write, path::Path, process::ExitCode};
@@ -22,7 +26,7 @@ use tilewright_render_testkit::{
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SceneLimits;
 
-const USAGE: &str = "usage: tilewright-render {--version|probe|corpus|window|offscreen OUTPUT.rgba|world VIEW.json OUTPUT.png [--reference]}";
+const USAGE: &str = "usage: tilewright-render {--version|probe|corpus|window|offscreen OUTPUT.rgba|world VIEW.json OUTPUT.png [--reference]|model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]}";
 
 #[cfg(unix)]
 use std::fs::File;
@@ -82,8 +86,40 @@ fn run() -> Result<(), String> {
             };
             render_world(Path::new(&view), Path::new(&output), reference)
         }
+        Some("model") => {
+            let paths = [arguments.next(), arguments.next(), arguments.next()];
+            let [Some(recipe), Some(input), Some(output)] = paths else {
+                return Err(USAGE.to_owned());
+            };
+            let body = match (arguments.next().as_deref(), arguments.next()) {
+                (None, _) => None,
+                (Some("--body"), Some(body)) if arguments.next().is_none() => Some(body),
+                _ => return Err(USAGE.to_owned()),
+            };
+            make_model(&recipe, &input, body.as_deref(), Path::new(&output))
+        }
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// Makes a model file from a `.glb` as a recipe says.
+fn make_model(recipe: &str, input: &str, body: Option<&str>, output: &Path) -> Result<(), String> {
+    let made = model::load(Path::new(recipe), Path::new(input), body.map(Path::new))?;
+    persist_new(output, &[made.bytes()])?;
+    let triangles: Vec<_> = made
+        .levels()
+        .iter()
+        .map(|level| level.corners.iter().sum::<u32>() / 3)
+        .collect();
+    println!(
+        "model={} bytes={} points={} triangles={triangles:?} bones={} poses={}",
+        output.display(),
+        made.bytes().len(),
+        made.point_count(),
+        made.skeleton_bones(),
+        made.pose_count(),
+    );
+    Ok(())
 }
 
 /// Renders a `tilewright.view/1` file to a PNG through the same compiler and
