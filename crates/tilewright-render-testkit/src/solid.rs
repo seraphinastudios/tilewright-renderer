@@ -363,7 +363,7 @@ mod tests {
 
     /// The digest of the pictures of a solid world. The browser test
     /// (`packages/tilewright-render/test/smoke.test.mjs`) expects the same.
-    const PROBE: &str = "17f1659accaec42c19e958aaba3d2621f47599d66123f1284b168cf6d617ae0a";
+    const PROBE: &str = "2a01f6c07b6b3d7b54bd3b1edbb9a0a77f889929cdbbfc112a2d655e4100bd96";
 
     #[test]
     fn a_solid_world_is_the_same_everywhere() {
@@ -723,6 +723,17 @@ mod tests {
             assert!(text.contains(expected), "{text}");
         }
         assert!(render(&changed(|solid| solid.things[4].pose = 12), false).is_ok());
+    }
+
+    #[test]
+    fn a_frame_outside_its_texture_is_refused() {
+        let case = crate::SolidCase::all().swap_remove(0);
+        let mut cases = crate::SolidCases::new();
+        let mut scene = cases.scene(&case, true).unwrap();
+        let size = [64, 64];
+        assert!(crate::draw_case(&cases, &scene, 0, size).is_some());
+        scene.sprites[0].frame.x = 1;
+        assert!(crate::draw_case(&cases, &scene, 0, size).is_none());
     }
 
     #[test]

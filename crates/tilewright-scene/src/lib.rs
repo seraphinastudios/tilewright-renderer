@@ -54,9 +54,9 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// Version 5 added spots, version 6 an optional [`Bloom`], version 7 water,
 /// version 8 an optional [`Grade`], version 9 [`Reveal`], version 10 an
 /// optional [`Vignette`], version 11 [`Particle`]s, version 12
-/// [`QuadRelief`], version 13 [`EdgeLine`] and [`Reveal::Aside`], and version 14
-/// an optional [`SolidScene`].
-pub const SCENE_BUNDLE_VERSION: u32 = 14;
+/// [`QuadRelief`], version 13 [`EdgeLine`] and [`Reveal::Aside`], version 14 an
+/// optional [`SolidScene`], and version 15 its [`SolidSprite`]s.
+pub const SCENE_BUNDLE_VERSION: u32 = 15;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -983,7 +983,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 14);
+        assert_eq!(scene.version(), 15);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }

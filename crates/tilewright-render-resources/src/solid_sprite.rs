@@ -95,7 +95,9 @@ impl ArtView {
 
 /// The place in an upright plane that looks the same as `place` in the view of the
 /// art. The plane faces `side` and goes through `foot`. What lies on a table that is
-/// a sprite in this plane stands there itself, with a higher rank.
+/// a sprite in this plane stands there itself, with a higher rank. For a model on
+/// such a table, move `foot` out from the plane by as much as the model reaches back
+/// from its place, or that part of it sinks into the table.
 ///
 /// `None` for a plane that the art's viewer sees almost edge-on.
 #[must_use]

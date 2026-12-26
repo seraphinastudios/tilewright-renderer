@@ -2,9 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 use crate::solid::{sine_cosine, turned};
-use crate::{MIDDLE_DEPTH, Rgba8Image, SolidCorner, SolidPicture, SolidTriangle, SolidView, Spot};
+use crate::{
+    MIDDLE_DEPTH, Rgba8Image, SolidCorner, SolidPicture, SolidTriangle, SolidView, Spot,
+    place_on_sprite,
+};
 use sha2::{Digest, Sha256};
-use tilewright_scene::{SolidCamera, SolidReading};
+use tilewright_scene::{
+    Digest256, ResourceId, SemanticId, SolidArt, SolidCamera, SolidReading, SolidSprite, Stands,
+    TextureRect,
+};
 
 const TILE: i64 = 65_536;
 
@@ -353,4 +359,131 @@ fn holes_give_no_colour() {
     let clear = picture(1, 1, &[green]);
     let clear = SolidPicture::new(&clear, true, false).read([0.5; 2], &even(1.0), CALM);
     assert_eq!(round(clear), [0; 4]);
+}
+
+#[test]
+fn a_frame_is_a_picture_of_its_own() {
+    // Two frames of 2 x 2 texels in a sheet of 5 x 3, around them another colour.
+    let around = [9, 9, 9, 255];
+    let [one, two] = [[200, 0, 0, 255], [0, 100, 0, 255]];
+    let mut texels = [around; 15];
+    for (x, y) in [(1, 1), (2, 1), (1, 2), (2, 2)] {
+        texels[y * 5 + x] = one;
+        texels[y * 5 + x + 2] = two;
+    }
+    let sheet = picture(5, 3, &texels);
+    let frame = |x, width| TextureRect {
+        x,
+        y: 1,
+        width,
+        height: 2,
+    };
+    for (x, color) in [(1, one), (3, two)] {
+        let own = SolidPicture::of_frame(&sheet, frame(x, 2)).unwrap();
+        assert_eq!(own.bytes(), (4 + 1) * 4);
+        // Also past its edges, and in its smallest size.
+        for at in [[0.5, 0.5], [0.01, 0.99], [-0.5, 1.5]] {
+            for (reading, texels) in [(CRISP, 1.0), (CALM, 1.0), (CRISP, 8.0), (CALM, 8.0)] {
+                assert_eq!(
+                    round(own.read(at, &even(texels), reading)),
+                    color.map(i64::from)
+                );
+            }
+        }
+    }
+    let outside = SolidPicture::of_frame(&sheet, frame(4, 2)).err();
+    assert_eq!(outside, Some(crate::Error::FrameOutOfBounds));
+}
+
+#[test]
+fn loot_keeps_its_look_in_the_plane_of_a_table() {
+    let art = SolidArt::ISOMETRIC;
+    let view = SolidView::new(&ISOMETRIC, 64, 64);
+    let shown = |place: [i32; 3]| view.project(place.map(|part| i64::from(part) * 16));
+    let foot = [500, 0, 2_048];
+    let loot = [-700, 3_000, -300];
+    // South, east, north, and the way to the viewer.
+    for (side, axis) in [(32_768, 2), (16_384, 0), (0, 2), (24_576, 3)] {
+        let there = place_on_sprite(art, loot, foot, side).unwrap();
+        let (before, after) = (shown(loot), shown(there));
+        assert!(
+            (before.x - after.x).abs() <= 6 && (before.y - after.y).abs() <= 6,
+            "{side}"
+        );
+        if axis < 3 {
+            assert_eq!(there[axis], foot[axis], "{side}");
+        } else {
+            assert!((there[0] + there[2] - foot[0] - foot[2]).abs() <= 1);
+        }
+        // What is in the plane stays there.
+        assert_eq!(
+            place_on_sprite(art, there, foot, side),
+            Some(there),
+            "{side}"
+        );
+    }
+    // Edge-on, and far too far away.
+    assert_eq!(place_on_sprite(art, loot, foot, 40_960), None);
+    assert_eq!(place_on_sprite(art, [i32::MAX, 0, 0], foot, 32_768), None);
+}
+
+#[test]
+fn ranks_and_steps_back_are_depth_alone() {
+    let sprite = |stands, rank| SolidSprite {
+        semantic_id: SemanticId(1),
+        part: 0,
+        texture: (ResourceId(1), 1, Digest256([1; 32])),
+        frame: TextureRect::whole(24, 40),
+        foot: [12, 30],
+        place: [100, 200, -300],
+        stands,
+        rank,
+    };
+    let boards = |tilt, stands, rank| -> Vec<_> {
+        let view = SolidView::new(&SolidCamera { tilt, ..ISOMETRIC }, 64, 64);
+        view.boards(&sprite(stands, rank), SolidArt::ISOMETRIC)
+            .collect()
+    };
+    let rank = 16 * 256;
+    for stands in [
+        Stands::Free { back: 0 },
+        Stands::Along {
+            side: 32_768,
+            back: 0,
+        },
+        Stands::OnWall { side: 16_384 },
+        Stands::Flat,
+    ] {
+        let (low, high) = (boards(3_000, stands, 0), boards(3_000, stands, 3));
+        for (low, high) in low.iter().zip(&high) {
+            for (low, high) in low.corners.iter().zip(high.corners) {
+                assert_eq!(
+                    high,
+                    SolidCorner {
+                        depth: low.depth + 3 * rank,
+                        ..*low
+                    }
+                );
+            }
+        }
+        assert_eq!(low[0].both_sides, !matches!(stands, Stands::OnWall { .. }));
+    }
+    let [near, far] = [0, 1_024].map(|back| boards(3_000, Stands::Free { back }, 0));
+    // A quarter of a tile side back, and the ground as a third board.
+    assert_eq!((near.len(), far.len()), (2, 3));
+    for (near, far) in near[0].corners.iter().zip(far[0].corners) {
+        assert_eq!(
+            far,
+            SolidCorner {
+                depth: near.depth - 4_096 * 256,
+                ..*near
+            }
+        );
+    }
+    // At the foot, the ground is as near as the board was.
+    for corner in [0, 1] {
+        assert_eq!(far[1].corners[corner], near[0].corners[corner]);
+    }
+    // Nobody sees ground from the side.
+    assert_eq!(boards(0, Stands::Free { back: 1_024 }, 0).len(), 2);
 }

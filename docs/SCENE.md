@@ -23,6 +23,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 12 | Optional relief: a map over a quad's texture, and where the quad's light comes from. |
 | 13 | Copies that show only lines along the edge of their art, and quads that lie over others without covering them. |
 | 14 | An optional solid world: models in real space, sorted by depth. |
+| 15 | Sprites in solid worlds: pictures with four ways to stand. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -36,8 +37,8 @@ version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one
 version 9, with `reveal: Reveal::None`, version 10, as a scene has no vignette
 unless `SceneBundle::with_vignette` gives it one, version 11, as a scene has no
 particles unless `SceneBundle::with_particles` gives it some, version 12, with
-`relief: None`, version 13, with `line: None`, and version 14, as a scene has no
-solid world unless `SceneBundle::with_solid` gives it one.
+`relief: None`, version 13, with `line: None`, version 14, as a scene has no solid
+world unless `SceneBundle::with_solid` gives it one, and version 15, with no `sprites`.
 
 ## Quads
 
@@ -280,8 +281,8 @@ the quads', and reject art outside its texture with `FrameOutOfBounds`.
 ## Solid worlds
 
 A scene shows its world in one of two ways and never mixes them: painted, with
-quads and particles in the order above, or solid, with models that stand in real
-space. `SceneBundle::with_solid` gives a scene a solid world. All of its quads must
+quads and particles in the order above, or solid, with models and pictures that stand in
+real space. `SceneBundle::with_solid` gives a scene a solid world. All of its quads must
 then be `Layer::Interface`, and it can have no particles. None of its quads can have a
 `line`, as only copies have one and the interface has no copies. Bloom, the vignette and
 grading cover a solid world as they do a painted one.
@@ -306,19 +307,62 @@ the caller makes with `Model::make`.
   `softness` makes calm pictures smaller, in 256ths of a size.
 
 Which of two things shows is decided by depth alone. At the same depth the later one
-shows, by semantic identity and part. That settles surfaces with the same corners. Others
-in one plane, such as a rug that lies turned on the ground, show through each other in
-specks, because corners are rounded to parts of a pixel. Raise the upper one by a step
-or two of its place.
+shows, by semantic identity and part, and sprites come after things. That settles surfaces
+with the same corners. Others in one plane, such as a rug that lies turned on the ground,
+show through each other in specks, because corners are rounded to parts of a pixel. Raise
+the upper one by a step or two of its place.
 
 Whether a model fits its body, has the pose and gets the right textures shows only
 when the scene is drawn: `render` then returns `Error::Resource`. More than 4,194,304
-triangles, or more pixels to look at than the default `maximum_raster_samples`, are
-`Error::LimitExceeded`.
+triangles, where a sprite counts as six, or more pixels to look at than the default
+`maximum_raster_samples`, are `Error::LimitExceeded`.
 
 `FrameOutput::solid` holds the real depth of each pixel and which way its surface
 faces, below the interface. `semantic_ids` and `coverage` work as ever. `depth` is at its
 lowest for the solid world, and interface quads write theirs as ever.
+
+### Sprites
+
+A `SolidSprite` is a picture in a solid world: a frame of a texture, the texel that is
+its foot, and the place of that foot. `SolidScene::art` says once for which view all
+sprites were painted. From there, at the same scale, a sprite whose foot falls on a
+whole pixel looks just as it was painted. A texel shows if half of it or more is covered.
+
+| `Stands` | Where it is | Seen from |
+|---|---|---|
+| `Free` | Upright on its foot; it turns with the viewer. What is below the foot lies on the ground. | all sides |
+| `Along` | In the upright plane through its foot that faces `side` | both sides |
+| `OnWall` | The same, for what hangs on a wall | the front |
+| `Flat` | Level, at the height of its foot | above and below |
+
+`Along` and `OnWall` refuse a side that the art's viewer sees almost edge-on, and
+`OnWall` also one that this viewer sees from behind.
+
+- **Rank** orders sprites in one plane: the higher shows. A rank is 1/1,024 of a tile
+  side nearer, and rank 0 is that much nearer than the surface of a model there.
+- **Stepping back** (`back`) puts a sprite behind whoever stands in the same place, such
+  as a chest. It is below half a tile side, and the sprite never sinks into the ground.
+- **Loot on a table that is a sprite** would vanish behind the table's plane.
+  `place_on_sprite` gives the place in that plane that looks the same in the view of the
+  art. Put the loot there, `Along` the same side and with a higher rank.
+- **A model on such a table** would sink in with its rear part. Give `place_on_sprite` a
+  foot that is as much further out from the plane as the model reaches back from its
+  place, and no more, or it shows before people who stand at the table.
+
+Which stand to take:
+
+| Thing | Stand |
+|---|---|
+| Tree, statue, also over 2 x 2 tiles | `Free`, its foot in its middle |
+| Fence, door, long table | `Along` its long side |
+| Painting | `OnWall` |
+| Carpet, deck | `Flat` |
+| Bed of 1 x 2 tiles in one picture | `Free`, its foot in its middle, 0.3 of a tile side back; try other sizes first. Whoever sleeps in it moves as far towards the viewer, by `place_on_sprite` with a plane that faces the viewer. Right in the view of the art only. |
+| Bed whose art is cut | Four sprites: the top `Flat` at the height of the mattress, the head, the foot and the side `Along`. People stand before and behind it rightly from every side. |
+
+A sprite has no other side. As the camera turns, one that stands `Along` leans and gets
+narrower until it is gone, and a `Free` bed keeps its old direction. Tables and beds need
+a model before the camera may turn.
 
 ### For a renderer on the GPU
 
@@ -332,6 +376,12 @@ A place on the border of two texels shows the second one, however it was rounded
 It must also hold the camera's middle on a whole pixel and on a whole step of
 `FrameOutput::solid`'s depth. Otherwise surfaces that lie in one plane change their
 pixels while the view scrolls.
+
+The smaller sizes of a sprite's art are made for each frame by itself, as if the frame
+were a texture. Neighbouring frames of a sheet must not mix in them, and reading holds at
+the edges of the frame. `SolidView::boards` gives the pieces of a sprite. They cover the
+same pixels with the same texels where they overlap, so drawing them all with a depth
+test is enough.
 
 ## Overlays
 

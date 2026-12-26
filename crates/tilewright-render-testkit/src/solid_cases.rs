@@ -38,8 +38,8 @@ struct Shown {
     /// The point of the thing that is the foot of its picture, in hundredths.
     foot: [i32; 3],
     rank: u8,
-    /// The foot of a picture that faces south and on which it lies.
-    on: Option<[i32; 3]>,
+    /// The picture on which it lies: its foot, and the side it faces.
+    on: Option<([i32; 3], u16)>,
 }
 
 const fn shown(stands: Stands, foot: [i32; 3], rank: u8) -> Shown {
@@ -62,6 +62,12 @@ const fn south(foot: [i32; 3], rank: u8) -> Shown {
     )
 }
 
+/// How far a bed that is one picture steps back: 0.3 tile sides.
+const BED_BACK: u16 = 1_229;
+
+/// The side that faces the viewer of the art.
+const VIEWER: u16 = SolidArt::ISOMETRIC.turn - SOUTH;
+
 const FREE: Shown = shown(Stands::Free { back: 0 }, [0; 3], 0);
 
 /// What of a thing's painted art one of its pictures shows.
@@ -82,6 +88,8 @@ struct Object {
     shown: Option<Shown>,
     /// More than one picture, instead of `shown`.
     pieces: Vec<Piece>,
+    /// Where a model lies on a picture, as `Shown::on`.
+    lies: Option<([i32; 3], u16)>,
 }
 
 impl Object {
@@ -91,6 +99,7 @@ impl Object {
             place,
             shown,
             pieces: Vec::new(),
+            lies: None,
         }
     }
 }
@@ -174,7 +183,7 @@ impl SolidCase {
                 ],
                 place,
                 Some(Shown {
-                    on: Some(front),
+                    on: Some((front, SOUTH)),
                     ..south([0; 3], rank)
                 }),
             )
@@ -211,8 +220,19 @@ impl SolidCase {
     }
 
     /// A bed whose high head is in the north, somebody asleep in it, and people
-    /// right behind the head, beside the bed and at its end.
+    /// right behind the head, at both sides of the bed and at its end. As one
+    /// picture it is right in the view of the art, not when the camera turns.
     fn bed() -> Self {
+        let mut sleeper = Object::new(
+            vec![
+                ([-22, 0, -60], [22, 20, 80], [150, 60, 70]),
+                ([-12, 0, -86], [12, 20, -62], [230, 185, 150]),
+            ],
+            [0, 45, 0],
+            None,
+        );
+        // Before the picture, as far as that steps back from its foot.
+        sleeper.lies = Some(([30, 0, 30], VIEWER));
         Self {
             name: "bed",
             objects: vec![
@@ -223,24 +243,25 @@ impl SolidCase {
                         ([-52, 0, 96], [52, 58, 104], DARK),
                     ],
                     [0; 3],
-                    Some(shown(Stands::Flat, [0, 45, 0], 0)),
+                    Some(shown(Stands::Free { back: BED_BACK }, [0; 3], 0)),
                 ),
-                Object::new(
-                    vec![
-                        ([-22, 0, -60], [22, 20, 80], [150, 60, 70]),
-                        ([-12, 0, -86], [12, 20, -62], [230, 185, 150]),
-                    ],
-                    [0, 45, 0],
-                    None,
-                ),
+                sleeper,
             ],
-            people: vec![[0, 0, -128], [85, 0, -20], [0, 0, 135]],
+            people: vec![
+                [0, 0, -128],
+                [85, 0, -20],
+                [0, 0, 135],
+                [85, 0, -80],
+                [-85, 0, -20],
+                [-85, 0, -80],
+            ],
         }
     }
 
     /// The same bed, its art cut into four pictures.
     fn cut_bed() -> Self {
         let mut case = Self::bed();
+        case.objects[1].lies = None;
         let bed = &mut case.objects[0];
         bed.shown = None;
         let piece = |block, up, shown| Piece { block, up, shown };
@@ -495,6 +516,12 @@ impl SolidCases {
             let pieces = object.pieces.iter().map(|piece| (Some(piece), piece.shown));
             let shown: Vec<_> = whole.into_iter().chain(pieces).collect();
             if !pictures || shown.is_empty() {
+                let place = match object.lies {
+                    Some((on, side)) if pictures => {
+                        place_on_sprite(SolidArt::ISOMETRIC, place, on.map(steps), side)?
+                    }
+                    _ => place,
+                };
                 things.push(thing(id, u32::try_from(models.len()).ok()?, place));
                 models.push(self.insert_model(&object.blocks)?);
                 continue;
@@ -503,8 +530,8 @@ impl SolidCases {
                 let (texture, frame, foot) = self.paint(&object.blocks, shown.foot, piece)?;
                 let mut place: [i32; 3] =
                     std::array::from_fn(|axis| place[axis] + steps(shown.foot[axis]));
-                if let Some(on) = shown.on {
-                    place = place_on_sprite(SolidArt::ISOMETRIC, place, on.map(steps), SOUTH)?;
+                if let Some((on, side)) = shown.on {
+                    place = place_on_sprite(SolidArt::ISOMETRIC, place, on.map(steps), side)?;
                 }
                 sprites.push(SolidSprite {
                     semantic_id: SemanticId(id),
@@ -665,7 +692,7 @@ mod tests {
         }
     }
 
-    /// All cases that pictures can show rightly.
+    /// All cases that pictures show rightly from every side.
     fn right() -> impl Iterator<Item = SolidCase> {
         (SolidCase::all().into_iter()).filter(|case| !matches!(case.name, "chest" | "bed"))
     }
@@ -693,6 +720,40 @@ mod tests {
                 assert_eq!(model.coverage, picture.coverage);
             }
         }
+    }
+
+    /// The pixels that show another thing in the view of the art if a case is made
+    /// of pictures.
+    fn other_pixels(case: &SolidCase) -> usize {
+        let both = Both::new(case);
+        let ids = |scene| {
+            let turn = SolidArt::ISOMETRIC.turn;
+            let frame = draw_case(&both.cases, scene, turn, SIZE);
+            frame.unwrap().semantic_ids
+        };
+        let (models, pictures) = (ids(&both.models), ids(&both.pictures));
+        let pairs = models.iter().zip(&pictures);
+        pairs.filter(|(model, picture)| model != picture).count()
+    }
+
+    #[test]
+    fn a_bed_in_one_picture_is_right_in_the_view_of_the_art() {
+        assert_eq!(other_pixels(&SolidCase::bed()), 0);
+    }
+
+    #[test]
+    fn models_lie_on_a_table_that_is_a_picture() {
+        let with_models = |reach| {
+            let mut case = SolidCase::loot();
+            for flask in &mut case.objects[1..] {
+                flask.shown = None;
+                flask.lies = Some(([0, 0, 50 + reach], SOUTH));
+            }
+            other_pixels(&case)
+        };
+        // Each reaches 7 hundredths back from its place, and that part would sink in.
+        assert_eq!(with_models(7), 0);
+        assert!(with_models(0) > 20);
     }
 
     #[test]
