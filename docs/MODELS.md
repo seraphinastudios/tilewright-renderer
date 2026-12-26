@@ -522,8 +522,8 @@ exist yet. The same input gives the same file on every machine.
   ],
   "named_points": [{ "name": "head", "bone": "Head", "place": [0, 1.8, 0] }],
   "movements": [
-    { "name": "walk", "clip": "Walk_Loop", "stride": 0.8 },
-    { "name": "strike", "clip": "Sword_Attack", "stops": true }
+    { "name": "walk", "clip": "Walk", "stride": 0.8 },
+    { "name": "strike", "clip": "Strike", "stops": true }
   ]
 }
 ```
@@ -556,9 +556,9 @@ A surface has these keys. All but the first can be left out:
 
 An unknown key is an error, and so is all in the used parts of the `.glb` that would
 get lost: required extensions, shapes that change by themselves (morph targets), more
-than four bones for a point, stretched bones, curved keys, a coloured `COLOR_0`. That
-attribute is the shade, so it must be grey. Bake such clips and apply such scales
-before the export.
+than four bones for a point, stretched bones, curved keys, a second picture layout,
+tangents, a coloured `COLOR_0`. That attribute is the shade, so it must be grey. Bake
+such clips, apply such scales and leave out such data before the export.
 
 What the tool does by itself:
 

@@ -777,3 +777,119 @@ fn damaged_input_never_panics() {
     }
     assert!(usable > 200, "{usable} damaged files could still be used");
 }
+
+/// Puts other keys behind the turn of the second bone.
+fn with_turns(times: &[[f64; 1]], turns: &[[f64; 4]]) -> File {
+    let mut file = arm_file();
+    let input = file.floats("SCALAR", times);
+    let output = file.floats("VEC4", turns);
+    file.json["animations"][0]["samplers"][0] = json!({"input": input, "output": output});
+    file
+}
+
+#[test]
+fn keys_are_checked() {
+    let still = [0.0, 0.0, 0.0, 1.0];
+    let refused = |file: &File, words: &str| {
+        let error = made(&arm_recipe(), file, None).expect_err(words);
+        assert!(error.contains(words), "{words}: {error}");
+    };
+    refused(&with_turns(&[], &[]), "out of order");
+    refused(&with_turns(&[[0.0], [1.0]], &[still]), "out of order");
+    refused(&with_turns(&[[-1.0], [1.0]], &[still; 2]), "out of order");
+    refused(&with_turns(&[[0.0]], &[[0.0; 4]]), "a turn is nothing");
+    // The length of a quaternion means nothing.
+    let half = 0.5_f64.sqrt();
+    let keys = |long: f64| {
+        let turns = [[0.0, 0.0, 0.0, long], [0.0, 0.0, -half, -half]];
+        let file = with_turns(&[[0.0], [1.0]], &turns);
+        made(&arm_recipe(), &file, None).expect("the arm")
+    };
+    assert_eq!(keys(1.0).bytes(), keys(3.0).bytes());
+}
+
+#[test]
+fn a_short_movement_that_stops_shows_its_end() {
+    let half = 0.5_f64.sqrt();
+    let mut file = with_turns(
+        &[[0.0], [0.1]],
+        &[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, half, half]],
+    );
+    // Only the turn, so that the clip is as short as that.
+    let channels = file.json["animations"][0]["channels"].as_array_mut();
+    channels.expect("a list").truncate(1);
+    let arm = made(&arm_recipe(), &file, None).expect("the arm");
+    let poses: Vec<_> = arm
+        .movements()
+        .iter()
+        .map(|movement| movement.poses)
+        .collect();
+    assert_eq!(poses, [1, 2, 1]);
+    // The model is turned round, and with it the axis of the bend.
+    assert_eq!(
+        arm.bone_pose(2, 1).map(|pose| pose.turn),
+        Some([0, 0, -23_170, 23_170])
+    );
+}
+
+#[test]
+fn a_bone_stretched_at_rest_is_refused() {
+    let mut file = arm_file();
+    let mut wide = [0.0; 16];
+    for (at, size) in [(0, 2.0), (5, 1.0), (10, 1.0), (15, 1.0)] {
+        wide[at] = size;
+    }
+    let index = file.floats("MAT4", &[wide; 2]);
+    file.json["skins"][0]["inverseBindMatrices"] = json!(index);
+    let error = made(&arm_recipe(), &file, None).expect_err("a wide bone");
+    assert!(error.contains("stretched at rest"), "{error}");
+}
+
+#[test]
+fn numbers_may_lie_between_others() {
+    // Places and directions in turn, as some programs write them.
+    let mut file = still_file();
+    let mut rows = Vec::new();
+    for place in [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [0.0, 0.0],
+        [1.0, 1.0],
+    ] {
+        rows.push([place[0], place[1], 0.0]);
+        rows.push([0.0, 0.0, 1.0]);
+    }
+    let position = file.floats("VEC3", &rows);
+    file.json["accessors"][position]["count"] = json!(6);
+    file.json["bufferViews"][position]["byteStride"] = json!(24);
+    let mut normal = file.json["accessors"][position].clone();
+    normal["byteOffset"] = json!(12);
+    let normal = file.push("accessors", normal);
+    let attributes = &mut file.json["meshes"][0]["primitives"][0]["attributes"];
+    attributes["POSITION"] = json!(position);
+    attributes["NORMAL"] = json!(normal);
+    let chest = made(&still_recipe(), &file, None).expect("the chest");
+    let usual = made(&still_recipe(), &still_file(), None).expect("the chest");
+    assert_eq!(chest.bytes(), usual.bytes());
+
+    let refused = |change: fn(&mut Value), words: &str| {
+        let mut file = still_file();
+        change(&mut file.json);
+        let error = made(&still_recipe(), &file, None).expect_err(words);
+        assert!(error.contains(words), "{words}: {error}");
+    };
+    refused(
+        |j| j["bufferViews"][0]["byteStride"] = json!(8),
+        "too small",
+    );
+    refused(
+        |j| j["bufferViews"][0]["buffer"] = json!(1),
+        "only buffer 0",
+    );
+    refused(
+        |j| j["buffers"][0]["byteLength"] = json!(1 << 20),
+        "hold its buffer itself",
+    );
+}
