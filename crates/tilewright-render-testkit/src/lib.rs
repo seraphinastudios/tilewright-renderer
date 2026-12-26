@@ -53,8 +53,8 @@ pub use relief::{
 };
 pub use smooth::smooth_world_scene;
 pub use solid_world::{
-    ISOMETRIC_SCALE, ISOMETRIC_TURN, isometric_camera, solid_world, solid_world_provider,
-    solid_world_scene,
+    ISOMETRIC_SCALE, ISOMETRIC_TURN, isometric_camera, solid_probe_digest, solid_world,
+    solid_world_provider, solid_world_scene,
 };
 pub use storey_cut::storey_cut_world_scene;
 pub use surfaces::surfaces_world_scene;

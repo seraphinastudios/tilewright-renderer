@@ -245,7 +245,7 @@ fn whole_facing(facing: [f64; 3], side: f64) -> [i8; 3] {
 #[cfg(test)]
 mod tests {
     use crate::{
-        ISOMETRIC_TURN, ReferenceRenderer, digest_of, offscreen_target, solid_world,
+        ISOMETRIC_TURN, ReferenceRenderer, offscreen_target, solid_probe_digest, solid_world,
         solid_world_provider, solid_world_scene, synthetic_scene,
     };
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
@@ -276,31 +276,28 @@ mod tests {
         scene(0).with_solid(Some(solid)).unwrap()
     }
 
-    fn hex(bytes: &[u8]) -> String {
-        let digest = digest_of(bytes).0;
-        let first = digest.first_chunk().copied().unwrap_or_default();
-        format!("{:016x}", u64::from_be_bytes(first))
-    }
+    /// The digest of the pictures of a solid world. The browser test
+    /// (`packages/tilewright-render/test/smoke.test.mjs`) expects the same.
+    const PROBE: &str = "06fd63181c46c1558e55e68d99ee348ab5e10f4b97f4297ffbc3abfe5ab6c03d";
 
     #[test]
     fn a_solid_world_is_the_same_everywhere() {
-        for (turn, expected) in [
-            (ISOMETRIC_TURN, "c75e4859dd973e05"),
-            (5_000, "7d540283c01738d7"),
-        ] {
+        let digest = solid_probe_digest()
+            .0
+            .iter()
+            .fold(String::new(), |mut text, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(text, "{byte:02x}");
+                text
+            });
+        assert_eq!(digest, PROBE);
+    }
+
+    #[test]
+    fn every_plane_says_the_same() {
+        for turn in [ISOMETRIC_TURN, 5_000] {
             let frame = render(&scene(turn), false).unwrap();
             let solid = frame.solid.as_ref().unwrap();
-            let mut all = frame.rgba8.clone();
-            all.extend(frame.semantic_ids.iter().flat_map(|id| id.to_le_bytes()));
-            all.extend(solid.depth.iter().flat_map(|depth| depth.to_le_bytes()));
-            all.extend(
-                solid
-                    .facing
-                    .iter()
-                    .flatten()
-                    .map(|part| part.cast_unsigned()),
-            );
-            assert_eq!(hex(&all), expected, "{turn}");
             for (at, id) in frame.semantic_ids.iter().enumerate() {
                 let there = *id != 0;
                 assert_eq!(there, solid.depth[at] != 0);

@@ -5,15 +5,16 @@
 //! reach into one another, an arm with its sleeve, and crossed blades.
 
 use crate::{
-    FakeResourceProvider, digest_of,
+    FakeResourceProvider, ReferenceRenderer, digest_of,
     models::{Shapes, arm_model, blades_model, box_model, sleeve_model, stairs_model, surface},
-    texture_envelope,
+    offscreen_target, texture_envelope,
 };
 use std::sync::Arc;
+use tilewright_render_api::{RenderRequest, Renderer};
 use tilewright_render_resources::{Finish, Model, ModelError, ModelKind};
 use tilewright_scene::{
-    Error as SceneError, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidCamera, SolidModel,
-    SolidReading, SolidScene, SolidThing, TextureIdentity, Viewport,
+    Digest256, Error as SceneError, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidCamera,
+    SolidModel, SolidReading, SolidScene, SolidThing, TextureIdentity, Viewport,
 };
 
 /// The scale at which a tile is 48 pixels wide in an isometric view: 24 times the
@@ -254,4 +255,46 @@ pub fn solid_world_scene(turn: u16, width: u32, height: u32) -> Result<SceneBund
         SceneLimits::default(),
     )?
     .with_solid(Some(solid))
+}
+
+/// Everything that comes out of [`solid_world`] from two sides, read crisp, calm
+/// and halfway between with some softness, as bytes. `None` if it cannot be drawn.
+fn solid_probe() -> Option<Vec<u8>> {
+    let (width, height) = (240, 160);
+    let resources = solid_world_provider().ok()?;
+    let mut bytes = Vec::new();
+    for turn in [ISOMETRIC_TURN, 5_000] {
+        for (calm, softness) in [(0, 0), (128, 100), (256, 0)] {
+            let scene = solid_world_scene(turn, width, height).ok()?;
+            let mut solid = scene.solid()?.clone();
+            solid.reading = SolidReading { calm, softness };
+            let scene = scene.with_solid(Some(solid)).ok()?;
+            let mut renderer = ReferenceRenderer::new(offscreen_target(width, height)).ok()?;
+            let request = RenderRequest {
+                scene: &scene,
+                resources: resources.clone(),
+            };
+            let frame = renderer.render(request).ok()?;
+            let solid = frame.solid?;
+            bytes.extend(frame.rgba8);
+            bytes.extend(frame.coverage);
+            bytes.extend(frame.semantic_ids.iter().flat_map(|id| id.to_le_bytes()));
+            bytes.extend(solid.depth.iter().flat_map(|depth| depth.to_le_bytes()));
+            bytes.extend(
+                solid
+                    .facing
+                    .iter()
+                    .flatten()
+                    .map(|part| part.cast_unsigned()),
+            );
+        }
+    }
+    Some(bytes)
+}
+
+/// The SHA-256 of a solid world's pictures, all 0 if they could not be drawn. It
+/// is the same on every machine.
+#[must_use]
+pub fn solid_probe_digest() -> Digest256 {
+    solid_probe().map_or(Digest256([0; 32]), |bytes| digest_of(&bytes))
 }
