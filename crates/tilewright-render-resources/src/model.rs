@@ -169,10 +169,20 @@ impl Movement {
     }
 
     /// The pose, from 0, that shows once the model has gone `way`, in the steps
-    /// of [`stride`](Self::stride). `None` for a movement on the spot.
+    /// of [`stride`](Self::stride). A way back is below 0: a movement that begins
+    /// again runs backwards then, and one that stops stays at its first pose.
+    /// `None` for a movement on the spot.
     #[must_use]
-    pub fn pose_after(&self, way: u64) -> Option<u16> {
-        (self.stride > 0).then(|| self.pose_of(way, self.stride))
+    pub fn pose_after(&self, way: i64) -> Option<u16> {
+        if self.stride == 0 {
+            return None;
+        }
+        let way = if self.stops {
+            way.max(0)
+        } else {
+            way.rem_euclid(i64::from(self.stride))
+        };
+        Some(self.pose_of(way.unsigned_abs(), self.stride))
     }
 
     fn pose_of(&self, passed: u64, length: u16) -> u16 {
@@ -380,7 +390,8 @@ pub struct Model {
     named_points: Vec<NamedPoint>,
     surfaces: Vec<ModelSurface>,
     levels: Vec<ModelLevel>,
-    /// One for each bone that holds a point, or one for a still thing.
+    /// One for each bone of the skeleton, `None` if it holds no point, or one for
+    /// a still thing.
     boxes: Vec<Option<GridBox>>,
 }
 
@@ -742,8 +753,8 @@ impl Model {
         &self.levels
     }
 
-    /// For each bone the box around the points it holds, or one box around a
-    /// still thing.
+    /// For each bone of the skeleton the box around the points it holds, `None` if
+    /// it holds none; or one box around a still thing.
     #[must_use]
     pub fn boxes(&self) -> &[Option<GridBox>] {
         &self.boxes
@@ -1128,8 +1139,6 @@ fn encode_records(parts: &ModelParts, file: &mut Vec<u8>) -> Result<(), ModelErr
     }
     for surface in &parts.surfaces {
         file.extend(match &surface.picture {
-            // No name would read as no picture.
-            Some(name) if name.is_empty() => return Err(fault(ModelFault::BadSurface, 0)),
             Some(name) => name_field(name, ModelFault::BadSurface)?,
             None => [0; MAXIMUM_MODEL_NAME_BYTES],
         });
@@ -1177,10 +1186,15 @@ fn bone_block(bones: &[ModelBone]) -> Result<Vec<u8>, ModelError> {
     Ok(block)
 }
 
+/// The field of a name. Zeros at its end would be lost, and a name of nothing
+/// else would read as no picture.
 fn name_field(
     name: &str,
     broken: ModelFault,
 ) -> Result<[u8; MAXIMUM_MODEL_NAME_BYTES], ModelError> {
+    if name.is_empty() || name.contains('\0') {
+        return Err(fault(broken, 0));
+    }
     let mut field = [0; MAXIMUM_MODEL_NAME_BYTES];
     field
         .get_mut(..name.len())

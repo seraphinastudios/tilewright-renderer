@@ -210,6 +210,7 @@ fn faults() -> Vec<Change> {
         ("larger than 4 MiB", F::TooLarge, |file| {
             file.resize(MAXIMUM_MODEL_BYTES + 1, 0);
         }),
+        ("63 bytes", F::NotAModel, |file| file.truncate(63)),
         ("other first bytes", F::NotAModel, |file| file[3] = b'E'),
         ("version 2", F::UnknownVersion, |file| file[4] = 2),
         ("version 257", F::UnknownVersion, |file| file[5] = 1),
@@ -297,7 +298,15 @@ fn faults() -> Vec<Change> {
             let surface = at(file, |at| at.surfaces);
             file[surface + 5] = b'a';
         }),
-        ("dye level 0", F::BadSurface, |file| {
+        ("dye level 0 in red", F::BadSurface, |file| {
+            let surface = at(file, |at| at.surfaces);
+            file[surface + 43] = 0;
+        }),
+        ("dye level 0 in green", F::BadSurface, |file| {
+            let surface = at(file, |at| at.surfaces);
+            file[surface + 44] = 0;
+        }),
+        ("dye level 0 in blue", F::BadSurface, |file| {
             let surface = at(file, |at| at.surfaces);
             file[surface + 45] = 0;
         }),
@@ -654,6 +663,8 @@ fn names_have_the_letters_of_identifiers() {
     let named = |name: &str| {
         let mut parts = blades_model().expect("blades").parts();
         parts.surfaces[0].picture = Some(name.to_owned());
+        // Cut out by no picture would be a fault of its own.
+        parts.surfaces[0].cut_out = false;
         Model::make(&parts).map(|model| model.surfaces()[0].picture.clone())
     };
     let longest = "a".repeat(40);
@@ -661,7 +672,9 @@ fn names_have_the_letters_of_identifiers() {
         assert_eq!(named(name), Ok(Some(name.to_owned())));
     }
     let long = "a".repeat(41);
-    for name in ["", ".", "-a", "..", "Oak", "a b", "ä", "a\0b", "a/b", &long] {
+    for name in [
+        "", ".", "-a", "..", "Oak", "a b", "ä", "a/b", "a\0b", "a\0", "\0", &long,
+    ] {
         let fault = named(name).expect_err(name).fault;
         assert_eq!(fault, ModelFault::BadSurface, "{name}");
     }
@@ -672,6 +685,10 @@ fn names_have_the_letters_of_identifiers() {
     parts.named_points.truncate(1);
     parts.named_points[0].bone = 1;
     let fault = Model::make(&parts).expect_err("a bone").fault;
+    assert_eq!(fault, ModelFault::BadNamedPoint);
+    parts.named_points[0].bone = 0;
+    parts.named_points[0].name = "lid\0".to_owned();
+    let fault = Model::make(&parts).expect_err("a zero").fault;
     assert_eq!(fault, ModelFault::BadNamedPoint);
 }
 
@@ -765,7 +782,7 @@ fn use_up(model: &Model) {
         assert!(movement.pose_at(u64::MAX) < movement.poses);
         assert!(
             movement
-                .pose_after(u64::MAX)
+                .pose_after(i64::MIN)
                 .is_none_or(|pose| pose < movement.poses)
         );
     }
@@ -874,6 +891,11 @@ fn time_and_way_choose_the_pose() {
         (19, Some(1)),
         (299, Some(15)),
         (300, Some(0)),
+        (-1, Some(15)),
+        (-300, Some(0)),
+        (-301, Some(15)),
+        (i64::MAX, Some(0)),
+        (i64::MIN, Some(15)),
     ] {
         assert_eq!(round.pose_after(way), pose, "after {way} steps");
     }
@@ -892,6 +914,7 @@ fn time_and_way_choose_the_pose() {
     let leap = movement(1_000, 5, 100, true);
     assert_eq!(leap.pose_after(99), Some(4));
     assert_eq!(leap.pose_after(100), Some(4));
+    assert_eq!(leap.pose_after(-50), Some(0));
     assert_eq!(
         movement(60_000, 2_048, 65_535, false).pose_at(59_999),
         2_047
@@ -968,6 +991,51 @@ fn the_example_of_the_page_has_its_bits() {
     ];
     for (part, wanted) in facing.into_iter().zip(wanted) {
         assert!((part - wanted).abs() < 1e-4, "{part} is not {wanted}");
+    }
+}
+
+/// Two points whose last bit shows a sum that a compiler joined with its product
+/// (the first) or bones taken in another order (the second). The bits were worked
+/// out from the page by another program.
+#[test]
+fn sums_are_neither_joined_nor_reordered() {
+    let last = [0, 0, 0, 32_767];
+    for (turns, shift, place, wanted) in [
+        (
+            [[9, -39, -32, 32_767], [39, 9, 32_767, 32], last],
+            [22_321, -16_924, -29_983],
+            [-22_321, 16_924, 29_983],
+            [0, 0, 0x40e8_fb6f],
+        ),
+        (
+            [
+                [20, -26, 15, 32_767],
+                [26, 20, 32_767, -15],
+                [-17, 14, -32, 32_767],
+            ],
+            [22_214, 0, 0],
+            [-22_238, 4_764, 17_125],
+            [0x3189_42d6, 0x3b97_60e2, 0x4085_8f4a],
+        ),
+    ] {
+        let mut parts = example();
+        parts.bones.push(ModelBone {
+            name: "third".to_owned(),
+            place: [0; 3],
+        });
+        parts.poses = turns
+            .into_iter()
+            .zip([[0; 3], [0; 3], shift])
+            .map(|(turn, shift)| BonePose { turn, shift })
+            .collect();
+        parts.points[0].place = place;
+        parts.weights[0] = PointWeights {
+            bones: [0, 1, 2, 0],
+            shares: [127, 127, 1, 0],
+        };
+        let model = Model::make(&parts).expect("three bones");
+        let matrices = model.matrices(0).expect("the pose");
+        assert_eq!(model.place(&matrices, 0).map(bits), Some(wanted));
     }
 }
 

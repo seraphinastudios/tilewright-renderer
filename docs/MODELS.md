@@ -37,11 +37,15 @@ A piece is drawn in the pose of the body that wears it. So any mix of pieces
 works, and each loads only when it is seen.
 
 **Which piece fits.** A body carries the checksum of its skeleton, and a piece
-the checksum of the skeleton it was made for. They fit if these 32 bytes are
-equal. Otherwise the piece is refused with `wrong-skeleton`. So a change of a single
-resting place makes all pieces of that body unfit until they are made again, on
-purpose. Equal checksums say that the bones agree, not that a coat is wide enough
-for a belly.
+the checksum of the skeleton it was made for. They fit if these 32 bytes are equal
+and both headers have the same number of bones. Otherwise the piece is refused with
+`wrong-skeleton`. Compare both: a piece alone does not show whether its number of
+bones is right, and with a wrong one its points could hang on bones that the body
+does not have.
+
+So a change of a single resting place makes all pieces of that body unfit until they
+are made again, on purpose. That a piece fits says that the bones agree, not that a
+coat is wide enough for a belly.
 
 Things that move by themselves, such as a door or an animal, are bodies too.
 
@@ -127,8 +131,10 @@ What the counts may be:
 | `grid` | 8 to 12 | 12 | 12 |
 | Bones | 0 | 1 or more | 1 or more |
 | Movements, poses | 0 | 1 or more | 0 |
-| Levels | 1 to 3 | 0 to 3 | 1 to 3 |
+| Levels | 1 or more | 0 or more | 1 or more |
 | Points, corners, surfaces | 1 or more | 1 or more, or all 0 without a level | 1 or more |
+
+How large a count may be is under [Limits](#limits).
 
 ### Names
 
@@ -335,9 +341,9 @@ milliseconds. `length` is how long it takes, and `poses` how many it has:
 **By the way walked.** A movement with a stride can follow the ground instead of the
 clock, so that no foot slides at any speed. Then `t` is the way that was walked since
 it began, in 256ths of a tile side, and `length` is the stride. For a way back, take
-the `mod` that is never negative. A stride reaches from 1/256 of a tile side, much
-finer than a foot can be seen to slide, to almost 256 tile sides, enough for any
-mount.
+the `mod` that is never negative; a movement that stops shows its pose 0 there. A
+stride reaches from 1/256 of a tile side, much finer than a foot can be seen to
+slide, to almost 256 tile sides, enough for any mount.
 
 **By its number.** A caller may also choose the pose itself, for instance by a share
 of the movement from 0 to 1, when somebody sits down between two messages of a
