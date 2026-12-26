@@ -35,12 +35,6 @@ const FLAG_WATER: u32 = 16u;
 // With several samples a pixel, a pixel's centre can lie outside the quad, and
 // its texture coordinate past the art. Matches holds_uvs.
 const FLAG_HELD: u32 = 32u;
-// Draws an EdgeLine, which has its colour and step in the glow's colour and
-// radius, its inner colour in the quad's and its share of light in the
-// greyscale.
-const FLAG_LINE: u32 = 64u;
-// Must match the constant of the same name beside line_rgba8.
-const NUDGE: f32 = 0.015625;
 // Must match tilewright_render_resources::SHADE_STEPS.
 const SHADE_STEPS: f32 = 32767.0;
 override NEAREST: bool = true;
@@ -203,52 +197,11 @@ fn water(texel: vec4<f32>, values: vec3<f32>, at: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(texel.rgb * ripple + glint, texel.a);
 }
 
-// Matches line_rgba8.
-fn art_beside(input: VertexOutput, uv: vec2<f32>, steps: vec2<f32>) -> bool {
-    let way = steps * input.glow_radius + vec2<f32>(NUDGE) / input.frame.zw;
-    return sample_inside(uv + way, input.frame).a >= 128.0;
-}
-
-fn free_beside(input: VertexOutput, uv: vec2<f32>, steps: vec2<f32>) -> bool {
-    return !art_beside(input, uv, steps) && !art_beside(input, uv, steps + sign(steps) * 2.0);
-}
-
-fn edge_line(input: VertexOutput, uv: vec2<f32>, light: vec3<f32>) -> vec4<f32> {
-    if (sample_inside(uv, input.frame).a < 128.0) {
-        discard;
-    }
-    var color = vec4<f32>(0.0);
-    if (free_beside(input, uv, vec2<f32>(1.0, 0.0)) || free_beside(input, uv, vec2<f32>(-1.0, 0.0))
-        || free_beside(input, uv, vec2<f32>(0.0, 1.0)) || free_beside(input, uv, vec2<f32>(0.0, -1.0))) {
-        color = input.glow_color;
-    } else if (input.color.a > 0.0
-        && (free_beside(input, uv, vec2<f32>(2.0, 0.0)) || free_beside(input, uv, vec2<f32>(-2.0, 0.0))
-            || free_beside(input, uv, vec2<f32>(0.0, 2.0)) || free_beside(input, uv, vec2<f32>(0.0, -2.0))
-            || free_beside(input, uv, vec2<f32>(1.0, 1.0)) || free_beside(input, uv, vec2<f32>(-1.0, 1.0))
-            || free_beside(input, uv, vec2<f32>(1.0, -1.0)) || free_beside(input, uv, vec2<f32>(-1.0, -1.0)))) {
-        color = input.color;
-    }
-    let lit = color.rgb * (vec3<f32>(1.0) + (light - vec3<f32>(1.0)) * input.grayscale);
-    return bytes(vec4<f32>(lit, color.a) * 255.0) / 255.0;
-}
-
-// Drops a pixel that draws nothing, if it would leave a mark. Between its lines,
-// art leaves one without drawing, so edge_line does without this.
-fn marked(color: vec4<f32>) -> vec4<f32> {
-    if (MARKS && color.a == 0.0) {
-        discard;
-    }
-    return color;
-}
-
 // The quad's colour at a pixel, under light: red, green and blue brightness
 // and a greyscale amount, or 1, 1, 1, 0 for none.
 fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     let uv = pixel_uv(input);
-    if ((input.flags & (FLAG_GLOW | FLAG_LINE)) != 0u) {
-        if ((input.flags & FLAG_LINE) != 0u) {
-            return edge_line(input, uv, light.rgb);
-        }
+    if ((input.flags & FLAG_GLOW) != 0u) {
         var alpha = sample_inside(uv, input.frame).a;
         if (any(input.glow_radius > vec2<f32>(0.0))) {
             for (var index = 0u; index < 16u; index = index + 1u) {
@@ -257,7 +210,7 @@ fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
                 alpha = max(alpha, sample_inside(uv + direction * 0.5, input.frame).a);
             }
         }
-        return marked(bytes(vec4<f32>(input.glow_color.rgb * 255.0, input.glow_color.a * alpha)) / 255.0);
+        return bytes(vec4<f32>(input.glow_color.rgb * 255.0, input.glow_color.a * alpha)) / 255.0;
     }
     var output: vec4<f32>;
     if ((input.flags & FLAG_SPOT) != 0u) {
@@ -286,12 +239,20 @@ fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     }
     output = bytes(output);
     output = bytes(vec4<f32>(fma(output.rgb, vec3<f32>(1.0 - input.effect), output.bgr * input.effect), output.a));
-    return marked(output / 255.0);
+    return output / 255.0;
+}
+
+// Drops a pixel that draws nothing, if it would leave a mark.
+fn marked(color: vec4<f32>) -> vec4<f32> {
+    if (MARKS && color.a == 0.0) {
+        discard;
+    }
+    return color;
 }
 
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    return colored(input, vec4<f32>(1.0, 1.0, 1.0, 0.0));
+    return marked(colored(input, vec4<f32>(1.0, 1.0, 1.0, 0.0)));
 }
 
 // Scenes with a light field draw through the entry points below, which add a
@@ -415,5 +376,5 @@ fn fragment_lit(input: LitVertexOutput) -> @location(0) vec4<f32> {
     plain.screen_rect = input.screen_rect;
     plain.uv_rect = input.uv_rect;
     plain.shade = input.shade;
-    return colored(plain, light_at_point(input.light_at, input.light_tiles, input.light_layer));
+    return marked(colored(plain, light_at_point(input.light_at, input.light_tiles, input.light_layer)));
 }

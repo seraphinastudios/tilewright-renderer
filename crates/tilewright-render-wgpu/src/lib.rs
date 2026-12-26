@@ -85,6 +85,8 @@ pub struct WgpuRenderer {
     /// Pipelines for scenes that show art through what covers it, made when
     /// first needed.
     marking_pipelines: HashMap<PipelineKey, MarkingPipelines>,
+    /// Pipelines for quads with a line, made when first needed.
+    line_pipelines: HashMap<PipelineKey, Pipelines>,
     light_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     /// Nearest and linear samplers shared by every texture's bindings.
@@ -469,6 +471,7 @@ impl WgpuRenderer {
             surface_pipelines: HashMap::new(),
             lit_pipelines: HashMap::new(),
             marking_pipelines: HashMap::new(),
+            line_pipelines: HashMap::new(),
             light_layout,
             texture_layout,
             samplers,
@@ -868,7 +871,34 @@ impl WgpuRenderer {
                     self.ensure_marking_pipelines(format, writes, Inputs::Relief, samples)
                 }),
             }),
+            // Few scenes have any, and all others draw as if there were none.
+            lines: (marks && !scene.lines().is_empty())
+                .then(|| self.ensure_line_pipelines(format, writes, inputs, samples)),
         }
+    }
+
+    fn ensure_line_pipelines(
+        &mut self,
+        format: wgpu::TextureFormat,
+        writes: wgpu::ColorWrites,
+        inputs: Inputs,
+        samples: u32,
+    ) -> Pipelines {
+        self.line_pipelines
+            .entry((format, writes, inputs, samples))
+            .or_insert_with(|| {
+                create_pipelines(
+                    &self.device,
+                    &self.texture_layout,
+                    &self.light_layout,
+                    inputs,
+                    format,
+                    writes,
+                    Marks::Line,
+                    samples,
+                )
+            })
+            .clone()
     }
 
     fn ensure_marking_pipelines(
@@ -2234,6 +2264,8 @@ enum Marks {
     Write,
     /// Draws only where the stencil differs from the reference, and writes it.
     Copy,
+    /// The same with a shader that draws the lines of a quad.
+    Line,
 }
 
 /// How a quad treats the marks, and its stencil reference.
@@ -2244,6 +2276,7 @@ fn marks_of(quad: &Quad) -> (Marks, u32) {
     match quad.reveal {
         Reveal::None => (Marks::Write, 0),
         Reveal::Seen => (Marks::Write, 1),
+        Reveal::Copy if quad.line.is_some() => (Marks::Line, 1),
         Reveal::Copy => (Marks::Copy, 1),
         Reveal::Aside => (Marks::Keep, 0),
     }
@@ -2255,6 +2288,9 @@ struct MarkingPipelines {
     copy: Pipelines,
 }
 
+/// Lines along the edge of art, as [`tilewright_scene::EdgeLine`] says.
+const LINE_SHADER: &str = concat!(include_str!("shader.wgsl"), include_str!("line.wgsl"));
+
 /// Without `marking`, marks do not matter.
 struct PipelineSet {
     plain: Pipelines,
@@ -2265,6 +2301,8 @@ struct PipelineSet {
 struct ScenePipelines {
     plain: PipelineSet,
     relief: Option<PipelineSet>,
+    /// For quads with a line, which have no relief.
+    lines: Option<Pipelines>,
 }
 
 /// What a pipeline reads for each quad.
@@ -2294,6 +2332,7 @@ fn create_pipelines(
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Tilewright sprite shader"),
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(match inputs {
+            _ if marks == Marks::Line => LINE_SHADER,
             Inputs::Relief => relief::SHADER,
             _ => include_str!("shader.wgsl"),
         })),
@@ -2353,6 +2392,11 @@ fn create_pipeline(
             relief::layouts().map(Some).to_vec(),
         ),
     };
+    let fragment_entry = match (marks, inputs) {
+        (Marks::Line, Inputs::Plain) => "fragment_line",
+        (Marks::Line, _) => "fragment_lit_line",
+        _ => fragment_entry,
+    };
     let switch = |on: bool| if on { 1.0 } else { 0.0 };
     let constants = [
         ("NEAREST", switch(sampling == Sampling::Nearest)),
@@ -2362,7 +2406,7 @@ fn create_pipeline(
         wgpu::StencilState::default()
     } else {
         let face = wgpu::StencilFaceState {
-            compare: if marks == Marks::Copy {
+            compare: if matches!(marks, Marks::Copy | Marks::Line) {
                 wgpu::CompareFunction::NotEqual
             } else {
                 wgpu::CompareFunction::Always
@@ -2600,6 +2644,10 @@ impl SceneDraws<'_> {
                     (None, _) | (_, Marks::Keep) => &set.plain,
                     (Some(marking), Marks::Write) => &marking.write,
                     (Some(marking), Marks::Copy) => &marking.copy,
+                    (Some(_), Marks::Line) => pipelines
+                        .lines
+                        .as_ref()
+                        .ok_or_else(|| Error::Internal("line pipelines missing".to_owned()))?,
                 };
                 pass.set_pipeline(set.get(sampling));
                 if marks != Marks::Keep {
@@ -2666,8 +2714,8 @@ struct Vertex {
     glow_color: [f32; 4],
     glow_radius: [f32; 2],
     /// [`FLAG_GLOW`], [`FLAG_ALIGNED`], [`FLAG_SHADED`], [`FLAG_SPOT`] and
-    /// [`FLAG_WATER`], which takes over the two glow fields, or [`FLAG_LINE`], which takes over
-    /// those, the colour and the greyscale; the corner's shade fills the high half.
+    /// [`FLAG_WATER`], which takes over the two glow fields; the corner's shade fills the high half.
+    /// A quad's line takes over the glow fields, the colour and the greyscale.
     flags: u32,
     /// The sampled frame's texel x, y, width and height.
     frame: [u16; 4],
@@ -2686,9 +2734,6 @@ const FLAG_WATER: u32 = 16;
 /// With several samples a pixel, the quad holds its texture coordinates
 /// within its art, as [`holds_uvs`] says.
 const FLAG_HELD: u32 = 32;
-/// The quad draws its [`tilewright_scene::EdgeLine`], whose values take the
-/// places of the glow, the colour and the greyscale.
-const FLAG_LINE: u32 = 64;
 
 impl Vertex {
     const ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![
@@ -2754,7 +2799,7 @@ fn vertices(
         let line = scene.line_of(quad);
         let (glow_color, glow_radius, mut flags) = match (quad.glow, quad.water, line) {
             (Some(glow), ..) => (glow.color, [glow.radius_uv; 4], FLAG_GLOW),
-            (None, None, Some(line)) => (line.color, [line.step_uv; 4], FLAG_LINE),
+            (None, None, Some(line)) => (line.color, [line.step_uv; 4], 0),
             (None, Some(water), _) => (
                 [water.time, water.ripple, water.glint, 0.0],
                 water.at,
@@ -5028,13 +5073,42 @@ mod tests {
 
     #[test]
     fn shader_is_valid_portable_wgsl() {
-        let source = include_str!("shader.wgsl");
-        let module = naga::front::wgsl::parse_str(source).unwrap();
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap();
+        for source in [
+            include_str!("shader.wgsl"),
+            super::relief::SHADER,
+            super::LINE_SHADER,
+        ] {
+            let module = naga::front::wgsl::parse_str(source).unwrap();
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
+    }
+
+    /// Whatever else a scene draws, only lines get their shader.
+    #[test]
+    fn only_scenes_with_lines_make_pipelines_for_them() {
+        let resources = world_provider().unwrap();
+        for (scene, lines) in [
+            (show_through_world_scene(224, 160).unwrap(), 0),
+            (lit_show_through_world_scene(224, 160).unwrap(), 0),
+            (hidden_line_world_scene(224, 160).unwrap(), 1),
+        ] {
+            let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(224, 160)) else {
+                eprintln!("skipping GPU pipeline test: no supported adapter");
+                return;
+            };
+            let resources = resources.clone();
+            renderer
+                .render(RenderRequest {
+                    scene: &scene,
+                    resources,
+                })
+                .unwrap();
+            assert_eq!(renderer.line_pipelines.len(), lines);
+        }
     }
 }
