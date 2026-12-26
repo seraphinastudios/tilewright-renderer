@@ -17,7 +17,7 @@ const TILE: i16 = 4_096;
 const WHOLE: u16 = u16::MAX;
 
 /// Puts flat four-cornered sides together, one level of detail after another.
-struct Shapes {
+pub(crate) struct Shapes {
     points: Vec<ModelPoint>,
     /// For each level, for each surface.
     corners: Vec<Vec<Vec<u16>>>,
@@ -26,7 +26,7 @@ struct Shapes {
 }
 
 impl Shapes {
-    fn new(surfaces: usize) -> Self {
+    pub(crate) fn new(surfaces: usize) -> Self {
         Self {
             points: Vec::new(),
             corners: Vec::new(),
@@ -35,13 +35,13 @@ impl Shapes {
         }
     }
 
-    fn level(&mut self) {
+    pub(crate) fn level(&mut self) {
         self.corners.push(vec![Vec::new(); self.surfaces]);
         self.ends.push(self.points.len());
     }
 
     /// A side whose corners run counterclockwise, seen from its front.
-    fn side(&mut self, surface: u8, facing: [i8; 3], shade: u8, places: [[i16; 3]; 4]) {
+    pub(crate) fn side(&mut self, surface: u8, facing: [i8; 3], shade: u8, places: [[i16; 3]; 4]) {
         let first = u16::try_from(self.points.len()).unwrap_or(u16::MAX);
         let textures = [[0, WHOLE], [WHOLE, WHOLE], [WHOLE, 0], [0, 0]];
         for (place, texture) in places.into_iter().zip(textures) {
@@ -119,7 +119,7 @@ impl Shapes {
         );
     }
 
-    fn into_parts(self, kind: ModelKind, surfaces: Vec<ModelSurface>) -> ModelParts {
+    pub(crate) fn into_parts(self, kind: ModelKind, surfaces: Vec<ModelSurface>) -> ModelParts {
         let mut first = 0;
         let mut levels = Vec::new();
         for (corners, end) in self.corners.iter().zip(self.ends) {
@@ -151,7 +151,7 @@ impl Shapes {
     }
 }
 
-fn surface(finish: Finish, color: [u8; 3]) -> ModelSurface {
+pub(crate) fn surface(finish: Finish, color: [u8; 3]) -> ModelSurface {
     ModelSurface {
         picture: None,
         color,

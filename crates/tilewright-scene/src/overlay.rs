@@ -33,10 +33,10 @@ impl SceneBundle {
             return Err(Error::InvalidValue);
         }
         let world = self.world_quads();
-        let mut identities: HashSet<_> = self
-            .quads
-            .iter()
-            .map(|quad| (quad.semantic_id, quad.part))
+        let things = self.solid().into_iter().flat_map(|solid| &solid.things);
+        let mut identities: HashSet<_> = things
+            .map(|thing| (thing.semantic_id, thing.part))
+            .chain(self.quads.iter().map(|quad| (quad.semantic_id, quad.part)))
             .collect();
         for quad in quads {
             if self.quads.len() >= limits.maximum_quads {
@@ -71,8 +71,8 @@ impl SceneBundle {
         Ok(self)
     }
 
-    /// Every texture that the scene names: those of its quads and its
-    /// particles.
+    /// Every texture that the scene names: those of its quads, its particles and
+    /// its solid world.
     #[must_use]
     pub fn textures(&self) -> HashSet<TextureIdentity> {
         let mut textures = HashSet::new();
@@ -86,6 +86,11 @@ impl SceneBundle {
         }
         let runs = self.particle_runs().iter();
         textures.extend(runs.filter_map(|run| run.texture.map(|texture| texture.identity())));
+        textures.extend(
+            self.solid()
+                .into_iter()
+                .flat_map(crate::SolidScene::textures),
+        );
         textures
     }
 }

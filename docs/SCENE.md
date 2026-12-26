@@ -21,6 +21,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 10 | An optional vignette: an ellipse in which the world is clear, with another look around it. |
 | 11 | Particles, in runs between the quads. |
 | 12 | Optional relief: a map over a quad's texture, and where the quad's light comes from. |
+| 14 | An optional solid world: models in real space, sorted by depth. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -33,8 +34,9 @@ version 5, with `spot: false`, version 6, as a scene has no bloom unless
 version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one,
 version 9, with `reveal: Reveal::None`, version 10, as a scene has no vignette
 unless `SceneBundle::with_vignette` gives it one, version 11, as a scene has no
-particles unless `SceneBundle::with_particles` gives it some, and version 12, with
-`relief: None`.
+particles unless `SceneBundle::with_particles` gives it some, version 12, with
+`relief: None`, and version 14, as a scene has no solid world unless
+`SceneBundle::with_solid` gives it one.
 
 ## Quads
 
@@ -242,11 +244,49 @@ snow. Its bounds count towards `maximum_raster_samples`, and the textures of run
 towards the 4,096 a scene may name. Renderers load those textures before any of
 the quads', and reject art outside its texture with `FrameOutOfBounds`.
 
+## Solid worlds
+
+A scene shows its world in one of two ways and never mixes them: painted, with
+quads and particles in the order above, or solid, with models that stand in real
+space. `SceneBundle::with_solid` gives a scene a solid world. All of its quads must
+then be `Layer::Interface`, and it can have no particles. Bloom, the vignette and
+grading cover a solid world as they do a painted one.
+
+**Only the CPU reference draws solid worlds yet.** The GPU renderer refuses them
+with `BackendUnavailable`. They have no light, no finishes and one sample a pixel.
+
+A `SolidScene` holds no shapes, only the names of [model files](MODELS.md), which
+the resource provider supplies like textures. Ground and walls are still models that
+the caller makes with `Model::make`.
+
+- **Models** name a file and one texture for each of its surfaces, or `None` for a
+  surface without a picture.
+- **Things** are models that stand somewhere: a place in 4,096ths of a tile side, a
+  turn in 65,536ths, a pose, a level of detail and up to four dyes. A piece also
+  names the body it hangs on, and `pose` is that body's.
+- **The camera** has a middle, a turn, a tilt in hundredths of a degree and a scale.
+  There is no perspective. When its middle moves, the picture moves by whole pixels.
+- **The reading** says how pictures on models are read. With `calm` at 0 a pixel shows
+  one texel, which is crisp. At 256 it shows the mean of the slanted spot that it
+  covers, which stays calm while the camera turns. Values between blend the two.
+  `softness` makes calm pictures smaller, in 256ths of a size.
+
+Which of two things shows is decided by depth alone. At the same depth the later one
+shows, by semantic identity and part.
+
+Whether a model fits its body, has the pose and gets the right textures shows only
+when the scene is drawn: `render` then returns `Error::Resource`. More than 4,194,304
+triangles, or more pixels to look at than the default `maximum_raster_samples`, are
+`Error::LimitExceeded`.
+
+`FrameOutput::solid` holds the real depth of each pixel and which way its surface
+faces. `semantic_ids` and `coverage` work as ever, and `depth` stays at its lowest.
+
 ## Overlays
 
-`SceneBundle::with_overlay` adds quads to the interface of a finished scene and keeps
-everything else. Use it to put a user interface over a world; a scene built anew from
-another's quads loses what the builder does not know of.
+`SceneBundle::with_overlay` adds quads to the interface of a finished scene, painted or
+solid, and keeps everything else. Use it to put a user interface over a world; a scene
+built anew from another's quads loses what the builder does not know of.
 
 ## Bloom
 

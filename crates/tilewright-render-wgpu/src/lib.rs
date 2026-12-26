@@ -1313,9 +1313,14 @@ impl WgpuRenderer {
         }
     }
 
-    /// Rejects a scene whose vertex stream the device cannot hold, before the
-    /// stream is generated.
+    /// Rejects a scene with a solid world, and one whose vertex stream the
+    /// device cannot hold, before the stream is generated.
     fn check_vertex_stream(&self, scene: &SceneBundle) -> Result<(), Error> {
+        if scene.solid().is_some() {
+            return Err(Error::BackendUnavailable(
+                "graphics cards cannot draw solid scenes yet".to_owned(),
+            ));
+        }
         let required = u64::try_from(scene.quads().len())
             .ok()
             .and_then(|quads| quads.checked_mul(6 * std::mem::size_of::<Vertex>() as u64))
@@ -1720,6 +1725,7 @@ impl WgpuRenderer {
             semantic_ids,
             depth,
             coverage,
+            solid: None,
             metrics: self.metrics,
         };
         output.validate()?;
@@ -3107,15 +3113,16 @@ fn mark_quad(
 #[cfg(test)]
 mod tests {
     use super::WgpuRenderer;
-    use tilewright_render_api::{RenderRequest, Renderer};
+    use tilewright_render_api::{Error, RenderRequest, Renderer};
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
         effects_world_scene, fog_world_scene, grade_world_scene, graded_bloom_world_scene,
         iso_world_scene, large_art_world_scene, levels_world_scene, lit_show_through_world_scene,
         lit_water_world_scene, lit_world_scene, moving_effects_world_scene, offscreen_target,
-        pivot_world_scene, show_through_world_scene, sky_world_scene, storey_cut_world_scene,
-        storeys_world_scene, surfaces_world_scene, synthetic_provider, synthetic_scene,
-        terrain_world_scene, top_down_world_scene, water_world_scene, world_provider,
+        pivot_world_scene, show_through_world_scene, sky_world_scene, solid_world_provider,
+        solid_world_scene, storey_cut_world_scene, storeys_world_scene, surfaces_world_scene,
+        synthetic_provider, synthetic_scene, terrain_world_scene, top_down_world_scene,
+        water_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -3646,6 +3653,21 @@ mod tests {
             .unwrap();
             assert_matches_reference(&scene, &synthetic_provider().unwrap());
         }
+    }
+
+    #[test]
+    fn solid_scenes_are_refused_when_a_gpu_adapter_is_available() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(16, 16)) else {
+            eprintln!("skipping the refusal test: no supported adapter");
+            return;
+        };
+        let error = renderer
+            .render(RenderRequest {
+                scene: &solid_world_scene(0, 16, 16).unwrap(),
+                resources: solid_world_provider().unwrap(),
+            })
+            .unwrap_err();
+        assert!(matches!(error, Error::BackendUnavailable(_)), "{error:?}");
     }
 
     #[test]

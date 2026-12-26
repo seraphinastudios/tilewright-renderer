@@ -190,9 +190,9 @@ impl SceneBundle {
     ///
     /// # Errors
     /// Returns [`Error::InvalidValue`] for a particle or run outside its
-    /// range, and [`Error::LimitExceeded`] for more than
-    /// [`MAXIMUM_SCENE_PARTICLES`] or for more samples or textures than a
-    /// scene may have.
+    /// range or a particle in a scene with a solid world, and
+    /// [`Error::LimitExceeded`] for more than [`MAXIMUM_SCENE_PARTICLES`] or
+    /// for more samples or textures than a scene may have.
     pub fn with_particles(
         self,
         particles: Vec<Particle>,
@@ -201,6 +201,9 @@ impl SceneBundle {
     ) -> Result<Self, Error> {
         if particles.len() > MAXIMUM_SCENE_PARTICLES {
             return Err(Error::LimitExceeded);
+        }
+        if !particles.is_empty() && self.solid().is_some() {
+            return Err(Error::InvalidValue);
         }
         let mut samples = self.raster_samples;
         let mut left = particles.as_slice();

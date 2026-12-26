@@ -15,6 +15,11 @@ mod model_pose;
 mod particles;
 mod relief;
 mod smooth;
+mod solid;
+mod solid_color;
+mod solid_picture;
+#[cfg(test)]
+mod solid_tests;
 mod vignette;
 mod water;
 
@@ -43,6 +48,12 @@ use sha2::{Digest, Sha256};
 pub use smooth::{
     CoveredSamples, MAXIMUM_SAMPLES, SMOOTH_SAMPLES, for_each_smooth_pixel, holds_uvs, shade_bounds,
 };
+pub use solid::{
+    DEPTH_STEPS, MIDDLE_DEPTH, SolidCorner, SolidPixel, SolidPoint, SolidTriangle, SolidView,
+    level_triangles, picture_place,
+};
+pub use solid_color::{light_of, stored_light, surface_rgb, surface_tint};
+pub use solid_picture::{SolidPicture, Spot};
 use std::fmt;
 use tilewright_scene::{
     Digest256, Glow, LIGHT_STEPS, Layer, LightField, Quad, QuadLight, QuadRelief, ResourceId,

@@ -88,14 +88,28 @@ pub struct RecoveryMetrics {
     pub frame_cpu_micros: u64,
 }
 
+/// What a solid scene shows at each pixel. The interface leaves it as it is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SolidPlanes {
+    /// How near it is, in 16,384ths of a tile side: 8,388,608 is as near as the
+    /// camera's middle and larger is nearer. 0 where nothing is.
+    pub depth: Vec<u32>,
+    /// Which way its surface faces, in the world: east, up and south, together
+    /// 127 long. All 0 where nothing is.
+    pub facing: Vec<[i8; 3]>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FrameOutput {
     pub width: u32,
     pub height: u32,
     pub rgba8: Vec<u8>,
     pub semantic_ids: Vec<u32>,
+    /// The painter's depth, which a solid world has not: there it is the lowest.
     pub depth: Vec<i16>,
     pub coverage: Vec<u8>,
+    /// Real depth, for a scene with a solid world.
+    pub solid: Option<SolidPlanes>,
     pub metrics: RecoveryMetrics,
 }
 
@@ -119,6 +133,10 @@ impl FrameOutput {
             || self.semantic_ids.len() != pixels
             || self.depth.len() != pixels
             || self.coverage.len() != pixels
+            || self
+                .solid
+                .as_ref()
+                .is_some_and(|solid| [solid.depth.len(), solid.facing.len()] != [pixels; 2])
         {
             return Err(Error::InvalidFrame);
         }
@@ -170,8 +188,8 @@ impl std::error::Error for Error {}
 #[cfg(test)]
 mod tests {
     use super::{
-        BackendPreference, Error, FrameOutput, RecoveryMetrics, TargetDescriptor, TargetKind,
-        TargetLimits,
+        BackendPreference, Error, FrameOutput, RecoveryMetrics, SolidPlanes, TargetDescriptor,
+        TargetKind, TargetLimits,
     };
 
     #[test]
@@ -183,11 +201,18 @@ mod tests {
             semantic_ids: vec![0],
             depth: vec![0],
             coverage: vec![0],
+            solid: Some(SolidPlanes {
+                depth: vec![0],
+                facing: vec![[0; 3]],
+            }),
             metrics: RecoveryMetrics::default(),
         };
         assert_eq!(frame.validate(), Ok(()));
-        let mut invalid = frame;
+        let mut invalid = frame.clone();
         invalid.rgba8.pop();
+        assert_eq!(invalid.validate(), Err(Error::InvalidFrame));
+        let mut invalid = frame;
+        invalid.solid.as_mut().unwrap().facing.pop();
         assert_eq!(invalid.validate(), Err(Error::InvalidFrame));
     }
 
