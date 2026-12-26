@@ -1401,7 +1401,7 @@ pub(super) fn random_view(random: &mut Random, projection: Projection) -> WorldV
 
 #[test]
 #[allow(clippy::too_many_lines)] // One kind of change after another.
-fn a_kept_world_with_effects_is_a_fresh_one_bit_for_bit() {
+pub(super) fn a_kept_world_with_effects_is_a_fresh_one_bit_for_bit() {
     for (seed, projection) in [(1, ISOMETRIC), (2, TOP_DOWN)] {
         let mut random = Random(seed);
         let view = random_view(&mut random, projection);

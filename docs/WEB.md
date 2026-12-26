@@ -501,7 +501,8 @@ world.put({ id: 1, tile: [0, 0], anchor: 'ground', texture: grass });
 world.put({ id: 900, tile: [12, 9], anchor: 'standing', rank: 5, texture: hero });
 // …then, each frame, only what changed:
 world.update(900, { offset: [stepX, stepY] });
-world.setCamera({ center: [cameraX, cameraY] });
+const camera = world.onWholePixels({ center: [cameraX, cameraY] });
+world.setCamera(camera);
 renderer.submitWorld(world, { clockMillis: Math.floor(time) });
 renderer.render();
 ```
@@ -511,6 +512,13 @@ renderer.render();
   `size` count changes not yet submitted. Changes to one object between two
   frames are sent once. `WorldObjectInput` documents every field. Do not
   change an input's arrays afterwards: a later `update` reads them again.
+- `onWholePixels` moves a camera's centre to the nearest whole pixel of the
+  screen. The whole view then moves together, and a frame makes only what
+  changed or came near, which takes much less time than with any other centre.
+  Use the centre it returns for names, bars and whatever else you place over the
+  view. It fits the zoom and projection it was made for only. A figure that the
+  camera follows belongs at the place the returned centre stands for: placed from
+  the centre before it was moved, the figure can jump by a pixel on the screen.
 - A footprint of several tiles is for things that fill those tiles from the
   ground up, such as a wall or a table. What stands on one spot and only
   spreads above, such as a tree, a lamp or a sign, gets the footprint of its

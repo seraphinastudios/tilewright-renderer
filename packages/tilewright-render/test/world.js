@@ -208,6 +208,21 @@ async function run() {
   addWater(wet);
   renderer.submitWorld(wet, { clockMillis: 250 });
   const water = await comparison(renderer);
+  // A walk on whole pixels, for which quads are kept, against worlds built anew.
+  const walk = { kept: [], anew: [], frames: undefined };
+  const walked = isoWorld(renderer, textures);
+  addWater(walked);
+  for (const [step, zoom] of [1, 1, 1, 1.5, 1.5].entries()) {
+    const camera = walked.onWholePixels({ center: [3 + step * 0.13, 3.02], zoom });
+    const clock = { clockMillis: 250 + step * 100 };
+    renderer.submitWorld(walked.setCamera(camera), clock);
+    walk.frames = await comparison(renderer);
+    walk.kept.push(walk.frames.digests);
+    const anew = isoWorld(renderer, textures);
+    addWater(anew);
+    renderer.submitWorld(anew.setCamera(camera), clock);
+    walk.anew.push(await planeDigests(renderer.renderReference()));
+  }
   renderer.submitWorld(world, { clockMillis: 700 });
   const rebuilt = isoWorld(renderer, textures);
   changeIsoWorld(rebuilt, textures);
@@ -608,6 +623,7 @@ async function run() {
     flatPivots,
     stretchedPivot,
     water,
+    walk,
     lake,
     bloom,
     dull,

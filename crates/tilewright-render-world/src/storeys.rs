@@ -71,7 +71,7 @@ struct Floor {
 }
 
 /// A floor by its index, and the heights of the ends of its edge over one tile.
-type Edge = (u32, [f64; 2]);
+pub(crate) type Edge = (u32, [f64; 2]);
 
 /// An object under some floor of the view.
 #[derive(Clone, Debug, PartialEq)]
@@ -643,10 +643,11 @@ impl Projector {
         let [low, high] = heights.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], at| {
             [low.min(at), high.max(at)]
         });
-        across[0] - margin < self.viewport[0]
-            && across[1] + margin > 0.0
-            && y - (slot_at + 1.0) * half[1] - high - margin < self.viewport[1]
-            && y - slot_at * half[1] - low + margin > 0.0
+        self.local.is_some()
+            || across[0] - margin < self.viewport[0]
+                && across[1] + margin > 0.0
+                && y - (slot_at + 1.0) * half[1] - high - margin < self.viewport[1]
+                && y - slot_at * half[1] - low + margin > 0.0
     }
 
     /// What every object in pieces counts towards a view's limits, as long as
@@ -666,6 +667,7 @@ impl Projector {
         kept: &mut Charges,
     ) -> Result<Charge, Error> {
         let mut projector = self.clone();
+        projector.local = None;
         let mut before = std::mem::take(kept).0.into_iter().peekable();
         let mut total = Charge::default();
         let mut cuts = cuts.iter().enumerate().peekable();
@@ -971,12 +973,17 @@ impl Projector {
         let quad = Quad { part, ..quad };
         let [[low, top], [high, bottom]] = bounds(corners);
         // Nothing of it is in view, but for what rounding may bring there.
-        if quads.is_none() || top > self.viewport[1] + 1.0 || bottom < -1.0 {
+        let everywhere = self.local.is_some();
+        if quads.is_none() || !everywhere && (top > self.viewport[1] + 1.0 || bottom < -1.0) {
             return Ok(0);
         }
         // Only strips in view are worked out; the first ones past its edges
         // take part, as what lies beyond is culled.
-        let [first, last] = [low.max(-1.0), high.min(self.viewport[0] + 1.0)];
+        let [first, last] = if everywhere {
+            [low, high]
+        } else {
+            [low.max(-1.0), high.min(self.viewport[0] + 1.0)]
+        };
         if first >= last {
             return Ok(0);
         }
