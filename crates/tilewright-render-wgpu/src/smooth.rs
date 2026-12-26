@@ -250,7 +250,9 @@ mod tests {
     /// less closely: at zoom 1.5, 3 pixels of the shapes are 2 off. And where a
     /// sample lies within a thousandth of a pixel of an edge, it can give it to
     /// the other side: one pixel of the slanted shapes is 24 off, and one of the
-    /// slanted art cut at floors 20. The RTX 3090 has none of these.
+    /// slanted art cut at floors 20. In the interface, 4 pixels are 2 off with
+    /// Mesa 25.2, 3 of them in glyphs that are drawn smaller, and just as
+    /// far without smooth edges. The RTX 3090 has none of these.
     fn compare(name: &str, scene: &SceneBundle, resources: &Resources) {
         let slanted = with_quads(scene, |quad| Quad {
             positions: quad.positions.map(|[x, y]| {
@@ -265,9 +267,13 @@ mod tests {
             scene.particle_runs().to_vec(),
             SceneLimits::default(),
         );
-        let faces = if name.starts_with("shapes") { 3 } else { 0 };
+        let straight = match name {
+            "interface" => 4,
+            _ if name.starts_with("shapes") => 3,
+            _ => 0,
+        };
         for (scene, allowance, exceptions, most) in
-            [(scene, 1, faces, 2), (&slanted.unwrap(), 2, 1, 24)]
+            [(scene, 1, straight, 2), (&slanted.unwrap(), 2, 1, 24)]
         {
             let Some(mut renderer) = renderer(scene) else {
                 return;
