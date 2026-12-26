@@ -562,12 +562,19 @@ impl Particles {
         }
         pictures.sort_unstable();
         pictures.dedup();
-        let of_quads = scene.quads().iter().map(|quad| ParticleTexture {
-            resource_id: quad.resource_id,
-            resource_revision: quad.resource_revision,
-            resource_digest: quad.resource_digest,
-        });
-        let mut textures: HashSet<_> = of_quads.collect();
+        let of_quads = scene
+            .quads()
+            .iter()
+            .flat_map(|quad| scene.textures_of(quad));
+        let mut textures: HashSet<_> = of_quads
+            .map(
+                |(resource_id, resource_revision, resource_digest)| ParticleTexture {
+                    resource_id,
+                    resource_revision,
+                    resource_digest,
+                },
+            )
+            .collect();
         for (rank, picture) in pictures {
             textures.insert(self.pictures[picture as usize]);
             if textures.len() > MAXIMUM_SCENE_TEXTURES {
