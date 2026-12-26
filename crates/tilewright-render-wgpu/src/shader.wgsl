@@ -258,7 +258,12 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
 // Scenes with a light field draw through the entry points below, which add a
 // second vertex buffer and the field's texture. Every tile owns its samples,
 // so blending never reads another tile's.
+//
+// The texture wraps around: light_room has the place of the field's first tile
+// in it, and how many tiles it has room for, which are no fewer than the
+// field's.
 @group(1) @binding(0) var light_field: texture_2d_array<u32>;
+@group(1) @binding(1) var<uniform> light_room: vec4<f32>;
 // Must match tilewright_scene::LIGHT_STEPS.
 const LIGHT_STEPS: f32 = 32767.0;
 // Must match tilewright_render_resources::LIGHT_NUDGE.
@@ -346,7 +351,9 @@ fn light_at_point(at: vec3<f32>, tiles: vec4<f32>, light_layer: vec2<u32>) -> ve
     let tile = clamp(floor(at.xy + LIGHT_NUDGE), tiles.xy, tiles.zw - vec2<f32>(1.0));
     let point = clamp(at.xy - tile, vec2<f32>(0.0), vec2<f32>(1.0)) * (steps - 1.0);
     let low = min(floor(point), vec2<f32>(steps - 2.0));
-    let texel = vec2<i32>(tile * steps + low);
+    let along = tile + light_room.xy;
+    let place = along - select(vec2<f32>(0.0), light_room.zw, along >= light_room.zw);
+    let texel = vec2<i32>(place * steps + low);
     let layer = i32(light_layer.x);
     let ground = light_plane(texel, point - low, layer);
     let raised = light_plane(texel, point - low, layer + 1);

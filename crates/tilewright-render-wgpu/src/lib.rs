@@ -4,12 +4,14 @@
 #![forbid(unsafe_code)]
 
 mod finish;
+mod light;
 mod particles;
 mod relief;
 mod smooth;
 
 use bytemuck::{Pod, Zeroable};
 use finish::{FinishFrame, FinishPasses};
+use light::LightTexture;
 use particles::{ParticleDraws, ParticlePasses, key_of_run};
 use relief::ReliefVertex;
 use smooth::{SmoothDraws, SmoothEdges};
@@ -94,7 +96,7 @@ pub struct WgpuRenderer {
     vertices: Option<VertexCache>,
     light_vertices: Option<VertexCache>,
     relief_vertices: Option<VertexCache>,
-    light: Option<LightCache>,
+    light: Option<LightTexture>,
     /// Passes for scenes with bloom, a vignette or a grade, made when first needed.
     finish: Option<FinishPasses>,
     /// What particles draw with, made when a scene first has any.
@@ -320,13 +322,6 @@ struct TextureCacheEntry {
 struct SurfaceDepthTarget {
     size: wgpu::Extent3d,
     view: wgpu::TextureView,
-}
-
-/// The last scene's light field on the GPU.
-struct LightCache {
-    field: Arc<LightField>,
-    texture: wgpu::Texture,
-    binding: wgpu::BindGroup,
 }
 
 /// What a scene with light or relief draws with besides any other.
@@ -949,53 +944,20 @@ impl WgpuRenderer {
     }
 
     /// Puts the scene's light field and its quads' light and relief on the
-    /// GPU. The field is written only when it differs from the last one, and
-    /// dropped by a scene that needs none.
+    /// GPU. Only what of the field is not there yet is written, and a scene that
+    /// needs none drops it.
     fn ensure_light(&mut self, scene: &SceneBundle) -> Result<Option<LightBinding>, Error> {
         let Some(field) = relief::light_of(scene) else {
             self.light = None;
             return Ok(None);
         };
-        let [width, height] = field.size().map(|side| side * field.steps());
-        let size = wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: field.levels() * 2,
+        let light = match self.light.take().filter(|light| light.fits(field)) {
+            Some(light) => light,
+            None => LightTexture::new(&self.device, &self.light_layout, field),
         };
-        let kept = self
-            .light
-            .as_ref()
-            .is_some_and(|light| Arc::ptr_eq(&light.field, field));
-        if !kept {
-            let cached = self
-                .light
-                .take()
-                .filter(|light| light.texture.size() == light_texture_size(size));
-            let (texture, binding) = cached.map_or_else(
-                || create_light_texture(&self.device, &self.light_layout, size),
-                |light| (light.texture, light.binding),
-            );
-            self.queue.write_texture(
-                texture.as_image_copy(),
-                bytemuck::cast_slice(field.samples()),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 8),
-                    rows_per_image: Some(height),
-                },
-                size,
-            );
-            self.light = Some(LightCache {
-                field: Arc::clone(field),
-                texture,
-                binding,
-            });
-        }
-        let binding = self
-            .light
-            .as_ref()
-            .map(|light| light.binding.clone())
-            .ok_or_else(|| Error::Internal("light cache insertion failed".to_owned()))?;
+        let light = self.light.insert(light);
+        let uploaded = light.write(&self.queue, field);
+        let binding = light.binding().clone();
         let vertices = light_vertices(scene, field);
         let limit = self.device.limits().max_buffer_size;
         let (buffer, allocated) = fill_vertex_buffer(
@@ -1023,11 +985,7 @@ impl WgpuRenderer {
             vertices: buffer,
             relief,
             allocated: allocated + relief_allocated,
-            uploaded: if kept {
-                0
-            } else {
-                std::mem::size_of_val(field.samples()) as u64
-            },
+            uploaded,
         }))
     }
 
@@ -2169,65 +2127,29 @@ fn create_texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 fn create_light_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Tilewright light field layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Uint,
-                view_dimension: wgpu::TextureViewDimension::D2Array,
-                multisampled: false,
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
             },
-            count: None,
-        }],
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
     })
-}
-
-/// The size of the texture for a light field of `field` samples and layers.
-///
-/// On WebGL2, wgpu makes every square texture whose layers are a multiple of
-/// 6 a cube map, which the shader cannot read as an array. Such a field gets
-/// a spare layer that no light is put in or read from. Any other field has at
-/// least two layers, so it is an array as it is. The most layers a field can
-/// have, 256, are not a multiple of 6, so a spare one never passes a device's
-/// limit.
-fn light_texture_size(field: wgpu::Extent3d) -> wgpu::Extent3d {
-    let layers = field.depth_or_array_layers;
-    let cube = field.width == field.height && layers.is_multiple_of(6);
-    wgpu::Extent3d {
-        depth_or_array_layers: layers + u32::from(cube),
-        ..field
-    }
-}
-
-/// The texture for a light field of `field` samples and layers.
-fn create_light_texture(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    field: wgpu::Extent3d,
-) -> (wgpu::Texture, wgpu::BindGroup) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Tilewright light field"),
-        size: light_texture_size(field),
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Uint,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor {
-        dimension: Some(wgpu::TextureViewDimension::D2Array),
-        ..wgpu::TextureViewDescriptor::default()
-    });
-    let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Tilewright light field binding"),
-        layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(&view),
-        }],
-    });
-    (texture, binding)
 }
 
 fn create_sampler(device: &wgpu::Device, filter: wgpu::FilterMode) -> wgpu::Sampler {
@@ -4638,27 +4560,6 @@ mod tests {
     }
 
     #[test]
-    fn light_textures_are_never_cube_maps_and_fit_every_device() {
-        let most = wgpu::Limits::downlevel_webgl2_defaults().max_texture_array_layers;
-        for levels in 1..=tilewright_scene::MAXIMUM_LIGHT_LEVELS {
-            for (width, height) in [(80, 80), (80, 48)] {
-                let field = wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: levels * 2,
-                };
-                let size = super::light_texture_size(field);
-                let layers = size.depth_or_array_layers;
-                assert!(width != height || !layers.is_multiple_of(6), "{size:?}");
-                assert!((2..=most).contains(&layers), "{size:?}");
-                let spare = u32::from(width == height && levels.is_multiple_of(3));
-                assert_eq!(layers, levels * 2 + spare);
-                assert_eq!((size.width, size.height), (width, height));
-            }
-        }
-    }
-
-    #[test]
     fn tile_borders_on_pixel_centres_take_the_same_light_everywhere() {
         // Every second tile is dark, and the border between two tiles falls
         // on the centres of a column of pixels.
@@ -4697,6 +4598,163 @@ mod tests {
         )
         .unwrap();
         assert_matches_reference(&scene, &world_provider().unwrap());
+    }
+
+    /// A view of 6 by 5 tiles somewhere in a world, which lights each square of
+    /// 4 by 4 tiles in its own way, or leaves it dark.
+    fn field_at(
+        world: &mut std::collections::HashMap<[i64; 3], Option<tilewright_scene::LightSquare>>,
+        random: &mut impl FnMut(u64) -> u64,
+        place: [i64; 2],
+        [size, levels, steps]: [u32; 3],
+    ) -> tilewright_scene::LightField {
+        let size = [size, size + 1];
+        let mut squares = Vec::new();
+        for level in 0..i64::from(levels) {
+            let ends = [0, 1].map(|axis| (place[axis] + i64::from(size[axis]) - 1).div_euclid(4));
+            for y in place[1].div_euclid(4)..=ends[1] {
+                for x in place[0].div_euclid(4)..=ends[0] {
+                    let square = world.entry([level, x, y]).or_insert_with(|| {
+                        let mut sample =
+                            || [0; 4].map(|_: u16| u16::try_from(random(40_000)).unwrap());
+                        let count = 2 * 16 * steps * steps;
+                        (sample()[0] > 8_000).then(|| (0..count).map(|_| sample()).collect())
+                    });
+                    squares.push(square.clone());
+                }
+            }
+        }
+        tilewright_scene::LightField::from_squares(size, levels, steps, place, squares).unwrap()
+    }
+
+    /// All of a field over 120 by 100 pixels, its levels below one another.
+    fn scene_lit_by(field: tilewright_scene::LightField) -> tilewright_scene::SceneBundle {
+        let lit = lit_world_scene(120, 100).unwrap();
+        let plain = lit.quads().iter().find(|quad| quad.light.is_some());
+        let size = field.size().map(|side| u16::try_from(side).unwrap());
+        let (ends, levels) = (size.map(f32::from), field.levels());
+        let quads = (0..levels).map(|level| {
+            let [top, bottom] = [level, level + 1]
+                .map(|level| f32::from(u16::try_from(level * 100 / levels).unwrap()));
+            tilewright_scene::Quad {
+                semantic_id: tilewright_scene::SemanticId(level + 1),
+                painter_order: level,
+                positions: [[0.0, top], [120.0, top], [120.0, bottom], [0.0, bottom]],
+                light: Some(tilewright_scene::QuadLight {
+                    level: u16::try_from(level).unwrap(),
+                    tiles: [0, 0, size[0], size[1]],
+                    at: [
+                        [0.0, 0.0, 0.0],
+                        [ends[0], 0.0, 0.3],
+                        [ends[0], ends[1], 1.0],
+                        [0.0, ends[1], 0.7],
+                    ],
+                }),
+                ..*plain.unwrap()
+            }
+        });
+        let quads = quads.collect::<Vec<_>>();
+        tilewright_scene::SceneBundle::from_lit_quads(
+            1,
+            0,
+            lit.viewport(),
+            lit.clear_color(),
+            Some(std::sync::Arc::new(field)),
+            quads,
+            tilewright_scene::SceneLimits::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_field_whose_last_square_does_not_fit_matches_the_reference() {
+        // 682 tiles of 3 samples lie on 171 squares, but 2,052 samples are more
+        // than any texture has along a side.
+        let samples = (0..682 * 3 * 3 * 2_u32)
+            .map(|index| [1, 7, 11, 13].map(|by| u16::try_from(index * by * 97 % 40_000).unwrap()));
+        let field = tilewright_scene::LightField::new(682, 1, 1, 3, samples.collect()).unwrap();
+        assert_matches_reference(&scene_lit_by(field), &world_provider().unwrap());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One walk.
+    fn light_that_moves_leaves_nothing_behind_on_the_gpu() {
+        let target = offscreen_target(120, 100);
+        let (Ok(mut kept), Ok(mut fresh)) = (WgpuRenderer::new(target), WgpuRenderer::new(target))
+        else {
+            return;
+        };
+        let mut reference = ReferenceRenderer::new(target).unwrap();
+        let mut bits = 0x9e37_79b9_u64;
+        let mut random = |sides: u64| {
+            bits ^= bits << 13;
+            bits ^= bits >> 7;
+            bits ^= bits << 17;
+            (bits >> 11) % sides
+        };
+        let unlit = terrain_world_scene(120, 100).unwrap();
+        let mut place = [-7, 3];
+        let mut form = [9, 2, 2];
+        let mut world = std::collections::HashMap::new();
+        let mut bytes = [0; 2];
+        for step in 0..60 {
+            // Where a camera goes, by steps and by leaps.
+            let far = [1, 1, 1, 9][usize::try_from(random(4)).unwrap()];
+            for side in &mut place {
+                *side += (i64::try_from(random(3)).unwrap() - 1) * far;
+            }
+            match random(8) {
+                0 => {
+                    form = [
+                        [9, 14, 30][usize::try_from(random(3)).unwrap()],
+                        [1, 2, 3, 6][usize::try_from(random(4)).unwrap()],
+                        form[2],
+                    ];
+                }
+                // Another world, or light of another kind.
+                1 => {
+                    world.clear();
+                    form[2] = 2 + u32::try_from(random(3)).unwrap();
+                }
+                // Some of it changes, also where nobody looks.
+                2 | 3 => world.retain(|_, _| random(5) > 0),
+                _ => {}
+            }
+            let mut draw = |place: [i64; 2]| {
+                let field = field_at(&mut world, &mut random, place, form);
+                scene_lit_by(field)
+            };
+            let ahead = [place[0] + 2, place[1] - 3];
+            let [given_up, unseen, scene] = [ahead, ahead, place].map(&mut draw);
+            let request = |scene| RenderRequest {
+                scene,
+                resources: world_provider().unwrap(),
+            };
+            match step % 6 {
+                // A frame that is given up once its light is written, one that
+                // nobody waits for, and one without light.
+                1 => {
+                    let resources = world_provider().unwrap();
+                    drop(kept.encode_offscreen(&given_up, &*resources).unwrap());
+                }
+                3 => assert!(kept.draw(&request(&unseen)).is_ok()),
+                5 => drop(kept.render(request(&unlit)).unwrap()),
+                _ => {}
+            }
+            let shown = kept.render(request(&scene)).unwrap();
+            // This one has just let go of all light.
+            fresh.render(request(&unlit)).unwrap();
+            let anew = fresh.render(request(&scene)).unwrap();
+            assert!(shown.rgba8 == anew.rgba8, "step {step}");
+            for (bytes, frame) in bytes.iter_mut().zip([&shown, &anew]) {
+                *bytes += frame.metrics.uploaded_bytes;
+            }
+            let expected = reference.render(request(&scene)).unwrap();
+            let most = shown.rgba8.iter().zip(&expected.rgba8);
+            let most = most.map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(1), "step {step}: {most:?}");
+        }
+        assert!(bytes[0] * 3 < bytes[1] * 2, "{bytes:?}");
     }
 
     #[test]

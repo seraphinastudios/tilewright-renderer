@@ -83,9 +83,19 @@ of the light's greyscale and the quad's. Coverage and picking do not change.
 Glow quads take no light. Validation rejects a light without a field, one
 outside it and one on a glow quad.
 
+A field is made of squares of 4 × 4 tiles, each with both planes of one level
+(`LightField::from_squares`; `LightField::new` cuts plain samples into them).
+Fields can share squares, and a square where all is 0 can be left out.
+`LightField::place` says where in the world the first tile is, and squares lie on
+whole multiples of 4 tiles of the world. That changes no light: it lets the GPU
+renderer find a square that it already has, so a field that shares most of them
+with the last one costs little to send. The CPU reference reads them one by one.
+
 A field holds at most 4,194,304 samples, 32 MiB, and 2,048 along a side, so it
-fits a WebGL2 texture. Its samples are whole numbers and both renderers blend them
-with the same arithmetic, so no backend's texture filtering is involved.
+fits a WebGL2 texture. Only the samples of its own tiles count, but memory and
+the texture take whole squares, up to 128 MiB for a very narrow field. Its
+samples are whole numbers and both renderers blend them with the same arithmetic,
+so no backend's texture filtering is involved.
 
 ## Water
 

@@ -11,7 +11,10 @@ use crate::{
     Camera, Error, FogField, FogStyle, Level, MAXIMUM_HEIGHT_FIELD_CELLS, Projection, Visibility,
     WorldObject, WorldView, coordinate,
     levels::cells_ok,
-    sky::{CHUNK, SkyCache, SkyChanges, SkyInputs, SkyLevel, casters, sky_ok, too_many_shadows},
+    sky::{
+        CHUNK, SkyCache, SkyChanges, SkyInputs, SkyLevel, SkySquare, casters, sky_ok,
+        too_many_shadows,
+    },
 };
 use std::{
     cell::{Cell as Slot, OnceCell},
@@ -19,8 +22,8 @@ use std::{
     sync::Arc,
 };
 use tilewright_scene::{
-    LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad,
-    QuadLight,
+    LIGHT_SQUARE, LIGHT_STEPS, LightField, LightSquare, MAXIMUM_LIGHT_LEVELS,
+    MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad, QuadLight,
 };
 
 /// Most lights a view may have.
@@ -1761,6 +1764,22 @@ impl Inputs {
             .binary_search_by_key(&level, |(level, _)| *level);
         Some(self.topped[place.ok()?].1)
     }
+
+    /// Which of the field's levels holds a part of a level's light: all of it on
+    /// the first ones, then that in front of faces and that on tops of walls.
+    fn layer(&self, level: i16, part: Part) -> Option<usize> {
+        let place = |levels: &[i16]| levels.binary_search(&level).ok();
+        match part {
+            Part::All => place(&self.levels),
+            Part::Faced => Some(self.levels.len() + place(&self.faced)?),
+            Part::Tops => {
+                let place = self
+                    .topped
+                    .binary_search_by_key(&level, |(level, _)| *level);
+                Some(self.levels.len() + self.faced.len() + place.ok()?)
+            }
+        }
+    }
 }
 
 /// What a world keeps of its light between frames. It only saves work: a
@@ -1774,8 +1793,9 @@ pub(crate) struct LightCache {
 }
 
 /// Tiles by which a field grows in steps, so a moving camera changes it only
-/// now and then.
+/// now and then: the squares it is made of.
 const FIELD_STEP: i64 = CHUNK;
+const _: () = assert!(FIELD_STEP == LIGHT_SQUARE as i64);
 
 /// While a view is emitted, its quads count tiles from the camera's, with
 /// their first and last tile off by this much to stay positive, and name
@@ -1912,7 +1932,7 @@ impl Shown {
     }
 
     /// Where a square of the world is among those of a level.
-    fn place(&self, [x, y]: [i64; 2]) -> Option<usize> {
+    pub fn place(&self, [x, y]: [i64; 2]) -> Option<usize> {
         match [x - self.first[0], y - self.first[1]].map(usize::try_from) {
             [Ok(x), Ok(y)] if x < self.size[0] && y < self.size[1] => Some(y * self.size[0] + x),
             _ => None,
@@ -1920,7 +1940,7 @@ impl Shown {
     }
 
     /// The square of the world at a place among those of a level.
-    fn square_at(&self, place: usize) -> [i64; 2] {
+    pub fn square_at(&self, place: usize) -> [i64; 2] {
         let place = [place % self.size[0], place / self.size[0]];
         [0, 1].map(|axis| self.first[axis] + place[axis] as i64)
     }
@@ -2386,47 +2406,99 @@ fn field(
     refresh(inputs, earlier, masks, &mut changes);
     let steps = inputs.lighting.steps;
     let count = inputs.levels.len() + inputs.faced.len() + inputs.topped.len();
-    let layers = Layers {
-        across: inputs.size[0] as usize * steps as usize,
-        down: inputs.size[1] as usize * steps as usize,
-        levels: inputs.levels.len(),
-    };
-    let mut samples = layers.kept(inputs, last, &changes);
+    let mut squares = kept(inputs, last, &changes);
+    let across = squares.len() / count;
     let mut sums = Sums::new(steps as usize);
+    let mut samples = vec![[0; 4]; 2 * SQUARE * (steps * steps) as usize];
     for (index, level) in inputs.levels.iter().enumerate() {
-        let faces = inputs.faced.binary_search(level).ok();
-        let place = |(level, _): &(i16, f32)| *level;
-        let tops = inputs.topped.binary_search_by_key(level, place).ok();
-        let squares = &changes.squares[index];
-        if !squares.contains(&true) {
+        let stale = &changes.squares[index];
+        if !stale.contains(&true) {
             continue;
         }
+        let tops = inputs.layer(*level, Part::Tops);
+        let faces = inputs.layer(*level, Part::Faced);
         let sky = inputs.sky.and_then(|_| sky.get(index));
-        let light = Plane::new(inputs, *level, sky, masks);
-        for place in (0..squares.len()).filter(|place| squares[*place]) {
+        let light = Plane::new(inputs, *level, masks);
+        for place in (0..stale.len()).filter(|place| stale[*place]) {
             let square = changes.shown.square_at(place);
+            // Light that turns out as it was stays the last field's, so that
+            // renderers know it.
+            let mut keep = |layer: usize, part, samples: &[[u16; 4]]| {
+                let last = last.and_then(|last| square_of(last, *level, part, square));
+                let same = last.filter(|last| last[..] == *samples);
+                squares[layer * across + place] =
+                    Some(same.map_or_else(|| samples.into(), Arc::clone));
+            };
+            let sky = sky.and_then(|sky| sky.square(place));
             light.sum(square, &mut sums);
-            light.write(square, None, &sums, layers.of(&mut samples, index));
-            if let Some(tops) = tops
-                && inputs.tops.levels[tops].1[place]
+            light.write(square, None, &sums, sky, &mut samples);
+            keep(index, Part::All, &samples);
+            if let Some(layer) = tops
+                && let Some(share) = inputs.share(*level)
+                && inputs.tops.level(*level).is_some_and(|tops| tops[place])
             {
-                let layer = inputs.levels.len() + inputs.faced.len() + tops;
-                let share = Some(inputs.topped[tops].1);
-                light.write(square, share, &sums, layers.of(&mut samples, layer));
+                light.write(square, Some(share), &sums, sky, &mut samples);
+                keep(layer, Part::Tops, &samples);
             }
-            if let Some(faces) = faces {
-                let layer = inputs.levels.len() + faces;
-                light.write_edges(square, &mut sums, layers.of(&mut samples, layer));
+            if let Some(layer) = faces {
+                samples.fill([0; 4]);
+                light.write_edges(square, &mut sums, sky, &mut samples);
+                keep(layer, Part::Faced, &samples);
             }
         }
     }
-    LightField::new(
-        inputs.size[0],
-        inputs.size[1],
+    LightField::from_squares(
+        inputs.size,
         u32::try_from(count).unwrap_or(u32::MAX),
         steps,
-        samples,
+        inputs.origin,
+        squares,
     )
+}
+
+/// The square of a field that holds a part of a level's light.
+fn square_of(
+    (inputs, field): &(Inputs, Arc<LightField>),
+    level: i16,
+    part: Part,
+    square: [i64; 2],
+) -> Option<&LightSquare> {
+    let layer = inputs.layer(level, part)?;
+    let [across, down] = inputs.shown.size;
+    field.squares()[layer * across * down + inputs.shown.place(square)?].as_ref()
+}
+
+/// The squares of a field before any is worked out: those of the last one where
+/// nothing changed. The others are dark.
+fn kept(
+    inputs: &Inputs,
+    last: Option<&(Inputs, Arc<LightField>)>,
+    changes: &Changes,
+) -> Vec<Option<LightSquare>> {
+    let [across, down] = inputs.shown.size;
+    let layers = inputs.levels.len() + inputs.faced.len() + inputs.topped.len();
+    let mut squares = vec![None; layers * across * down];
+    let Some(last) = last else {
+        return squares;
+    };
+    for (index, level) in inputs.levels.iter().enumerate() {
+        for (part, shown) in [
+            (Part::All, &inputs.shown),
+            (Part::Faced, &inputs.shown),
+            (Part::Tops, &inputs.tops),
+        ] {
+            let Some((layer, shown)) = inputs.layer(*level, part).zip(shown.level(*level)) else {
+                continue;
+            };
+            let first = layer * across * down;
+            for (place, into) in squares[first..][..across * down].iter_mut().enumerate() {
+                if shown[place] && !changes.squares[index][place] {
+                    *into = square_of(last, *level, part, inputs.shown.square_at(place)).cloned();
+                }
+            }
+        }
+    }
+    squares
 }
 
 /// Brings the masks of the lights in reach up to date.
@@ -2523,118 +2595,6 @@ fn refresh(
     }
 }
 
-/// How a field lists its samples: per level two planes, and then as many for
-/// those with faces and for those with tops of walls.
-struct Layers {
-    /// Samples along each side.
-    across: usize,
-    down: usize,
-    /// Levels before those of faces.
-    levels: usize,
-}
-
-impl Layers {
-    /// The two planes of a level.
-    fn of<'a>(&self, samples: &'a mut [[u16; 4]], index: usize) -> &'a mut [[u16; 4]] {
-        let count = 2 * self.across * self.down;
-        &mut samples[index * count..][..count]
-    }
-
-    /// The samples of a field before anything is worked out: those of the last
-    /// one where nothing changed, and 0 elsewhere.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn kept(
-        &self,
-        inputs: &Inputs,
-        last: Option<&(Inputs, Arc<LightField>)>,
-        changes: &Changes,
-    ) -> Vec<[u16; 4]> {
-        let count =
-            2 * self.across * self.down * (self.levels + inputs.faced.len() + inputs.topped.len());
-        let none = changes
-            .squares
-            .iter()
-            .zip(&changes.shown.levels)
-            .all(|(changed, (_, shown))| changed == shown);
-        let Some((last, field)) = last.filter(|_| !none) else {
-            return vec![[0; 4]; count];
-        };
-        let steps = inputs.lighting.steps as usize;
-        let from = Self {
-            across: last.size[0] as usize * steps,
-            down: last.size[1] as usize * steps,
-            levels: last.levels.len(),
-        };
-        let alike = last.origin == inputs.origin
-            && last.size == inputs.size
-            && last.levels == inputs.levels
-            && last.faced == inputs.faced
-            && last.topped == inputs.topped;
-        let mut samples = if alike {
-            field.samples().to_vec()
-        } else {
-            vec![[0; 4]; count]
-        };
-        for (index, level) in inputs.levels.iter().enumerate() {
-            let Ok(before) = last.levels.binary_search(level) else {
-                continue;
-            };
-            // What two fields show of each layer.
-            let shown = [&last.shown, &inputs.shown];
-            let mut layers = vec![(before, index, shown)];
-            if let [Ok(before), Ok(now)] =
-                [last, inputs].map(|inputs| inputs.faced.binary_search(level))
-            {
-                layers.push((from.levels + before, self.levels + now, shown));
-            }
-            if let [Ok(before), Ok(now)] = [last, inputs].map(|inputs| {
-                let place = inputs
-                    .topped
-                    .binary_search_by_key(level, |(level, _)| *level);
-                place.map(|place| inputs.levels.len() + inputs.faced.len() + place)
-            }) {
-                layers.push((before, now, [&last.tops, &inputs.tops]));
-            }
-            for (before, now, [shown_before, shown]) in layers {
-                let squares = shown.level(*level).unwrap_or_default();
-                let squares_before = shown_before.level(*level).unwrap_or_default();
-                for (place, shows) in squares.iter().enumerate() {
-                    let square = shown.square_at(place);
-                    let keep = *shows && !changes.squares[index][place];
-                    // What stays is there, and what changes is written over.
-                    if alike && (*shows || !shown_before.square(squares_before, square))
-                        || !alike && !keep
-                    {
-                        continue;
-                    }
-                    let start = |origin: [i64; 2]| {
-                        [0, 1]
-                            .map(|axis| (square[axis] * FIELD_STEP - origin[axis]) as usize * steps)
-                    };
-                    let into = start(inputs.origin);
-                    let side = SIDE * steps;
-                    for row in 0..2 * side {
-                        // The rows on the ground and then those high above it.
-                        let (plane, row) = (row / side, row % side);
-                        let first = |layers: &Self, layer: usize, [x, y]: [usize; 2]| {
-                            ((2 * layer + plane) * layers.down + y + row) * layers.across + x
-                        };
-                        let to = first(self, now, into);
-                        let to = &mut samples[to..to + side];
-                        if keep {
-                            let at = first(&from, before, start(last.origin));
-                            to.copy_from_slice(&field.samples()[at..at + side]);
-                        } else {
-                            to.fill([0; 4]);
-                        }
-                    }
-                }
-            }
-        }
-        samples
-    }
-}
-
 /// A light on a level while its field is put together.
 struct Lamp<'a> {
     mask: &'a Mask,
@@ -2684,18 +2644,12 @@ struct Plane<'a> {
     walls: Option<&'a WallField>,
     ambient: Option<&'a AmbientField>,
     fog: Option<&'a FogField>,
-    sky: Option<&'a SkyLevel>,
     /// The lights that reach it, in their order.
     lamps: Vec<Lamp<'a>>,
 }
 
 impl<'a> Plane<'a> {
-    fn new(
-        inputs: &'a Inputs,
-        level: i16,
-        sky: Option<&'a SkyLevel>,
-        masks: &'a [(u32, Mask)],
-    ) -> Self {
+    fn new(inputs: &'a Inputs, level: i16, masks: &'a [(u32, Mask)]) -> Self {
         let lamps = inputs.lights.iter().zip(&inputs.brightness);
         let lamps = lamps.filter_map(|((id, light), brightness)| {
             let index = masks.binary_search_by_key(id, |(id, _)| *id).ok()?;
@@ -2714,18 +2668,15 @@ impl<'a> Plane<'a> {
             walls: inputs.walls.get(&level).map(Arc::as_ref),
             ambient: inputs.ambient.get(&level).map(Arc::as_ref),
             fog: inputs.fog.get(&level).map(Arc::as_ref),
-            sky,
             lamps: lamps.collect(),
         }
     }
 
     /// A square's first tile and the one after its last, from the field's
-    /// first.
+    /// first. Those at the field's edges may reach past it.
     fn span(&self, square: [i64; 2]) -> [[i64; 2]; 2] {
-        let side = |axis: usize, step: i64| {
-            let at = (square[axis] + step) * FIELD_STEP - self.inputs.origin[axis];
-            at.clamp(0, i64::from(self.inputs.size[axis]))
-        };
+        let side =
+            |axis: usize, step| (square[axis] + step) * FIELD_STEP - self.inputs.origin[axis];
         [0, 1].map(|step| [side(0, step), side(1, step)])
     }
 
@@ -2784,7 +2735,7 @@ impl<'a> Plane<'a> {
     }
 
     /// Writes the ground plane and then the raised one on a square, with what
-    /// [`Self::sum`] gave for it. Given a
+    /// [`Self::sum`] gave for it and the sky's light there, if any. Given a
     /// share, writes the light at the top of the walls instead of the raised
     /// one: the sky's there, and that share of what lamps give high up.
     #[allow(
@@ -2792,17 +2743,22 @@ impl<'a> Plane<'a> {
         clippy::cast_precision_loss,
         clippy::cast_sign_loss
     )]
-    fn write(&self, square: [i64; 2], tops: Option<f32>, sums: &Sums, samples: &mut [[u16; 4]]) {
+    fn write(
+        &self,
+        square: [i64; 2],
+        tops: Option<f32>,
+        sums: &Sums,
+        sky: Option<&SkySquare>,
+        samples: &mut [[u16; 4]],
+    ) {
         let steps = self.inputs.lighting.steps as usize;
-        let [across, down] = self.inputs.size.map(|side| side as usize);
-        let width = across * steps;
-        let plane = width * down * steps;
         let deep = self.inputs.lighting.tile_height > 0.0;
         let from_sky = [0, if tops.is_some() { 2 } else { 1 }];
         let span = self.span(square);
         let from = span[0];
         // Samples along a square, and tiles.
         let (side, tiles) = (SIDE * steps, SIDE);
+        let plane = side * side;
         let ambient = self.inputs.lighting.ambient;
         let open = self.encode(ambient.map(|value| value * value), Seen::CLEAR);
         let keep = 1.0 - self.inputs.lighting.fade;
@@ -2813,18 +2769,18 @@ impl<'a> Plane<'a> {
             WRITTEN.set(WRITTEN.get() + 1);
             let tile = [self.inputs.origin[0] + column, self.inputs.origin[1] + row];
             let within = [column - from[0], row - from[1]].map(|side| side as usize);
-            let (row, column) = (row as usize, column as usize);
             let shares = self.shares(tile);
             let sight = self.sight(tile);
-            let lamps = sums.touched[within[1] * tiles + within[0]];
+            let own = within[1] * tiles + within[0];
+            let lamps = sums.touched[own];
             let plain = !lamps && shares.is_none() && sight.is_none();
             // A tile with the same light all over is worked out once.
-            let even = match self.sky {
+            let even = match sky {
                 _ if !plain => None,
                 None => Some([open; 2]),
-                Some(sky) if !sky.even[row * across + column] => None,
+                Some(sky) if !sky.even[own] => None,
                 Some(sky) => {
-                    let index = row * steps * width + column * steps;
+                    let index = (within[1] * side + within[0]) * steps;
                     Some(from_sky.map(|plane| {
                         let sky = sky.planes[plane][index];
                         let light = std::array::from_fn(|channel| {
@@ -2835,7 +2791,7 @@ impl<'a> Plane<'a> {
                 }
             };
             for (y, x) in (0..steps).flat_map(|y| (0..steps).map(move |x| (y, x))) {
-                let index = (row * steps + y) * width + column * steps + x;
+                let index = (within[1] * steps + y) * side + within[0] * steps + x;
                 if let Some(open) = even {
                     samples[index] = open[0];
                     samples[plane + index] = open[1];
@@ -2844,13 +2800,10 @@ impl<'a> Plane<'a> {
                 let at = [x, y].map(|step| step as f32 / (steps - 1) as f32);
                 let share = shares.as_ref().map_or([1.0; 3], |shares| shares.at(at));
                 let seen = sight.map_or(Seen::CLEAR, |sight| self.seen(sight, at));
-                let own = (within[1] * steps + y) * side + within[0] * steps + x;
-                let local = sums.planes[0][own];
-                let raised = if deep { sums.planes[1][own] } else { local };
+                let local = sums.planes[0][index];
+                let raised = if deep { sums.planes[1][index] } else { local };
                 let light = |local: [f32; 3], keep: f32, plane: usize| {
-                    let sky = self
-                        .sky
-                        .map_or([0.0; 3], |sky| sky.planes[from_sky[plane]][index]);
+                    let sky = sky.map_or([0.0; 3], |sky| sky.planes[from_sky[plane]][index]);
                     std::array::from_fn(|channel| {
                         let ambient = ambient[channel] * share[channel];
                         ambient * ambient + sky[channel] + local[channel] * keep
@@ -2880,13 +2833,17 @@ impl<'a> Plane<'a> {
         clippy::cast_precision_loss,
         clippy::cast_sign_loss
     )]
-    fn write_edges(&self, square: [i64; 2], sums: &mut Sums, samples: &mut [[u16; 4]]) {
+    fn write_edges(
+        &self,
+        square: [i64; 2],
+        sums: &mut Sums,
+        sky: Option<&SkySquare>,
+        samples: &mut [[u16; 4]],
+    ) {
         let steps = self.inputs.lighting.steps as usize;
-        let [across, down] = self.inputs.size.map(|side| side as usize);
-        let width = across * steps;
-        let plane = width * down * steps;
         let span = self.span(square);
         let side = SIDE * steps;
+        let plane = side * side;
         // Where a sample is among the square's.
         let own = |[column, row]: [i64; 2], [x, y]: [usize; 2]| {
             let [column, row] = [column - span[0][0], row - span[0][1]].map(|side| side as usize);
@@ -2936,14 +2893,12 @@ impl<'a> Plane<'a> {
                 let at = from.map(|step| step as f32 / (steps - 1) as f32);
                 let share = shares.as_ref().map_or([1.0; 3], |shares| shares.at(at));
                 let seen = sight.map_or(Seen::CLEAR, |sight| self.seen(sight, at));
-                let index =
-                    (row as usize * steps + into[1]) * width + column as usize * steps + into[0];
-                let local = own([column, row], into);
+                let index = own([column, row], into);
                 for (number, (sums, keep)) in sums.planes.iter().zip(keep).enumerate() {
-                    let sky = self.sky.map_or([0.0; 3], |sky| sky.edges[number][index]);
+                    let sky = sky.map_or([0.0; 3], |sky| sky.edges[number][index]);
                     let light = std::array::from_fn(|channel| {
                         let ambient = ambient[channel] * share[channel];
-                        ambient * ambient + sky[channel] + sums[local][channel] * keep
+                        ambient * ambient + sky[channel] + sums[index][channel] * keep
                     });
                     samples[number * plane + index] = self.encode(light, seen);
                 }

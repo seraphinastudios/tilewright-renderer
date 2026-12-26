@@ -290,8 +290,8 @@ for (const backend of ['webgl2', 'webgpu']) {
       assert.notDeepEqual(second.digests.rgba8, first.digests.rgba8);
     }
     if (backend === 'webgl2') {
-      // The fields are square, and a spare layer keeps two from being cube maps.
-      assert.deepEqual(result.lightTextures, [[48, 48, 7], [48, 48, 8], [48, 48, 13]]);
+      // The textures are square, and a spare layer keeps one from being a cube map.
+      assert.deepEqual(result.lightTextures, [[80, 80, 7], [80, 80, 10], [80, 80, 14]]);
     }
     assert.notDeepEqual(relit.digests.rgba8, lit.digests.rgba8);
     assert.notDeepEqual(unlit.digests.rgba8, relit.digests.rgba8);

@@ -22,8 +22,8 @@ mod water;
 pub use bloom::{Bloom, MAXIMUM_BLOOM_RADIUS};
 pub use grade::Grade;
 pub use light::{
-    LIGHT_STEPS, LightField, MAXIMUM_LIGHT_LEVELS, MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE,
-    QuadLight,
+    LIGHT_SQUARE, LIGHT_STEPS, LightField, LightSquare, MAXIMUM_LIGHT_LEVELS,
+    MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, QuadLight,
 };
 use particles::Particles;
 pub use particles::{
