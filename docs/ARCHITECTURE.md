@@ -130,10 +130,11 @@ marks. Cards that keep marks apart from depth take up to 48. That is 66 MB at
 1920 × 1080, 118 MB at 2560 × 1440 and 265 MB at 3840 × 2160, or up to 400 MB
 there. A resize or turning the option off frees them.
 
-Measured on a trial of this design: 269 MB more at 3840 × 2160 on an RTX 3090,
-where a frame took 0.25 ms rather than 0.22 at 1920 × 1080 and 0.23 rather than
-0.21 at 3840 × 2160, or 0.43 rather than 0.30 with bloom and grading; and 1.3 to
-2.2 times as long on lavapipe, so leave it off without a GPU. No laptop or phone
+Measured on an RTX 3090 with a town of 9,300 quads: 66 MB more at 1920 × 1080
+and 265 MB more at 3840 × 2160. Drawing it took 1.66 ms with them and without
+at 1920 × 1080, and 2.10 ms rather than 2.02 at 3840 × 2160, or 2.33 rather
+than 2.25 with bloom and grading. On lavapipe it took 1.4 times as long, and in
+other scenes up to 2.2 times, so leave it off without a GPU. No laptop or phone
 has been measured.
 
 ## World compiler
