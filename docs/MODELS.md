@@ -1,0 +1,572 @@
+# Model files
+
+A model file, `tilewright.model/1`, holds one model with real depth: a body with
+its movements, a piece of gear, or a still thing such as a chest or a tree. It
+is small and binary, and its numbers go to a graphics card as they are.
+
+**The format is a draft** until the first release that draws it. Until then it
+can change without a new number. Keep the art a file was made from, and make
+the file again after an update.
+
+The reader is in `tilewright-render-resources`. This page says everything a
+reader in another language needs.
+
+## Contents
+
+- [Three kinds](#three-kinds)
+- [Space and size](#space-and-size)
+- [The file](#the-file)
+- [Surfaces](#surfaces)
+- [Levels of detail](#levels-of-detail)
+- [Movements and poses](#movements-and-poses)
+- [Named points and boxes](#named-points-and-boxes)
+- [What a reader checks](#what-a-reader-checks)
+- [Limits](#limits)
+- [On a graphics card](#on-a-graphics-card)
+- [Making a file](#making-a-file)
+
+## Three kinds
+
+| Kind | | Holds |
+| --- | --- | --- |
+| 0 | Still | Shapes only |
+| 1 | Body | Bones and movements, and shapes if it has any of its own |
+| 2 | Piece | Shapes that hang on the bones of a body. No bones and no movements of its own |
+
+A piece is drawn in the pose of the body that wears it. So any mix of pieces
+works, and each loads only when it is seen.
+
+**Which piece fits.** A body carries the checksum of its skeleton, and a piece
+the checksum of the skeleton it was made for. They fit if these 32 bytes are
+equal. Otherwise the piece is refused with `wrong-skeleton`. So a change of a single
+resting place makes all pieces of that body unfit until they are made again, on
+purpose. Equal checksums say that the bones agree, not that a coat is wide enough
+for a belly.
+
+Things that move by themselves, such as a door or an animal, are bodies too.
+
+## Space and size
+
+- **Axes.** x points east, y up and z south. These are right-handed, as in glTF.
+  On a map whose rows run south, x is the tile's x, z the tile's y, and y the
+  height.
+- **North.** At turn 0 a model looks north, towards negative z. East is at its
+  right hand.
+- **Origin.** The middle of its foot, on the ground. A thing that flies has it
+  where it is to be turned, such as the middle of an arrow.
+- **Unit.** One side of a tile, in all three directions.
+
+A model therefore grows with the tiles of a world and is never squeezed. To get
+height units, multiply y by the number of height units that are as long as a tile
+side. A larger or smaller copy is up to whoever places the model. The file has no
+scale for it.
+
+**Places are whole numbers.** The file's `grid` says how fine they are: a place
+in tile sides is the number divided by 2 to the power of `grid`. Bodies and pieces
+always have `grid` 12, so 4,096 steps for a tile side and a reach of 8 tile sides
+either way. Still things may be coarser and larger:
+
+| `grid` | Steps for a tile side | Reach either way, in tile sides |
+| --- | --- | --- |
+| 12 | 4,096 | 8 |
+| 11 | 2,048 | 16 |
+| 10 | 1,024 | 32 |
+| 9 | 512 | 64 |
+| 8 | 256 | 128 |
+
+## The file
+
+All numbers are little-endian. `u8`, `u16` and `u32` are whole numbers from 0 up,
+`i8` and `i16` can be negative (two's complement). The file is a header of 64
+bytes and then these blocks, in this order and with nothing between them:
+
+| Block | Bytes | In kind |
+| --- | --- | --- |
+| [Credits](#credits) | the three lengths added, then padding | all |
+| [Bones](#bones) | 48 × bones | 1 |
+| [Movements](#movements) | 48 × movements | 1 |
+| [Named points](#named-points) | 48 × named points | all |
+| [Surfaces](#surface-records) | 52 × surfaces | all |
+| [Levels](#level-records) | 4 × levels × (1 + surfaces) | all |
+| [Poses](#pose-records) | 16 × poses × bones | 1 |
+| [Points](#point-records) | 16 × points | all |
+| [Weights](#weight-records) | 8 × points | 1 and 2 |
+| [Corners](#corners) | 2 × corners, then padding | all |
+
+Padding is up to 3 bytes, all 0, to the next multiple of 4. So every block begins
+at a multiple of 4, and the counts in the header alone give the place of each
+block and the length of the file.
+
+### Header
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | 4 bytes | `TWMD` (54 57 4D 44) |
+| 4 | u16 | Version: 1 |
+| 6 | u8 | Kind: 0, 1 or 2 |
+| 7 | u8 | `grid` |
+| 8 | u32 | Length of the whole file in bytes |
+| 12 | u32 | Points |
+| 16 | u32 | Corners: three for each triangle |
+| 20 | u16 | Poses, of all movements together |
+| 22 | u8 | Levels of detail |
+| 23 | u8 | Surfaces |
+| 24 | u8 | Bones: of its own for a body, of the skeleton it fits for a piece |
+| 25 | u8 | Movements |
+| 26 | u8 | Named points |
+| 27 | u8 | Bytes of the licence |
+| 28 | u8 | Bytes of the author |
+| 29 | u8 | Bytes of the source |
+| 30 | u16 | 0 |
+| 32 | 32 bytes | Checksum of the skeleton; all 0 for a still thing |
+
+What the counts may be:
+
+| | Still | Body | Piece |
+| --- | --- | --- | --- |
+| `grid` | 8 to 12 | 12 | 12 |
+| Bones | 0 | 1 or more | 1 or more |
+| Movements, poses | 0 | 1 or more | 0 |
+| Levels | 1 to 3 | 0 to 3 | 1 to 3 |
+| Points, corners, surfaces | 1 or more | 1 or more, or all 0 without a level | 1 or more |
+
+### Names
+
+A name takes 40 bytes: 1 to 40 of `a` to `z`, `0` to `9`, `_`, `.` and `-`, then
+zeros. It does not begin with `.` or `-`. These are the letters of the identifiers in
+world files, and every name of a [figure](FIGURES.md#figure-files) is allowed too,
+also one that begins with `_`. Only the length is that of figures. No two bones have
+the same name, no two movements and no two named points.
+
+### Credits
+
+Licence, author and source, one right after the other, in UTF-8 and without
+control characters (below U+0020, and U+007F). None is empty. The licence is an
+SPDX expression, such as `CC-BY-4.0`. A reader does not check that, but shows all
+three.
+
+### Bones
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | 40 bytes | Name |
+| 40 | 3 × i16 | Where its joint is at rest: x, y, z |
+| 46 | u16 | 0 |
+
+The SHA-256 of this block, all bones together, is the checksum in the header. A
+bone's number is its place in the block, from 0.
+
+Bones have no parents here, because a [pose](#movements-and-poses) says for each
+bone where it is in the model. The resting place is there to tell skeletons
+apart: a dwarf's bones have the names of a man's, but not their places.
+
+### Movements
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | 40 bytes | Name, such as `walk` |
+| 40 | u16 | How long it takes, in milliseconds: 1 to 60,000 |
+| 42 | u16 | Its poses, 1 or more |
+| 44 | u16 | Its stride: how far the model goes in one round, in 256ths of a tile side; 0 if it stays on the spot |
+| 46 | u8 | 0 if it begins again at its end, 1 if it stops at its last pose |
+| 47 | u8 | 0 |
+
+The poses of the first movement come first, then those of the second, and so on.
+Together they are the poses of the header.
+
+### Named points
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | 40 bytes | Name, such as `head`, `hand` or `tip` |
+| 40 | 3 × i16 | x, y, z, with the model at rest |
+| 46 | u8 | The bone it hangs on; 0 for a still thing |
+| 47 | u8 | 0 |
+
+### Surface records
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | 40 bytes | Name of its picture, or all 0 for none |
+| 40 | 3 × u8 | Colour: red, green, blue |
+| 43 | 3 × u8 | Dye level: red, green, blue, each 1 or more |
+| 46 | u8 | Dye area: 0 for none, or 1 to 4 |
+| 47 | u8 | Finish: 0 to 5 |
+| 48 | u8 | 1 for seen from both sides, plus 2 for cut out by the picture |
+| 49 | u8 | Repeat, 1 or more |
+| 50 | u16 | 0 |
+
+[Surfaces](#surfaces) says what they mean.
+
+### Level records
+
+For each level, the finest first:
+
+| Type | |
+| --- | --- |
+| u32 | Its points, 1 or more |
+| u32 for each surface | Its corners on this surface: a multiple of 3, or 0 |
+
+The points of the first level come first, then those of the next. The corners lie
+level by level, and in each level surface by surface. All added up are the points
+and corners of the header. Each level has at least one triangle.
+
+### Pose records
+
+For each pose, one record for each bone:
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | 4 × i16 | Its turn: a quaternion x, y, z, w, times 32,767 |
+| 8 | 3 × i16 | Its move: x, y, z |
+| 14 | u16 | 0 |
+
+None of the four numbers of the turn is -32,768. Their squares, added up, lie between
+32,766² and 32,768², both included. A quaternion of length 1, rounded to the nearest whole
+numbers, always does.
+
+### Point records
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | 3 × i16 | Place: x, y, z, with the model at rest |
+| 6 | u16 | Shade, 0 to 255: how much of the light the art keeps here |
+| 8 | 3 × i8 | Which way the surface faces: x, y, z. Only the direction counts. Not all three are 0 |
+| 11 | u8 | Its surface |
+| 12 | 2 × u16 | Place in the picture, [see below](#pictures) |
+
+### Weight records
+
+One for each point, in the order of the points:
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | 4 × u8 | Four bones |
+| 4 | 4 × u8 | How much each of them counts, in 255ths. The four make 255 |
+
+Also a bone that counts 0 must be one of the skeleton's.
+
+### Corners
+
+Each is a `u16`: the number of a point, counted from the first point of the file.
+Three make a triangle. It uses only points of its own level and its own surface.
+Seen from the front, the three run counterclockwise.
+
+## Surfaces
+
+A surface is a part of the model with one look: the steel of a breastplate, or
+its golden rim.
+
+### Pictures
+
+The file names a picture and does not hold it, so many models share one. Which
+texture has that name is up to the caller.
+
+A point's place in the picture is `number × repeat / 65,536`, where 0, 0 is the top
+left corner and 1, 1 the bottom right one. With a `repeat` of 1 the surface shows
+at most one picture. With a larger one the picture runs on beyond its edges, as
+planks do along a table. Without a picture the surface is white, and the place
+means nothing.
+
+Shapes whose surfaces share one picture can be drawn together. So give each piece
+one picture, not one for each surface.
+
+### Colour and dyes
+
+A point of a surface has the picture's colour times the shade. That is the art.
+Colours are bytes as pictures store them (sRGB) and are multiplied as light, so
+after conversion; the shade is a share of light already.
+
+- **Without a dye** the art is multiplied by the surface's colour. White, 255 three
+  times, leaves it as painted.
+- **With a dye** it is multiplied by the dye and divided by the dye level, each
+  channel by itself, instead of by the colour. So art as light as the level gets
+  exactly the dye's colour. For grey art the three numbers are equal.
+
+The dye area is the number a dye goes by, 1 to 4, as in the guide sheets of
+[figures](FIGURES.md). Several surfaces can have the same area. A surface with area
+0 is never dyed.
+
+### Finish
+
+How a surface shines, so that steel stays steel in the pixel look:
+
+| Number | Finish |
+| --- | --- |
+| 0 | Plain: no shine of its own. Skin, stone, leaves |
+| 1 | Cloth |
+| 2 | Trim: polished edges and clasps |
+| 3 | Metal |
+| 4 | Leather |
+| 5 | Wood |
+
+A finish changes the look only. It is not a dye's
+[material](FIGURES.md#dyes).
+
+### Sides and holes
+
+- **Both sides.** Without this flag only the front of a triangle shows. With it the
+  back shows too, and there the surface faces the other way.
+- **Cut out.** Where the picture's alpha is below 128, nothing shows. Elsewhere the
+  surface is solid. This is for leaves, fences and webs. It needs a picture.
+
+Without the second flag the picture's alpha does not count. Nothing in a model is
+half clear.
+
+## Levels of detail
+
+A model has up to three levels, each a whole model by itself, the finest first.
+Which one shows is up to the renderer. All have the same surfaces, though a
+simple level can leave some empty. About 3,000 triangles for a whole dressed
+person are a good aim for the level that shows most.
+
+## Movements and poses
+
+A file holds finished poses. A reader never blends two of them, and a movement
+goes on from one to the next in steps.
+
+**Which pose shows.** `t` is the time since the movement began, in whole
+milliseconds. `length` is how long it takes, and `poses` how many it has:
+
+- It begins again: `(t mod length) × poses / length`, rounded down.
+- It stops at its end: the smaller of `t × poses / length`, rounded down, and
+  `poses - 1`.
+
+**By the way walked.** A movement with a stride can follow the ground instead of the
+clock, so that no foot slides at any speed. Then `t` is the way that was walked since
+it began, in 256ths of a tile side, and `length` is the stride. For a way back, take
+the `mod` that is never negative. A stride reaches from 1/256 of a tile side, much
+finer than a foot can be seen to slide, to almost 256 tile sides, enough for any
+mount.
+
+**By its number.** A caller may also choose the pose itself, for instance by a share
+of the movement from 0 to 1, when somebody sits down between two messages of a
+server. The poses of a movement are numbered from 0.
+
+Calculate with at least 64 bits, or limit `t` first. A movement has as many poses a
+second as its maker chose; about 12 suits the pixel look.
+
+### From a record to a matrix
+
+Every machine gets the same bits, so follow this exactly. `x`, `y`, `z` and `w`
+are the four whole numbers of the turn, and `n = x² + y² + z² + w²`. First come
+nine whole numbers, all of which fit into 32 bits with a sign, because no part of a
+turn is -32,768:
+
+```text
+a00 = n - 2(yy + zz)    a01 = 2(xy - zw)        a02 = 2(xz + yw)
+a10 = 2(xy + zw)        a11 = n - 2(xx + zz)    a12 = 2(yz - xw)
+a20 = 2(xz - yw)        a21 = 2(yz + xw)        a22 = n - 2(xx + yy)
+```
+
+Each is divided by `n` as a 64-bit float, and the result is rounded to a 32-bit
+float. The move becomes the fourth column: each of its numbers divided by 4,096,
+which a 32-bit float holds exactly. All rounding is to the nearest, and to even
+from the middle (IEEE 754, the usual way).
+
+The matrix takes a point from where it is at rest to where it is in the pose. It
+already contains the resting place of the bone, so nothing has to be inverted.
+
+### From a matrix to a point
+
+For a point with the whole numbers `p0`, `p1`, `p2` of its place, all in 64-bit
+floats, one operation after the other and never two joined into one ("fused
+multiply-add"):
+
+```text
+sum = 0, 0, 0
+for each of its four bones, in order, that counts more than 0:
+    m = matrix of the bone, w = how much it counts
+    for r = 0, 1, 2:
+        v = m[r][0] × p0
+        v = v + m[r][1] × p1
+        v = v + m[r][2] × p2
+        v = v / 4096
+        v = v + m[r][3]
+        sum[r] = sum[r] + w × v
+result = sum / 255, each rounded to a 32-bit float
+```
+
+Some compilers join a product and a sum on their own. In Go, write `float64(a*b)`
+around each product; C and C++ compilers need `-ffp-contract=off`.
+
+The result is in tile sides. A named point is worked out in the same way, with its
+one bone counting 255. The points of a still thing are their numbers divided by 2
+to the power of `grid`, which is exact.
+
+For the way a surface faces, leave out the division by 4,096 and the fourth
+column. Its length then means nothing.
+
+Shaders calculate less exactly. These rules are for what must be the same
+everywhere, such as picking and test pictures.
+
+### An example
+
+One pose with two bones. The records are (9000, -12000, 15000, 24974; 1024, -512,
+300) and (0, 23170, 0, 23170; 0, 0, 0). The second is a quarter turn that takes
+south to east. As 32-bit floats, in hexadecimal:
+
+```text
+3ea014a8 bf66229c be9d1092 3e800000      00000000 00000000 3f800000 00000000
+3efe44d4 3edc2a1b bf4103ce be000000      00000000 3f800000 00000000 00000000
+3f4f4889 3daac679 3f14b521 3d960000      bf800000 00000000 00000000 00000000
+```
+
+A point at (1000, 2000, -300), of which the first bone holds 200 and the second
+55, comes to about (-0.0865, 0.3104, 0.1584): `bdb12781 3e9ee78c 3e223288`.
+
+## Named points and boxes
+
+**Named points** are places for effects, names and hands: `head` on a body, `tip`
+on a sword. The point of a piece is asked for by the piece's place and the point's
+name, `weapon.tip`, as with [figures](FIGURES.md#figure-files), so that a sword's
+and a torch's do not clash. The file has only `tip`. The name of a place has no dot, so
+the first dot ends it, also if the point's own name has one.
+
+**The box** around a model is not in the file, so it cannot be wrong. A reader
+works it out while it checks the points: the smallest and largest x, y and z of
+all levels. For bodies and pieces it does so for each bone, from the points for
+which that bone counts more than 0. In a pose the model lies inside the box around
+all of these boxes once their corners are moved by the matrices of their bones.
+
+## What a reader checks
+
+A file is untrusted. The length is worked out from the counts and compared before
+any memory is taken for them. There are no links, no code and no parts that a
+reader skips: what it does not know is an error.
+
+A reader reports the first of these that is true, from the top down, and within one
+row the first place in the file:
+
+| Error | When |
+| --- | --- |
+| `too-large` | More than 4 MiB |
+| `not-a-model` | Shorter than 64 bytes, or the first four are not `TWMD` |
+| `unknown-version` | The version is not 1 |
+| `bad-header` | An unknown kind, a `grid` or a count that the kind does not allow, a checksum on a still thing or none on another, a spare number that is not 0 |
+| `too-many` | A count above its [limit](#limits) |
+| `wrong-length` | The length that the counts give, the length in the header and the length of the file are not all the same |
+| `bad-text` | An empty or broken credit, or padding after it that is not 0 |
+| `bad-bone` | A broken name, a name twice, a spare number that is not 0 |
+| `bad-skeleton` | A body's checksum is not that of its bones |
+| `bad-movement` | A broken name, a name twice, a time or an end that is not allowed, no poses, or together not the poses of the header |
+| `bad-named-point` | A broken name, a name twice, a bone that is not there, a spare number that is not 0 |
+| `bad-surface` | A broken picture name, an unknown area, finish or flag, a dye level or `repeat` of 0, cut out without a picture, a spare number that is not 0 |
+| `bad-level` | No points, no triangle, corners that are not a multiple of 3, or together not the points and corners of the header |
+| `bad-pose` | A turn of the wrong length or with a -32,768, a spare number that is not 0 |
+| `bad-point` | A shade above 255, no direction, a surface that is not there |
+| `bad-weight` | A bone that is not there, or weights that do not make 255 |
+| `bad-corner` | A point of another level or surface or none at all, or padding that is not 0 |
+
+`wrong-skeleton` is not an error of a file. It says that a piece and a body do not
+fit.
+
+## Limits
+
+| What | Limit |
+| --- | --- |
+| A file | 4 MiB |
+| Points, all levels together | 65,535 |
+| Triangles, all levels together | 131,072 |
+| Levels of detail | 3 |
+| Surfaces | 16 |
+| Bones | 128 |
+| Bones that hold one point | 4 |
+| Movements | 64 |
+| Poses, all movements together | 2,048 |
+| Named points | 64 |
+| A credit | 255 bytes |
+
+There are 65,535 points, not one more, because WebGL 2 takes the corner 65,535 for
+the end of a strip, even among single triangles.
+
+## On a graphics card
+
+The blocks can be sent as they are, also with WebGL 2:
+
+| Block | As |
+| --- | --- |
+| Points | A vertex buffer, 16 bytes a point: `sint16x4` (place and shade), `sint8x4` (direction and surface), `uint16x2` (place in the picture) |
+| Weights | A second vertex buffer, 8 bytes a point: `uint8x4` (bones), `unorm8x4` (how much each counts) |
+| Corners | An index buffer of `uint16` |
+| Poses | A texture of whole numbers, `rgba16sint`, two texels a bone and one row a pose; or the matrices as `rgba32float`, three texels a bone |
+
+A still thing has no second buffer. The surface is part of the point, so one draw
+call can show all surfaces of a piece whose pictures are the same.
+
+## Making a file
+
+`tilewright-render model` makes a model file from a `.glb` (binary glTF 2.0), as most
+modelling programs export it, and a recipe that says what glTF cannot:
+
+```sh
+tilewright-render model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]
+```
+
+A piece needs `--body`, the model file of the body that wears it. The output must not
+exist yet. The same input gives the same file on every machine.
+
+```json
+{
+  "format": "tilewright.model-recipe/1",
+  "kind": "body",
+  "license": "CC-BY-4.0",
+  "author": "Somebody",
+  "source": "person.blend",
+  "scale": 0.6,
+  "looks": "+z",
+  "levels": [["head", "shirt"], ["head-simple", "shirt-simple"]],
+  "surfaces": [
+    { "material": "Skin", "picture": "person", "area": 1, "level": "#e2d2da" },
+    { "material": "Shirt", "picture": "person", "color": "#e6decb", "finish": "cloth", "both_sides": true }
+  ],
+  "named_points": [{ "name": "head", "bone": "Head", "place": [0, 1.8, 0] }],
+  "movements": [
+    { "name": "walk", "clip": "Walk_Loop", "stride": 0.8 },
+    { "name": "strike", "clip": "Sword_Attack", "stops": true }
+  ]
+}
+```
+
+| Key | |
+| --- | --- |
+| `kind` | `still`, `body` or `piece` |
+| `license`, `author`, `source` | The [credits](#credits) |
+| `scale` | How many tile sides one unit of the `.glb` is |
+| `looks` | Which way the model looks in the `.glb`: `+z`, as glTF wants it, or `-z` |
+| `grid` | Only for a still thing: [8 to 12](#space-and-size), usually 12 |
+| `levels` | For each level, the finest first, the names of the nodes that hold its meshes. A body can do without |
+| `surfaces` | In the order of the file; see below |
+| `named_points` | `name`, `place` in the units and axes of the `.glb`, and `bone` unless it is a still thing |
+| `movements` | Only for a body: `name`, `clip` (the animation in the `.glb`), `stops` if it does not begin again, `stride` in tile sides |
+| `poses_per_second` | Only for a body: 1 to 60, usually 12 |
+| `ignore_alpha` | `true` if the alpha of `COLOR_0` means nothing |
+
+A surface has these keys. All but the first can be left out:
+
+| Key | |
+| --- | --- |
+| `material` | The name of the material in the `.glb`. Its own settings there do not count |
+| `picture` | The name of its [picture](#pictures) |
+| `color` | Its colour without a dye, usually `#ffffff` |
+| `area`, `level` | [Dye area](#colour-and-dyes) and dye level; both or neither |
+| `finish` | `plain`, `cloth`, `trim`, `metal`, `leather` or `wood` |
+| `both_sides`, `cut_out` | [Sides and holes](#sides-and-holes) |
+| `repeat` | How many times the picture runs across the surface at most, usually 1 |
+
+An unknown key is an error, and so is all in the used parts of the `.glb` that would
+get lost: required extensions, shapes that change by themselves (morph targets), more
+than four bones for a point, stretched bones, curved keys, a coloured `COLOR_0`. That
+attribute is the shade, so it must be grey. Bake such clips and apply such scales
+before the export.
+
+What the tool does by itself:
+
+- Names of bones get small letters, and `_` for what a name cannot have.
+- A piece's bones are found in the body by their names, and must rest at the same
+  places. Bones that hold nothing may be missing there.
+- A movement that begins again has its poses at equal steps, without the end, which is
+  its beginning. One that stops has its last pose at its end. A clip of one moment is
+  one pose.
+- Points that are the same become one, and triangles without an area go.
+- Weights that miss 1 by less than a hundredth are put right.

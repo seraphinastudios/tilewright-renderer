@@ -79,7 +79,8 @@ pub fn set_trap_handler(handler: js_sys::Function) {
 }
 
 /// Test hooks, built only with the `test-hooks` feature: the browser tests
-/// make the module panic at a chosen point to check trap handling.
+/// make the module panic at a chosen point to check trap handling, and compare
+/// the poses of models with those of a native build.
 #[cfg(feature = "test-hooks")]
 mod test_hooks {
     use wasm_bindgen::prelude::*;
@@ -99,6 +100,19 @@ mod test_hooks {
             _ => return,
         };
         PANIC_AT.with(|at| at.set(Some(point)));
+    }
+
+    /// The SHA-256 of poses and points of models, in hexadecimal. A test of
+    /// `tilewright-render-testkit` expects the same natively.
+    #[wasm_bindgen(js_name = modelProbeForTest)]
+    #[must_use]
+    pub fn model_probe_for_test() -> String {
+        tilewright_render_testkit::model_probe_digest()
+            .0
+            .iter()
+            .flat_map(|byte| [byte >> 4, byte & 15])
+            .filter_map(|digit| char::from_digit(u32::from(digit), 16))
+            .collect()
     }
 
     pub(super) fn reached(point: &'static str) {
