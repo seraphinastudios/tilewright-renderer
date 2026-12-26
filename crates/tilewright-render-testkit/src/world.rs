@@ -383,6 +383,7 @@ pub(crate) fn iso_world_view(width: u32, height: u32) -> WorldView {
         bloom: None,
         grade: None,
         round_fog: None,
+        smooth_edges: false,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -473,6 +474,7 @@ pub fn top_down_world_scene(
         bloom: None,
         grade: None,
         round_fog: None,
+        smooth_edges: false,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -625,6 +627,7 @@ pub(crate) fn levels_world_view(width: u32, height: u32) -> WorldView {
         bloom: None,
         grade: None,
         round_fog: None,
+        smooth_edges: false,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -725,6 +728,7 @@ pub fn terrain_world_scene(
         bloom: None,
         grade: None,
         round_fog: None,
+        smooth_edges: false,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),
@@ -1040,7 +1044,10 @@ pub fn facing_world_scene(width: u32, height: u32) -> Result<SceneBundle, tilewr
 }
 
 #[allow(clippy::too_many_lines)] // Mostly literals.
-fn shapes_world_view(width: u32, height: u32) -> Result<WorldView, tilewright_scene::Error> {
+pub(crate) fn shapes_world_view(
+    width: u32,
+    height: u32,
+) -> Result<WorldView, tilewright_scene::Error> {
     let mut view = lit_world_view(width, height);
     view.slope_light.strength = 0.75;
     let art = |texture| ShapeArt {
@@ -1356,6 +1363,7 @@ pub(crate) fn lit_world_view(width: u32, height: u32) -> WorldView {
         bloom: None,
         grade: None,
         round_fog: None,
+        smooth_edges: false,
         lighting: Some(Lighting {
             ambient: [0.3, 0.32, 0.45],
             ..Lighting::default()
@@ -1573,6 +1581,7 @@ pub fn ground_grid_view(
         bloom: None,
         grade: None,
         round_fog: None,
+        smooth_edges: false,
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
         ambient: BTreeMap::new(),

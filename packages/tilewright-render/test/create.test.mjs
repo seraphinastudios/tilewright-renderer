@@ -37,9 +37,22 @@ const lost = (message, code = 'device-lost') => new TilewrightError(code, messag
 
 test('the first backend that works is used', async (t) => {
   const { tried, canvas } = browser(t);
-  const made = await createRenderer(canvas, { width: 5, height: 6, wasm: { full: 'x' }, maximumRasterSamples: 7 });
+  const made = await createRenderer(canvas, {
+    width: 5,
+    height: 6,
+    wasm: { full: 'x' },
+    maximumRasterSamples: 7,
+    smoothEdges: true,
+  });
   assert.equal(made.renderer.backend, 'webgpu');
-  assert.deepEqual(made.renderer.options, { backend: 'webgpu', width: 5, height: 6, wasm: { full: 'x' }, maximumRasterSamples: 7 });
+  assert.deepEqual(made.renderer.options, {
+    backend: 'webgpu',
+    width: 5,
+    height: 6,
+    wasm: { full: 'x' },
+    maximumRasterSamples: 7,
+    smoothEdges: true,
+  });
   assert.deepEqual([made.canvas.number, made.failures], [1, []]);
   assert.equal((await createRenderer(canvas, { backends: ['webgl2', 'webgpu'] })).renderer.backend, 'webgl2');
   assert.deepEqual(tried.map(([backend]) => backend), ['webgpu', 'webgl2']);

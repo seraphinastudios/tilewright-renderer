@@ -562,12 +562,19 @@ impl Particles {
         }
         pictures.sort_unstable();
         pictures.dedup();
-        let of_quads = scene.quads().iter().map(|quad| ParticleTexture {
-            resource_id: quad.resource_id,
-            resource_revision: quad.resource_revision,
-            resource_digest: quad.resource_digest,
-        });
-        let mut textures: HashSet<_> = of_quads.collect();
+        let of_quads = scene
+            .quads()
+            .iter()
+            .flat_map(|quad| scene.textures_of(quad));
+        let mut textures: HashSet<_> = of_quads
+            .map(
+                |(resource_id, resource_revision, resource_digest)| ParticleTexture {
+                    resource_id,
+                    resource_revision,
+                    resource_digest,
+                },
+            )
+            .collect();
         for (rank, picture) in pictures {
             textures.insert(self.pictures[picture as usize]);
             if textures.len() > MAXIMUM_SCENE_TEXTURES {
@@ -1861,4 +1868,91 @@ fn shaded([red, green, blue, opacity]: [u8; 4], [r, g, b, gray]: [f64; 4]) -> [u
         (channel + 0.5).floor().clamp(0.0, 255.0) as u8
     });
     [red, green, blue, opacity]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Drawn, Particles};
+    use tilewright_scene::{
+        Digest256, MAXIMUM_SCENE_TEXTURES, Particle, ParticleShape, ParticleTexture, Quad,
+        QuadRelief, ResourceId, Sampling, SceneBundle, SceneLimits, SceneTables, SemanticId,
+        Sprite, Viewport,
+    };
+
+    /// Relief maps of the world's quads take room among the textures too.
+    #[test]
+    fn a_picture_fits_beside_the_reliefs_of_quads_or_is_left_out() {
+        let quad = Quad::from(Sprite {
+            semantic_id: SemanticId(1),
+            resource_id: ResourceId(1),
+            resource_revision: 1,
+            resource_digest: Digest256([1; 32]),
+            frame: None,
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            depth: 0,
+            painter_order: 0,
+            color: [1.0; 4],
+            sampling: Sampling::Nearest,
+            layer: super::Layer::World,
+        });
+        let picture = |id| ParticleTexture {
+            resource_id: ResourceId(id),
+            resource_revision: 1,
+            resource_digest: Digest256([1; 32]),
+        };
+        let particles = Particles {
+            drawn: vec![Drawn {
+                particle: Particle {
+                    center: [0; 2],
+                    half: [16; 2],
+                    turn: Particle::turn_toward([1.0, 0.0]),
+                    color: [255; 4],
+                    shine: 0,
+                    shape: ParticleShape::Spot,
+                },
+                picture: Some(0),
+                rank: 0,
+            }],
+            pictures: vec![picture(9_999)],
+            ..Particles::default()
+        };
+        let viewport = Viewport {
+            width: 8,
+            height: 8,
+            scale_milli: 1_000,
+        };
+        let limits = SceneLimits::default();
+        // The art of the quads and the picture are two more.
+        let most = u32::try_from(MAXIMUM_SCENE_TEXTURES).unwrap() - 2;
+        for (maps, fits) in [(most, true), (most + 1, false)] {
+            let tables = SceneTables {
+                light: None,
+                reliefs: (0..maps)
+                    .map(|map| QuadRelief {
+                        resource_id: ResourceId(u64::from(map) + 10),
+                        resource_revision: 1,
+                        resource_digest: Digest256([1; 32]),
+                        origin: [0; 2],
+                        ways: [[[0.0, 0.0, 1.0, 1.0]; 3]; 4],
+                    })
+                    .collect(),
+            };
+            let quads = (0..maps).map(|map| Quad {
+                semantic_id: SemanticId(map + 1),
+                painter_order: map,
+                relief: Some(map),
+                ..quad
+            });
+            let clear = [0.0; 4];
+            let scene = SceneBundle::from_tables(1, 0, viewport, clear, tables, quads, limits);
+            assert_eq!(
+                particles.fit(&scene.unwrap(), limits),
+                [fits],
+                "{maps} maps"
+            );
+        }
+    }
 }

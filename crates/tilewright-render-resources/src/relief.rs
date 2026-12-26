@@ -3,7 +3,8 @@
 
 //! Relief maps: pictures that say which way each point of an art faces.
 
-use crate::{DEFAULT_MAXIMUM_RESOURCE_BYTES, Error, Rgba8Image};
+use crate::{DEFAULT_MAXIMUM_RESOURCE_BYTES, Error, Rgba8Image, sample_frame_rgba8, texel};
+use tilewright_scene::{QuadRelief, Sampling, TextureRect};
 
 /// The byte a relief map has for a point that leans neither way.
 pub const RELIEF_LEVEL: u8 = 128;
@@ -198,6 +199,107 @@ fn pad(pixels: &mut [u8], normals: &[u8], columns: usize) {
     }
 }
 
+/// Steps a tile of a [`QuadRelief::ways`] place is stored in. The farthest
+/// place just fits 16 bits.
+pub const PLACE_STEPS: f32 = 4_095.0;
+
+/// Steps a share of 1 of a [`QuadRelief::ways`] is stored in.
+pub const SHARE_STEPS: f32 = 16_383.0;
+
+/// The length up to which a place, in tiles, bends light less the shorter it
+/// is. A light in the surface has no direction, and right beside it the
+/// smallest rounding would turn the way around.
+pub const SHORT_PLACE: f32 = 1.0 / 16.0;
+
+/// A corner's way for one colour as GPU backends store it, in
+/// [`PLACE_STEPS`] and [`SHARE_STEPS`], so that they blend exactly the corner
+/// values the reference does. A share of 1 stays exactly 1.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn packed_way([right, up, out, share]: [f32; 4]) -> [i16; 4] {
+    let [right, up, out] = [right, up, out].map(|place| (place * PLACE_STEPS).round() as i16);
+    [right, up, out, (share * SHARE_STEPS).round() as i16]
+}
+
+/// The way [`packed_way`] stands for.
+pub(crate) fn stored_way(way: [f32; 4]) -> [f32; 4] {
+    let [right, up, out, share] = packed_way(way).map(f32::from);
+    [
+        right / PLACE_STEPS,
+        up / PLACE_STEPS,
+        out / PLACE_STEPS,
+        share / SHARE_STEPS,
+    ]
+}
+
+/// The part of a relief map that belongs to a quad's frame. Check it with
+/// [`crate::frame_in_image`].
+#[must_use]
+pub const fn relief_part(relief: &QuadRelief, frame: TextureRect) -> TextureRect {
+    let [x, y] = relief.origin;
+    TextureRect { x, y, ..frame }
+}
+
+/// How far a point of a relief map leans right and up, in steps of 1/127,
+/// read as [`crate::sample_frame_rgba8`] reads art. Linear sampling does not
+/// round, as a step of the map can be more than one of the picture, and
+/// between equal texels it gives exactly theirs.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+pub fn relief_lean(
+    map: &Rgba8Image,
+    part: TextureRect,
+    u: f32,
+    v: f32,
+    sampling: Sampling,
+) -> [f32; 2] {
+    if part.width == 0 || part.height == 0 {
+        return [0.0; 2];
+    }
+    let lean = |[right, up, _, _]: [u8; 4]| [right, up].map(|byte| f32::from(byte) - 128.0);
+    if sampling == Sampling::Nearest {
+        return lean(sample_frame_rgba8(map, part, u, v, sampling));
+    }
+    let axis = |at: f32, side: u32| {
+        let point = at.mul_add(side as f32, -0.5).max(0.0);
+        let low = (point.floor() as u32).min(side - 1);
+        (low, (low + 1).min(side - 1), point.fract())
+    };
+    let (left, right, across) = axis(u, part.width);
+    let (top, bottom, down) = axis(v, part.height);
+    let at = |x: u32, y: u32| match (part.x.checked_add(x), part.y.checked_add(y)) {
+        (Some(x), Some(y)) => lean(texel(map, x, y)),
+        _ => [0.0; 2],
+    };
+    let blend = |from: [f32; 2], to: [f32; 2], amount: f32| {
+        [0, 1].map(|index| from[index] + (to[index] - from[index]) * amount)
+    };
+    blend(
+        blend(at(left, top), at(right, top), across),
+        blend(at(left, bottom), at(right, bottom), across),
+        down,
+    )
+}
+
+/// What a point of a relief map, as [`relief_lean`] gives it, does to red, green and blue light that comes
+/// by `ways`, the blend of [`QuadRelief::ways`] there: a factor from 0 to 2,
+/// which is exactly 1 for a level point.
+#[must_use]
+pub fn relief_bend(lean: [f32; 2], ways: [[f32; 4]; 3]) -> [f32; 3] {
+    let [right, up] = lean.map(|steps| steps / 127.0);
+    let out = (1.0 - (right * right + up * up)).max(0.0).sqrt() - 1.0;
+    ways.map(|[x, y, z, share]| {
+        let long = (x * x + y * y + z * z)
+            .max(SHORT_PLACE * SHORT_PLACE)
+            .sqrt();
+        (1.0 + (right * x + up * y + out * z) / long * share).clamp(0.0, 2.0)
+    })
+}
+
 /// The sides of a map, if it may be that large.
 fn sides(width: u32, height: u32) -> Result<[usize; 2], Error> {
     if width == 0 || height == 0 {
@@ -233,10 +335,14 @@ fn lean(value: f64) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeightRelief, NormalRelief, relief_from_heights, relief_from_normals};
+    use super::{
+        HeightRelief, NormalRelief, packed_way, relief_bend, relief_from_heights,
+        relief_from_normals, relief_lean, stored_way,
+    };
     use crate::{Error, ResourceBlob, ResourceRequest, Rgba8Image};
     use sha2::{Digest, Sha256};
     use tilewright_scene::{Digest256, ResourceId};
+    use tilewright_scene::{Sampling, TextureRect};
 
     fn leans(map: &Rgba8Image) -> Vec<[u8; 2]> {
         assert!(map.pixels().chunks(4).all(|pixel| pixel[2..] == [0, 255]));
@@ -507,6 +613,84 @@ mod tests {
             ]
             .concat()
         );
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // Exact on purpose.
+    fn points_that_face_the_light_are_brighter() {
+        let from = |x, y, z, share| [[x, y, z, share]; 3];
+        let bend = |right: f32, up: f32, ways| relief_bend([right - 128.0, up - 128.0], ways)[0];
+        // Level points change nothing, wherever the light is.
+        for ways in [from(-8.0, 0.0, 0.0, 2.0), from(0.0, 0.0, 0.0, 1.0)] {
+            assert_eq!(relief_bend([0.0; 2], ways), [1.0; 3]);
+        }
+        let right = from(3.0, 0.0, 0.0, 1.0);
+        assert!(bend(200.0, 128.0, right) > 1.5 && bend(56.0, 128.0, right) < 0.5);
+        let up = from(0.0, 0.5, 0.0, 0.5);
+        assert!(bend(128.0, 200.0, up) > 1.25 && bend(128.0, 56.0, up) < 0.75);
+        // Out of the picture, every lean turns away.
+        assert!(bend(200.0, 128.0, from(0.0, 0.0, 1.0, 1.0)) < 1.0);
+        // The distance does not count, until the light is in the surface.
+        assert_eq!(
+            bend(200.0, 90.0, from(0.5, 0.25, 0.25, 1.0)),
+            bend(200.0, 90.0, from(4.0, 2.0, 2.0, 1.0))
+        );
+        assert_eq!(bend(200.0, 90.0, from(0.0, 0.0, 0.0, 1.0)), 1.0);
+        // Each colour has a way of its own, and factors stay in range.
+        let ways = [
+            [8.0, 0.0, 0.0, 2.0],
+            [-8.0, 0.0, 0.0, 2.0],
+            [8.0, 0.0, 0.0, 0.0],
+        ];
+        assert_eq!(relief_bend([127.0, 0.0], ways), [2.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // Exact on purpose.
+    fn maps_are_read_between_their_texels_without_rounding() {
+        let pixels = [
+            [128, 128, 0, 255],
+            [129, 100, 9, 0],
+            [128, 128, 0, 255],
+            [129, 100, 0, 255],
+        ];
+        let map = Rgba8Image {
+            width: 2,
+            height: 2,
+            pixels: pixels.concat(),
+        };
+        let read = |u, v, sampling| relief_lean(&map, TextureRect::whole(2, 2), u, v, sampling);
+        assert_eq!(read(0.625, 0.4, Sampling::Nearest), [1.0, -28.0]);
+        assert_eq!(read(0.375, 0.5, Sampling::Linear), [0.25, -7.0]);
+        // The edges hold.
+        assert_eq!(read(0.0, 1.0, Sampling::Linear), [0.0, 0.0]);
+        assert_eq!(read(1.0, 0.0, Sampling::Linear), [1.0, -28.0]);
+        // Equal texels give exactly their value at any point.
+        let one = TextureRect {
+            x: 1,
+            y: 0,
+            width: 1,
+            height: 2,
+        };
+        for step in 0_u8..100 {
+            let at = f32::from(step) / 99.0;
+            assert_eq!(
+                relief_lean(&map, one, at, at, Sampling::Linear),
+                [1.0, -28.0]
+            );
+        }
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // Exact on purpose.
+    fn stored_ways_keep_their_ends() {
+        assert_eq!(
+            packed_way([8.0, -8.0, 0.0, 2.0]),
+            [32_760, -32_760, 0, 32_766]
+        );
+        for way in [[1.0, -1.0, 8.0, 1.0], [0.0, 0.0, -8.0, 2.0]] {
+            assert_eq!(stored_way(way), way);
+        }
     }
 
     #[test]

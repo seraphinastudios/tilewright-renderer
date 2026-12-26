@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,323 KB | 496 KB |
-| `full` | WebGPU and WebGL2 | 3,540 KB | 1,273 KB |
+| `webgpu` | WebGPU | 1,390 KB | 515 KB |
+| `full` | WebGPU and WebGL2 | 3,601 KB | 1,290 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -172,7 +172,7 @@ function frame(time: number) {
 requestAnimationFrame(frame);
 ```
 
-- `create(canvas, { backend, bundle, wasm, width, height, maximumRasterSamples })`.
+- `create(canvas, { backend, bundle, wasm, width, height, maximumRasterSamples, smoothEdges })`.
   `backend` is `auto` (default), `webgpu` or `webgl2`. An explicit backend never
   falls back. A canvas keeps the first context type it gets, so a WebGPU failure
   after `auto` chose WebGPU cannot switch that canvas to WebGL2;
@@ -583,6 +583,31 @@ renderer.render();
   neighbouring texel where a sample lies almost on a texel's edge: about 2%
   of the pixels of a hilly view. Which object covers each pixel is not
   affected, nor is flat ground or standing art.
+
+### Smooth edges
+
+```ts
+const renderer = await TilewrightRenderer.create(canvas, { smoothEdges: true });
+renderer.smoothEdges; // false where the browser cannot draw them
+// …or later, say from a settings page:
+const on = renderer.setSmoothEdges(true);
+renderer.submitWorld(world, { clockMillis });
+renderer.render();
+```
+
+Smooth edges draw the world with four samples a pixel, on WebGPU and WebGL2.
+They are off by default. `setSmoothEdges` returns whether they are on, and so
+false where the browser cannot draw them. In isometric worlds shapes and faces
+move up a quarter pixel with the next `submitWorld`, so submit the world again
+after a change; `pick` answers for the world as it was last submitted. Edges are
+best at whole zooms; at others one can change between smooth and stepped while
+the view glides. The interface layer of a
+scene stays as it is.
+
+They take 32 to 48 bytes of GPU memory for each pixel of the drawing buffer, 265
+to 400 MB at 3840 × 2160, and up to about twice the time, depending on the
+scene, in a browser that draws without a GPU. See [the architecture](ARCHITECTURE.md#smooth-edges) for what they
+do to each part of a picture.
 
 ### Picking
 
@@ -1227,7 +1252,8 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
 - checks that the CPU reference renders it to the corpus manifest's exact
   digests, so the packed records reproduce the Rust scene exactly;
 - checks that the GPU frame's semantic, depth and coverage planes equal the
-  reference and that its RGBA is within one 8-bit step;
+  reference and that its RGBA is within one 8-bit step or, with smooth edges, up
+  to 22 steps in at most 12 pixels;
 - checks the presented canvas pixels, typed errors, and a resize;
 - builds the corpus world views as [worlds](#worlds) (`test/world-fixture.js`)
   and checks them the same way, changes one and compares it with a world built

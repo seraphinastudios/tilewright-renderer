@@ -62,11 +62,14 @@ impl Instance {
     }
 }
 
+type PipelineKey = (wgpu::TextureFormat, wgpu::ColorWrites, u32);
+
 /// What particles draw with, kept between frames.
 pub(crate) struct ParticlePasses {
     shader: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
-    pipelines: HashMap<(wgpu::TextureFormat, wgpu::ColorWrites), wgpu::RenderPipeline>,
+    /// By format, what is written and samples a pixel.
+    pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
     /// The view's size.
     view: wgpu::Buffer,
     view_binding: wgpu::BindGroup,
@@ -166,15 +169,10 @@ impl ParticlePasses {
         }
     }
 
-    fn pipeline(
-        &mut self,
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        writes: wgpu::ColorWrites,
-    ) -> wgpu::RenderPipeline {
+    fn pipeline(&mut self, device: &wgpu::Device, key: PipelineKey) -> wgpu::RenderPipeline {
         self.pipelines
-            .entry((format, writes))
-            .or_insert_with(|| create_pipeline(device, &self.shader, &self.layout, format, writes))
+            .entry(key)
+            .or_insert_with(|| create_pipeline(device, &self.shader, &self.layout, key))
             .clone()
     }
 }
@@ -183,8 +181,7 @@ fn create_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
-    format: wgpu::TextureFormat,
-    writes: wgpu::ColorWrites,
+    (format, writes, samples): PipelineKey,
 ) -> wgpu::RenderPipeline {
     // The shader hands over colour that is already multiplied, and how much of
     // what is behind goes as alpha.
@@ -231,7 +228,10 @@ fn create_pipeline(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..wgpu::MultisampleState::default()
+        },
         multiview_mask: None,
         cache: None,
     })
@@ -260,7 +260,7 @@ impl WgpuRenderer {
         } else {
             (format, writes)
         };
-        let pipeline = passes.pipeline(&self.device, format, writes);
+        let pipeline = passes.pipeline(&self.device, (format, writes, self.smooth.samples()));
         let viewport = scene.viewport();
         self.queue.write_buffer(
             &passes.view,

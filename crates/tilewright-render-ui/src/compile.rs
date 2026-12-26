@@ -585,6 +585,7 @@ pub(crate) fn clipped_quad(
         light: None,
         spot: false,
         water: None,
+        relief: None,
         reveal: tilewright_scene::Reveal::None,
         pickable,
         sampling: Sampling::Linear,

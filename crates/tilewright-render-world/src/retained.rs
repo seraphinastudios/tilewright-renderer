@@ -52,6 +52,8 @@ pub struct WorldUpdate {
     pub grade: Option<Option<Grade>>,
     /// The new fog around a clearing; `Some(None)` turns it off.
     pub round_fog: Option<Option<RoundFog>>,
+    /// Whether edges are smooth now; see [`WorldView::smooth_edges`].
+    pub smooth_edges: Option<bool>,
     /// Per identity, the light's new state, or `None` to remove it.
     pub lights: BTreeMap<u32, Option<Light>>,
     /// Per level number, its new walls, or `None` for none.
@@ -168,6 +170,7 @@ impl RetainedWorld {
                 bloom: None,
                 grade: None,
                 round_fog: None,
+                smooth_edges: false,
                 lights: BTreeMap::new(),
                 walls: BTreeMap::new(),
                 ambient: BTreeMap::new(),
@@ -307,6 +310,7 @@ impl RetainedWorld {
             bloom: update.bloom.unwrap_or(self.settings.bloom),
             grade: update.grade.unwrap_or(self.settings.grade),
             round_fog: update.round_fog.unwrap_or(self.settings.round_fog),
+            smooth_edges: update.smooth_edges.unwrap_or(self.settings.smooth_edges),
             lights: replaced(&self.settings.lights, update.lights),
             walls: replaced(&self.settings.walls, update.walls),
             ambient: replaced(&self.settings.ambient, update.ambient),
@@ -528,6 +532,10 @@ impl RetainedWorld {
             && update.stretch.is_none()
             && update.slope_light.is_none()
             && update.ground_layer_ranks.is_none()
+            // Bent ground reaches further with smooth edges.
+            && update
+                .smooth_edges
+                .is_none_or(|on| on == self.settings.smooth_edges)
             && update.cut_at_floors.is_none()
             // Wide art takes two quads in light and one without.
             && update
@@ -783,6 +791,40 @@ mod tests {
         let mut world = RetainedWorld::new(far, limits);
         world.frame(update, far, 0).unwrap();
         assert!(world.frame(WorldUpdate::default(), small, 0).is_err());
+    }
+
+    /// Far out, bent ground reaches further with smooth edges, so that more of
+    /// it may have to wait for art.
+    #[test]
+    fn smooth_edges_drop_the_kept_order() {
+        let far = Camera {
+            zoom: 0.25,
+            ..camera([4.0, 4.0])
+        };
+        let mut changed = 0;
+        for aside in -48..=48_i16 {
+            let mut update = filled();
+            update.objects.retain(|id, _| id.0 <= 100);
+            update.put(WorldObject {
+                animation: Animation::still(texture(4, 2, 40)),
+                offset_px: [aside.into(), 0.0],
+                z: -20,
+                ..tree(101, [3, 3])
+            });
+            let mut world = RetainedWorld::new(far, SceneLimits::default());
+            world.frame(update, far, 0).unwrap();
+            for on in [true, false] {
+                let kept = world.order.as_ref().unwrap().entries.clone();
+                let update = WorldUpdate {
+                    smooth_edges: Some(on),
+                    ..WorldUpdate::default()
+                };
+                let scene = world.frame(update, far, 0).unwrap();
+                assert_matches_compile(&world, &scene);
+                changed += u32::from(world.order.as_ref().unwrap().entries != kept);
+            }
+        }
+        assert!(changed > 0);
     }
 
     #[test]

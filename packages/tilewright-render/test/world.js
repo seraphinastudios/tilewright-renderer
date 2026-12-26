@@ -43,6 +43,66 @@ import {
   worldTextures,
 } from './world-fixture.js';
 
+/** Frames with smooth edges, then the same world without them again. */
+async function smoothEdges(renderer, canvas, textures, backend) {
+  const result = { atFirst: renderer.smoothEdges, frames: {} };
+  const options = { backend, smoothEdges: true };
+  const eager = await TilewrightRenderer.create(new OffscreenCanvas(8, 8), options);
+  result.option = eager.smoothEdges;
+  eager.destroy();
+  result.invalid = await codeOf(() => renderer.setSmoothEdges(1));
+  const wrong = { backend, smoothEdges: 'no' };
+  result.invalidOption = await codeOf(() =>
+    TilewrightRenderer.create(new OffscreenCanvas(8, 8), wrong),
+  );
+  renderer.resize(256, 192);
+  const built = litWorld(renderer, textures);
+  addShapes(built, textures);
+  const submit = () => renderer.submitWorld(built, { clockMillis: 700 });
+  submit();
+  const before = await renderer.readFrame();
+  result.on = renderer.setSmoothEdges(true);
+  result.stays = renderer.smoothEdges;
+  const compare = async (name) => {
+    const frame = await comparison(renderer);
+    renderer.render();
+    frame.presentedDifference = colourDifference(
+      canvasPixels(canvas),
+      renderer.renderReference().rgba,
+    );
+    result.frames[name] = frame;
+  };
+  submit();
+  result.picks = picks(renderer);
+  result.changed = !equal((await renderer.readFrame()).rgba, before.rgba);
+  await compare('shapes');
+  for (const zoom of [1.5, 2, 3]) {
+    built.setCamera({ center: [3, 3], zoom });
+    submit();
+    await compare(`shapes at ${zoom}`);
+    result.picks.wrong += picks(renderer).wrong;
+  }
+  const shining = litWorld(renderer, textures);
+  addShapes(shining, textures);
+  addBloom(shining);
+  addGrade(shining);
+  renderer.submitWorld(shining, { clockMillis: 700 });
+  await compare('bloom and grade');
+  renderer.resize(224, 160);
+  const crossed = levelsWorld(renderer, textures);
+  addShowThrough(crossed);
+  renderer.submitWorld(crossed);
+  await compare('show-through');
+  result.off = renderer.setSmoothEdges(false);
+  renderer.resize(256, 192);
+  const again = litWorld(renderer, textures);
+  addShapes(again, textures);
+  renderer.submitWorld(again, { clockMillis: 700 });
+  const after = await renderer.readFrame();
+  result.restored = equal(after.rgba, before.rgba) && equal(after.depth, before.depth);
+  return result;
+}
+
 async function comparison(renderer) {
   const frame = await renderer.readFrame();
   const reference = renderer.renderReference();
@@ -393,6 +453,8 @@ async function run() {
   );
   const mood = [...(await renderer.readFrame()).rgba.subarray(0, 4)];
 
+  const smooth = await smoothEdges(renderer, canvas, textures, backend);
+
   renderer.resize(288, 224);
   renderer.submitWorld(surfacesWorld(renderer, textures));
   const surfaces = await comparison(renderer);
@@ -530,6 +592,7 @@ async function run() {
     shaped,
     facing,
     badShape,
+    smooth,
     terrain,
     joined,
     surfaces,

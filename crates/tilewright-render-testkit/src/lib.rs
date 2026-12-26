@@ -16,10 +16,12 @@ mod large_seams;
 mod particles;
 #[cfg(test)]
 mod pivots;
+mod relief;
 #[cfg(test)]
 mod seams;
 #[cfg(test)]
 mod sheet_frames;
+mod smooth;
 mod storey_cut;
 mod surfaces;
 mod ui;
@@ -37,6 +39,11 @@ pub use effects::{effects_world_scene, moving_effects_world_scene};
 pub use large_art::large_art_world_scene;
 pub use large_seams::{SeamCase, seam_cases};
 pub use particles::{art_and_quad_scenes, particles_scene};
+pub use relief::{
+    LEVEL_MAP_ID, RELIEF_ART_ID, RELIEF_MAP_ID, digest_of, level_map, leveled, relief_art,
+    relief_map, relief_provider, relief_scene, with_quads, with_reliefs,
+};
+pub use smooth::smooth_world_scene;
 pub use storey_cut::storey_cut_world_scene;
 pub use surfaces::surfaces_world_scene;
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
@@ -50,6 +57,7 @@ pub use world::{
 };
 
 use sha2::{Digest, Sha256};
+use smooth::SmoothFrame;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     sync::{Arc, RwLock},
@@ -59,14 +67,15 @@ use tilewright_render_api::{
     TargetKind, TargetLimits,
 };
 use tilewright_render_resources::{
-    DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_SCENE_TEXTURES, ResourceBlob,
-    ResourceProvider, ResourceRequest, Rgba8Image, add_working_set_bytes, bloom_rgba8,
-    for_each_quad_pixel, glow_rgba8, grade_rgba8, light_quad_rgba8, quad_frame, quad_texel,
-    sample_light, shade_quad_rgba8, vignette_rgba8,
+    DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_SAMPLES,
+    MAXIMUM_SCENE_TEXTURES, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
+    SMOOTH_SAMPLES, Surface, add_working_set_bytes, bloom_rgba8, for_each_relief_pixel,
+    frame_in_image, glow_rgba8, grade_rgba8, light_quad_rgba8, quad_frame, quad_texel, relief_bend,
+    relief_lean, relief_part, sample_light, shade_quad_rgba8, vignette_rgba8,
 };
 use tilewright_scene::{
-    Digest256, Layer, LightField, Quad, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits,
-    SemanticId, Sprite, TextureRect, Viewport,
+    Digest256, Layer, LightField, Quad, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle,
+    SceneLimits, SemanticId, Sprite, TextureIdentity, TextureRect, Viewport,
 };
 
 /// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
@@ -77,10 +86,14 @@ pub const VERTEX_BYTES: u64 = 112;
 /// Bytes of light the shared WGPU vertex layout adds in scenes with light.
 pub const LIGHT_VERTEX_BYTES: u64 = 24;
 
+/// Bytes the shared WGPU vertex layout adds for each corner of a quad with a
+/// relief map: three ways of four `i16` and the map's origin as two `u16`. In
+/// a scene with such a quad, all quads take light bytes too.
+pub const RELIEF_VERTEX_BYTES: u64 = 28;
 /// The decoded textures of one scene, loaded when first asked for.
 pub(crate) struct Images<'a> {
     resources: &'a dyn ResourceProvider,
-    loaded: HashMap<(ResourceId, u64, Digest256), Arc<Rgba8Image>>,
+    loaded: HashMap<TextureIdentity, Arc<Rgba8Image>>,
     bytes: u64,
 }
 
@@ -93,10 +106,7 @@ impl<'a> Images<'a> {
         }
     }
 
-    pub(crate) fn get(
-        &mut self,
-        key: (ResourceId, u64, Digest256),
-    ) -> Result<Arc<Rgba8Image>, RenderError> {
+    pub(crate) fn get(&mut self, key: TextureIdentity) -> Result<Arc<Rgba8Image>, RenderError> {
         if let Some(image) = self.loaded.get(&key) {
             return Ok(image.clone());
         }
@@ -166,6 +176,8 @@ impl ResourceProvider for FakeResourceProvider {
 /// simple: sprites are solid, half-open rectangles in logical pixel space.
 pub struct ReferenceRenderer {
     target: TargetDescriptor,
+    /// Where the samples of a pixel lie, if edges are smooth.
+    samples: Vec<[i64; 2]>,
 }
 
 /// Programmable renderer double for consumer lifecycle and failure tests.
@@ -231,7 +243,21 @@ impl ReferenceRenderer {
     pub fn new(target: TargetDescriptor) -> Result<Self, RenderError> {
         Ok(Self {
             target: target.validate(TargetLimits::default())?,
+            samples: Vec::new(),
         })
+    }
+
+    /// Draws the world with the four samples a pixel of a renderer whose
+    /// option for smooth edges is on. The semantic, depth and coverage planes
+    /// stay those of pixel centres.
+    pub fn set_smooth_edges(&mut self, on: bool) {
+        self.set_samples(if on { &SMOOTH_SAMPLES } else { &[] });
+    }
+
+    /// Draws the world with these samples a pixel, at most 256, as
+    /// [`SMOOTH_SAMPLES`] lists them; with none, as without smooth edges.
+    pub fn set_samples(&mut self, samples: &[[i64; 2]]) {
+        self.samples = samples[..samples.len().min(MAXIMUM_SAMPLES)].to_vec();
     }
 }
 
@@ -250,6 +276,7 @@ impl Renderer for ReferenceRenderer {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // One frame, step by step.
     fn render(&mut self, request: RenderRequest<'_>) -> Result<FrameOutput, RenderError> {
         if request.scene.viewport().width != self.target.width
             || request.scene.viewport().height != self.target.height
@@ -273,13 +300,7 @@ impl Renderer for ReferenceRenderer {
             .scene
             .quads()
             .iter()
-            .map(|quad| {
-                (
-                    quad.resource_id,
-                    quad.resource_revision,
-                    quad.resource_digest,
-                )
-            })
+            .flat_map(|quad| request.scene.textures_of(quad))
             .chain(particles::run_textures(request.scene))
             .collect::<std::collections::HashSet<_>>();
         if distinct.len() > MAXIMUM_SCENE_TEXTURES {
@@ -292,45 +313,73 @@ impl Renderer for ReferenceRenderer {
         let world = request.scene.world_quads();
         // Where art that may show through what covers it is in sight.
         let mut marks = vec![false; pixel_count];
+        let mut smooth = SmoothFrame::new(&self.samples, clear, pixel_count);
         for (index, quad) in request.scene.quads().iter().enumerate() {
-            particles::draw_before(index, &mut runs, &mut output);
+            particles::draw_before(index, &mut runs, &mut output, &mut smooth);
             if index == world {
+                smooth.resolve(&mut output.rgba8);
                 finish(&mut output, request.scene);
             }
-            let key = (
-                quad.resource_id,
-                quad.resource_revision,
-                quad.resource_digest,
-            );
-            let image = images.get(key)?;
-            let frame = quad_frame(quad, &image)
-                .map_err(|error| RenderError::Resource(error.to_string()))?;
-            raster_quad(
-                &mut output,
-                &mut marks,
+            let image = images.get(quad.texture())?;
+            let frame = quad_frame(quad, &image).map_err(resource_error)?;
+            // A quad's map is loaded and checked right after its art.
+            let relief = request.scene.relief_of(quad).map(|relief| {
+                let map = images.get(relief.texture())?;
+                let part = Some(relief_part(relief, frame));
+                let part =
+                    frame_in_image(part, map.width(), map.height()).map_err(resource_error)?;
+                Ok::<_, RenderError>((relief, map, part))
+            });
+            let relief = relief.transpose()?;
+            let art = QuadArt {
                 quad,
-                &image,
+                image: &image,
                 frame,
-                request.scene.light().map(Arc::as_ref),
-                request.scene.clock_millis(),
-            );
+                relief: relief
+                    .as_ref()
+                    .map(|(relief, map, part)| (*relief, map.as_ref(), *part)),
+                field: request.scene.light().map(Arc::as_ref),
+                clock_millis: request.scene.clock_millis(),
+            };
+            raster_quad(&mut output, &mut marks, &art);
+            if index < world {
+                smooth.draw(&art, [self.target.width, self.target.height]);
+            }
         }
-        particles::draw_before(request.scene.quads().len(), &mut runs, &mut output);
+        particles::draw_before(
+            request.scene.quads().len(),
+            &mut runs,
+            &mut output,
+            &mut smooth,
+        );
         if world == request.scene.quads().len() {
+            smooth.resolve(&mut output.rgba8);
             finish(&mut output, request.scene);
         }
         output.metrics.frames_submitted = 1;
         output.metrics.resource_requests = images.loaded.len() as u64;
         output.metrics.uploaded_bytes = images.bytes;
         output.metrics.vertex_count = (request.scene.quads().len() as u64) * 6;
-        let light_bytes = request.scene.light().map_or(0, |_| LIGHT_VERTEX_BYTES);
+        let quads = request.scene.quads();
+        let bent = quads.iter().filter(|quad| quad.relief.is_some()).count() as u64;
+        let light_bytes = if request.scene.light().is_some() || bent > 0 {
+            LIGHT_VERTEX_BYTES
+        } else {
+            0
+        };
         output.metrics.vertex_allocation_bytes = output.metrics.vertex_count
             * (VERTEX_BYTES + light_bytes)
+            + bent * 6 * RELIEF_VERTEX_BYTES
             + request.scene.particles().len() as u64 * PARTICLE_BYTES;
-        output.metrics.target_allocation_bytes = (pixel_count as u64) * 11;
+        output.metrics.target_allocation_bytes = (pixel_count as u64) * 11 + smooth.allocated();
         output.validate()?;
         Ok(output)
     }
+}
+
+#[allow(clippy::needless_pass_by_value)] // For `map_err`.
+fn resource_error(error: ResourceError) -> RenderError {
+    RenderError::Resource(error.to_string())
 }
 
 /// Adds the scene's bloom and vignette, if any, to what is drawn so far, then
@@ -367,35 +416,52 @@ fn pixel_count(width: u32, height: u32) -> Result<usize, RenderError> {
         .ok_or(RenderError::LimitExceeded)
 }
 
-fn raster_quad(
-    output: &mut FrameOutput,
-    marks: &mut [bool],
-    quad: &Quad,
-    image: &Rgba8Image,
+/// One quad and what it is drawn with.
+struct QuadArt<'a> {
+    quad: &'a Quad,
+    image: &'a Rgba8Image,
     frame: TextureRect,
-    field: Option<&LightField>,
+    relief: Option<(&'a QuadRelief, &'a Rgba8Image, TextureRect)>,
+    field: Option<&'a LightField>,
     clock_millis: u64,
-) {
-    for_each_quad_pixel(
+}
+
+impl QuadArt<'_> {
+    /// Its colour at a texture coordinate and what its corners give there.
+    fn color(&self, u: f32, v: f32, surface: Surface) -> [u8; 4] {
+        let (quad, image, frame) = (self.quad, self.image, self.frame);
+        if let Some(glow) = quad.glow {
+            return glow_rgba8(image, frame, u, v, &glow, quad.sampling);
+        }
+        let texel = quad_texel(image, frame, u, v, quad, &surface);
+        let mut light = quad
+            .light
+            .zip(self.field)
+            .map(|(light, field)| sample_light(field, &light, surface.light));
+        if let Some((_, map, part)) = self.relief {
+            let point = relief_lean(map, part, u, v, quad.sampling);
+            let bend = relief_bend(point, surface.ways);
+            let light = light.get_or_insert([1.0, 1.0, 1.0, 0.0]);
+            for (light, bend) in light.iter_mut().zip(bend) {
+                *light *= bend;
+            }
+        }
+        match light {
+            Some(light) => light_quad_rgba8(texel, quad, surface.shade, light, self.clock_millis),
+            None => shade_quad_rgba8(texel, quad, surface.shade, self.clock_millis),
+        }
+    }
+}
+
+fn raster_quad(output: &mut FrameOutput, marks: &mut [bool], art: &QuadArt<'_>) {
+    let quad = art.quad;
+    for_each_relief_pixel(
         quad,
+        art.relief.map(|(relief, ..)| relief),
         output.width,
         output.height,
         |_x, _y, index, u, v, surface| {
-            let source = if let Some(glow) = quad.glow {
-                glow_rgba8(image, frame, u, v, &glow, quad.sampling)
-            } else {
-                let texel = quad_texel(image, frame, u, v, quad, &surface);
-                match quad.light.zip(field) {
-                    Some((light, field)) => light_quad_rgba8(
-                        texel,
-                        quad,
-                        surface.shade,
-                        sample_light(field, &light, surface.light),
-                        clock_millis,
-                    ),
-                    None => shade_quad_rgba8(texel, quad, surface.shade, clock_millis),
-                }
-            };
+            let source = art.color(u, v, surface);
             if source[3] != 0 {
                 if !quad.leaves_marks() {
                     if marks[index] && quad.reveal == Reveal::Copy {
@@ -723,6 +789,7 @@ mod tests {
                 light: None,
                 spot: false,
                 water: None,
+                relief: None,
                 reveal: tilewright_scene::Reveal::None,
                 pickable: true,
                 sampling: Sampling::Nearest,

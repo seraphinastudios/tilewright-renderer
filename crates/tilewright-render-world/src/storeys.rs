@@ -52,6 +52,10 @@ const STRIP_PIECES: usize = 4;
 /// would otherwise run through, in pixels.
 const CUT_TIE_OFFSET_PX: f64 = 5.0 / 256.0;
 
+/// See [`Strip::overlap`]: as far as the samples of a pixel lie from a line
+/// through its middle, in pixels.
+const SMOOTH_OVERLAP_PX: f64 = 0.5;
+
 /// How far art and floors may come to lie from where a checked frame has them,
 /// for which it charges, in pixels: both move to whole pixels on their own.
 const SHIFT_PX: f64 = 2.0;
@@ -876,6 +880,11 @@ impl Projector {
         });
         let [near, far] = heights.unwrap_or([0.0; 2]);
         let line = [point(index, near), point(index + 1, far)];
+        // Ground that draws between the parts covers whole pixels, and with
+        // smooth edges what draws after it only samples of them. At whole zooms
+        // the edges of 2:1 tiles keep clear of the samples.
+        #[allow(clippy::float_cmp)]
+        let overlaps = self.smooth_edges && (self.zoom.fract() != 0.0 || tilt != 0.5);
         Strip {
             // On whole pixels, so that no pixel's middle lies between two.
             between: if side == 0 {
@@ -887,6 +896,7 @@ impl Projector {
             line: heights.map(|_| line),
             slot: inner,
             low,
+            overlap: if overlaps { SMOOTH_OVERLAP_PX } else { 0.0 },
             sorts,
             side,
             floor: ends[inner].map(|(object, _)| object),
@@ -1242,6 +1252,9 @@ struct Strip {
     /// Two points on the line below which art lies over ground that draws after
     /// this strip, if it does not draw last.
     low: Option<[[f64; 2]; 2]>,
+    /// How far the last pixel above that line, and what lies below it, reach up
+    /// over the part that draws before them.
+    overlap: f64,
     /// The side and number of the strip it sorts with.
     sorts: (usize, u16),
     /// Which side of the front corner it lies on.
@@ -1287,9 +1300,11 @@ impl Strip {
             band.clone_from(&shape);
             lower.clone_from(&shape);
             clip(&mut shape, |at| high - under(at));
-            clip(&mut band, |at| under(at) - high);
+            clip(&mut band, |at| under(at) + self.overlap - high);
             clip(&mut band, |at| CUT_TIE_OFFSET_PX - under(at));
-            clip(&mut lower, |at| under(at) - CUT_TIE_OFFSET_PX);
+            clip(&mut lower, |at| {
+                under(at) + self.overlap - CUT_TIE_OFFSET_PX
+            });
         }
         [above, shape, band, lower]
     }

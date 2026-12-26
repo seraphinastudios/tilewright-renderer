@@ -50,6 +50,7 @@ pub(crate) fn dark() -> WorldView {
         bloom: None,
         grade: None,
         round_fog: None,
+        smooth_edges: false,
         lighting: Some(Lighting {
             ambient: [0.0; 3],
             maximum: 2.0,

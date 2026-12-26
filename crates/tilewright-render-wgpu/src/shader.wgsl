@@ -13,7 +13,8 @@ struct VertexOutput {
     @location(6) @interpolate(flat) flags: u32,
     // The frame's origin and size in texels.
     @location(7) @interpolate(flat) frame: vec4<f32>,
-    // Original snapped physical bounds, before conversion to NDC.
+    // Original snapped physical bounds, before conversion to NDC. A held quad
+    // that is not aligned has none, and its lowest and highest shade here.
     @location(8) @interpolate(flat) screen_rect: vec4<f32>,
     @location(9) @interpolate(flat) uv_rect: vec4<f32>,
     // The corner's shade, and where it lies in the pattern of its water.
@@ -31,6 +32,9 @@ const FLAG_SPOT: u32 = 8u;
 // Water does not glow, so its time, ripple and glint are in the glow's colour
 // and its corners' points in the glow's radius.
 const FLAG_WATER: u32 = 16u;
+// With several samples a pixel, a pixel's centre can lie outside the quad, and
+// its texture coordinate past the art. Matches holds_uvs.
+const FLAG_HELD: u32 = 32u;
 // Must match tilewright_render_resources::SHADE_STEPS.
 const SHADE_STEPS: f32 = 32767.0;
 override NEAREST: bool = true;
@@ -145,7 +149,7 @@ fn sample_inside(uv: vec2<f32>, frame: vec4<f32>) -> vec4<f32> {
     return bytes(fma(top, vec4<f32>(1.0 - amount.y), bottom * amount.y));
 }
 
-fn pixel_uv(input: VertexOutput) -> vec2<f32> {
+fn free_uv(input: VertexOutput) -> vec2<f32> {
     if ((input.flags & FLAG_ALIGNED) != 0u) {
         // Hardware coverage can include a snapped edge while interpolated UV
         // is slightly negative after the NDC round trip. Use the same physical
@@ -156,6 +160,14 @@ fn pixel_uv(input: VertexOutput) -> vec2<f32> {
     }
     // Rotated/skewed geometry or non-aligned UVs retain triangle interpolation.
     return input.uv;
+}
+
+fn pixel_uv(input: VertexOutput) -> vec2<f32> {
+    let uv = free_uv(input);
+    if ((input.flags & FLAG_HELD) != 0u) {
+        return clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    }
+    return uv;
 }
 
 // Matches spot_rgba8.
@@ -211,7 +223,12 @@ fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
         output = output * input.color;
     }
     if ((input.flags & FLAG_SHADED) != 0u) {
-        output = vec4<f32>(output.rgb * input.shade.x, output.a);
+        var shade = input.shade.x;
+        if ((input.flags & FLAG_HELD) != 0u) {
+            let bounds = select(input.screen_rect.xy, input.uv, (input.flags & FLAG_ALIGNED) != 0u);
+            shade = clamp(shade, bounds.x, bounds.y);
+        }
+        output = vec4<f32>(output.rgb * shade, output.a);
     }
     output = vec4<f32>(output.rgb * light.rgb, output.a);
     let grayscale = max(input.grayscale, light.a);
@@ -319,6 +336,24 @@ fn light_plane(low: vec2<i32>, amount: vec2<f32>, layer: i32) -> vec4<f32> {
     return (top + (bottom - top) * amount.y) / LIGHT_STEPS;
 }
 
+// Matches sample_light: the light at a point of the field, or 1, 1, 1, 0
+// without light.
+fn light_at_point(at: vec3<f32>, tiles: vec4<f32>, light_layer: vec2<u32>) -> vec4<f32> {
+    if (light_layer.y == 0u) {
+        return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+    }
+    let steps = f32(light_layer.y);
+    let tile = clamp(floor(at.xy + LIGHT_NUDGE), tiles.xy, tiles.zw - vec2<f32>(1.0));
+    let point = clamp(at.xy - tile, vec2<f32>(0.0), vec2<f32>(1.0)) * (steps - 1.0);
+    let low = min(floor(point), vec2<f32>(steps - 2.0));
+    let texel = vec2<i32>(tile * steps + low);
+    let layer = i32(light_layer.x);
+    let ground = light_plane(texel, point - low, layer);
+    let raised = light_plane(texel, point - low, layer + 1);
+    let light = ground + (raised - ground) * clamp(at.z, 0.0, 1.0);
+    return vec4<f32>(light.rgb, min(light.a, 1.0));
+}
+
 @fragment
 fn fragment_lit(input: LitVertexOutput) -> @location(0) vec4<f32> {
     var plain: VertexOutput;
@@ -334,18 +369,5 @@ fn fragment_lit(input: LitVertexOutput) -> @location(0) vec4<f32> {
     plain.screen_rect = input.screen_rect;
     plain.uv_rect = input.uv_rect;
     plain.shade = input.shade;
-    if (input.light_layer.y == 0u) {
-        return marked(colored(plain, vec4<f32>(1.0, 1.0, 1.0, 0.0)));
-    }
-    let steps = f32(input.light_layer.y);
-    let tile = clamp(floor(input.light_at.xy + LIGHT_NUDGE), input.light_tiles.xy,
-                     input.light_tiles.zw - vec2<f32>(1.0));
-    let point = clamp(input.light_at.xy - tile, vec2<f32>(0.0), vec2<f32>(1.0)) * (steps - 1.0);
-    let low = min(floor(point), vec2<f32>(steps - 2.0));
-    let texel = vec2<i32>(tile * steps + low);
-    let layer = i32(input.light_layer.x);
-    let ground = light_plane(texel, point - low, layer);
-    let raised = light_plane(texel, point - low, layer + 1);
-    let light = ground + (raised - ground) * clamp(input.light_at.z, 0.0, 1.0);
-    return marked(colored(plain, vec4<f32>(light.rgb, min(light.a, 1.0))));
+    return marked(colored(plain, light_at_point(input.light_at, input.light_tiles, input.light_layer)));
 }

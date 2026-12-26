@@ -247,6 +247,30 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.equal(badShape, 'invalid-world');
     assert.deepEqual(facing.digests, corpusCase('world-facing').digests);
     assert.ok(facing.rgbaDifference <= 1, `RGBA differs by ${facing.rgbaDifference}`);
+    const { frames, picks, ...smooth } = result.smooth;
+    assert.deepEqual(smooth, {
+      atFirst: false,
+      option: true,
+      invalid: 'invalid-argument',
+      invalidOption: 'invalid-argument',
+      on: true,
+      stays: true,
+      changed: true,
+      off: false,
+      restored: true,
+    });
+    assert.equal(picks.wrong, 0);
+    assert.ok(picks.objects > 100);
+    // SwiftShader works out light and art beyond a face's edge less closely
+    // than a card: measured, 6 to 12 pixels of 49,152 are up to 22 off.
+    for (const [name, frame] of Object.entries(frames)) {
+      const [most, pixels] = name === 'show-through' ? [1, 0] : [22, 12];
+      const { rgbaDifference, presentedDifference, shifted } = frame;
+      assert.ok(shifted <= pixels, `smooth ${name}: ${shifted} pixels differ`);
+      assert.ok(rgbaDifference <= most, `smooth ${name}: RGBA differs by ${rgbaDifference}`);
+      assert.ok(presentedDifference <= most, `smooth ${name}: canvas by ${presentedDifference}`);
+      assert.ok(frame.semanticEqual && frame.depthEqual && frame.coverageEqual, `smooth ${name}`);
+    }
     // The grey of (200, 100, 50) is 124.2. Half as colourful, that is
     // (162.1, 112.1, 87.1); with less contrast, (155.2, 115.2, 95.2).
     assert.deepEqual(mood, [78, 115, 143, 255]);

@@ -534,13 +534,15 @@ impl WebRenderer {
     /// `busy`; the world and the previous scene stay as they were.
     #[wasm_bindgen(js_name = submitWorld)]
     pub fn submit_world(&self, world: &WebWorld, clock_millis: f64) -> Result<(), JsError> {
-        let update = world.staged.take();
+        let mut update = world.staged.take();
         let camera = world.staged_camera.replace(world.camera.get());
         self.ready()?;
         test_point("submit");
         let clock_millis = safe_integer(clock_millis, "clockMillis").map_err(js_error)?;
         let mut inner = self.inner.try_borrow_mut().map_err(|_| busy())?;
-        let target = inner.renderer()?.target();
+        let renderer = inner.renderer()?;
+        let target = renderer.target();
+        update.smooth_edges = Some(renderer.smooth_edges());
         let camera = Camera {
             width: target.width,
             height: target.height,
@@ -557,6 +559,34 @@ impl WebRenderer {
         inner.scene = Some(scene);
         inner.world = Some(Rc::clone(&world.world));
         Ok(())
+    }
+
+    /// Turns smooth edges on or off and returns whether they are on now: they
+    /// stay off where the browser cannot draw them. A world's shapes follow
+    /// with its next submit.
+    ///
+    /// # Errors
+    /// Throws `busy`.
+    #[wasm_bindgen(js_name = setSmoothEdges)]
+    pub fn set_smooth_edges(&self, on: bool) -> Result<bool, JsError> {
+        self.ready()?;
+        let mut inner = self.inner.try_borrow_mut().map_err(|_| busy())?;
+        Ok(inner.renderer()?.set_smooth_edges(on))
+    }
+
+    /// Whether smooth edges are on.
+    ///
+    /// # Errors
+    /// Throws `busy`.
+    #[wasm_bindgen(js_name = smoothEdges)]
+    pub fn smooth_edges(&self) -> Result<bool, JsError> {
+        self.ready()?;
+        let inner = self.inner.try_borrow().map_err(|_| busy())?;
+        Ok(inner
+            .renderer
+            .as_ref()
+            .ok_or_else(destroyed)?
+            .smooth_edges())
     }
 
     /// Draws the current scene into the canvas.
@@ -691,8 +721,10 @@ impl WebRenderer {
     }
 
     /// Renders the current scene with the CPU reference renderer: the
-    /// deterministic frame every GPU backend matches within one 8-bit step,
-    /// with exact picking planes. For conformance checks and tests.
+    /// deterministic frame graphics cards match within one 8-bit step,
+    /// with exact picking planes. Software renderers may differ more in a few
+    /// pixels at the edges of shapes, more often with smooth edges. For
+    /// conformance checks and tests.
     ///
     /// # Errors
     /// Throws `invalid-target` without a scene, a resource code, or `busy`.
@@ -701,11 +733,13 @@ impl WebRenderer {
         self.ready()?;
         let inner = self.inner.try_borrow().map_err(|_| busy())?;
         let scene = inner.scene.as_ref().ok_or_else(no_scene)?;
+        let renderer = inner.renderer.as_ref().ok_or_else(destroyed)?;
         let viewport = scene.viewport();
         let frame = tilewright_render_testkit::ReferenceRenderer::new(
             tilewright_render_testkit::offscreen_target(viewport.width, viewport.height),
         )
         .and_then(|mut reference| {
+            reference.set_smooth_edges(renderer.smooth_edges());
             reference.render(RenderRequest {
                 scene,
                 resources: self.textures.clone(),

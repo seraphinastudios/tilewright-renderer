@@ -30,7 +30,8 @@ Default limits are 131,072 quads, 8,192 pixels on either axis, 16,777,216 total
 pixels, 8× scale, 268,435,456 raster samples, and 16 MiB per resource request.
 Raster samples bound overdraw: an axis-aligned quad counts its viewport-clipped
 bounding box in pixels and any other quad the boxes of both its triangles, 33
-times over for a glow quad with a nonzero radius. The GPU device is created with
+times over for a glow quad with a nonzero radius and twice for one with a relief
+map. The GPU device is created with
 downlevel limits except for the 2D texture dimension, which follows the adapter
 up to the same 8,192 bound; targets and textures beyond the device's bound are
 rejected with a typed error. All float inputs must be finite; color channels are
@@ -73,6 +74,69 @@ the glow radius and draws a halo from 16 fixed sample directions around the
 art's alpha (a zero radius samples only the centre); it is never pickable,
 and scene validation rejects a pickable glow quad. Greyscale uses Rec. 601 luma
 weights before the legacy effect swap.
+
+### Smooth edges
+
+A renderer can draw the world with four samples a pixel and show their mean:
+`WgpuRenderer::set_smooth_edges`, or `setSmoothEdges` in the
+[browser package](WEB.md#smooth-edges). It is off at first, and off means the
+bytes a renderer without the option gives. It smooths the edges of quads. Edges
+inside a picture, such as those drawn into ground art or cut out by its alpha,
+stay as they are drawn.
+
+A shape's edge that falls one pixel in two often lies exactly on two of the
+four samples in every pixel, and would still look stepped. So a world compiled
+with `WorldView::smooth_edges` in an isometric view has the quads of faces, and
+so of shapes, a quarter pixel higher. Below zoom 1 the thin foot that hides
+where a side meets the ground stays in place. The quarter pixel sits right at
+whole zooms, where faces are on the pixel grid; at other zooms an edge can
+change between smooth and stepped while the view glides. Below zoom 1, ground
+that follows its corners also overlaps its neighbours by a whole pixel of the
+screen, so that no sample between two tiles goes without. At zooms that are not
+whole, and at all zooms where tiles are not twice as wide as high, the parts of
+large art overlap by half a pixel where ground draws between them, or that ground
+would show through in a dotted line; where the art is half clear, that line is a
+little denser. The flag belongs to the view, not the scene: set it to
+what `WgpuRenderer::smooth_edges` returns each frame, and leave it off for
+scenes that no smooth renderer draws.
+
+With smooth edges on:
+
+| Part | What happens |
+| --- | --- |
+| Semantic, depth and coverage planes, picking | One sample at the pixel's centre, as ever. The quads carry the quarter pixel, so a click finds what is seen there; a pixel an edge crosses belongs to what covers its centre. |
+| Art | Read once a pixel, at its centre. Where the centre lies outside the quad, art whose coordinates stay within 0 to 1 is held at its edge, so neither a clear pixel nor the next frame of a sheet shows. Where a wall's edge crosses the edge of a ground picture, a pixel can show a little of the tile behind. |
+| Shade, light, relief, contact shadows, water | Worked out once a pixel too, for the samples the quad covers. The shade stays between those of the quad's corners. |
+| Particles | Worked out at the pixel's centre and drawn into all of its samples, so a particle keeps its own soft edge. |
+| Glow, spots | Fade out within their quads, whose edges are clear. |
+| Showing through, cutaways, fog | The marks that say what covers a thing are kept for every sample, so its outline is smooth where a wall cuts it. |
+| Bloom, vignettes, grading | Work on the mean, once a pixel. |
+| Interface | Drawn afterwards with one sample a pixel: text and widgets keep their bytes. |
+
+The CPU reference draws the same with
+`ReferenceRenderer::set_smooth_edges`, at the sample places that Vulkan, Metal,
+Direct3D and WebGPU share. WebGL2 and OpenGL do not promise those places, and
+software renderers work out less closely what lies beyond an edge, so there a
+few pixels at edges may differ more. The visual corpus holds no
+smooth case, and the command line has no switch for it.
+
+An adapter needs colour targets of four samples that it can resolve, and depth
+of as many. Where it has not, `set_smooth_edges(true)` returns `false` and
+frames stay as they are without. A surface whose format cannot be resolved
+turns the option off at its first frame, so read `smooth_edges` again each
+frame.
+
+The samples take 32 bytes a pixel: four of colour, and four of depth with its
+marks. Cards that keep marks apart from depth take up to 48. That is 66 MB at
+1920 × 1080, 118 MB at 2560 × 1440 and 265 MB at 3840 × 2160, or up to 400 MB
+there. A resize or turning the option off frees them.
+
+Measured on an RTX 3090 with a town of 9,300 quads: 66 MB more at 1920 × 1080
+and 265 MB more at 3840 × 2160. Drawing it took 1.66 ms rather than 1.54 at
+1920 × 1080, and 2.11 ms rather than 1.91 at 3840 × 2160, or 2.34 rather than
+2.13 with bloom and grading. On lavapipe it took 1.4 times as long, and in
+other scenes up to 2.2 times, so leave it off without a GPU. No laptop or phone
+has been measured.
 
 ## World compiler
 
@@ -715,7 +779,9 @@ CPU work is O(pixels + quads), GPU vertex generation is O(quads), and GPU
 readback is O(pixels). A completed frame owns 11 bytes per pixel across RGBA,
 semantic, depth, and coverage planes. The GPU path additionally owns a color
 target, private depth/stencil target, at most 255 bytes of readback row padding
-per row, and 672 bytes of transient vertices per quad (six 112-byte vertices).
+per row, and 672 bytes of transient vertices per quad (six 112-byte vertices). In a
+scene with a light field or a quad with relief, every quad takes 144 more for
+light, and each quad with relief another 168: 984 in all.
 Checked arithmetic precedes every size-derived allocation. Offscreen
 targets/readback buffers are reused until resize; immutable textures are reused
 by ID/revision/digest with a hard 4,096-entry cache. A scene's missing textures
@@ -732,7 +798,8 @@ next power of two, capped at the device's largest buffer (larger streams are
 rejected before they are generated), and is reused by offscreen and surface
 presentation until a larger scene is submitted; per-texture nearest/linear bind
 groups are created only on cache misses, and consecutive quads of one texture
-with the same sampling, such as layered characters drawn from one atlas, share
+with the same sampling, the same relief map, or none, and, in a scene with copies,
+the same effect on the marks, such as layered characters drawn from one atlas, share
 a draw call whether they draw the whole texture or different frames.
 
 Particles take 32 bytes each in a buffer of their own, and a draw call for each
@@ -784,7 +851,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 11; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 12; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change

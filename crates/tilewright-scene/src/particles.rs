@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    Digest256, Error, MAXIMUM_SCENE_TEXTURES, ResourceId, SceneBundle, SceneLimits, TextureRect,
-    Viewport,
+    Digest256, Error, MAXIMUM_SCENE_TEXTURES, ResourceId, SceneBundle, SceneLimits,
+    TextureIdentity, TextureRect, Viewport,
 };
 use std::collections::HashSet;
 
@@ -234,12 +234,8 @@ impl SceneBundle {
         if runs.iter().any(|run| run.texture.is_some()) {
             let textures: HashSet<_> = runs
                 .iter()
-                .filter_map(|run| run.texture)
-                .chain(self.quads.iter().map(|quad| ParticleTexture {
-                    resource_id: quad.resource_id,
-                    resource_revision: quad.resource_revision,
-                    resource_digest: quad.resource_digest,
-                }))
+                .filter_map(|run| run.texture.map(|texture| texture.identity()))
+                .chain(self.quads.iter().flat_map(|quad| self.textures_of(quad)))
                 .collect();
             if textures.len() > MAXIMUM_SCENE_TEXTURES {
                 return Err(Error::LimitExceeded);
@@ -267,6 +263,14 @@ impl SceneBundle {
 }
 
 impl ParticleTexture {
+    const fn identity(&self) -> TextureIdentity {
+        (
+            self.resource_id,
+            self.resource_revision,
+            self.resource_digest,
+        )
+    }
+
     fn valid(&self) -> bool {
         self.resource_id.0 != 0
             && self.resource_revision != 0

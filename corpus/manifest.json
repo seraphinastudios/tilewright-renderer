@@ -134,6 +134,32 @@
       "notice": "Original procedural fixture generated from constants; no game or third-party art."
     },
     {
+      "name": "relief-art",
+      "resource_id": 401,
+      "revision": 1,
+      "width": 32,
+      "height": 16,
+      "sha256": "d32ddfc7ae193b03c923e59225ba525d92e28cbbe980b6202e4aba136cbfa755",
+      "source": "tilewright-render-testkit src/relief.rs relief_art",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Two 16 x 16 frames: a wall of blocks in a running bond with dark joints, and a round knob, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "relief-map",
+      "resource_id": 402,
+      "revision": 1,
+      "width": 48,
+      "height": 24,
+      "sha256": "42582605f754d3b7e8a77964715739e515540f368d0f7748febfe659f4321c62",
+      "source": "tilewright-render-testkit src/relief.rs relief_map",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "The heights of the same wall and knob, with a level border, turned into a relief map by relief_from_heights.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
       "name": "ui-roboto-mono-atlas",
       "resource_id": 301,
       "revision": 1,
@@ -775,6 +801,28 @@
         "semantic_u32le": "8263a3a12a36eea16a0f689032ad00f2ac63e87ed2cc9cdc62cfe5a82c37af62",
         "depth_i16le": "61f6db86087fe54075e50988e450f0a7289a41a830b348e8da0e6688a58488e5",
         "coverage_u8": "2631e15a8bd84545cfc6b8796d03b8b115883be962a78fff46a55dc61c829905"
+      }
+    },
+    {
+      "name": "relief-lamps",
+      "width": 192,
+      "height": 128,
+      "clock_millis": 375,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 200000,
+        "quad_count": 10,
+        "resource_requests": 2,
+        "uploaded_bytes": 6656,
+        "vertex_count": 60,
+        "vertex_allocation_bytes": 9672,
+        "target_allocation_bytes": 270336
+      },
+      "digests": {
+        "rgba8": "214982b8a9d85880be05f92ecf8752d06a030860ee65ea0637b8bfdf89c2a88d",
+        "semantic_u32le": "95dab34cc9daa914b4ea415bbcf094538e61c87bfdcc5b57df367b2b4b6de443",
+        "depth_i16le": "08ed66ce9a7364cd03c5f564232ef5266676aea9d7476c9c01cf8f62bd88c4e7",
+        "coverage_u8": "05a86ed90437ff7f13cbcc6020cc65aa220d944d0a01c92bb94d987b931f6041"
       }
     },
     {

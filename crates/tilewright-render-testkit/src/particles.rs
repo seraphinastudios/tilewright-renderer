@@ -6,6 +6,7 @@
 use crate::{
     Images,
     atlas::{ATLAS_FRAME_SIZE, ATLAS_ID, atlas_digest, atlas_quad, frame},
+    smooth::SmoothFrame,
 };
 use std::{iter::Peekable, slice::Iter, sync::Arc};
 use tilewright_render_api::{Error as RenderError, FrameOutput};
@@ -73,6 +74,7 @@ pub(crate) fn draw_before(
     index: usize,
     runs: &mut Peekable<Iter<'_, Run<'_>>>,
     output: &mut FrameOutput,
+    smooth: &mut SmoothFrame<'_>,
 ) {
     while let Some(run) = runs.next_if(|run| run.quads <= index) {
         for particle in run.particles {
@@ -82,6 +84,11 @@ pub(crate) fn draw_before(
                 output.height,
                 particle,
                 run.image.as_deref(),
+            );
+            smooth.draw_particle(
+                particle,
+                run.image.as_deref(),
+                [output.width, output.height],
             );
         }
     }

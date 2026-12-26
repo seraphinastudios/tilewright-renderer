@@ -20,6 +20,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 9 | Quads that show through what is drawn over them. |
 | 10 | An optional vignette: an ellipse in which the world is clear, with another look around it. |
 | 11 | Particles, in runs between the quads. |
+| 12 | Optional relief: a map over a quad's texture, and where the quad's light comes from. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -31,8 +32,9 @@ version 5, with `spot: false`, version 6, as a scene has no bloom unless
 `SceneBundle::with_bloom` gives it one, version 7, with `water: None`,
 version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one,
 version 9, with `reveal: Reveal::None`, version 10, as a scene has no vignette
-unless `SceneBundle::with_vignette` gives it one, and version 11, as a scene has no
-particles unless `SceneBundle::with_particles` gives it some.
+unless `SceneBundle::with_vignette` gives it one, version 11, as a scene has no
+particles unless `SceneBundle::with_particles` gives it some, and version 12, with
+`relief: None`.
 
 ## Quads
 
@@ -101,6 +103,54 @@ move the texture, so outlines, coverage and picking stay as they are.
 Glow quads and spots take no water. Renderers may differ by one step in the
 result, as for any tint, while points stay within about 500 units of 0. Further out
 they hold too few digits for that.
+
+## Relief
+
+A `QuadRelief` names a [relief map](MATERIALS.md) and says where a quad's
+light comes from. Points of the art that face the light are brighter,
+and points that face away are darker.
+
+- The scene keeps them in a list, `SceneTables::reliefs`, given to
+  `SceneBundle::from_tables`, and a quad's `relief` is the place of its entry in
+  that list. Several quads may share an entry. Entries that no quad names are
+  allowed, and checked as the others are. A place outside the list is refused,
+  and so are more entries than `maximum_quads`. Whoever joins the quads of two
+  scenes joins their lists too, and raises the places of the second ones by the
+  length of the first list.
+- The map is a texture with an identity of its own. `origin` is its texel that
+  belongs to the first one of the quad's frame; the part from there, as large
+  as the frame, must lie inside the map. So a map can be shared, and it need
+  not be laid out as the art is. It is read with the quad's `sampling`, and linear
+  sampling does not round to whole bytes as it does for art.
+- `ways` holds, for each corner and each of red, green and blue, the place of
+  the light as seen from the corner, in tiles along the art's right, along its
+  up and out of it, and a share. A mirrored or turned quad needs its places
+  turned too. A place is at most 8 tiles away. The share is how much of the
+  light comes from there times the strength of the relief, from 0 to 2.
+
+Between the corners the ways blend as `shade` does, so quads that agree along a
+shared edge join without a seam. At each pixel, with `n` the
+way the point faces, `place` the blended place and `share` the blended share:
+
+```
+bend = clamp(1 + (n − (0, 0, 1)) · place / |place| × share, 0, 2)
+```
+
+The colour is multiplied by `bend` after `shade` and light and before greyscale.
+A level point has a bend of exactly 1, so a level map changes no byte. A place
+less than 1/16 of a tile away counts as that far, so light in the surface itself
+bends nothing. Outlines, coverage and picking stay as they are.
+
+A map counts as a texture in every limit, and a quad with one counts twice in
+`maximum_raster_samples`. Relief needs no light field. Glow quads, spots and
+water have none. Ways are kept in steps of 1/4,095 tile and 1/16,383 share.
+
+Renderers may differ by one step in the result with nearest sampling, as for any
+tint. Linear sampling rounds art to whole bytes twice, across and then down, and on
+some cards a tie falls to the other side each time, on straight quads as on slanted
+ones. So linear art can differ by 2 by itself. What makes art brighter multiplies
+that: relief, `shade` and light by up to 2 each. It can differ by 4 with relief
+alone, and by up to 16 with all three at 2.
 
 ## Showing through
 
@@ -265,6 +315,8 @@ Validation:
   working set at its first quad, before its envelope is inspected, and each
   quad's frame is checked before the next quad touches anything, so the
   first failure is the one the reference reaches, whatever the cache holds.
+  Textures of particles are loaded before every quad's, and a quad's relief
+  map right after its art.
   A texture's first frame is checked against its envelope header before the
   texture is admitted to the cache. No texture is
   uploaded and nothing is drawn until every frame has been checked. As with

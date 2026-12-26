@@ -170,6 +170,7 @@ pub fn shared_ui_scene(width: u32, height: u32) -> Result<SceneBundle, tilewrigh
         light: None,
         spot: false,
         water: None,
+        relief: None,
         reveal: tilewright_scene::Reveal::None,
         pickable: true,
         sampling: Sampling::Nearest,
