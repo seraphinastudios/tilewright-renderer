@@ -706,9 +706,17 @@ impl<'view> Active<'view> {
         let [aside, down] = [aside, down].map(|side| side * projector.zoom + size);
         let mut low = [f64::INFINITY; 2];
         let mut high = [f64::NEG_INFINITY; 2];
+        let at = self.now.stand.place.at;
         let mut shows = |its: &Grounded| {
             let place = its.stand.place;
-            for point in [Some(place.at), place.to].into_iter().flatten() {
+            // What is carried keeps its way from one end toward the other.
+            let carried = place.to.map(|to| EffectPoint {
+                tile: [0, 1].map(|axis| at.tile[axis] + to.tile[axis] - place.at.tile[axis]),
+                height: at.height + to.height - place.at.height,
+            });
+            let ends = [Some(place.at), place.to].map(|end| (its, end));
+            for (its, point) in ends.into_iter().chain([(&self.now, carried)]) {
+                let Some(point) = point else { continue };
                 let foot = its.screen(projector, point.tile, 0.0);
                 let top = foot[1] - (point.height + reach.up) * projector.zoom;
                 low = [low[0].min(foot[0] - aside), low[1].min(top - down)];

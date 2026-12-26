@@ -505,7 +505,8 @@ export function moveNumbers(id: number, input: EffectMoveInput, before: readonly
   const place = pointNumbers(input, 'move');
   if (input.height === undefined) place[2] = Number.NaN;
   const { to, level, subLayer, jump = false } = input;
-  const surface = level === undefined ? input.surface : (input.surface ?? 0);
+  // Only undefined counts as left out, as above.
+  const surface = level !== undefined && input.surface === undefined ? 0 : input.surface;
   const maybe = (value: number | undefined, name: string, least: number, most: number) =>
     value === undefined ? Number.NaN : integer(value, name, least, most);
   const numbers = [

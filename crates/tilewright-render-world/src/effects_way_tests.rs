@@ -3,14 +3,14 @@
 
 //! Effects that move: [`WorldUpdate::effect_moves`](super::WorldUpdate).
 use super::{
-    Births, Camera, CornerRule, EffectMove, EffectPlace, EffectPoint, EffectSource, EffectSpec,
-    EmitterSpec, HeightField, Level, PlacedEffect, Projection, RetainedWorld, Stretch, WorldUpdate,
-    compile,
+    AmbientField, Births, Camera, CornerRule, EffectMove, EffectPlace, EffectPoint, EffectSource,
+    EffectSpec, EmitterSpec, FogField, HeightField, Level, Lighting, PlacedEffect, Projection,
+    RetainedWorld, Stretch, Visibility, WorldUpdate, compile,
     effects::{Effect, EffectMoment},
-    effects_placed_tests::{Random, field, over, person, placed, spot, with},
+    effects_placed_tests::{Random, bridge, field, house, over, person, placed, scene, spot, with},
 };
 use std::sync::Arc;
-use tilewright_scene::{SceneBundle, SceneLimits};
+use tilewright_scene::{SceneBundle, SceneLimits, SemanticId};
 
 const ISOMETRIC: Projection = Projection::Isometric {
     tile_width: 48,
@@ -323,7 +323,7 @@ fn a_falling_rock_leaves_its_trail_in_the_air() {
 #[test]
 fn a_pause_and_a_jump_leave_nothing_on_the_line_between() {
     let view = field(ISOMETRIC);
-    let count = |jump| {
+    let count = |jump, surface| {
         let mut world = world_of(view.clone());
         let torch = placed(flames(100.0, 400), [2.5, 2.5], 0.0);
         world.frame(placing(1, torch), view.camera, 1_000).unwrap();
@@ -333,23 +333,34 @@ fn a_pause_and_a_jump_leave_nothing_on_the_line_between() {
             world.frame(nothing, view.camera, clock).unwrap();
         }
         let step = EffectMove {
+            surface,
             jump,
             ..to([6.5, 6.5])
         };
-        let scene = world.frame(moving(1, step), view.camera, 1_400).unwrap();
+        let mut update = moving(1, step);
+        // Another surface at the same height.
+        let flat = HeightField {
+            origin: [0, 0],
+            width: 9,
+            height: 9,
+            heights: vec![Some(0); 81],
+        };
+        update.surfaces.insert((0, 1), Some(Arc::new(flat)));
+        let scene = world.frame(update, view.camera, 1_400).unwrap();
         let [first, last] = [2.5, 6.5].map(|at| (240.0 + (at - 4.5) * 24.0) * 8.0);
         let ys = || scene.particles().iter().map(|one| f64::from(one.center[1]));
         let at = |y: f64| ys().filter(|one| (one - y).abs() < 1.0).count();
         [at(first), at(last), scene.particles().len()]
     };
     // 40 flames live; only those of the last 100 ms may lie between.
-    assert_eq!(count(false), [30, 1, 40]);
-    assert_eq!(count(true), [39, 1, 40]);
+    assert_eq!(count(false, None), [30, 1, 40]);
+    assert_eq!(count(true, None), [39, 1, 40]);
+    assert_eq!(count(false, Some(1)), [39, 1, 40]);
 }
 
 #[test]
 fn flames_stay_on_their_level_and_go_with_it() {
-    let view = super::effects_placed_tests::house(ISOMETRIC);
+    let view = house(ISOMETRIC);
     let mut world = world_of(view.clone());
     let torch = PlacedEffect {
         level: 1,
@@ -369,9 +380,7 @@ fn flames_stay_on_their_level_and_go_with_it() {
     };
     assert_eq!([on(&scene, 240), on(&scene, 144)], [16, 24]);
     let gone = WorldUpdate {
-        objects: (700..709)
-            .map(|id| (tilewright_scene::SemanticId(id), None))
-            .collect(),
+        objects: (700..709).map(|id| (SemanticId(id), None)).collect(),
         levels: [(1, None)].into(),
         ..WorldUpdate::default()
     };
@@ -451,37 +460,433 @@ fn a_way_stays_short_however_long_it_is() {
     }
 }
 
-/// Flames do not move after their birth, or hardly where steps become one.
+/// Flames do not move after their birth, or hardly where the way has more steps
+/// than are kept, also with many frames at one clock.
 #[test]
 fn a_flame_stays_where_it_was_born() {
-    for (life, most) in [(500, 1e-9), (2_000, 0.06)] {
+    let cases = [
+        (500, 16, 1, 1e-9),
+        (500, 17, 2, 1e-9),
+        (2_000, 16, 1, 0.06),
+        (2_000, 17, 2, 0.06),
+        (4_000, 100, 6, 0.3),
+    ];
+    for (life, tick, moves, most) in cases {
         let mut one = placed(flames(10.0, life), [0.0; 2], 0.0);
         let (mut direction, mut tile) = ([1.0, 0.0], [0.0_f64; 2]);
         let mut random = Random(2);
         let mut born: Vec<(u64, [f64; 2])> = Vec::new();
         let mut farthest = 0.0_f64;
+        let mut last = 0;
         for frame in 1..3_000_u64 {
-            // Three tiles a second, with sharp turns.
-            if random.roll(20) == 0 {
-                direction = [direction[1], -direction[0]];
+            let clock = frame * tick;
+            for _ in 0..moves {
+                // Three tiles a second, with sharp turns.
+                if random.roll(20) == 0 {
+                    direction = [direction[1], -direction[0]];
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let step = 0.003 * tick as f64 / f64::from(moves);
+                tile = [0, 1].map(|axis| tile[axis] + direction[axis] * step);
+                one.go(&to(tile), clock, Some(last));
+                last = clock;
             }
-            tile = [0, 1].map(|axis| tile[axis] + direction[axis] * 0.048);
-            let clock = frame * 16;
-            one.go(&to(tile), clock, Some(clock - 16));
             born.retain(|(birth, _)| birth + u64::from(life) > clock);
             for (birth, at) in &born {
                 let now = one.way.at(*birth, one.stand()).place.at.tile;
                 let far = (now[0] - at[0]).abs().max((now[1] - at[1]).abs());
                 farthest = farthest.max(far);
             }
-            for birth in clock - 15..=clock {
+            for birth in clock - tick + 1..=clock {
                 let at = one.way.at(birth, one.stand()).place.at.tile;
                 born.push((birth, at));
             }
         }
-        assert!(farthest <= most, "{life}: {farthest}");
+        assert!(farthest <= most, "{life} {tick} {moves}: {farthest}");
         assert!(life == 500 || farthest > 0.0);
     }
+}
+
+/// Between jumps this one goes straight and at an even pace, so steps that go
+/// must not show at all.
+#[test]
+fn a_full_way_keeps_its_jumps() {
+    let mut one = placed(flames(10.0, 2_000), [0.0; 2], 0.0);
+    let mut born: Vec<(u64, f64)> = Vec::new();
+    let mut x = 0.0;
+    for frame in 1..1_000_u64 {
+        let clock = frame * 10;
+        let jump = frame % 37 == 0;
+        x += if jump { 5.0 } else { 0.125 };
+        let step = EffectMove {
+            jump,
+            ..to([x, 0.0])
+        };
+        one.go(&step, clock, Some(clock - 10));
+        born.retain(|(birth, _)| birth + 2_000 > clock);
+        for (birth, at) in &born {
+            let now = one.way.at(*birth, one.stand()).place.at.tile[0];
+            assert!((now - at).abs() < 1e-9, "{clock} {birth}: {now} {at}");
+        }
+        for birth in clock - 9..=clock {
+            born.push((birth, one.way.at(birth, one.stand()).place.at.tile[0]));
+        }
+    }
+    assert_eq!(one.way.stands().count(), 62);
+}
+
+/// A clock that goes back finds the effect where it was then.
+#[test]
+fn a_clock_that_goes_back_forgets_what_came_later() {
+    let view = field(ISOMETRIC);
+    let mut world = world_of(view.clone());
+    // A carried one shows where the effect itself is.
+    let carried = EmitterSpec {
+        carried: true,
+        ..flames(1.0, 500)
+    };
+    let spec = EffectSpec {
+        emitters: vec![flames(100.0, 500), carried],
+        still_millis: 0,
+    };
+    let start = EffectPoint {
+        tile: [2.5, 4.5],
+        height: 0.0,
+    };
+    let torch = PlacedEffect::new(Arc::new(Effect::new(&spec).unwrap()), start);
+    world.frame(placing(1, torch), view.camera, 1_000).unwrap();
+    for step in 1..=20_u32 {
+        let update = moving(1, to([2.5 + f64::from(step) * 0.2, 4.5]));
+        let clock = 1_000 + u64::from(step) * 100;
+        world.frame(update, view.camera, clock).unwrap();
+    }
+    // It knows the last 500 ms, from 5.5 to 6.5. At 2,850,
+    // between two steps, it was at 6.2.
+    let columns = |scene: &SceneBundle| {
+        let across = |one: &tilewright_scene::Particle| f64::from(one.center[0]) / 8.0;
+        let tiles = |across: f64| (across - 320.0) / 24.0 + 4.5;
+        let all = scene.particles().iter().map(|one| tiles(across(one)));
+        all.collect::<Vec<_>>()
+    };
+    for waits in [false, true] {
+        let mut world = world.clone();
+        if waits {
+            let nothing = WorldUpdate::default();
+            let scene = world.frame(nothing, view.camera, 2_850).unwrap();
+            let all = columns(&scene);
+            assert!(all.iter().all(|x| (5.49..6.21).contains(x)), "{all:?}");
+            assert!((all.last().unwrap() - 6.2).abs() < 0.01);
+        }
+        let clock = if waits { 2_860 } else { 2_850 };
+        let step = moving(1, to([6.2, 4.5]));
+        let all = columns(&world.frame(step, view.camera, clock).unwrap());
+        assert!(all.len() > 40);
+        assert!(all.iter().all(|x| (5.49..6.21).contains(x)), "{all:?}");
+        let last = all.iter().filter(|x| **x > 6.19).count();
+        assert!(last < 5, "{all:?}");
+    }
+}
+
+/// What an effect carries is on its level at that clock.
+#[test]
+fn a_clock_that_goes_back_finds_the_level_of_then() {
+    let view = house(ISOMETRIC);
+    let mut world = world_of(view.clone());
+    let mark = EmitterSpec {
+        carried: true,
+        ..flames(100.0, 400)
+    };
+    let mark = placed(mark, [4.5, 4.5], 0.0);
+    world.frame(placing(1, mark), view.camera, 1_000).unwrap();
+    let up = EffectMove {
+        level: Some(1),
+        ..to([4.5, 4.5])
+    };
+    let scene = world.frame(moving(1, up), view.camera, 1_100).unwrap();
+    assert!(centers(&scene).iter().all(|one| one[1] == 144 * 8));
+    let nothing = WorldUpdate::default();
+    let scene = world.frame(nothing, view.camera, 1_050).unwrap();
+    assert!(centers(&scene).iter().all(|one| one[1] == 240 * 8));
+}
+
+/// Nobody has to remember an effect that has ended: its level or surface can
+/// go before it, at once or later.
+#[test]
+fn an_ended_effect_goes_with_its_level() {
+    let deck = Arc::new(HeightField {
+        origin: [0, 0],
+        width: 9,
+        height: 9,
+        heights: vec![Some(48); 81],
+    });
+    let mut view = field(ISOMETRIC);
+    view.surfaces.insert((0, 1), deck.clone());
+    let level = Arc::new(Level {
+        heights: HeightField::empty(),
+        elevation: 96,
+    });
+    for (level_of, surface) in [(1, 0), (0, 1)] {
+        for at_once in [false, true] {
+            let mut world = world_of(view.clone());
+            let torch = PlacedEffect {
+                level: level_of,
+                surface,
+                ..placed(flames(100.0, 4_000), [4.5, 4.5], 0.0)
+            };
+            let mut update = placing(1, torch);
+            update.levels.insert(1, Some(level.clone()));
+            update.surfaces.insert((0, 1), Some(deck.clone()));
+            world.frame(update, view.camera, 1_000).unwrap();
+            let gone = WorldUpdate {
+                levels: [(1, None)].into(),
+                surfaces: [((0, 1), None)].into(),
+                ..WorldUpdate::default()
+            };
+            // One that goes on needs its place.
+            assert!(
+                world
+                    .clone()
+                    .frame(gone.clone(), view.camera, 1_100)
+                    .is_err()
+            );
+            let end = WorldUpdate {
+                effect_ends: [(1, 1_100)].into(),
+                ..WorldUpdate::default()
+            };
+            let last = if at_once {
+                WorldUpdate {
+                    effect_ends: end.effect_ends,
+                    ..gone
+                }
+            } else {
+                let scene = world.frame(end, view.camera, 1_100).unwrap();
+                assert!(!scene.particles().is_empty());
+                gone
+            };
+            let scene = world.frame(last, view.camera, 1_100).unwrap();
+            assert!(scene.particles().is_empty() && world.view().effects.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_blast_that_is_told_to_end_is_forgotten_after_its_own_length() {
+    let view = field(ISOMETRIC);
+    let mut world = world_of(view.clone());
+    let births = Births::Burst { count: 5, after: 0 };
+    let blast = PlacedEffect {
+        start_millis: 1_000,
+        ..placed(EmitterSpec::new(births, [400; 2], 4.0), [4.5, 4.5], 0.0)
+    };
+    world.frame(placing(1, blast), view.camera, 1_000).unwrap();
+    let end = WorldUpdate {
+        effect_ends: [(1, 1_300)].into(),
+        ..WorldUpdate::default()
+    };
+    world.frame(end, view.camera, 1_300).unwrap();
+    for (clock, count) in [(1_399, 1), (1_400, 0)] {
+        let nothing = WorldUpdate::default();
+        world.frame(nothing, view.camera, clock).unwrap();
+        assert_eq!(world.view().effects.len(), count);
+    }
+}
+
+#[test]
+fn a_refused_end_does_not_count() {
+    let view = field(ISOMETRIC);
+    let mut world = world_of(view.clone());
+    let torch = placed(flames(100.0, 400), [4.5, 4.5], 0.0);
+    world.frame(placing(1, torch), view.camera, 1_000).unwrap();
+    let mut bad = moving(1, to([f64::NAN, 0.0]));
+    bad.effect_ends.insert(1, 1_100);
+    assert!(world.frame(bad, view.camera, 1_100).is_err());
+    let nothing = WorldUpdate::default();
+    let scene = world.frame(nothing, view.camera, 9_000).unwrap();
+    assert_eq!(scene.particles().len(), 40);
+}
+
+/// An effect that has gone somewhere else by `clock`, with a past.
+fn gone_to(mut effect: PlacedEffect, step: EffectMove, clock: u64) -> PlacedEffect {
+    effect.go(&step, clock, Some(clock));
+    effect
+}
+
+#[test]
+fn a_trail_shows_without_its_effect_in_view() {
+    let view = field(ISOMETRIC);
+    let far = EffectMove {
+        jump: true,
+        ..to([60.5, 60.5])
+    };
+    let torch = placed(flames(100.0, 400), [4.5, 4.5], 0.0);
+    let view = with(&view, [gone_to(torch, far, 900)]);
+    assert_eq!(scene(&view).particles().len(), 29);
+
+    // A carried mark on its way from one end to the other keeps that way,
+    // whatever the ends do.
+    let between = EmitterSpec {
+        carried: true,
+        from: EffectSource::Between,
+        ..flames(100.0, 400)
+    };
+    let mut blade = placed(between, [-60.5, -60.5], 0.0);
+    blade.place.to = Some(EffectPoint {
+        tile: [-40.5, -40.5],
+        height: 0.0,
+    });
+    let near = EffectPoint {
+        tile: [-14.5, -14.5],
+        height: 0.0,
+    };
+    let step = EffectMove {
+        to: Some(near),
+        jump: true,
+        ..to([-15.5, -15.5])
+    };
+    let view = with(&view, [gone_to(blade, step, 999)]);
+    assert!(scene(&view).particles().len() > 10);
+}
+
+#[test]
+fn a_past_place_outside_the_limits_is_refused() {
+    for (tile, height) in [([f64::NAN, 0.0], 0.0), ([0.0; 2], -1.0)] {
+        let mut torch = placed(flames(100.0, 400), [4.5, 4.5], 0.0);
+        torch.place.to = Some(EffectPoint { tile, height });
+        let step = EffectMove {
+            to: Some(EffectPoint {
+                tile: [4.5; 2],
+                height: 0.0,
+            }),
+            ..to([4.5, 4.5])
+        };
+        let view = with(&field(ISOMETRIC), [gone_to(torch, step, 900)]);
+        assert!(compile(&view, SceneLimits::default()).is_err());
+    }
+}
+
+/// What burns on takes the fog and the light of its own level.
+#[test]
+fn an_old_flame_is_seen_and_lit_where_it_was_born() {
+    let lit = EmitterSpec {
+        lit: true,
+        ..flames(100.0, 400)
+    };
+    let up = EffectMove {
+        level: Some(1),
+        ..to([4.5, 4.5])
+    };
+    let torch = gone_to(placed(lit, [4.5, 4.5], 0.0), up, 900);
+    let mut view = with(&house(ISOMETRIC), [torch]);
+    // 30 flames below, 11 above.
+    let below = |scene: &SceneBundle| {
+        let ys = scene.particles().iter().map(|one| one.center[1]);
+        ys.filter(|y| *y == 240 * 8).count()
+    };
+    let all = scene(&view);
+    let (old, new) = (below(&all), all.particles().len() - below(&all));
+    assert!(old > 20 && new > 5);
+    let dark = AmbientField {
+        origin: [3, 3],
+        width: 3,
+        height: 3,
+        tiles: vec![[0; 3]; 9],
+    };
+    let unseen = FogField {
+        origin: [4, 4],
+        width: 1,
+        height: 1,
+        tiles: vec![Visibility::Unseen],
+    };
+    view.lighting = Some(Lighting::default());
+    for level in [0, 1] {
+        view.ambient = [(level, Arc::new(dark.clone()))].into();
+        let lights = scene(&view);
+        assert_eq!(lights.particles().len(), old + new);
+        for one in lights.particles() {
+            let its = i16::from(one.center[1] != 240 * 8);
+            assert_eq!(one.color[0] == 0, its == level, "{level} {one:?}");
+        }
+    }
+    for (level, count) in [(0, [0, new]), (1, [old, 0])] {
+        view.fog = [(level, Arc::new(unseen.clone()))].into();
+        let sees = scene(&view);
+        let low = below(&sees);
+        assert_eq!([low, sees.particles().len() - low], count);
+    }
+}
+
+/// Smoke from under a deck ends there, also once the effect has flown over it.
+#[test]
+fn a_deck_stops_old_smoke_wherever_the_effect_is_now() {
+    let smoke = EmitterSpec {
+        rise: [100.0; 2],
+        ..flames(100.0, 900)
+    };
+    let mut view = bridge(ISOMETRIC);
+    let start = placed(smoke, [4.5, 4.5], 0.0);
+    let stands = scene(&with(&view, [start.clone()])).particles().len();
+    view.clock_millis = 1_001;
+    let over = EffectMove {
+        height: Some(300.0),
+        jump: true,
+        ..to([4.5, 4.5])
+    };
+    let flown = scene(&with(&view, [gone_to(start, over, 1_000)]));
+    let low = flown
+        .particles()
+        .iter()
+        .filter(|one| one.center[1] > 100 * 8);
+    // At most one of them has just been born.
+    let low = low.count();
+    assert!((stands - 2..=stands).contains(&low), "{low} {stands}");
+}
+
+/// Farther than a tile from the feet, or on another level, a flame goes by
+/// the middle of its own tile.
+#[test]
+fn only_flames_near_the_feet_go_by_them() {
+    let mut view = house(ISOMETRIC);
+    view.objects.push(person(900, [4, 4]));
+    let flame = || placed(spot(4.0), [4.7, 4.7], 0.0);
+    assert!(over(&with(&view, [flame()]), 900));
+    let near = to([4.9, 4.9]);
+    let far = to([5.95, 3.9]);
+    let up = EffectMove {
+        level: Some(1),
+        ..near
+    };
+    for (step, is_over) in [(near, false), (far, true), (up, true)] {
+        let view = with(&view, [gone_to(flame(), step, 500)]);
+        assert_eq!(over(&view, 900), is_over, "{step:?}");
+    }
+}
+
+#[test]
+fn effects_draw_by_where_they_are_now() {
+    let mark = |size| EmitterSpec {
+        carried: true,
+        ..spot(size)
+    };
+    let walker = placed(mark(4.0), [4.2, 4.2], 0.0);
+    let other = placed(mark(8.0), [4.5, 4.5], 0.0);
+    let sizes = |walker| {
+        let scene = scene(&with(&field(ISOMETRIC), [walker, other.clone()]));
+        let sizes = scene.particles().iter().map(|one| one.half[0]);
+        sizes.collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(walker.clone()), [16, 32]);
+    assert_eq!(sizes(gone_to(walker, to([4.8, 4.8]), 500)), [32, 16]);
+}
+
+#[test]
+fn still_effects_leave_no_trail() {
+    let torch = placed(flames(100.0, 400), [2.5, 2.5], 0.0);
+    let mut view = with(&field(ISOMETRIC), [gone_to(torch, to([6.5, 6.5]), 900)]);
+    view.effect_style.still = true;
+    let scene = scene(&view);
+    assert!(!scene.particles().is_empty());
+    let there = |one: &tilewright_scene::Particle| one.center[1] == 288 * 8;
+    assert!(scene.particles().iter().all(there));
 }
 
 /// Whoever walks is drawn by the tile. What burns behind the feet stays behind

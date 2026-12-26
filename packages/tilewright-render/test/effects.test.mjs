@@ -281,10 +281,12 @@ test('moves of a frame are one call and one step for each effect', () => {
   const no = Number.NaN;
   world.moveEffect(1, { position: [1.5, 2.5] });
   world.moveEffect(2, { position: [1, 1], height: 5, to: { position: [2, 3] }, level: -1, surface: 4, jump: true });
-  world.moveEffect(2, { position: [3, 4], level: 2, subLayer: -7 }).endEffect(2, 900).endEffect(2, 950);
+  // Clocks may be dates, which need more than 32 bits.
+  const end = 1_700_000_000_900;
+  world.moveEffect(2, { position: [3, 4], level: 2, subLayer: -7 }).endEffect(2, end).endEffect(2, end + 50);
   const sent = [
     ['moveEffects', [1, 1.5, 2.5, no, no, no, no, no, no, no, 0, 2, 3, 4, 5, 2, 3, 0, 2, 0, -7, 1]],
-    ['endEffects', [2], [900]],
+    ['endEffects', [2], [end]],
   ];
   // They wait while the renderer is busy.
   state.fail = new Error('busy: reading back');
@@ -344,8 +346,10 @@ test('a bad place or style changes nothing', () => {
   move({ to: { position: [0] } }, /^to position: /);
   move({ level: 0.5 }, /level/);
   move({ surface: -1 }, /surface/);
+  move({ level: 0, surface: null }, /surface/);
   move({ subLayer: null }, /subLayer/);
   move({ jump: 1 }, /jump/);
+  refused(() => world.endEffect(-1, 5), /effect id/);
   refused(() => world.endEffect(1, -1), /clockMillis/);
   refused(() => world.endEffect(1), /clockMillis/);
   refused(() => world.setEffectStyle({ amount: 1.1 }), /amount/);

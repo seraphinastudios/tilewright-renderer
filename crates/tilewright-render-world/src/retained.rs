@@ -392,8 +392,15 @@ impl RetainedWorld {
                 leaving.extend(effect.over_millis().map(|over| (id, over)));
             }
         }
+        // Nobody remembers an effect that has ended, so it goes with its level
+        // or surface instead of holding on to it.
+        let there = |one: &PlacedEffect| {
+            let (level, surface) = (one.level, (one.level, one.surface));
+            (level == 0 || keeps(&self.settings.levels, &update.levels, &level))
+                && (surface.1 == 0 || keeps(&self.settings.surfaces, &update.surfaces, &surface))
+        };
         leaving.retain(|id, over| {
-            let stays = clock < *over;
+            let stays = clock < *over && effects.get(id).is_some_and(|one| there(one));
             if !stays {
                 effects.remove(id);
             }
@@ -472,6 +479,12 @@ impl RetainedWorld {
             && camera.zoom.to_bits() == last.zoom.to_bits()
             && (camera.width, camera.height) == (last.width, last.height)
     }
+}
+
+/// Whether `key` is still there after `changes`.
+fn keeps<K: Ord, V>(old: &BTreeMap<K, V>, changes: &BTreeMap<K, Option<V>>, key: &K) -> bool {
+    let change = changes.get(key).map(Option::is_some);
+    change.unwrap_or_else(|| old.contains_key(key))
 }
 
 /// `kept` with `changes` applied; unchanged entries are shared.

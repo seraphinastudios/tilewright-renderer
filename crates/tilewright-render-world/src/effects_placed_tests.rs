@@ -244,7 +244,7 @@ fn ground_that_rises_covers_what_is_low_behind_it() {
 }
 
 /// The field with a deck 48 above it on two columns.
-fn bridge(projection: Projection) -> WorldView {
+pub(super) fn bridge(projection: Projection) -> WorldView {
     let mut view = field(projection);
     let deck = HeightField {
         origin: [4, 0],

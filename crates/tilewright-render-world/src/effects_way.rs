@@ -54,10 +54,7 @@ pub struct EffectWay {
     steps: Vec<Step>,
 }
 
-/// Steps closer than this part of the longest life become one.
-const PARTS: u32 = 56;
-
-/// Most steps an effect keeps. Only jump after jump comes near it.
+/// Most steps an effect keeps.
 const MOST_STEPS: usize = 62;
 
 impl EffectWay {
@@ -110,32 +107,28 @@ impl EffectWay {
         jump: bool,
         life: u32,
     ) {
+        // If the clock went back, what came later is forgotten.
+        let last = last.min(clock);
+        let from = self.at(last, from);
         let steps = &mut self.steps;
-        while steps.last().is_some_and(|step| step.clock > clock) {
+        while steps.last().is_some_and(|step| step.clock > last) {
             steps.pop();
         }
-        // It stood there until then. A clock that went back knows nothing of
-        // what came later.
-        let stood = match steps.last() {
-            Some(step) => last <= clock && last > step.clock,
-            None => true,
-        };
         // Every frame makes a copy, which has no room left.
         steps.reserve_exact(2);
-        if stood {
+        // It stood there until then.
+        if steps.last().is_none_or(|step| step.clock < last) {
             steps.push(Step {
-                clock: last.min(clock),
+                clock: last,
                 stand: from,
                 jump: false,
             });
         }
         let jump = jump || (from.level, from.surface) != (to.level, to.surface);
-        if let [.., one, two] = &steps[..] {
-            let twice = one.clock == clock;
-            let near = (1..u64::from(life.div_ceil(PARTS))).contains(&(two.clock - one.clock));
-            if twice || (near && two.clock < clock && !two.jump && !jump) {
-                steps.pop();
-            }
+        if let [.., one, _] = &steps[..]
+            && one.clock == clock
+        {
+            steps.pop();
         }
         steps.push(Step {
             clock,
@@ -144,8 +137,15 @@ impl EffectWay {
         });
         // The last one before the oldest birth is still needed.
         let past = steps.partition_point(|step| step.clock.saturating_add(life.into()) <= clock);
-        let many = steps.len().saturating_sub(MOST_STEPS);
-        steps.drain(..past.saturating_sub(1).max(many));
+        steps.drain(..past.saturating_sub(1));
+        while steps.len() > MOST_STEPS {
+            // The one between the two closest goes: the way there is as good
+            // as straight. Jumps stay, or their flames would be on a line.
+            let closest = (1..steps.len() - 1)
+                .filter(|at| !steps[*at].jump && !steps[at + 1].jump)
+                .min_by_key(|at| steps[at + 1].clock - steps[at - 1].clock);
+            steps.remove(closest.unwrap_or(0));
+        }
     }
 }
 

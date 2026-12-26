@@ -17,6 +17,10 @@ the clock alone. No frame depends on the one before. So any moment can be
 asked for directly, in any order: a timeline can be dragged, a page that was
 hidden catches up at once, and a test repeats to the bit.
 
+Only an effect that [moves in a world](#in-a-world) has a past: where it was
+while its particles were born, and no longer than the longest of them lives. To
+show an earlier moment of it, set it again and send its moves again.
+
 For one emitter at one clock:
 
 1. **Who is alive.** With births at an even pace, particle `i` is born at the
@@ -135,12 +139,14 @@ update.effect_moves.insert(7, step);
   born on the way between.
 - Moves of numbers that the world does not hold do nothing. An effect that is set
   again starts without a past.
-- Flames on a level or a surface that is taken away go with it. A cutaway counts
+- Flames on a level or a surface that is taken away go with it, and so does an
+  effect there that `effect_ends` ended. One that goes on has to be moved or taken
+  away first, or the update is refused. A cutaway counts
   the effect where it is now, and its flames with it.
 - The way is part of the `PlacedEffect`, as `EffectWay`, for as long as its
-  longest particle lives, and in at most 62 steps. Steps closer than 1/56 of
-  that life become one, so flames of 2 seconds may move by a few hundredths of
-  a tile where the way turns sharply. A consumer without a kept world calls
+  longest particle lives, and in at most 62 steps. If there are more, those close
+  together become one, so flames of 2 seconds may move by a few hundredths of a
+  tile where the way turns sharply. A consumer without a kept world calls
   `PlacedEffect::go` itself.
 - If the clock goes back, what came later is forgotten.
 - `still` effects have no trail.
@@ -159,7 +165,9 @@ surface.
 - Whoever walks is drawn by the tile their feet are on. Within one tile of an effect
   that has moved, particles are therefore behind or before its own place instead of the
   middle of the tile. So what burns behind somebody's feet does not flicker over
-  them on the way. Move the effect to the very point the feet are on.
+  them on the way. Move the effect to the very point the feet are on. Where such
+  a particle is between the feet and what stands on a tile right beside theirs, it
+  can be on the wrong side of that: the feet come first.
 - Art over several tiles that draws in [strips](ARCHITECTURE.md) is behind or in
   front strip by strip, each on its own tile. A fire at the rear end of a long
   table is over the table if its rank is higher, and behind somebody who stands

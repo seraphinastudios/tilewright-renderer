@@ -23,14 +23,14 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,268 KB | 477 KB |
-| `full` | WebGPU and WebGL2 | 3,484 KB | 1,254 KB |
+| `webgpu` | WebGPU | 1,312 KB | 492 KB |
+| `full` | WebGPU and WebGL2 | 3,528 KB | 1,269 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 7 KB gzipped) behind `renderReference`. The
-world compiler takes about 240 KB gzipped of each, 17 of them for `shapes` and 35
+world compiler takes about 255 KB gzipped of each, 17 of them for `shapes` and 50
 for effects. The sizes are for the `web` Cargo profile (size-optimised except the
 world compiler, the scene and wgpu crates and the crate that puts figures
 together, link-time optimisation, one codegen unit) without a separate `wasm-opt`
@@ -747,10 +747,10 @@ world.endEffect(1, clock);
   Anything else outside the limits is refused by `setEffect` with the field.
 - `moveEffect(id, { position, height, to, level, surface, subLayer, jump })`
   takes an effect elsewhere at the clock of the next submit. What is left out
-  stays as it was, but `surface` is 0 beside a new `level`. Particles stay where
-  they were born, unless the file has them `carried`. Between two submits the
-  effect goes straight; with `jump: true`, and to another level or surface, it
-  is put there. [More about moving](EFFECTS.md#in-a-world).
+  stays as it was, but `surface` is 0 whenever there is a `level` without one,
+  also the level it is on. Particles stay where they were born, unless the file
+  has them `carried`. Between two submits the effect goes straight; with
+  `jump: true`, and to another level or surface, it is put there. [More about moving](EFFECTS.md#in-a-world).
 - Take `position` from the same fractional point as the `offset` of who carries
   the effect, and `height` for what flies. For a blade, give `position` and `to`
   as its two ends, and let the file's emitters start `"between"`.
@@ -760,7 +760,7 @@ world.endEffect(1, clock);
 - `setEffect` on a number that is in use starts over, without the flames of
   before.
 - `endEffect(id, clockMillis)` ends one softly. The world forgets it after
-  `longestLifeMillis`. `endMillis` in `setEffect` ends one too, but the page takes
+  `longestLifeMillis`, or at once if its level or surface is taken away. `endMillis` in `setEffect` ends one too, but the page takes
   it away.
 - `rank` and `subLayer` settle its order on its own tile, as for objects. The
   `rank` of a person puts it on both sides of them. Large art and floors count
