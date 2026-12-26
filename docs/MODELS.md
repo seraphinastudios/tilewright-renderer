@@ -546,6 +546,7 @@ exist yet. The same input gives the same file on every machine.
 | `named_points` | `name`, `place` in the units and axes of the `.glb`, and `bone` unless it is a still thing |
 | `movements` | Only for a body: `name`, `clip` (the animation in the `.glb`), `stops` if it does not begin again, `stride` in tile sides |
 | `poses_per_second` | Only for a body: 1 to 60, usually 12 |
+| `rest_from` | Not for a still thing: from where [the bones rest](#where-the-bones-rest), `scene` or the name of a node |
 | `ignore_alpha` | `true` if the alpha of `COLOR_0` means nothing |
 
 A surface has these keys. All but the first can be left out:
@@ -579,6 +580,24 @@ What the tool does by itself:
   its beginning. One that stops has its last pose at its end. A clip begins at its
   first key, whatever its time, so a clip of one moment is one pose.
 - Points that are the same become one, and a triangle that has one of them twice goes.
-- If the rest matrices leave out how the nodes above the skeleton turn and move it, as
-  with some models whose z is up, the whole model at rest is turned and moved like that.
 - Weights that miss 1 by less than a hundredth are put right.
+
+### Where the bones rest
+
+A `.glb` says for each bone where it rests, but not from where that counts. For most
+files it is the scene. In others it is a node above the skeleton, for instance one that
+turns a model whose z is up. Then the whole model at rest must be turned and moved as
+that node is.
+
+`rest_from` says which it is: `scene`, or the name of a node that all bones of the skin
+hang on. The tool does what it says, and takes the node as it stands in the file
+without a clip. A node that is itself called `scene` cannot be named.
+
+Without `rest_from` it is the scene, if the file shows that: no node above all bones
+turns or moves anything, or all bones stand in the file as they rest in the scene.
+Otherwise the tool refuses the file and asks for `rest_from`. If all bones stand as they
+rest from a node, it names that node. That is only good advice if the file was saved
+with the model at rest.
+
+A body and its pieces can be saved in different poses. What counts is that each recipe
+says the right thing about its own file.

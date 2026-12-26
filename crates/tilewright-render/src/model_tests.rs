@@ -533,7 +533,10 @@ fn a_recipe_is_strict() {
 
 #[test]
 fn a_recipe_asks_for_no_more_than_a_file_holds() {
-    let cases: [Break; 9] = [
+    let cases: [Break; 11] = [
+        ("\"author\" must be one line", |r| {
+            r["author"] = json!("a".repeat(256));
+        }),
         ("\"levels\" must be a list of at most 3", |r| {
             r["levels"] = json!([["Sleeve"], ["Sleeve"], ["Sleeve"], ["Sleeve"]]);
         }),
@@ -548,6 +551,9 @@ fn a_recipe_asks_for_no_more_than_a_file_holds() {
         }),
         ("\"levels\": \"Sleeve\" is there twice", |r| {
             r["levels"] = json!([["Sleeve", "Sleeve"]]);
+        }),
+        ("\"levels\": \"Sleeve\" is there twice", |r| {
+            r["levels"] = json!([["Sleeve"], ["Sleeve", "Sleeve"]]);
         }),
         ("\"named_points\": \"hand\" is there twice", |r| {
             r["named_points"] = json!(vec![r["named_points"][0].clone(); 2]);
@@ -567,6 +573,10 @@ fn a_recipe_asks_for_no_more_than_a_file_holds() {
     let turns = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, half, half]];
     let long = with_turns(&[[0.0], [60.0]], &turns);
     assert!(made(&arm_recipe(), &long, None).is_ok());
+    let mut recipe = arm_recipe();
+    recipe["author"] = json!("a".repeat(255));
+    let arm = made(&recipe, &long, None).expect("a long name");
+    assert_eq!(arm.author().len(), 255);
     for (words, change) in cases {
         let mut recipe = arm_recipe();
         change(&mut recipe);
@@ -1195,6 +1205,7 @@ fn a_turned_skeleton_moves_as_in_the_glb() {
     recipe["named_points"] = json!([{"name": "hand", "bone": "Bone 3", "place": hand}]);
     let rest = chain_nodes(None);
     let bodies = [false, true].map(|scene| {
+        recipe["rest_from"] = json!(if scene { "scene" } else { "Bone 0" });
         let model = made(&recipe, &chain_file(scene), None).expect("the chain");
         for (number, bone) in model.bones().iter().enumerate() {
             let place = bone.place.map(|part| f32::from(part) / 4_096.0);
@@ -1251,6 +1262,7 @@ fn a_turned_skeleton_moves_as_in_the_glb() {
     piece["looks"] = json!("-z");
     piece["named_points"] = json!([]);
     for (scene, body) in [true, false].into_iter().zip(&bodies) {
+        piece["rest_from"] = json!(if scene { "scene" } else { "Bone 0" });
         made(&piece, &chain_file(scene), Some(body)).expect("a piece");
     }
 }
@@ -1423,4 +1435,283 @@ fn a_minute_may_begin_later() {
         assert_eq!(bend(0), Some(0));
         assert_eq!(bend(last) == Some(23_170), stops);
     }
+}
+
+/// A turn and a move.
+type Stand = ([f64; 4], [f64; 3]);
+
+/// A node "Rig" and three bones in a row, "Bone 1" to "Bone 3", as they rest.
+const REST: [Stand; 4] = [
+    ([-1.0, 0.0, 0.0, 1.0], [0.5, 0.25, -0.5]),
+    ([0.0, 0.0, 0.3, 1.0], [0.1, 0.5, 0.0]),
+    ([0.2, 0.0, 0.0, 1.0], [0.0, 0.7, 0.1]),
+    ([0.0, 0.4, 0.0, 1.0], [0.2, 0.5, 0.0]),
+];
+
+fn stands(nodes: [Stand; 4]) -> Vec<Matrix> {
+    let mut all: Vec<Matrix> = Vec::new();
+    for (turn, shift) in nodes {
+        let own = matrix(turn, shift);
+        all.push(all.last().map_or(own, |above| product(above, &own)));
+    }
+    all
+}
+
+/// The Rig, saved as `saved`. The skin lists some of the nodes, and its matrices
+/// count from a node or from the scene.
+fn rig_file(rest: [Stand; 4], saved: [Stand; 4], bones: &[usize], from: Option<usize>) -> File {
+    let mut file = arm_file();
+    let joints = file.numbers("VEC4", 5_121, false, &[[0.0; 4]; 6]);
+    let weights = file.numbers("VEC4", 5_121, true, &[[255.0, 0.0, 0.0, 0.0]; 6]);
+    let attributes = &mut file.json["meshes"][0]["primitives"][0]["attributes"];
+    attributes["JOINTS_0"] = json!(joints);
+    attributes["WEIGHTS_0"] = json!(weights);
+    let world = stands(rest);
+    let backs: Vec<Vec<f64>> = bones
+        .iter()
+        .map(|bone| {
+            let back = inverse(&world[*bone]);
+            let back = from.map_or(back, |from| product(&back, &world[from]));
+            (0..16).map(|at| back[at % 4][at / 4]).collect()
+        })
+        .collect();
+    let matrices = file.floats("MAT4", &backs);
+    file.json["skins"] = json!([{"joints": bones, "inverseBindMatrices": matrices}]);
+    let node = |(index, (turn, shift)): (usize, Stand)| {
+        let name = ["Rig", "Bone 1", "Bone 2", "Bone 3"][index];
+        let children = if index < 3 { vec![index + 1] } else { vec![] };
+        json!({"name": name, "rotation": long_one(turn), "translation": shift, "children": children})
+    };
+    let mut nodes: Vec<_> = saved.into_iter().enumerate().map(node).collect();
+    nodes.push(json!({"name": "Sleeve", "mesh": 0, "skin": 0}));
+    file.json["nodes"] = json!(nodes);
+    file.json["animations"][0]["channels"] =
+        json!([{"sampler": 0, "target": {"node": 3, "path": "rotation"}}]);
+    file
+}
+
+fn rig_recipe(kind: &str, rest_from: Option<&str>) -> Value {
+    let mut recipe = if kind == "body" {
+        arm_recipe()
+    } else {
+        piece_recipe()
+    };
+    recipe["looks"] = json!("-z");
+    recipe["named_points"] = json!([]);
+    if kind == "body" {
+        recipe["movements"] = json!([{"name": "bend", "clip": "Bend"}]);
+    }
+    if let Some(from) = rest_from {
+        recipe["rest_from"] = json!(from);
+    }
+    recipe
+}
+
+/// Whether the bones of a body rest where they do in `REST`-like nodes.
+fn rests(body: &Model, rest: [Stand; 4], bones: &[usize]) -> bool {
+    let world = stands(rest);
+    body.bones().len() == bones.len()
+        && body.bones().iter().zip(bones).all(|(bone, node)| {
+            let wanted = applied(&world[*node], [0.0; 3]);
+            let near = |(a, b): (&i16, f64)| (f64::from(*a) / 4_096.0 - b).abs() < 0.001;
+            bone.place.iter().zip(wanted).all(near)
+        })
+}
+
+/// `REST` with one bone turned and moved, as a file saved in a pose has it.
+fn posed(rest: [Stand; 4], bone: usize) -> [Stand; 4] {
+    let mut saved = rest;
+    saved[bone] = ([0.5, 0.1, -0.4, 1.0], [0.3, 0.4, 0.2]);
+    saved
+}
+
+const NAMED: &str = "write \"rest_from\": \"Rig\" in the recipe";
+const ASKED: &str = "write \"rest_from\" in the recipe: \"scene\", or";
+
+#[test]
+fn the_rest_of_a_skeleton_is_not_guessed() {
+    let still = [0.0, 0.0, 0.0, 1.0];
+    let refused = |file: &File, words: &str| {
+        let error = made(&rig_recipe("body", None), file, None).expect_err(words);
+        assert!(error.contains(words), "{words}: {error}");
+    };
+    // A node above that turns, one that moves, and one that does both.
+    for rig in [(REST[0].0, [0.0; 3]), (still, REST[0].1), REST[0]] {
+        let mut rest = REST;
+        rest[0] = rig;
+        // In any order, and also if the skin leaves out bones above or between.
+        for bones in [
+            &[1, 2, 3][..],
+            &[3, 1, 2],
+            &[2, 3, 1],
+            &[3],
+            &[2, 3],
+            &[1, 3],
+        ] {
+            let from_rig = rig_file(rest, rest, bones, Some(0));
+            refused(&from_rig, NAMED);
+            let body = made(&rig_recipe("body", Some("Rig")), &from_rig, None).expect("named");
+            assert!(rests(&body, rest, bones), "{bones:?} from the Rig");
+            let from_scene = rig_file(rest, rest, bones, None);
+            for word in [None, Some("scene")] {
+                let body = made(&rig_recipe("body", word), &from_scene, None).expect("a scene");
+                assert!(rests(&body, rest, bones), "{bones:?} from the scene");
+            }
+            // One bone alone that does not agree, whichever it is.
+            for bone in bones.iter().copied().filter(|_| bones.len() > 1) {
+                for from in [Some(0), None] {
+                    let file = rig_file(rest, posed(rest, bone), bones, from);
+                    refused(&file, ASKED);
+                    let word = from.map_or("scene", |_| "Rig");
+                    let body = made(&rig_recipe("body", Some(word)), &file, None).expect(word);
+                    assert!(rests(&body, rest, bones), "{bones:?}, {bone} posed");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_node_above_that_does_nothing_leaves_the_scene() {
+    // The usual file: whatever pose it is saved in, nothing has to be asked.
+    let mut rest = REST;
+    rest[0] = ([0.0, 0.0, 0.0, 1.0], [0.0; 3]);
+    for bone in 1..4 {
+        let file = rig_file(rest, posed(rest, bone), &[1, 2, 3], None);
+        let body = made(&rig_recipe("body", None), &file, None).expect("the usual file");
+        assert!(rests(&body, rest, &[1, 2, 3]));
+    }
+    // Two nodes that undo each other do something to what counts from the first.
+    let quarter = 0.5_f64.sqrt();
+    rest[0].0 = [quarter, 0.0, 0.0, quarter];
+    rest[1] = ([-quarter, 0.0, 0.0, quarter], [0.0; 3]);
+    let file = rig_file(rest, rest, &[2, 3], Some(0));
+    let error = made(&rig_recipe("body", None), &file, None).expect_err("undone");
+    assert!(error.contains(NAMED), "{error}");
+}
+
+#[test]
+fn every_node_above_counts_by_its_size() {
+    let still = [0.0, 0.0, 0.0, 1.0];
+    let refused = |recipe: &Value, file: &File, words: &str| {
+        let error = made(recipe, file, None).expect_err(words);
+        assert!(error.contains(words), "{words}: {error}");
+    };
+    let recipe = rig_recipe("body", None);
+    // The uppermost node does nothing, but the next one does.
+    let mut rest = REST;
+    rest[0] = (still, [0.0; 3]);
+    let named = "write \"rest_from\": \"Bone 1\" in the recipe";
+    refused(&recipe, &rig_file(rest, rest, &[2, 3], Some(1)), named);
+    let file = rig_file(rest, posed(rest, 3), &[2, 3], Some(1));
+    refused(&recipe, &file, ASKED);
+    // About a degree is more than rounding.
+    rest[0] = ([0.0, 0.0, 0.01, 1.0], [0.0; 3]);
+    refused(&recipe, &rig_file(rest, rest, &[1, 2, 3], Some(0)), NAMED);
+    // A move counts in tile sides, not in units of the .glb.
+    rest[0] = (still, [0.05, 0.0, 0.0]);
+    let file = rig_file(rest, rest, &[1, 2, 3], Some(0));
+    refused(&recipe, &file, NAMED);
+    let mut small = recipe;
+    small["scale"] = json!(0.01);
+    made(&small, &file, None).expect("a two-thousandth of a tile side");
+}
+
+#[test]
+fn a_piece_fits_whatever_pose_it_was_saved_in() {
+    let all: &[usize] = &[1, 2, 3];
+    for (from, word) in [(Some(0), "Rig"), (None, "scene")] {
+        let body_at = |saved| {
+            let file = rig_file(REST, saved, all, from);
+            made(&rig_recipe("body", Some(word)), &file, None).expect("a body")
+        };
+        let bodies = [body_at(REST), body_at(posed(REST, 1))];
+        assert_eq!(bodies[0].bones(), bodies[1].bones());
+        for bones in [all, &[3], &[2, 3]] {
+            for (saved, clear) in [(REST, from.is_none()), (posed(REST, 1), false)] {
+                let hat = rig_file(REST, saved, bones, from);
+                for body in &bodies {
+                    let piece = made(&rig_recipe("piece", Some(word)), &hat, Some(body));
+                    piece.expect("a hat").fits(body).expect("fits");
+                }
+                let unsaid = made(&rig_recipe("piece", None), &hat, Some(&bodies[0]));
+                assert_eq!(unsaid.is_ok(), clear, "{bones:?} from {word}: {unsaid:?}");
+                // The wrong word is found out by the places.
+                let other = if from.is_none() { "Rig" } else { "scene" };
+                let wrong = made(&rig_recipe("piece", Some(other)), &hat, Some(&bodies[0]));
+                let error = wrong.expect_err("another place");
+                assert!(
+                    error.contains("than in the body; see \"rest_from\""),
+                    "{error}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rest_from_names_one_node_above_all_bones() {
+    let file = rig_file(REST, REST, &[1, 2, 3], Some(0));
+    let refused = |file: &File, from: Value, words: &str| {
+        let mut recipe = rig_recipe("body", None);
+        recipe["rest_from"] = from;
+        let error = made(&recipe, file, None).expect_err(words);
+        assert!(error.contains(words), "{words}: {error}");
+    };
+    refused(&file, json!("rig"), "node \"rig\" is not in the .glb");
+    refused(&file, json!(""), "\"rest_from\" must be a text");
+    for name in ["Bone 1", "Bone 3", "Sleeve"] {
+        refused(&file, json!(name), "is not above all bones");
+    }
+    // Not in the skin, but only above some of its bones.
+    for bones in [[1, 3], [3, 1]] {
+        let some = rig_file(REST, REST, &bones, Some(0));
+        refused(&some, json!("Bone 2"), "is not above all bones");
+    }
+    let mut twice = file.clone();
+    twice.json["nodes"][4]["name"] = json!("Rig");
+    twice.json["nodes"][4]["mesh"] = Value::Null;
+    twice.push("nodes", json!({"name": "Sleeve", "mesh": 0, "skin": 0}));
+    refused(&twice, json!("Rig"), "is there more than once");
+    // What cannot be written is no advice.
+    let unclear = |file: &File| {
+        let error = made(&rig_recipe("body", None), file, None).expect_err("unclear");
+        assert!(error.contains(ASKED), "{error}");
+    };
+    unclear(&twice);
+    let mut scene = file.clone();
+    scene.json["nodes"][0]["name"] = json!("scene");
+    unclear(&scene);
+    let mut nameless = file;
+    nameless.json["nodes"][0]
+        .as_object_mut()
+        .expect("a node")
+        .remove("name");
+    unclear(&nameless);
+
+    let mut recipe = still_recipe();
+    recipe["rest_from"] = json!("scene");
+    let error = made(&recipe, &still_file(), None).expect_err("a still thing");
+    assert!(error.contains("rest_from"), "{error}");
+}
+
+#[test]
+fn many_names_are_found_at_once() {
+    // Each name of a level is looked up, not searched for.
+    let mut file = still_file();
+    let first = file.json["nodes"].as_array().map_or(0, Vec::len);
+    let mut names = vec!["Chest".to_owned()];
+    for number in 0..40_000 {
+        names.push(format!("Chest {number}"));
+        file.push("nodes", json!({"name": names[number + 1], "mesh": 0}));
+    }
+    assert_eq!(
+        file.json["nodes"].as_array().map(Vec::len),
+        Some(first + 40_000)
+    );
+    let mut recipe = still_recipe();
+    recipe["levels"] = json!([names]);
+    let start = std::time::Instant::now();
+    made(&recipe, &file, None).expect("many");
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }

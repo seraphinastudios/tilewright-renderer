@@ -30,6 +30,8 @@ use tilewright_render_resources::{
 /// Most nodes of a `.glb` that are bones or above one. Each has a place in each pose.
 const MAXIMUM_BONE_NODES: usize = 1_024;
 const FORMAT: &str = "tilewright.model-recipe/1";
+/// What `rest_from` says if the rest matrices count from no node.
+const SCENE: &str = "scene";
 const MAXIMUM_RECIPE_BYTES: u64 = 1024 * 1024;
 /// Poses a second, unless the recipe says otherwise.
 const USUAL_RATE: u8 = 12;
@@ -83,6 +85,8 @@ struct Recipe {
     grid: u8,
     rate: u8,
     ignore_alpha: bool,
+    /// From where the rest matrices count, if the recipe says so.
+    rest_from: Option<String>,
     levels: Vec<Vec<String>>,
     /// With the name of the material.
     surfaces: Vec<(String, ModelSurface)>,
@@ -215,8 +219,8 @@ impl Recipe {
         ];
         match kind {
             ModelKind::Still => known.push("grid"),
-            ModelKind::Body => known.extend(["movements", "poses_per_second"]),
-            ModelKind::Piece => {}
+            ModelKind::Body => known.extend(["rest_from", "movements", "poses_per_second"]),
+            ModelKind::Piece => known.push("rest_from"),
         }
         reject_unknown(recipe, &known, "recipe")?;
         let scale = number(field(recipe, "scale", "recipe")?, "recipe: \"scale\"")?;
@@ -256,6 +260,9 @@ impl Recipe {
             )?,
             rate: small(recipe, "poses_per_second", USUAL_RATE, 1, 60, "recipe")?,
             ignore_alpha: flag(recipe, "ignore_alpha", "recipe")?,
+            rest_from: optional(recipe, "rest_from")
+                .map(|_| text(recipe, "rest_from", "recipe"))
+                .transpose()?,
             levels: levels.iter().map(read_level).collect::<Result<_>>()?,
             surfaces: read_surfaces(list(recipe, "surfaces", MAXIMUM_MODEL_SURFACES)?)?,
             points: list(recipe, "named_points", MAXIMUM_NAMED_POINTS)?
@@ -634,7 +641,7 @@ impl<'a> Maker<'a> {
         };
         if recipe.kind != ModelKind::Still {
             maker.read_joints()?;
-            maker.base = maker.base();
+            maker.base = maker.base()?;
             let out = maker.base.back();
             for joint in &mut maker.joints {
                 joint.back = joint.back.after(out);
@@ -722,31 +729,72 @@ impl<'a> Maker<'a> {
         at
     }
 
-    /// Where the nodes above the skeleton put it, if the rest matrices leave that
-    /// out. A z-up skeleton under a node that turns it upright is such a one.
-    fn base(&self) -> Place {
-        let mut top = None;
-        let mut next = self.joints.first().map(|joint| joint.node);
-        while let Some(index) = next {
-            next = self.nodes[index].parent;
-            if self.joints.iter().any(|joint| joint.node == index) {
-                top = next;
-            }
+    /// The nodes that all bones hang on, the nearest first.
+    fn above_all(&self) -> Vec<usize> {
+        let ways = self.joints.iter().map(|joint| {
+            let above = |node: &usize| self.nodes[*node].parent;
+            std::iter::successors(above(&joint.node), above)
+        });
+        let mut bones = HashMap::new();
+        for node in ways.clone().flatten() {
+            *bones.entry(node).or_insert(0) += 1;
         }
-        let base = top.map_or(UNMOVED, |top| self.at_rest(top));
+        let first = ways.take(1).flatten();
+        first
+            .filter(|node| bones.get(node) == Some(&self.joints.len()))
+            .collect()
+    }
+
+    /// From where the rest matrices count: a node above all bones, or the scene.
+    /// The recipe says so. Without its word it is the scene, if the file shows that.
+    fn base(&self) -> Result<Place> {
+        let above = self.above_all();
+        let names = by_name(self.glb.list("nodes")?, |_| true);
+        match self.recipe.rest_from.as_deref() {
+            Some(SCENE) => return Ok(UNMOVED),
+            Some(name) => {
+                let context = format!("recipe: \"rest_from\": node \"{name}\"");
+                return match names.get(name) {
+                    None => Err(format!("{context} is not in the .glb")),
+                    Some(Some(node)) if above.contains(node) => Ok(self.at_rest(*node)),
+                    Some(Some(_)) => Err(format!("{context} is not above all bones")),
+                    Some(None) => Err(format!("{context} is there more than once")),
+                };
+            }
+            None => {}
+        }
         let same = |place: Place| {
             let far = |part: f64| part.abs() > 1e-3;
             !place.turn[..3].iter().any(|part| far(*part))
                 && !place.shift.iter().any(|part| far(part * self.recipe.scale))
         };
-        let leaves_out = |joint: &Joint| {
-            let moved = self.at_rest(joint.node).after(joint.back);
-            same(base.back().after(moved))
-        };
-        if same(base) || !self.joints.iter().all(leaves_out) {
-            return UNMOVED;
+        let saved: Vec<Place> = self
+            .joints
+            .iter()
+            .map(|joint| self.at_rest(joint.node).after(joint.back))
+            .collect();
+        let agrees = |base: Place| saved.iter().all(|bone| same(base.back().after(*bone)));
+        if above.iter().all(|node| same(self.at_rest(*node))) || agrees(UNMOVED) {
+            return Ok(UNMOVED);
         }
-        base
+        // Good for a word of advice, but not sure: the file may be saved in a pose.
+        for node in above {
+            if agrees(self.at_rest(node))
+                && let Ok(name) = self.glb.name("nodes", node)
+                && name != SCENE
+                && names.get(name) == Some(&Some(node))
+            {
+                return Err(format!(
+                    "the .glb does not say for sure from where its bones rest; if it was saved with \
+                     the model at rest, write \"rest_from\": \"{name}\" in the recipe"
+                ));
+            }
+        }
+        Err(
+            "the .glb does not show from where its bones rest; write \"rest_from\" in the recipe: \
+             \"scene\", or the name of a node above all bones"
+                .to_owned(),
+        )
     }
 
     /// A body's bones are those of the skin. A piece's are found in the body by
@@ -768,7 +816,9 @@ impl<'a> Maker<'a> {
             if let Some((_, bone)) = found {
                 let same = |(a, b): (&i16, &i16)| a.abs_diff(*b) <= 1;
                 if !bone.place.iter().zip(&rest).all(same) {
-                    return Err(format!("{context} rests at another place than in the body"));
+                    return Err(format!(
+                        "{context} rests at another place than in the body; see \"rest_from\""
+                    ));
                 }
             }
             self.numbers.push(found.map(|(number, _)| number));
@@ -801,12 +851,13 @@ impl<'a> Maker<'a> {
 
     fn shapes(&mut self) -> Result<()> {
         let mut used = vec![false; self.recipe.surfaces.len()];
+        let nodes = by_name(self.glb.list("nodes")?, |node| node.get("mesh").is_some());
         for names in &self.recipe.levels {
             let first = self.parts.points.len();
             let mut corners = vec![Vec::new(); used.len()];
             let mut known = HashMap::new();
             for name in names {
-                self.mesh(name, &mut known, &mut corners)?;
+                self.mesh(name, &nodes, &mut known, &mut corners)?;
             }
             let all = self.parts.corners.len() + corners.iter().map(Vec::len).sum::<usize>();
             if all > 3 * MAXIMUM_MODEL_TRIANGLES {
@@ -841,20 +892,17 @@ impl<'a> Maker<'a> {
     fn mesh(
         &mut self,
         name: &str,
+        nodes: &HashMap<&str, Option<usize>>,
         known: &mut HashMap<(ModelPoint, Option<PointWeights>), u16>,
         corners: &mut [Vec<u16>],
     ) -> Result<()> {
         let context = format!("mesh \"{name}\"");
-        let nodes = self.glb.list("nodes")?;
-        let mut found = (0..nodes.len()).filter(|index| {
-            nodes[*index].get("mesh").is_some()
-                && nodes[*index].get("name").and_then(Value::as_str) == Some(name)
-        });
-        let index = match (found.next(), found.next()) {
-            (Some(index), None) => index,
-            (None, _) => return Err(format!("the .glb has no {context}")),
-            _ => return Err(format!("the .glb has more than one {context}")),
+        let index = match nodes.get(name) {
+            Some(Some(index)) => *index,
+            None => return Err(format!("the .glb has no {context}")),
+            Some(None) => return Err(format!("the .glb has more than one {context}")),
         };
+        let nodes = self.glb.list("nodes")?;
         let node = as_object(&nodes[index], &context)?;
         // A mesh on bones is placed by them and not by its own node.
         let (at, scale) = if self.recipe.kind == ModelKind::Still {
@@ -1331,6 +1379,19 @@ impl<'a> Maker<'a> {
             steps,
         })
     }
+}
+
+/// The numbers of the nodes that count, by their names; `None` for a name that is
+/// there twice.
+fn by_name(nodes: &[Value], counts: fn(&Value) -> bool) -> HashMap<&str, Option<usize>> {
+    let mut names = HashMap::new();
+    for (index, node) in nodes.iter().enumerate().filter(|(_, node)| counts(node)) {
+        if let Some(name) = node.get("name").and_then(Value::as_str) {
+            let found = names.entry(name).or_insert(Some(index));
+            *found = found.filter(|first| *first == index);
+        }
+    }
+    names
 }
 
 struct Shape {
