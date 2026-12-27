@@ -175,6 +175,22 @@ fn a_fire_on_a_bed_shows_over_it_on_both_of_its_tiles() {
     }
 }
 
+/// The strip that is under such a fire on the screen draws at the front of the
+/// house, much further ahead than anything else that matters for the fire.
+#[test]
+fn a_fire_at_the_rear_of_a_huge_house_is_over_it_by_rank() {
+    let mut view = among([art([30, 30], [1_440, 1_000])]);
+    view.camera.center = [-20.0; 2];
+    for (layer_rank, shows) in [(2, false), (4, true)] {
+        let fire = PlacedEffect {
+            layer_rank,
+            ..placed(spot(6.0), [-24.5, -24.5], 4.0)
+        };
+        let [before, after] = around(&with(&view, [fire]), ART);
+        assert_eq!([before > 0, after > 0], [shows, !shows], "{layer_rank}");
+    }
+}
+
 /// A floor 48 px above the tiles from [3, 3] to [5, 5], which cuts what
 /// stands under it.
 fn floored(objects: impl IntoIterator<Item = WorldObject>) -> WorldView {
