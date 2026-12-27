@@ -142,9 +142,11 @@ async function groundPictures(renderer, textures) {
   // At dusk, with something on all of it but the water, half of it brighter than white.
   world.setLighting({ ambient: [0.5, 0.5, 0.6] });
   world.setCoverKinds({ meadow: {} });
+  const lying = new Set();
   for (let id = 1; id <= 214; id += 1) {
     const [x, y] = [(id - 1) % 10, Math.floor((id - 1) / 10)];
     if (id > 200 || (id <= 100 && !(x >= 4 && y >= 6))) {
+      lying.add(id);
       world.update(id, { cover: 'meadow' });
     }
   }
@@ -160,20 +162,23 @@ async function groundPictures(renderer, textures) {
   const { frame: closed } = await lain([{ least: 255, most: 255 }]);
   world.setGroundPicture(1, { texture: textures.get(107), tile: [96, 48], tint: [0.5, 0.5, 2] });
   const { frame: other } = await lain([{ least: 255, most: 255 }]);
+  // The water stays bare, and shows the tint.
+  const apart = (one, two) => pixelsApart(one.rgba, two.rgba, (index) => lying.has(closed.semanticIds[index]));
   result.covered = {
     ...covered,
-    lies: pixelsApart(thin.rgba, bare.rgba),
-    closes: pixelsApart(closed.rgba, bare.rgba),
-    tinted: pixelsApart(other.rgba, closed.rgba),
+    lies: apart(thin, bare),
+    closes: apart(closed, bare),
+    tinted: apart(other, closed),
   };
   return result;
 }
 
-/** How many pixels of two pictures differ. */
-function pixelsApart(one, other) {
+/** How many of the pixels that `counts` names differ between two pictures. */
+function pixelsApart(one, other, counts) {
   let count = 0;
   for (let index = 0; index < one.length; index += 4) {
-    count += [0, 1, 2].some((channel) => one[index + channel] !== other[index + channel]) ? 1 : 0;
+    const differs = [0, 1, 2].some((channel) => one[index + channel] !== other[index + channel]);
+    count += differs && counts(index / 4) ? 1 : 0;
   }
   return count;
 }
