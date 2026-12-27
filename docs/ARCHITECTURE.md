@@ -159,8 +159,11 @@ walk do, the kept order is repaired: their draws, and those of ground beside
 their old and new places, are taken out and put in anew (`repair.rs`). Any other
 change works the whole order out again. What an object cut into pieces counts
 towards the limits is kept until more than its looks change, or the floors that
-cut it, or the heights, levels, surfaces, stretch, slope light, ground ranks,
-projection, zoom or viewport size, or light begins or ends. Objects count as listed in ascending
+cut it, or the heights within two tiles of it on its own surface, or a level or
+surface comes, goes or is raised, or the stretch, slope light, ground ranks,
+projection, zoom or viewport size change, or light begins or ends. Heights that
+are sent again are compared tile by tile of the world, wherever the field that
+holds them begins (`differences.rs`). Objects count as listed in ascending
 semantic ID, so a scene never depends on the order of earlier updates.
 
 A camera on a whole pixel moves all it sees by whole pixels. For such a camera

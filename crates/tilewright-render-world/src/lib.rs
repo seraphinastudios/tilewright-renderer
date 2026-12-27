@@ -9,6 +9,7 @@
 //! top-down), terrain stretching, draw order, animation frame selection and
 //! object effects, and produces textured quads for any renderer backend.
 
+mod differences;
 mod effects;
 mod effects_placed;
 mod effects_way;

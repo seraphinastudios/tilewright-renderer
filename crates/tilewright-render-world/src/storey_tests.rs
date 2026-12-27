@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     repair::{MOST, REPAIRED, keeps_place},
-    storeys::Charges,
+    storeys::{CHARGED, Charges},
 };
 use std::sync::Arc;
 use tilewright_scene::{MAXIMUM_SCENE_TEXTURES, Quad, Sampling, SceneLimits, SemanticId};
@@ -2125,6 +2125,137 @@ fn other_looks_keep_the_order() {
 
 /// Ground, floors and roofs that fade cut and hide more or less of others,
 /// which counts towards the limits.
+/// The same ground in another window of the world, with a few new heights in
+/// it. It covers all that [`crowd`] puts on it.
+fn window(numbers: &mut Numbers, last: &HeightField, step: i32) -> HeightField {
+    let mut near = |from: i64| from + i64::from(numbers.below(4));
+    let (first, end) = ([near(-3), near(-3)], [near(7), near(7)]);
+    let size = [0, 1].map(|axis| u32::try_from(end[axis] - first[axis]).unwrap());
+    let tiles = (first[1]..end[1]).flat_map(|y| (first[0]..end[0]).map(move |x| [x, y]));
+    let heights: Vec<_> = tiles
+        .map(|[x, y]| {
+            let edge = last.get(x, y).is_none();
+            // Where nothing lies there may be holes.
+            let bare = ![x, y].iter().all(|side| (0..7).contains(side));
+            if bare && edge && numbers.one_in(3) {
+                return None;
+            }
+            let other = edge || numbers.one_in(40);
+            let height = last.get(x, y).filter(|_| !other);
+            Some(height.unwrap_or(step * i32::try_from(numbers.below(5)).unwrap()))
+        })
+        .collect();
+    field(first, size[0], size[1], &heights)
+}
+
+#[test]
+fn ground_that_changes_leaves_the_charges_elsewhere() {
+    let mut numbers = Numbers(43);
+    let [mut charged, mut all] = [0, 0];
+    for town in 0..40 {
+        let mut start = crowd(&mut numbers, false, false);
+        start.stretch.linked_corners = town % 2 == 0;
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        let mut first = all_of(&start);
+        first.stretch = Some(start.stretch);
+        world.frame(first, start.camera, 0).unwrap();
+        for frame in 0..60 {
+            let mut update = WorldUpdate::default();
+            let view = world.view();
+            if numbers.one_in(2) {
+                update.heights = Some(window(&mut numbers, &view.heights, 5));
+            }
+            if numbers.one_in(2) {
+                let deck = window(&mut numbers, &view.surfaces[&(0, 1)], 3);
+                update.surfaces.insert((0, 1), Some(Arc::new(deck)));
+            }
+            let level = &view.levels[&1];
+            // Now and then the storey itself moves.
+            let raised = i32::from(numbers.one_in(30));
+            if raised > 0 || numbers.one_in(3) {
+                let next = Level {
+                    elevation: level.elevation + raised,
+                    heights: window(&mut numbers, &level.heights, 4),
+                };
+                update.levels.insert(1, Some(Arc::new(next)));
+            }
+            let known = &view.objects[numbers.below(view.objects.len() as u32) as usize];
+            if numbers.one_in(3) {
+                update.remove(known.semantic_id);
+            } else if known.anchor == Anchor::Standing {
+                update.put(step(&mut numbers, start.camera.projection, known));
+            }
+            let what = format!("{town}, {frame}");
+            let before = CHARGED.get();
+            let scene = world.frame(update, start.camera, 0).unwrap();
+            if raised == 0 {
+                charged += CHARGED.get() - before;
+            }
+            let before = CHARGED.get();
+            let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+            if raised == 0 {
+                all += CHARGED.get() - before;
+            }
+            assert!(scene == fresh, "{what}");
+            assert_charged_afresh(&world, &what);
+        }
+    }
+    assert!(charged > 1_000 && charged * 2 < all, "{charged} of {all}");
+}
+
+/// Art draws twice only where no level or surface lies above its own.
+#[test]
+fn a_storey_that_comes_or_goes_charges_art_that_draws_twice() {
+    let wide = WorldObject {
+        double_draw: true,
+        footprint: [3, 2],
+        ..art(200, 100)
+    };
+    let mut view = view(vec![wide]);
+    let (level, surface) = (view.levels[&1].clone(), view.surfaces[&(0, 1)].clone());
+    view.levels.clear();
+    view.surfaces.clear();
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    world.frame(all_of(&view), view.camera, 0).unwrap();
+    let alone = world.charges().clone();
+    let there = |on: bool| on.then(|| surface.clone());
+    let changes = [true, false].map(|on| WorldUpdate {
+        surfaces: [((0, 1), there(on))].into(),
+        ..WorldUpdate::default()
+    });
+    let raised = |on: bool| on.then(|| level.clone());
+    let levels = [true, false].map(|on| WorldUpdate {
+        levels: [(1, raised(on))].into(),
+        ..WorldUpdate::default()
+    });
+    for (step, update) in changes.into_iter().chain(levels).enumerate() {
+        let scene = world.frame(update, view.camera, 0).unwrap();
+        let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+        assert!(scene == fresh, "{step}");
+        assert_charged_afresh(&world, &format!("{step}"));
+        assert_eq!(*world.charges() == alone, step % 2 == 1, "{step}");
+    }
+}
+
+/// What a world is cleared of is no longer there, however it is put again.
+#[test]
+fn a_cleared_world_takes_the_same_objects_again() {
+    let mut numbers = Numbers(47);
+    let start = crowd(&mut numbers, false, false);
+    let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+    world.frame(all_of(&start), start.camera, 0).unwrap();
+    let mut again = WorldUpdate {
+        clear: true,
+        ..WorldUpdate::default()
+    };
+    let kept = start.objects.iter().step_by(2);
+    kept.clone().for_each(|object| again.put(object.clone()));
+    let scene = world.frame(again, start.camera, 0).unwrap();
+    assert_eq!(world.view().objects.len(), kept.len());
+    let fresh = compile(&world.view(), SceneLimits::default());
+    assert!(scene == fresh.unwrap(), "the same objects");
+}
+
 #[test]
 fn other_looks_are_refused_like_a_new_world() {
     let mut numbers = Numbers(41);

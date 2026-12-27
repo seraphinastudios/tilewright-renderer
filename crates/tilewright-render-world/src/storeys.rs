@@ -186,6 +186,12 @@ impl Charge {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many objects in pieces were charged, for tests to know what is kept.
+    pub(crate) static CHARGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Kept {
     id: SemanticId,
@@ -200,9 +206,10 @@ struct Kept {
 /// - the floors that cut it: per tile along its front, whether one is drawn and
 ///   the heights of its edge. An entry holds them, and counts only for the same;
 ///   which floor it is, and why another is not drawn, does not matter,
-/// - the heights, levels and surfaces, how heights and slopes draw, the
-///   projection, the zoom, the size of the view and whether there is light, but
-///   not which: all of a view that
+/// - the heights near the object on its own surface,
+/// - which levels and surfaces there are, how high the levels lie, how heights
+///   and slopes draw, the projection, the zoom, the size of the view and
+///   whether there is light, but not which: all of a view that
 ///   [`RetainedWorld::frame`](crate::RetainedWorld::frame) compares before it
 ///   lends these, and
 /// - the limits, which a kept world never changes.
@@ -211,9 +218,10 @@ struct Kept {
 /// opacity of the object or whether it is in view: whether a view compiles must
 /// not depend on those.
 ///
-/// [`Self::forget`] drops those of objects that change, [`Projector::charges`]
-/// those of objects that are gone or no longer in pieces or cut elsewhere, a
-/// change to the rest all of them, and so does a refused frame.
+/// [`Self::forget`] drops those of objects that change or whose ground does,
+/// [`Projector::charges`] those of objects that are gone or no longer in pieces
+/// or cut elsewhere, a change to the rest all of them, and so does a refused
+/// frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Charges(Vec<Kept>);
 
@@ -695,6 +703,8 @@ impl Projector {
             let entry = if let Some(same) = same {
                 same
             } else {
+                #[cfg(test)]
+                CHARGED.with(|count| count.set(count.get() + 1));
                 Kept {
                     id,
                     edges: heights(sides).collect(),
