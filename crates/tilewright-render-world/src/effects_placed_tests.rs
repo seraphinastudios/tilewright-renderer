@@ -253,6 +253,47 @@ fn ground_that_rises_covers_what_is_low_behind_it() {
     assert!(over(&pool, ground_id([5, 4])) && !over(&pool, ground_id([6, 4])));
 }
 
+#[test]
+fn a_particle_that_comes_over_higher_ground_goes_no_farther_than_on_it() {
+    let mut view = field(ISOMETRIC);
+    view.stretch = Stretch {
+        rule: CornerRule::Max,
+        cliff_threshold: Some(12),
+        ..Stretch::default()
+    };
+    view.heights = HeightField {
+        origin: [0, 0],
+        width: 9,
+        height: 9,
+        heights: (0..81)
+            .map(|at| Some(if at % 9 >= 5 { 40 } else { 0 }))
+            .collect(),
+    };
+    let moved = EmitterSpec {
+        out: [1.0; 2],
+        aim: Some(Aim {
+            toward: [1.0, 0.0],
+            spread: 0.0,
+        }),
+        ..spot(8.0)
+    };
+    // A second later it is a tile on, 40 under the ground there.
+    let view = with(&view, [placed(moved, [4.5, 4.5], 0.0)]);
+    assert!(over(&view, ground_id([5, 4])) && !over(&view, ground_id([6, 6])));
+}
+
+#[test]
+fn effects_a_million_tiles_apart_need_no_room_for_all_between() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let mut view = field(projection);
+        view.camera.center = [500_000.0; 2];
+        view.camera.zoom = 0.000_01;
+        let both = [[1.5; 2], [999_998.5; 2]].map(|tile| placed(spot(8.0), tile, 0.0));
+        let count = scene(&with(&view, both)).particles().len();
+        assert_eq!(count, 2, "{projection:?}");
+    }
+}
+
 /// The field with a deck 48 above it on two columns.
 pub(super) fn bridge(projection: Projection) -> WorldView {
     let mut view = field(projection);

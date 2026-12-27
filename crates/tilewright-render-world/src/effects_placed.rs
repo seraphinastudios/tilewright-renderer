@@ -1060,8 +1060,8 @@ const ROWS: usize = 8;
 const MOST_TILES: i64 = 4_096;
 
 /// How many tiles an [`Area`] numbers at most, and how many more for each
-/// particle.
-const CELLS: [usize; 2] = [4_096, 16];
+/// particle and each draw.
+const CELLS: [usize; 2] = [1_024, 4];
 
 #[cfg(test)]
 thread_local! {
@@ -1078,11 +1078,12 @@ struct Area {
 }
 
 impl Area {
-    /// The tiles from the first to the last around this many particles. If these
-    /// are few and far apart, searching takes less time, and it numbers none.
-    fn new(first: [i64; 2], last: [i64; 2], particles: usize) -> Self {
+    /// The tiles from the first to the last, with this many particles and draws.
+    /// If these are few and far apart, searching takes less time, and it numbers
+    /// none.
+    fn new(first: [i64; 2], last: [i64; 2], count: usize) -> Self {
         let size = [0, 1].map(|axis| last[axis] - first[axis] + 1);
-        let most = CELLS[0].saturating_add(CELLS[1].saturating_mul(particles));
+        let most = CELLS[0].saturating_add(CELLS[1].saturating_mul(count));
         let cells = usize::try_from(size[0].saturating_mul(size[1]));
         let few = cells.is_ok_and(|cells| cells <= most);
         #[cfg(test)]
@@ -1105,23 +1106,24 @@ impl Area {
 
     /// Sorts draws, which come in their order, by their tiles: those on each tile
     /// of the area in turn, and then all others. Also gives where each of these
-    /// begins, and the end.
+    /// begins.
     fn sort(&self, draws: &[([i64; 2], u32)]) -> (Vec<([i64; 2], u32)>, Vec<u32>) {
         let others = self.cells();
         let cell = |tile| self.cell(tile).unwrap_or(others);
-        let mut starts = vec![0; others + 2];
+        let mut starts = vec![0; others + 1];
         for (tile, _) in draws {
-            starts[cell(*tile) + 1] += 1;
+            starts[cell(*tile)] += 1;
         }
-        for cell in 0..=others {
-            starts[cell + 1] += starts[cell];
+        let mut end = 0;
+        for start in &mut starts {
+            end += *start;
+            *start = end;
         }
-        let mut next = starts.clone();
         let mut places = vec![([0; 2], 0); draws.len()];
-        for draw in draws {
-            let next = &mut next[cell(draw.0)];
-            places[*next as usize] = *draw;
-            *next += 1;
+        for draw in draws.iter().rev() {
+            let start = &mut starts[cell(draw.0)];
+            *start -= 1;
+            places[*start as usize] = *draw;
         }
         let (inside, outside) = places.split_at_mut(starts[others] as usize);
         debug_assert!(inside.is_sorted(), "the draws came in another order");
@@ -1351,7 +1353,7 @@ impl<'view> Around<'view> {
                 places.extend(tiles.filter(|tile| *tile != own).map(|tile| (tile, index)));
             }
         }
-        let area = Area::new(first, last, found.len());
+        let area = Area::new(first, last, found.len() + places.len());
         let (places, starts) = area.sort(&places);
         let corners = places.iter().map(|_| OnceCell::new()).collect();
         Self {
