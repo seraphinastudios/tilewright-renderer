@@ -213,11 +213,12 @@ mod tests {
     use tilewright_render_testkit::{
         FakeResourceProvider, ReferenceRenderer, atlas_provider, atlas_scene, contact_world_scene,
         effects_world_scene, facing_world_scene, fog_world_scene, graded_bloom_world_scene,
-        large_art_world_scene, levels_world_scene, lit_show_through_world_scene,
-        lit_water_world_scene, moving_effects_world_scene, offscreen_target, particles_scene,
-        relief_provider, relief_scene, shared_ui_provider, shared_ui_scene, smooth_world_scene,
-        storey_cut_world_scene, storeys_world_scene, synthetic_provider, synthetic_scene,
-        terrain_world_scene, texture_envelope, with_quads, world_provider,
+        hidden_line_scenes, large_art_world_scene, levels_world_scene,
+        lit_show_through_world_scene, lit_water_world_scene, moving_effects_world_scene,
+        offscreen_target, particles_scene, relief_provider, relief_scene, shared_ui_provider,
+        shared_ui_scene, smooth_world_scene, storey_cut_world_scene, storeys_world_scene,
+        synthetic_provider, synthetic_scene, terrain_world_scene, texture_envelope, with_quads,
+        world_provider,
     };
     use tilewright_scene::{
         Bloom, Layer, Particle, ParticleRun, ParticleShape, Quad, ResourceId, Sampling,
@@ -352,6 +353,11 @@ mod tests {
             ("shapes 3", smooth_world_scene(256, 192, 3.0, true)),
         ] {
             compare(name, &scene.unwrap(), &world);
+        }
+        let (people, scenes) = hidden_line_scenes().unwrap();
+        // Some of each kind, with every zoom and sampling among them.
+        for (name, scene) in scenes.into_iter().step_by(3) {
+            compare(&name, &scene, &people);
         }
         compare(
             "particles",

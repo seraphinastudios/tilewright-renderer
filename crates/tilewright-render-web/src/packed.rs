@@ -189,6 +189,7 @@ fn decode_quad(record: &[u8]) -> Result<Quad, DecodeError> {
         water: None,
         relief: None,
         reveal: tilewright_scene::Reveal::None,
+        line: None,
         pickable: flags & FLAG_PICKABLE != 0,
         sampling: if flags & FLAG_LINEAR == 0 {
             Sampling::Nearest
@@ -315,6 +316,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: false,
             sampling: Sampling::Linear,
             layer: Layer::Effect,
@@ -335,6 +337,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::Interface,

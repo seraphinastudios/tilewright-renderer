@@ -113,6 +113,13 @@ impl Land {
         thing.double_draw = dice.one_in(6);
         thing.underfoot = dice.one_in(8);
         thing.show_through = dice.pick(&[0.0, 0.0, 0.4]);
+        thing.hides = !dice.one_in(8);
+        if thing.show_through == 0.0 && dice.one_in(3) {
+            thing.hidden_line = Some(super::HiddenLine {
+                inner: [0.0, 0.0, 0.0, 0.5],
+                ..super::HiddenLine::default()
+            });
+        }
         if dice.one_in(4) {
             thing.rotation_degrees = dice.roll(360) as f32;
         }

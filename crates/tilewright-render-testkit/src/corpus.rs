@@ -45,6 +45,7 @@ mod tests {
             "world-grade",
             "world-round-fog",
             "world-show-through",
+            "world-hidden-line",
             "world-faces",
             "world-shapes",
             "world-facing",

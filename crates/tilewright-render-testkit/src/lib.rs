@@ -11,6 +11,7 @@ mod effects;
 mod figure_worlds;
 #[cfg(test)]
 mod ground_first;
+mod hidden_line;
 mod large_art;
 mod large_seams;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub use crowd::{
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
 };
 pub use effects::{effects_world_scene, moving_effects_world_scene};
+pub use hidden_line::{NamedScenes, hidden_line_scenes, hidden_line_world_scene};
 pub use large_art::large_art_world_scene;
 pub use large_seams::{SeamCase, seam_cases};
 pub use models::{
@@ -76,12 +78,12 @@ use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_SAMPLES,
     MAXIMUM_SCENE_TEXTURES, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
     SMOOTH_SAMPLES, Surface, add_working_set_bytes, bloom_rgba8, for_each_relief_pixel,
-    frame_in_image, glow_rgba8, grade_rgba8, light_quad_rgba8, quad_frame, quad_texel, relief_bend,
-    relief_lean, relief_part, sample_light, shade_quad_rgba8, vignette_rgba8,
+    frame_in_image, glow_rgba8, grade_rgba8, light_quad_rgba8, line_rgba8, quad_frame, quad_texel,
+    relief_bend, relief_lean, relief_part, sample_light, shade_quad_rgba8, vignette_rgba8,
 };
 use tilewright_scene::{
-    Digest256, Layer, LightField, Quad, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle,
-    SceneLimits, SemanticId, Sprite, TextureIdentity, TextureRect, Viewport,
+    Digest256, EdgeLine, Layer, LightField, Quad, QuadRelief, ResourceId, Reveal, Sampling,
+    SceneBundle, SceneLimits, SemanticId, Sprite, TextureIdentity, TextureRect, Viewport,
 };
 
 /// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
@@ -344,6 +346,7 @@ impl Renderer for ReferenceRenderer {
                 relief: relief
                     .as_ref()
                     .map(|(relief, map, part)| (*relief, map.as_ref(), *part)),
+                line: request.scene.line_of(quad),
                 field: request.scene.light().map(Arc::as_ref),
                 clock_millis: request.scene.clock_millis(),
             };
@@ -428,12 +431,37 @@ struct QuadArt<'a> {
     image: &'a Rgba8Image,
     frame: TextureRect,
     relief: Option<(&'a QuadRelief, &'a Rgba8Image, TextureRect)>,
+    line: Option<&'a EdgeLine>,
     field: Option<&'a LightField>,
     clock_millis: u64,
 }
 
 impl QuadArt<'_> {
-    /// Its colour at a texture coordinate and what its corners give there.
+    /// What it draws at a texture coordinate: its colour and what its corners
+    /// give there, or `None` for nothing, which leaves marks alone.
+    fn drawn(&self, u: f32, v: f32, surface: Surface) -> Option<[u8; 4]> {
+        let Some(line) = self.line else {
+            let color = self.color(u, v, surface);
+            return (color[3] != 0).then_some(color);
+        };
+        let light = self
+            .quad
+            .light
+            .zip(self.field)
+            .map_or([1.0, 1.0, 1.0, 0.0], |(light, field)| {
+                sample_light(field, &light, surface.light)
+            });
+        line_rgba8(
+            self.image,
+            self.frame,
+            u,
+            v,
+            line,
+            light,
+            self.quad.sampling,
+        )
+    }
+
     fn color(&self, u: f32, v: f32, surface: Surface) -> [u8; 4] {
         let (quad, image, frame) = (self.quad, self.image, self.frame);
         if let Some(glow) = quad.glow {
@@ -467,8 +495,7 @@ fn raster_quad(output: &mut FrameOutput, marks: &mut [bool], art: &QuadArt<'_>) 
         output.width,
         output.height,
         |_x, _y, index, u, v, surface| {
-            let source = art.color(u, v, surface);
-            if source[3] != 0 {
+            if let Some(source) = art.drawn(u, v, surface) {
                 if !quad.leaves_marks() {
                     if marks[index] && quad.reveal == Reveal::Copy {
                         return;
@@ -797,6 +824,7 @@ mod tests {
                 water: None,
                 relief: None,
                 reveal: tilewright_scene::Reveal::None,
+                line: None,
                 pickable: true,
                 sampling: Sampling::Nearest,
                 layer: Layer::World,

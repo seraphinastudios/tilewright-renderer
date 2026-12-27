@@ -44,12 +44,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_or((false, base), |base| (true, base));
     let provider = synthetic_provider()?;
     let tables = SceneTables {
-        light: None,
         reliefs: if bent {
             vec![add_relief(&provider)?]
         } else {
             Vec::new()
         },
+        ..SceneTables::default()
     };
     let (layers, sampling, glow) = match base {
         "empty" => (0, Sampling::Nearest, false),
@@ -89,6 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         water: None,
         relief: bent.then_some(0),
         reveal: tilewright_scene::Reveal::None,
+        line: None,
         // Picking planes are CPU work; leave them out of a fill benchmark.
         pickable: false,
         sampling,
