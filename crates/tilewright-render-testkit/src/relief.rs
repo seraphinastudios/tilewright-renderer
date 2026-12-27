@@ -163,6 +163,7 @@ fn rebuilt(
         SceneTables {
             light: scene.light().cloned(),
             reliefs: scene.reliefs().iter().copied().map(relief).collect(),
+            lines: scene.lines().to_vec(),
         },
         scene.quads().iter().copied().map(quad),
         SceneLimits::default(),
@@ -320,6 +321,7 @@ pub fn relief_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_s
         SceneTables {
             light: Some(Arc::new(LightField::new(2, 1, 1, 2, samples.collect())?)),
             reliefs,
+            ..SceneTables::default()
         },
         [
             near, mirrored, magnified, slanted, colored, plain, unlit, hidden, cover, copy,
@@ -365,8 +367,8 @@ mod tests {
             scene.viewport(),
             [0.0; 4],
             SceneTables {
-                light: None,
                 reliefs: scene.reliefs().to_vec(),
+                ..SceneTables::default()
             },
             quads,
             SceneLimits::default(),
@@ -543,8 +545,8 @@ mod tests {
                     scale_milli: 1_000,
                 };
                 let tables = SceneTables {
-                    light: None,
                     reliefs: vec![relief],
+                    ..SceneTables::default()
                 };
                 let black = [0.0, 0.0, 0.0, 1.0];
                 let limits = SceneLimits::default();

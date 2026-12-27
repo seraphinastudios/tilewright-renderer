@@ -155,6 +155,7 @@ pub(crate) fn atlas_quad(semantic: u32, part: u16, frame: TextureRect, bounds: [
         water: None,
         relief: None,
         reveal: tilewright_scene::Reveal::None,
+        line: None,
         pickable: true,
         sampling: Sampling::Nearest,
         layer: Layer::World,

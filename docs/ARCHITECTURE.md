@@ -30,8 +30,8 @@ Default limits are 131,072 quads, 8,192 pixels on either axis, 16,777,216 total
 pixels, 8× scale, 268,435,456 raster samples, and 16 MiB per resource request.
 Raster samples bound overdraw: an axis-aligned quad counts its viewport-clipped
 bounding box in pixels and any other quad the boxes of both its triangles, 33
-times over for a glow quad with a nonzero radius and twice for one with a relief
-map. The GPU device is created with
+times over for a glow quad with a nonzero radius, twice for one with a relief
+map, and 9 or 25 times for one that draws lines. The GPU device is created with
 downlevel limits except for the 2D texture dimension, which follows the adapter
 up to the same 8,192 bound; targets and textures beyond the device's bound are
 rejected with a typed error. All float inputs must be finite; color channels are
@@ -215,12 +215,28 @@ between pixels has its quads made for that frame alone.
   nearer the viewer, which a cutaway leaves alone. It shows its own art, in its
   own light, at that share of its opacity. Parts in sight stay exactly as they
   are, and picking still finds what covers it. Art that the object's `alpha` or
-  the cutaway's opacity draws at less than half does not count as a cover, but
-  the translucent parts of a texture do. Where several such objects are
-  covered, the front one shows, and none shows through another in sight. A
+  the cutaway's opacity draws at less than half does not count as a cover, and
+  neither does art with `hides: false`, such as grass, which would show specks of
+  who stands behind it, but the translucent parts of a texture do. Where several
+  such objects are covered, the front one shows, and none shows through another in sight. A
   glow and a contact shadow do not show through, nor does an object that the
   cutaway opens or the fog hides. The object's quads count once more towards
   the view's limits.
+- **Hidden lines.** With a `hidden_line` instead, only a line along the edge of the
+  art shows where it is covered, and perhaps a second one inside it, by the same
+  rules. A line is as thick as its width in art pixels of the world, rounded to whole
+  pixels of the screen and at least one, whatever the object's scale and the
+  texture's size, so it is the same on art with one or two texels to a pixel. It fades
+  with the object's `alpha`, and its `light` sets its share of the object's light and
+  of the fog's tint; the fog's greyscale does not change it. The edge is that of the
+  whole art: cutting it into strips or at floors adds no lines. Each pixel of the copy takes up to 9 samples, or 25 with the inner line. That
+  many are charged for the whole object ahead of time, in view and covered or not, so
+  walking behind a house cannot exceed the limit. The lines are made anew for every
+  frame, one entry of `SceneTables::lines` for each object that shows any, so kept quads
+  know nothing of them. A view has at most 65,535 objects with a hidden line, in view or
+  not. Quads with a line have a shader and pipelines of their own, which a renderer
+  makes when a scene first has lines. As a branch of the common shader they slowed
+  every quad down on SwiftShader, with which browsers draw without a graphics card.
 - **Faces.** A standing object can draw flat four-cornered faces in the world,
   such as the sides of a wall or a roof, instead of upright art. A corner is a
   point on the tile plane and a height in art pixels above the object's base,
@@ -766,7 +782,7 @@ between pixels has its quads made for that frame alone.
   object, 1 more for a contact shadow, up to 65 for a cliff face, 1 for each of an
   object's faces, at most 1,024, the most pieces that the strips of large art and
   cuts under floors may take, and all of an
-  object's once more if it shows through) is counted
+  object's once more if it shows through or has a hidden line) is counted
   against the scene's quad budget before anything is ordered or culled,
   animations list at most 1,024 frames each and twice that budget together,
   naming at most 4,096 distinct textures across every frame (a sheet counts

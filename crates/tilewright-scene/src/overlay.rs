@@ -51,7 +51,8 @@ impl SceneBundle {
             if !identities.insert((quad.semantic_id, quad.part)) {
                 return Err(Error::DuplicateSemanticId);
             }
-            let samples = raster_samples(&quad, viewport);
+            // Quads of the interface have no lines.
+            let samples = raster_samples(&quad, None, viewport);
             self.raster_samples = self.raster_samples.saturating_add(samples);
             self.quads.push(quad);
         }
@@ -139,6 +140,7 @@ mod tests {
                     .unwrap()
                     .into(),
             ),
+            ..SceneTables::default()
         };
         let quads = [
             quad(1, 1, Layer::World),

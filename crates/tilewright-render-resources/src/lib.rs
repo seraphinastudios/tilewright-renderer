@@ -10,6 +10,7 @@ mod figure_art;
 #[cfg(test)]
 mod figure_tests;
 mod grade;
+mod line;
 mod model;
 mod model_pose;
 mod particles;
@@ -30,6 +31,7 @@ pub use figure::{
     compose_figure,
 };
 pub use grade::{GradeMatrix, grade_rgba8};
+pub use line::line_rgba8;
 pub use model::{
     BonePose, COARSEST_MODEL_GRID, FINEST_MODEL_GRID, Finish, GridBox, MAXIMUM_MODEL_BONES,
     MAXIMUM_MODEL_BYTES, MAXIMUM_MODEL_LEVELS, MAXIMUM_MODEL_MOVEMENTS, MAXIMUM_MODEL_NAME_BYTES,
@@ -1179,6 +1181,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,

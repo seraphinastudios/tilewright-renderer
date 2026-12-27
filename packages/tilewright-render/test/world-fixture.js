@@ -381,6 +381,19 @@ export function addShowThrough(world) {
   });
 }
 
+/** Turns `levelsWorld` into testkit's `hidden_line_world_scene`. */
+export function addHiddenLines(world) {
+  const pale = { color: [1, 0.9375, 0.75, 1], inner: [0.0625, 0.0625, 0.125, 0.75] };
+  world.update(50, { hiddenLine: pale });
+  world.update(52, { hiddenLine: pale });
+  world.update(54, { hiddenLine: pale, alpha: 0.5 });
+  world.update(56, { hiddenLine: pale, scale: [0.5, 1.25] });
+  for (const id of [59, 61, 63, 65]) {
+    world.update(id, { hiddenLine: { color: [0.5, 1, 0.5, 1], width: 2, light: 0.75 } });
+  }
+  world.update(68, { hides: false });
+}
+
 /** Testkit's `terrain_world_scene`: a shaded hill, a cliff and a pit. */
 export function terrainWorld(renderer, textures) {
   const world = renderer.world({

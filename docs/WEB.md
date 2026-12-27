@@ -896,6 +896,34 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   its texture do. An object behind another one that shows through stays
   hidden there. Each such object is drawn twice; leave out what need not be found,
   such as scenery. Only worlds have it, not `scene`.
+- `hiddenLine` on a standing object shows only a line along the edge of its art where
+  it is covered, in place of the art, by the same rules. An object takes this or
+  `showThrough`, not both:
+
+  ```ts
+  world.update(player, {
+    hiddenLine: { color: [1, 1, 1, 1], inner: [0, 0, 0, 0.75], width: 1, light: 0.5 },
+  });
+  ```
+
+  `inner` is a second line right inside the first; a dark one sets off a pale one on
+  any ground. `width` is how thick each is, from 0 to 16 art pixels, rounded to whole
+  pixels of the screen and at least one. `light` is how much of the light on the
+  object and of the fog's `tint` they take, from 0, where they shine, to 1; the fog's
+  `grayscale` does not change them. They lie on the art, so nothing appears around
+  someone in plain sight. `update(id, { hiddenLine: undefined })` takes them away. To change over from `showThrough`, give
+  `{ showThrough: undefined, hiddenLine: { … } }` in one update.
+
+  Each such object counts for 10 times the raster samples of its art, or 26 times with
+  `inner`, wherever it is: the most that drawing it can take if all of it is covered.
+  `doubleDraw` adds the art once more, but no second line. That grows with the square of
+  the zoom: 100 people of 48 × 64 pixels with `inner` take about 130 million at zoom 4
+  and 290 million at zoom 6, which is above the default limit, so `submitWorld` fails
+  with `limit-exceeded`. Give `hiddenLine` to fewer objects then, or raise
+  [`maximumRasterSamples`](#limits). A world takes at most 65,535 such objects.
+- `hides: false` on a standing object keeps it from counting as a cover for either.
+  Give it to grass, lamp posts and other small things: they hide nobody, but would
+  show specks of who stands behind.
 - `faces` on a standing object draws flat four-cornered pieces instead of a
   texture, for things with a shape such as walls, roofs and rock:
 
@@ -975,14 +1003,14 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 168-byte head followed by 68 bytes per animation frame, 8 bytes per
+each a 208-byte head followed by 68 bytes per animation frame, 8 bytes per
 animation frame if any has a pivot, 220 bytes per face and the object's shapes. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots, bit 13 underfoot |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots, bit 13 underfoot, bit 14 hidden line, bit 15 does not count as a cover |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -1001,6 +1029,11 @@ use `tilewright_render_web::world::encode_object`.
 | 39 | how strongly it shows through what covers it (`f32`) |
 | 40 | number of faces (`u32`) |
 | 41 | number of shapes (`u32`) |
+| 42–45 | hidden line colour (`f32` RGBA); zero without the hidden line flag, as are words 46–51 |
+| 46–49 | hidden line inner colour (`f32` RGBA) |
+| 50–51 | hidden line width and light (`f32`) |
+
+Up to 0.43, the head had 168 bytes, without words 42 to 51.
 
 Up to 0.28, word 27 was the level alone, as an `i32`. For level 0 and above such
 a record still reads the same; one below 0 now names surface 65535 and is

@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, HashSet};
 use tilewright_scene::{Quad, SemanticId};
 
 /// The lowest opacity at which a floor still hides what is under it, as for
-/// [`WorldObject::show_through`].
+/// [`WorldObject::show_through`] or [`WorldObject::hidden_line`].
 const COVERING_ALPHA: f32 = 0.5;
 
 /// Part numbers of the pieces that draw before the floor. They lie where the
@@ -764,7 +764,7 @@ impl Projector {
                 most.quads = most.quads.max(cutter.pieces);
             }
             let draws = self.draws(object);
-            most.samples = most.samples.saturating_mul(draws as u64);
+            most.samples = self.all_samples(object, most.samples);
             // Last pixels neither repeat nor show through.
             if shown.is_none() {
                 most.quads *= draws;

@@ -21,6 +21,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 10 | An optional vignette: an ellipse in which the world is clear, with another look around it. |
 | 11 | Particles, in runs between the quads. |
 | 12 | Optional relief: a map over a quad's texture, and where the quad's light comes from. |
+| 13 | Copies that show only lines along the edge of their art, and quads that lie over others without covering them. |
 | 14 | An optional solid world: models in real space, sorted by depth. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
@@ -35,8 +36,8 @@ version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one
 version 9, with `reveal: Reveal::None`, version 10, as a scene has no vignette
 unless `SceneBundle::with_vignette` gives it one, version 11, as a scene has no
 particles unless `SceneBundle::with_particles` gives it some, version 12, with
-`relief: None`, and version 14, as a scene has no solid world unless
-`SceneBundle::with_solid` gives it one.
+`relief: None`, version 13, with `line: None`, and version 14, as a scene has no
+solid world unless `SceneBundle::with_solid` gives it one.
 
 ## Quads
 
@@ -174,17 +175,49 @@ pixels where it draws anything at all:
 - `Seen` sets them: the art can be seen there.
 - `Copy` draws only where the mark is clear, and sets it. It is a second quad
   of the same art, with less alpha, ordered after everything that may cover it.
+- `Aside` leaves them alone: the quad draws over what is behind it, but does not
+  count as a cover. Grass is an example.
 
 So a copy leaves the parts in sight exactly as they are. Copies drawn front ones
 first do not add up: a pixel shows one at most. A `None` quad whose colour alpha
 is below 0.5 leaves the marks alone, since what is behind it is still in sight.
 Only the quad's alpha counts, so a texture's own translucent parts still cover.
 Each quad is judged alone, so several faint ones together do not cover either.
-Glow quads and spots also leave the marks alone, and like interface quads they
-cannot be `Seen` or `Copy`. A copy
-cannot be pickable, so picking stays as it is. Copies count as quads and in
+Glow quads and spots also leave the marks alone, and like interface quads their
+`reveal` can only be `None`. A copy cannot be pickable, so picking stays as it is. Copies count as quads and in
 `maximum_raster_samples` like any other. A scene without copies costs nothing
 extra. In one with copies, the GPU keeps the marks in the stencil buffer.
+
+### Lines instead of the art
+
+A copy with a `line` draws one or two lines along the edge of its art, and not the
+art. The lines are an `EdgeLine` in `SceneTables::lines`, and `line` is a
+`LinePlace`, its place in that list. As for reliefs, several quads may name one entry,
+entries that no quad names are allowed, and quads joined from two scenes need their
+lists joined too. More than 65,535 entries are `Error::TooManyLines`, and more than
+`maximum_quads` are `Error::LimitExceeded`. `step_uv` is how thick each is, in texture
+coordinates of the quad's frame. The art is there where its alpha is at least a half:
+
+- A point of the art is on the first line, in `color`, if the art is missing one
+  step to the left, right, above or below, and also two steps further that way.
+  A gap narrower than that counts as a flaw of the art and gets no line.
+- Another point is on the second line, in `inner`, if the same holds from two steps
+  away along an axis, or from one step along both. An `inner` without alpha means no
+  second line.
+- The rest of the art draws nothing but still sets the marks, so another copy
+  further back does not show inside the outline.
+
+The lines lie on the art, so nothing is drawn beyond its edge, and outside the
+frame there is no art, whatever the texture holds there. They keep their own colours: such
+a quad has a `color` and `shade` of 1 and no greyscale, water or relief. `light`
+says how much of the quad's light they take, from 0, where they shine, to 1.
+
+A pixel counts as 9 texture samples in `maximum_raster_samples`, or as 25 with an
+inner line. That is the most it can take: the art there, and two each way for the
+first line and in eight ways for the second. Most take fewer. The search stops at the
+first free way, a pixel without art takes 1, and one amid whole art takes 5, or 13 with
+an inner line. The rest is for art full of gaps too narrow for a line, which nothing
+rules out.
 
 ## Particles
 

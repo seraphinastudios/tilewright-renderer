@@ -144,6 +144,7 @@ pub(crate) fn faces_ok(object: &WorldObject, limits: SceneLimits) -> bool {
             && object.glow.is_none()
             && object.contact.is_none()
             && object.show_through == 0.0
+            && object.hidden_line.is_none()
             && !object.double_draw
             && object.faces.iter().all(|face| face.valid(limits)))
 }
