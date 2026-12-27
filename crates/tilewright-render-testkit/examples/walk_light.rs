@@ -33,6 +33,8 @@ const STOREY: i32 = 48;
 /// Frames from one tile to the next.
 const FRAMES: u32 = 16;
 const PEOPLE: u32 = 100_000;
+/// The tile the walk begins on.
+const START: [i64; 2] = [46, 55];
 const GRASS: u64 = 101;
 const SAND: u64 = 102;
 const PILLAR: u64 = 103;
@@ -64,13 +66,30 @@ fn tiles<T>(origin: [i64; 2], tile: impl Fn([i64; 2]) -> T) -> Vec<T> {
     all.map(tile).collect()
 }
 
-/// What the walker sees: whole new fields, most of whose tiles say the same.
+/// How far the walker sees, and where the fields begin, which stay in place.
+const SIGHT: i64 = 18;
+const FIRST: [i64; 2] = [8, 16];
+
+/// Whether the walker has come near enough to a tile to know it.
+fn known([x, y]: [i64; 2], walker: [i64; 2]) -> bool {
+    let past = (x - walker[0].min(x.max(START[0])), y - walker[1]);
+    past.0 * past.0 + past.1 * past.1 <= SIGHT * SIGHT
+}
+
+/// What the walker knows: whole new fields, most of whose tiles say the same.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn fields(walker: [i64; 2], update: &mut WorldUpdate) {
-    let origin = walker.map(|at| at - SHOWN / 2);
+    let origin = FIRST;
     let [width, height] = [SHOWN as u32; 2];
     for level in 0..STOREYS {
-        let tiles = tiles(origin, |tile| wall(level, tile));
+        let tiles = tiles(origin, |tile| {
+            // Roofs are seen from far away.
+            if level > 0 || known(tile, walker) {
+                wall(level, tile)
+            } else {
+                Wall::default()
+            }
+        });
         let field = WallField {
             origin,
             width,
@@ -85,7 +104,11 @@ fn fields(walker: [i64; 2], update: &mut WorldUpdate) {
         height,
         tiles: tiles(origin, |tile| {
             let inside = place(tile).iter().all(|side| *side < HOUSE);
-            [if inside { 90 } else { u8::MAX }; 3]
+            [if inside && known(tile, walker) {
+                90
+            } else {
+                u8::MAX
+            }; 3]
         }),
     };
     update.ambient.insert(0, Some(Arc::new(ambient)));
@@ -93,10 +116,15 @@ fn fields(walker: [i64; 2], update: &mut WorldUpdate) {
         origin,
         width,
         height,
-        // What is far away is remembered.
-        tiles: tiles(origin, |[x, y]| {
-            let far = (x - walker[0]).abs().max((y - walker[1]).abs());
-            [Visibility::Visible, Visibility::Remembered][usize::from(far > 17)]
+        tiles: tiles(origin, |tile| {
+            let [x, y] = [0, 1].map(|axis| tile[axis] - walker[axis]);
+            if x * x + y * y <= SIGHT * SIGHT {
+                Visibility::Visible
+            } else if known(tile, walker) {
+                Visibility::Remembered
+            } else {
+                Visibility::Unseen
+            }
         }),
     };
     update.fog.insert(0, Some(Arc::new(fog)));
@@ -106,7 +134,7 @@ fn own(walker: [f64; 2]) -> Light {
     Light {
         height: 24.0,
         softness: 0.3,
-        ..Light::new(walker, 6.0, [0.9, 0.8, 0.6])
+        ..Light::new(walker, 7.0, [0.2, 0.2, 0.15])
     }
 }
 
@@ -178,7 +206,7 @@ fn town(without: &BTreeSet<String>) -> WorldUpdate {
             let lamp = Light {
                 height: 40.0,
                 softness: 0.2,
-                flicker: (with("flicker") && index % 4 == 0).then_some(Flicker {
+                flicker: (with("flicker") && index % 10 == 4 && index / 10 == 3).then_some(Flicker {
                     depth: 0.2,
                     millis: 700,
                 }),
