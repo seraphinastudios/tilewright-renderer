@@ -993,19 +993,25 @@ impl<'a> Tracing<'a> {
     }
 
     /// Works out what of a chunk is stale.
-    /// Makes room for a chunk's rays, if they are kept and it has none yet.
-    fn keep_rays(&self, kept: &mut Kept, rays: Rays) {
+    /// Makes room for a chunk's rays, if they are kept and it has none yet. Gives
+    /// whether it did.
+    fn keep_rays(&self, kept: &mut Kept, rays: Rays) -> bool {
         let size = kept.planes * kept.stale.len() * self.ways.len();
-        if self.rays && kept.rays.len() != size {
+        let makes = self.rays && kept.rays.len() != size;
+        if makes {
             kept.rays = vec![rays; size];
         }
+        makes
     }
 
     fn trace(&self, key: ChunkKey, kept: &mut Kept) {
         if kept.done() {
             return;
         }
-        self.keep_rays(kept, Rays::default());
+        if self.keep_rays(kept, Rays::default()) {
+            // What is not known of a ray cannot be found to change.
+            kept.stale = [Points::MAX; CHUNK_SIDE * CHUNK_SIDE];
+        }
         let tracing = (self.floor, self.ways.as_slice(), self.corridors());
         let mut trace = |points, light: &dyn Fn(&Passes<'_>) -> f32| {
             self.walls.trace(key, points, tracing, light, kept);

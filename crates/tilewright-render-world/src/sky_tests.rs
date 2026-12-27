@@ -407,15 +407,15 @@ fn a_sky_over_walls_that_come_into_sight_is_that_of_a_fresh_view() {
 fn only_ways_that_pass_a_changed_wall_are_followed_again() {
     let mut view = under(sky(&[sun([1.0, 0.0, 1.0])]));
     view.sky.as_mut().unwrap().open = [0.5; 3];
-    let town = |last: i64| {
+    let town = |last: Option<i64>| {
         let tiles: Vec<_> = (0..6)
             .flat_map(|y| (0..6).map(move |x| [x * 2, y * 2]))
-            .chain([[last, 5]])
+            .chain(last.map(|x| [x, 5]))
             .map(|tile| (tile, solid()))
             .collect();
         walls(&tiles)
     };
-    view.walls = town(0);
+    view.walls = town(None);
     let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
     let mut first = changes(&view);
     first.sky = Some(view.sky);
@@ -423,7 +423,7 @@ fn only_ways_that_pass_a_changed_wall_are_followed_again() {
     FOLLOWED.set(0);
     world.frame(first, view.camera, 0).unwrap();
     let all = FOLLOWED.replace(0);
-    view.walls = town(11);
+    view.walls = town(Some(11));
     let mut update = crate::WorldUpdate::default();
     update.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
     let kept = world.frame(update, view.camera, 0).unwrap();
