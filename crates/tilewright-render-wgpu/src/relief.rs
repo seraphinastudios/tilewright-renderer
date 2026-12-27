@@ -558,6 +558,38 @@ mod tests {
         }
     }
 
+    /// The records of 128 quads fill a row, and those of their maps need the
+    /// next one.
+    #[test]
+    fn maps_need_room_that_their_quads_leave_none_of() {
+        let base = scene();
+        let quads = (0_u16..128).map(|index| {
+            let quad = base.quads()[usize::from(index % 4)];
+            let [right, down] = [index / 4 % 8 * 5, index / 32 * 9].map(f32::from);
+            Quad {
+                semantic_id: SemanticId(u32::from(index) + 1),
+                painter_order: u32::from(index),
+                positions: quad.positions.map(|[x, y]| [x + right, y + down]),
+                // Linear art may differ by more than a step.
+                sampling: Sampling::Nearest,
+                ..quad
+            }
+        });
+        let scene = SceneBundle::from_tables(
+            base.revision(),
+            base.clock_millis(),
+            base.viewport(),
+            base.clear_color(),
+            SceneTables {
+                reliefs: base.reliefs().to_vec(),
+                ..SceneTables::default()
+            },
+            quads,
+            SceneLimits::default(),
+        );
+        assert_matches_reference(&scene.unwrap(), &relief_provider().unwrap());
+    }
+
     /// Mirrored by its corners, a slanted quad winds the other way.
     #[test]
     fn quads_mirrored_by_their_positions_match_the_reference() {

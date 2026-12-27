@@ -770,7 +770,7 @@ mod tests {
     };
     use tilewright_scene::{
         Bloom, COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook, CoverTile,
-        CoverWay, EdgeLine, LightField, LinePlace, MAXIMUM_COVER_LAYERS, Quad, QuadCover,
+        CoverWay, EdgeLine, Layer, LightField, LinePlace, MAXIMUM_COVER_LAYERS, Quad, QuadCover,
         QuadLight, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle, SceneCover, SceneLimits,
         SceneTables, SemanticId, TextureRect,
     };
@@ -1090,7 +1090,20 @@ mod tests {
                     (2, [CoverView::THIN, BARE]),
                     (3, [CoverView::CLOSED; 2]),
                 ] {
-                    let scene = village(zoom, step, amounts);
+                    // In one of them some are grey, and others have an effect's colours.
+                    let scene = lined(&village(zoom, step, amounts), |quad| {
+                        match quad.semantic_id.0 % 3 {
+                            0 if step == 0 => Quad {
+                                grayscale: 0.7,
+                                ..quad
+                            },
+                            1 if step == 0 => Quad {
+                                layer: Layer::Effect,
+                                ..quad
+                            },
+                            _ => quad,
+                        }
+                    });
                     let Some(found) = compare(&scene, &resources, smooth, 1) else {
                         return;
                     };

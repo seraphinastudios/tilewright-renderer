@@ -2,9 +2,9 @@
 
 One `WgpuRenderer` owns one adapter, device, queue, and pipeline. Every frame
 read back offscreen uses the same render path: validate scene/target
-agreement, reuse bounded color/depth/readback targets and a geometrically
-grown textures of quad records, submit once, wait for bounded readback, strip WebGPU row
-padding, and produce exact semantic planes. `draw` takes the same path up to
+agreement, reuse bounded color/depth/readback targets and three geometrically
+grown textures of quad records, submit once, wait for bounded readback, strip
+WebGPU row padding, and produce exact semantic planes. `draw` takes the same path up to
 the submission, without the readback or the semantic planes, and `finish`
 waits until the GPU has finished every frame submitted so far, presented or
 offscreen; the frame-time harness times a native frame with them, and the

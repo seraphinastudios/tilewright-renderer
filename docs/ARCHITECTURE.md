@@ -877,7 +877,9 @@ CPU work is O(pixels + quads), making the quads' records is O(quads), and GPU
 readback is O(pixels). A completed frame owns 11 bytes per pixel across RGBA,
 semantic, depth, and coverage planes. The GPU path additionally owns a color
 target, private depth/stencil target, at most 255 bytes of readback row padding
-per row, and a record of 256 bytes per quad, with 128 more for a quad with relief.
+per row, and three textures for quads' records. A frame sends 256 bytes per quad, with
+128 more for a quad with relief, in whole rows of 32 KiB; each of the three has room
+for that, rounded up to a power of two of rows.
 Checked arithmetic precedes every size-derived allocation. Offscreen
 targets/readback buffers are reused until resize; immutable textures are reused
 by ID/revision/digest with a hard 4,096-entry cache. A scene's missing textures
