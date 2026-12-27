@@ -125,8 +125,8 @@ impl std::error::Error for UpdateError {}
 /// round fog, the light, the bloom, the grade or the effects changed, the kept
 /// draw order is reused and objects are only projected again. So it is however
 /// many objects change only their looks, such as those that fade in, or are put
-/// as they were. When besides a few standing objects changed, but not their
-/// footprint, level or surface, it is repaired.
+/// as they were. When objects come, go or move, or heights under them change,
+/// it is repaired, unless that is more than half of them.
 ///
 /// For a camera on whole pixels, see [`Camera::on_whole_pixels`], the quads of
 /// what did not change are kept too and only placed again, which takes much

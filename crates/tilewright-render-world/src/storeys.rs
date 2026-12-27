@@ -255,6 +255,23 @@ pub(crate) fn over(cuts: &[Cut], object: u32) -> Option<&Cut> {
     index.ok().map(|index| &cuts[index])
 }
 
+/// Puts what was found anew for some objects, ascending, in the place of what
+/// was known of them, in one pass over all.
+pub(crate) fn replace(cuts: &mut Cuts, found: Vec<(u32, Option<Cut>)>) {
+    if found.is_empty() {
+        return;
+    }
+    let mut known = std::mem::take(cuts).into_iter().peekable();
+    for (object, cut) in found {
+        cuts.extend(std::iter::from_fn(|| {
+            known.next_if(|known| known.object < object)
+        }));
+        known.next_if(|known| known.object == object);
+        cuts.extend(cut);
+    }
+    cuts.extend(known);
+}
+
 /// How far an object's art reaches, in art pixels from the front corner of its
 /// footprint at the height it stands at: to the left and right, and up.
 #[derive(Clone, Copy)]
@@ -381,6 +398,10 @@ impl Floors {
         Ok(Self(floors))
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The objects that lie over a tile, or on it.
     fn over(&self, [x, y]: [i64; 2]) -> impl Iterator<Item = u32> + '_ {
         let key = ((0, x), y, 0);
@@ -431,7 +452,7 @@ impl Projector {
         maximum_draws: usize,
     ) -> Result<[Cuts; 2], Error> {
         let [mut cuts, mut short] = [Vec::new(), Vec::new()];
-        if floors.0.is_empty() {
+        if floors.is_empty() {
             return Ok([cuts, short]);
         }
         let mut last_draws = 0_usize;
@@ -471,7 +492,7 @@ impl Projector {
         let margin = self.last_pixel() / self.zoom + 2.0 / self.zoom;
         // Art that repeats has no floor above it but overhead art of a
         // surface that lies nowhere.
-        if floors.0.is_empty() || object.anchor != Anchor::Standing || self.repeats(object) {
+        if floors.is_empty() || object.anchor != Anchor::Standing || self.repeats(object) {
             return Ok(None);
         }
         let [x, y] = object.tile;

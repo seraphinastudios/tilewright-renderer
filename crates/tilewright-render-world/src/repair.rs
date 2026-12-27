@@ -21,8 +21,12 @@ use tilewright_scene::{MAXIMUM_SCENE_TEXTURES, SceneLimits};
 /// more, all of it takes no longer.
 pub(crate) const MOST_NEAR: usize = 64;
 
-/// Most tiles of one object that are looked at one by one.
-const MOST_TILES: u32 = 4096;
+/// Most tiles of one piece of ground that are looked at one by one.
+const MOST_TILES: u32 = 256;
+
+/// Most tiles of changed floors, together, under which cuts are looked for. For
+/// more, a new order takes no longer.
+const MOST_ROOF_TILES: u64 = 1 << 14;
 
 #[cfg(test)]
 thread_local! {
@@ -416,6 +420,14 @@ impl Order {
             };
             self.floors = floors;
         }
+        // Without floors nothing is cut, and no limit holds for the tiles looked at
+        // below.
+        if self.floors.is_empty() {
+            for cut in self.cuts.drain(..).chain(self.short.drain(..)) {
+                again[cut.object as usize] = true;
+            }
+            return true;
+        }
         let ground = moves.ground.iter().map(|index| objects[*index as usize]);
         let floors = || {
             moves
@@ -424,35 +436,35 @@ impl Order {
                 .filter(|o| lies_over(o))
         };
         let tiles =
-            |floor: &WorldObject| u32::from(floor.footprint[0]) * u32::from(floor.footprint[1]);
-        if floors().any(|floor| tiles(floor) > MOST_TILES) {
+            |floor: &WorldObject| u64::from(floor.footprint[0]) * u64::from(floor.footprint[1]);
+        if floors().map(tiles).sum::<u64>() > MOST_ROOF_TILES {
             return false;
         }
         let roofs = Roofs::new(floors());
+        let mut found = [Vec::new(), Vec::new()];
         for (index, object) in (0_u32..).zip(objects) {
             let at = index as usize;
             if !again[at] && !roofs.over(object) {
                 continue;
             }
-            let Ok(found) = projector.cut_of(view, objects, &self.floors, index) else {
+            let Ok(cut) = projector.cut_of(view, objects, &self.floors, index) else {
                 return false;
             };
-            let known = [&self.cuts, &self.short].map(|cuts| storeys::over(cuts, index));
-            let (cut, short) = match &found {
-                Some((cut, true)) => (Some(cut), None),
-                Some((cut, false)) => (None, Some(cut)),
-                None => (None, None),
+            let cuts = match cut {
+                Some((cut, true)) => [Some(cut), None],
+                Some((cut, false)) => [None, Some(cut)],
+                None => [None, None],
             };
-            if known == [cut, short] {
-                continue;
+            let known = [&self.cuts, &self.short].map(|cuts| storeys::over(cuts, index));
+            if known != cuts.each_ref().map(Option::as_ref) {
+                again[at] = true;
+                for (found, cut) in found.iter_mut().zip(cuts) {
+                    found.push((index, cut));
+                }
             }
-            again[at] = true;
-            // One by one, as code to sort them takes 11 KB in browsers.
-            for (cuts, cut) in [(&mut self.cuts, cut), (&mut self.short, short)] {
-                let place = cuts.partition_point(|other| other.object < index);
-                let there = cuts.get(place).is_some_and(|other| other.object == index);
-                cuts.splice(place..place + usize::from(there), cut.cloned());
-            }
+        }
+        for (cuts, found) in [&mut self.cuts, &mut self.short].into_iter().zip(found) {
+            storeys::replace(cuts, found);
         }
         let last_draws = self
             .cuts
