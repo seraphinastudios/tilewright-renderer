@@ -10,12 +10,12 @@
 //! same way, so kept ones have the same bits.
 
 use crate::{
-    Camera, Draw, GroundPicture, HeightField, Lighting, Projection, Projector, Sight, SlopeLight,
-    Stretch, WorldObject, WorldView, collapsed,
+    Camera, Draw, GroundPicture, Lighting, Projection, Projector, Sight, SlopeLight, Stretch,
+    WorldObject, WorldView, collapsed,
+    differences::GroundChanges,
     large::Part,
     snap,
     storeys::{Edge, Rim},
-    surfaces::SurfaceKey,
 };
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 use tilewright_scene::{Quad, SemanticId};
@@ -32,8 +32,6 @@ const MOST_NEW: usize = 256;
 /// How many pixels around the view draws are made ahead, as far as
 /// [`MOST_NEW`] allows.
 const AHEAD_PX: f64 = 192.0;
-/// How far around its footprint an object's quads depend on the ground.
-const GROUND_REACH: i64 = 2;
 
 #[cfg(test)]
 thread_local! {
@@ -344,28 +342,17 @@ impl Kept {
             .collect();
     }
 
-    /// Forgets the draws of these objects on ground that changed. `fields` are
-    /// surfaces that were replaced: what they were and what they are.
+    /// Forgets the draws of these objects on ground that changed.
     pub fn follow_ground<'a>(
         &mut self,
-        fields: impl Iterator<Item = (SurfaceKey, &'a HeightField, &'a HeightField)>,
+        changes: &GroundChanges,
         objects: impl Iterator<Item = &'a WorldObject>,
     ) {
-        if self.objects.is_empty() {
-            return;
-        }
-        let changes: BTreeMap<_, _> = fields
-            .map(|(key, before, after)| (key, Changes::between(before, after)))
-            .filter(|(_, changes)| changes.any())
-            .collect();
-        if changes.is_empty() {
-            return;
-        }
-        for (kept, object) in self.objects.iter_mut().zip(objects) {
-            // Surfaces never join each other.
-            let own = changes.get(&(object.level, object.surface));
-            if own.is_some_and(|changes| changes.under(object)) {
-                kept.clear();
+        if changes.any() {
+            for (kept, object) in self.objects.iter_mut().zip(objects) {
+                if changes.under(object) {
+                    kept.clear();
+                }
             }
         }
     }
@@ -405,86 +392,6 @@ impl Kept {
         let draws = || self.objects.iter().flatten();
         let held = draws().filter_map(|draw| draw.quads.as_ref());
         [draws().count(), held.map(|quads| quads.all.len()).sum()]
-    }
-}
-
-/// Which tiles of a height field are not as they were.
-struct Changes {
-    first: [i64; 2],
-    width: usize,
-    tiles: Vec<bool>,
-    /// The fields lie too far apart to compare.
-    all: bool,
-}
-
-impl Changes {
-    fn between(before: &HeightField, after: &HeightField) -> Self {
-        let mut changes = Self {
-            first: [0; 2],
-            width: 0,
-            tiles: Vec::new(),
-            all: false,
-        };
-        if before == after {
-            return changes;
-        }
-        let fields = [before, after];
-        let end = |field: &HeightField, axis: usize| {
-            field.origin[axis].saturating_add(i64::from([field.width, field.height][axis]))
-        };
-        let first = [0, 1].map(|axis| before.origin[axis].min(after.origin[axis]));
-        let size = [0, 1].map(|axis| {
-            let end = end(before, axis).max(end(after, axis));
-            usize::try_from(end.saturating_sub(first[axis])).unwrap_or(usize::MAX)
-        });
-        let cells = size[0].saturating_mul(size[1]);
-        let most: usize = fields.iter().map(|field| field.heights.len()).sum();
-        if cells > most.saturating_mul(4) {
-            changes.all = true;
-            return changes;
-        }
-        changes.first = first;
-        changes.width = size[0];
-        changes.tiles = (0..cells)
-            .map(|cell| {
-                #[allow(clippy::cast_possible_wrap)]
-                let [x, y] = [cell % size[0], cell / size[0]].map(|at| at as i64);
-                // Outside a field is not the same as a hole in it.
-                let [was, is] = fields.map(|field| {
-                    let place = field.index(first[0] + x, first[1] + y)?;
-                    field.heights.get(place)
-                });
-                was != is
-            })
-            .collect();
-        changes
-    }
-
-    fn any(&self) -> bool {
-        self.all || self.tiles.contains(&true)
-    }
-
-    /// Whether the ground changed that an object's quads depend on.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn under(&self, object: &WorldObject) -> bool {
-        if self.all {
-            return true;
-        }
-        if self.width == 0 {
-            return false;
-        }
-        let size = [self.width, self.tiles.len() / self.width];
-        let size = size.map(|size| i64::try_from(size).unwrap_or(i64::MAX));
-        let [across, down] = [0, 1].map(|axis| {
-            let first = object.tile[axis] - GROUND_REACH - self.first[axis];
-            let end = first + i64::from(object.footprint[axis]) + 2 * GROUND_REACH;
-            let inside = |at: i64| at.clamp(0, size[axis]) as usize;
-            inside(first)..inside(end)
-        });
-        across.start < across.end
-            && down
-                .into_iter()
-                .any(|row| self.tiles[row * self.width..][across.clone()].contains(&true))
     }
 }
 

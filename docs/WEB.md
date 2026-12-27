@@ -853,6 +853,14 @@ world.endEffect(1, clock);
 - `rank` and `subLayer` settle its order on its own tile, as for objects. The
   `rank` of a person puts it on both sides of them. Large art and floors count
   strip by strip: see [order](EFFECTS.md#in-a-world).
+- `over: true` puts it in front of everything in the world instead, for rain and
+  snow. A storm of 12,000 drops then takes about half as much time on top of the
+  world's own, and one draw call instead of a hundred or more. Nothing covers such an
+  effect: no person, no hill and no roof, and its `flat` rings lie over people. So
+  leave out the tiles under a roof, and use it only for what is small and
+  everywhere. A fire, or snow around one tree, belongs between things. `rank` and
+  `subLayer` order it among other such effects. See
+  [over everything](EFFECTS.md#in-a-world).
 - `seed` is the `id` when left out, so two fires with different IDs burn
   differently.
 - Its `level`, and its `surface` if above 0, must exist when the changes are
@@ -875,7 +883,7 @@ style();
   Flashes and weather are better left out then, by the page.
 
 `npm run bench:effects` measures what fires all over the view cost, standing and
-moving.
+moving, and heavy rain with and without `over`.
 
 ### Bridges and other surfaces
 

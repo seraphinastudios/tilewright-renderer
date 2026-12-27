@@ -159,6 +159,7 @@ pub(crate) fn surface(finish: Finish, color: [u8; 3]) -> ModelSurface {
         area: 0,
         finish,
         both_sides: false,
+        keeps_facing: false,
         cut_out: false,
         repeat: 1,
     }

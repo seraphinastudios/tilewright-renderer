@@ -4,8 +4,9 @@
 //! Where models in space lie in a picture, and which pixels their triangles
 //! cover. All in whole numbers, so every machine gets the same pixels.
 
-use crate::{BoneMatrix, Model, ModelLevel, ModelSurface, PixelBounds, SUBPIXEL_STEPS, covers};
-use tilewright_scene::{PLACE_STEPS_PER_TILE, SolidCamera, SolidThing};
+use crate::{BoneMatrix, Model, ModelSurface, PixelBounds, SUBPIXEL_STEPS, covers};
+use std::ops::Range;
+use tilewright_scene::{PLACE_STEPS_PER_TILE, SolidCamera, SolidScene};
 
 /// Steps of a tile side in the depth of a solid picture.
 pub const DEPTH_STEPS: i64 = 16_384;
@@ -27,11 +28,9 @@ const TAU: i128 = 7_244_019_458_077_122_842;
 /// What [`SolidView::project`] keeps of a depth step, so that slanted surfaces
 /// round only once.
 pub(crate) const DEPTH_PARTS: i64 = 256;
-/// Bits of a depth step in [`SolidView::seen`]: 16 of the place and 30 of each
-/// angle, less 14.
-const DEPTH_BITS: u32 = 16 + 2 * ONE - 14;
-/// Corners further away than this, in subpixels, belong to triangles that no
-/// picture shows.
+/// Corners further away than this, in subpixels, belong to triangles that are left out.
+/// No picture shows such a one of a model. Only sprites whose art has very few texels
+/// for a tile side can reach so far and still be in the picture.
 const FAR: i64 = 1 << 29;
 
 /// Sine and cosine of an angle in [`TURN`]ths, in steps of 2 to the power of -30.
@@ -77,10 +76,13 @@ pub(crate) fn tilt_angle(tilt: u16) -> i64 {
     i64::from(tilt) * (TURN / 36_000)
 }
 
-/// Divides by a power of two and rounds to the nearest, halves up.
-fn shifted(value: i128, bits: u32) -> i64 {
-    // Places are far below the limits of 64 bits.
-    i64::try_from((value + (1 << (bits - 1))) >> bits).unwrap_or(i64::MAX)
+/// Divides by a power of two and rounds to the nearest, halves up. Only for
+/// [`Ways`], whose numbers fit, whatever the camera and the turn.
+#[allow(clippy::cast_possible_truncation)]
+fn shifted(value: i128, bits: u32) -> i32 {
+    let way = (value + (1 << (bits - 1))) >> bits;
+    debug_assert!(i32::try_from(way).is_ok());
+    way as i32
 }
 
 /// A corner of a triangle in the picture.
@@ -102,36 +104,139 @@ pub struct SolidPoint {
     pub facing: [f64; 3],
 }
 
+/// Bits below a subpixel and below a 256th of a depth step in [`SolidSteps`].
+const FINE: [u32; 3] = [28, 28, 24];
+
+/// How far a step of 1/65,536 tile side east, up and south goes in the picture: to
+/// the right, down and nearer, in parts of [`FINE`].
+///
+/// Each number is at most 2 to the power of 30, or 2 more by rounding: sines are at
+/// most 1, any `u32` is a scale below 1,024 pixels, and a tile side has 16,384 steps
+/// of depth. Turning a thing turns its east and south together, which makes neither
+/// longer than both were.
+type Ways = [[i32; 3]; 3];
+
+/// How far from the picture's corner a thing may stand, in parts of [`FINE`]: 2 to the
+/// power of 30 subpixels, or 4,096 tile sides of depth. No point of a model is more
+/// than 222 tile sides from its place, which is less than 2 to the power of 26
+/// subpixels. So all of a thing beyond this is further away than [`FAR`], or than any
+/// depth that is drawn. Within it no sum needs more than 64 bits.
+const OUTSIDE: i128 = 1 << 58;
+
+/// Where [`SolidView::project`] ends.
+const NOWHERE: i128 = 1 << 40;
+
+/// A thing that stands so far away that no picture shows any of it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OutsidePicture;
+
+/// Where a thing's own places show: whole numbers, and only sums of products, so
+/// that a graphics card gets the same corners.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SolidSteps {
+    /// For right, down and nearer: what one step of the thing's own east, up and
+    /// south adds, in 2 to the power of -28 of a subpixel and of -24 of a 256th of a
+    /// depth step.
+    pub ways: [[i32; 3]; 3],
+    /// What they start from, with a half for rounding. Depth counts from
+    /// [`MIDDLE_DEPTH`].
+    pub start: [i64; 3],
+    turn: [i64; 2],
+}
+
+impl SolidSteps {
+    /// The corner of a place of the thing, in steps of 1/65,536 tile side.
+    #[must_use]
+    pub fn corner(&self, own: [i32; 3]) -> SolidCorner {
+        let [x, y, depth] = std::array::from_fn(|axis| {
+            let along = self.ways[axis].iter().zip(own);
+            let sum: i64 = along
+                .map(|(way, own)| i64::from(*way) * i64::from(own))
+                .sum();
+            (self.start[axis] + sum) >> FINE[axis]
+        });
+        SolidCorner {
+            x,
+            y,
+            depth: depth + MIDDLE_DEPTH * DEPTH_PARTS,
+        }
+    }
+}
+
 /// A camera and the size of its picture.
 #[derive(Clone, Copy, Debug)]
 pub struct SolidView {
     turn: [i64; 2],
     tilt: [i64; 2],
-    scale: i64,
-    /// What [`Self::seen`] gives for the camera's middle, held on a whole pixel.
-    middle: [i64; 2],
-    middle_depth: i128,
+    ways: Ways,
+    /// What the ways give for the camera's middle, held on a whole pixel and a whole
+    /// step of depth, less the middle of the picture and a half for rounding.
+    middle: [i128; 3],
+}
+
+impl SolidSteps {
+    /// A point of the thing's model. `matrices` are those of the body in its pose; a
+    /// still thing needs none. `None` as for [`Model::place`].
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    pub fn point(
+        &self,
+        model: &Model,
+        matrices: &[BoneMatrix],
+        number: usize,
+    ) -> Option<SolidPoint> {
+        // At most 128 tile sides, which is 2 to the power of 23 steps.
+        let own = model
+            .place(matrices, number)?
+            .map(|part| (f64::from(part) * WORLD as f64).round() as i32);
+        let facing = model.facing(matrices, number)?.map(f64::from);
+        let length = facing.iter().map(|part| part * part).sum::<f64>().sqrt();
+        let facing = facing.map(|part| if length > 0.0 { part / length } else { 0.0 });
+        let [sine, cosine] = self.turn.map(|part| part as f64 / f64::from(1 << ONE));
+        Some(SolidPoint {
+            corner: self.corner(own),
+            facing: [
+                facing[0] * cosine - facing[2] * sine,
+                facing[1],
+                facing[0] * sine + facing[2] * cosine,
+            ],
+        })
+    }
 }
 
 impl SolidView {
     #[must_use]
     pub fn new(camera: &SolidCamera, width: u32, height: u32) -> Self {
-        let mut view = Self {
-            turn: turned(camera.turn),
-            tilt: sine_cosine(tilt_angle(camera.tilt)),
-            scale: i64::from(camera.scale),
-            middle: [0; 2],
-            middle_depth: 0,
-        };
-        let ([x, y], depth) = view.seen(camera.middle.map(in_world));
-        // The picture moves by whole pixels and whole steps of depth, and all
-        // things in it move alike.
-        let pixel = |at: i64, side: u32| {
-            (at.div_euclid(SUBPIXEL_STEPS) - i64::from(side / 2)) * SUBPIXEL_STEPS
-        };
-        view.middle = [pixel(x, width), pixel(y, height)];
-        view.middle_depth = i128::from(shifted(depth, DEPTH_BITS)) << DEPTH_BITS;
-        view
+        let (turn, tilt) = (turned(camera.turn), sine_cosine(tilt_angle(camera.tilt)));
+        let [sine, cosine] = turn.map(i128::from);
+        let [down, level] = tilt.map(i128::from);
+        let scale = i128::from(camera.scale);
+        // 30 bits of each angle, 22 of the scale, 16 of a tile side; 8 for the parts.
+        let across = |way: i128| shifted(way * scale, 30 + 22 + 16 - 8 - FINE[0]);
+        let along = |way: i128| shifted(way * scale, 60 + 22 + 16 - 8 - FINE[1]);
+        let near = |way: i128| shifted(way, 60 + 16 - 14 - 8 - FINE[2]);
+        let ways = [
+            [across(cosine), 0, across(sine)],
+            [
+                along(-sine * down),
+                along(-(level << ONE)),
+                along(cosine * down),
+            ],
+            [near(-sine * level), near(down << ONE), near(cosine * level)],
+        ];
+        let middle = camera.middle.map(in_world);
+        let held = [width, height, 0].map(|side| i128::from(side / 2));
+        Self {
+            turn,
+            tilt,
+            ways,
+            middle: std::array::from_fn(|axis| {
+                // A whole pixel has 8 bits of parts, as a whole step of depth.
+                let whole = FINE[axis] + 8;
+                (((sum(ways[axis], middle) >> whole) - held[axis]) << whole)
+                    - (1 << (FINE[axis] - 1))
+            }),
+        }
     }
 
     pub(crate) const fn turn(&self) -> [i64; 2] {
@@ -142,69 +247,62 @@ impl SolidView {
         self.tilt
     }
 
-    /// Where a place is, in subpixels from the one that shows the world's origin,
-    /// and how near it is.
-    fn seen(&self, place: [i64; 3]) -> ([i64; 2], i128) {
-        let [x, y, z] = place.map(i128::from);
-        let [sine, cosine] = self.turn.map(i128::from);
-        let [down, level] = self.tilt.map(i128::from);
-        let right = x * cosine + z * sine;
-        let ahead = x * sine - z * cosine;
-        let up = ((y * level) << ONE) + ahead * down;
-        let near = ((y * down) << ONE) - ahead * level;
-        let scale = i128::from(self.scale);
-        // 16 bits of the place, 30 of each angle and 22 of the scale, less 8 for
-        // the subpixels. Without the first 16, `up` times the scale has room.
-        let up = (up + (1 << 15)) >> 16;
-        let across = shifted(right * scale, 16 + ONE + 22 - 8);
-        ([across, -shifted(up * scale, 2 * ONE + 22 - 8)], near)
-    }
-
     /// Where a place in the world shows. It is in steps of 1/65,536 tile side.
     #[must_use]
     pub fn project(&self, place: [i64; 3]) -> SolidCorner {
-        let ([x, y], near) = self.seen(place);
-        // 8 bits for the parts of a step.
-        let near = shifted(near - self.middle_depth, DEPTH_BITS - 8);
+        self.project_finer(place, 0)
+    }
+
+    /// The same for a place with so many more bits below a step.
+    pub(crate) fn project_finer(&self, place: [i64; 3], bits: u32) -> SolidCorner {
+        let [x, y, depth] = std::array::from_fn(|axis| {
+            let from = self.middle[axis] << bits;
+            let at = (sum(self.ways[axis], place) - from) >> (FINE[axis] + bits);
+            // Any place of a scene is far within this, and what is not lies beyond
+            // `FAR`.
+            i64::try_from(at.clamp(-NOWHERE, NOWHERE)).unwrap_or(0)
+        });
         SolidCorner {
-            x: x - self.middle[0],
-            y: y - self.middle[1],
-            depth: near + MIDDLE_DEPTH * DEPTH_PARTS,
+            x,
+            y,
+            depth: depth + MIDDLE_DEPTH * DEPTH_PARTS,
         }
     }
 
-    /// A model's point, for a thing that stands somewhere. `matrices` are those of
-    /// the body in its pose; a still thing needs none. `None` as for
-    /// [`Model::place`].
-    #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-    pub fn point(
-        &self,
-        thing: &SolidThing,
-        model: &Model,
-        matrices: &[BoneMatrix],
-        number: usize,
-    ) -> Option<SolidPoint> {
-        let [sine, cosine] = turned(thing.turn);
-        let [x, y, z] = model
-            .place(matrices, number)?
-            .map(|part| (f64::from(part) * WORLD as f64).round() as i64);
-        let turn = |first: i64, second: i64| shifted(i128::from(first) + i128::from(second), ONE);
-        let own = [turn(x * cosine, -z * sine), y, turn(x * sine, z * cosine)];
-        let stands = thing.place.map(in_world);
-        let facing = model.facing(matrices, number)?.map(f64::from);
-        let length = facing.iter().map(|part| part * part).sum::<f64>().sqrt();
-        let facing = facing.map(|part| if length > 0.0 { part / length } else { 0.0 });
-        let [sine, cosine] = [sine, cosine].map(|part| part as f64 / f64::from(1 << ONE));
-        Some(SolidPoint {
-            corner: self.project(std::array::from_fn(|axis| stands[axis] + own[axis])),
-            facing: [
-                facing[0] * cosine - facing[2] * sine,
-                facing[1],
-                facing[0] * sine + facing[2] * cosine,
-            ],
-        })
+    /// Where the places of a thing show that stands somewhere.
+    ///
+    /// # Errors
+    /// [`OutsidePicture`] for a thing of which no picture of this camera shows
+    /// anything, because it is so far away.
+    pub fn steps(&self, place: [i32; 3], turn: u16) -> Result<SolidSteps, OutsidePicture> {
+        let turn = turned(turn);
+        let [sine, cosine] = turn.map(i128::from);
+        let stands = place.map(in_world);
+        let mut start = [0; 3];
+        for (axis, start) in start.iter_mut().enumerate() {
+            let at = sum(self.ways[axis], stands) - self.middle[axis];
+            if at.abs() >= OUTSIDE {
+                return Err(OutsidePicture);
+            }
+            *start = i64::try_from(at).map_err(|_| OutsidePicture)?;
+        }
+        let ways = self.ways.map(|[east, up, south]| {
+            let [east, south] = [east, south].map(i128::from);
+            [
+                shifted(east * cosine + south * sine, ONE),
+                up,
+                shifted(south * cosine - east * sine, ONE),
+            ]
+        });
+        Ok(SolidSteps { ways, start, turn })
     }
+}
+
+fn sum(ways: [i32; 3], place: [i64; 3]) -> i128 {
+    let along = ways.into_iter().zip(place);
+    along
+        .map(|(way, place)| i128::from(way) * i128::from(place))
+        .sum()
 }
 
 pub(crate) fn in_world(step: i32) -> i64 {
@@ -350,21 +448,100 @@ const fn weight(from: SolidCorner, to: SolidCorner, x: i64, y: i64) -> i64 {
     (to.x - from.x) * (y - from.y) - (to.y - from.y) * (x - from.x)
 }
 
+/// The level of detail that shows for one that a thing asks for: the simplest if the
+/// model has fewer.
+#[must_use]
+pub fn shown_level(model: &Model, level: u8) -> usize {
+    usize::from(level).min(model.levels().len().saturating_sub(1))
+}
+
+/// Where the corners of a surface are in [`Model::corner_block`], in a level of
+/// detail that the model has. Each corner is two bytes.
+fn corner_bytes(model: &Model, level: usize, surfaces: Range<usize>) -> Range<usize> {
+    let levels = model.levels();
+    let count = |corners: &[u32]| corners.iter().map(|count| *count as usize).sum::<usize>();
+    let before = levels[..level].iter().map(|level| count(&level.corners));
+    let first = before.sum::<usize>() + count(&levels[level].corners[..surfaces.start]);
+    let corners = count(&levels[level].corners[surfaces]);
+    2 * first..2 * (first + corners)
+}
+
+fn triangles(bytes: &[u8]) -> impl ExactSizeIterator<Item = [usize; 3]> + '_ {
+    bytes.chunks_exact(6).map(|triangle| {
+        [0, 2, 4].map(|at| usize::from(u16::from_le_bytes([triangle[at], triangle[at + 1]])))
+    })
+}
+
 /// The triangles of one level of detail, or of the simplest if there are fewer.
 /// Each is the numbers of three points, which share a surface.
 #[must_use]
 pub fn level_triangles(model: &Model, level: u8) -> impl ExactSizeIterator<Item = [usize; 3]> + '_ {
-    let levels = model.levels();
-    let shown = usize::from(level).min(levels.len().saturating_sub(1));
-    // Each corner is two bytes.
-    let end = |levels: &[ModelLevel]| {
-        let corners = levels.iter().flat_map(|level| &level.corners);
-        2 * corners.map(|count| *count as usize).sum::<usize>()
-    };
-    let bytes = end(&levels[..shown])..end(&levels[..levels.len().min(shown + 1)]);
-    model.corner_block()[bytes].chunks_exact(6).map(|triangle| {
-        [0, 2, 4].map(|at| usize::from(u16::from_le_bytes([triangle[at], triangle[at + 1]])))
-    })
+    let all = 0..model.surfaces().len();
+    let bytes = corner_bytes(model, shown_level(model, level), all);
+    triangles(&model.corner_block()[bytes])
+}
+
+/// One surface of one thing in a solid world.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SolidPart {
+    /// Its place in [`SolidScene::things`].
+    pub thing: usize,
+    /// The level of detail that shows.
+    pub level: usize,
+    /// Its place among the surfaces of the model.
+    pub surface: usize,
+}
+
+impl SolidPart {
+    /// Its triangles, of the thing's model. Each is the numbers of three points.
+    #[must_use]
+    pub fn triangles<'a>(
+        &self,
+        model: &'a Model,
+    ) -> impl ExactSizeIterator<Item = [usize; 3]> + use<'a> {
+        let bytes = corner_bytes(model, self.level, self.surface..self.surface + 1);
+        triangles(&model.corner_block()[bytes])
+    }
+}
+
+/// All surfaces of a solid world's things, in the order that decides at equal depth:
+/// the later one shows. It goes by the names of the model and of its textures, the level
+/// of detail, the surface, and then the thing's semantic identity and part. So all
+/// things of one model can be drawn together, and nothing depends on what else is in
+/// [`SolidScene::models`], or where. `models` are those of the scene, in its order.
+///
+/// # Panics
+/// For a scene that [`with_solid`](tilewright_scene::SceneBundle::with_solid) refuses, or
+/// for fewer `models` than it has.
+#[must_use]
+pub fn solid_parts<'a>(scene: &SolidScene, models: impl Fn(usize) -> &'a Model) -> Vec<SolidPart> {
+    let mut by_name: Vec<_> = (0..scene.models.len()).collect();
+    by_name.sort_by_key(|at| &scene.models[*at]);
+    // A model that is there twice counts as one.
+    let mut order = vec![0; by_name.len()];
+    for pair in by_name.windows(2) {
+        let same = scene.models[pair[0]] == scene.models[pair[1]];
+        order[pair[1]] = order[pair[0]] + usize::from(!same);
+    }
+    let mut parts = Vec::new();
+    for (thing, stands) in scene.things.iter().enumerate() {
+        let model = models(stands.model as usize);
+        let level = shown_level(model, stands.level);
+        for (surface, corners) in model.levels()[level].corners.iter().enumerate() {
+            if *corners > 0 {
+                parts.push(SolidPart {
+                    thing,
+                    level,
+                    surface,
+                });
+            }
+        }
+    }
+    parts.sort_by_key(|part| {
+        let model = order[scene.things[part.thing].model as usize];
+        (model, part.level, part.surface, part.thing)
+    });
+    parts
 }
 
 /// Where a point of a surface is in the surface's picture, of which 0 to 1 is

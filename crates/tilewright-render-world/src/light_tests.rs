@@ -13,6 +13,7 @@ use super::{
     MAXIMUM_LEVELS, MAXIMUM_LIGHTS, ObjectFace, Projection, RetainedWorld, Shadow, Sky, SkyLight,
     Stretch, TextureRef, Visibility, Wall, WallField, WorldObject, WorldUpdate, WorldView, compile,
 };
+use crate::light::edge_samples;
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{
     Digest256, LIGHT_STEPS, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId,
@@ -1523,6 +1524,54 @@ fn faced_light_is_that_of_a_fresh_view_on_any_level() {
         let kept = world.frame(update, view.camera, 0).unwrap();
         assert_eq!(kept.light(), scene(&view).light(), "step {step}");
         assert_eq!(kept.quads(), scene(&view).quads(), "step {step}");
+    }
+}
+
+/// All of it: on the ground, high above it and in front of faces.
+#[test]
+fn a_tile_that_was_never_seen_is_dark_and_as_grey_as_its_fog() {
+    let mut view = with_light(Light::new([5.5, 4.5], 4.0, [1.0; 3]));
+    view.lighting.as_mut().unwrap().steps = 4;
+    view.fog_style = crate::FogStyle {
+        tint: [0.5; 3],
+        grayscale: 0.25,
+    };
+    stand(&mut view, [6, 6], vec![side(SOUTH), side(EAST)]);
+    let all = |view: &WorldView| -> Vec<Vec<[u16; 4]>> {
+        let scene = faced(view);
+        let field = scene.light().unwrap();
+        let [width, height] = field.size().map(|side| (side * 4) as usize);
+        let origin = field.place();
+        let first = [0, 1].map(|axis| usize::try_from(5 - origin[axis]).unwrap() * 4);
+        let samples = field.samples();
+        let planes = samples.chunks_exact(width * height).map(|plane| {
+            let at = |index: usize| (first[1] + index / 4) * width + first[0] + index % 4;
+            (0..16).map(|index| plane[at(index)]).collect()
+        });
+        planes.collect()
+    };
+    let lit = all(&view);
+    assert_eq!(lit.len(), 4);
+    view.fog.insert(
+        0,
+        Arc::new(FogField {
+            origin: [5, 5],
+            width: 1,
+            height: 1,
+            tiles: vec![Visibility::Unseen],
+        }),
+    );
+    let grey = [0, 0, 0, (0.25 * LIGHT_STEPS).round() as u16];
+    for (plane, (lit, unseen)) in lit.into_iter().zip(all(&view)).enumerate() {
+        assert!(lit.iter().any(|sample| sample[0] > 0), "plane {plane}");
+        let there = |index: usize| {
+            let in_front = |[x, y]: [usize; 2]| y * 4 + x == index;
+            plane < 2 || edge_samples(4).any(|(_, _, into)| in_front(into))
+        };
+        for (index, sample) in unseen.into_iter().enumerate() {
+            let expected = if there(index) { grey } else { [0; 4] };
+            assert_eq!(sample, expected, "plane {plane}, sample {index}");
+        }
     }
 }
 
