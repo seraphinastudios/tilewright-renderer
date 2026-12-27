@@ -52,7 +52,8 @@ carries:
   bottom-right, bottom-left);
 - `uvs`: the matching texture coordinates;
 - `frame`: an optional `TextureRect` of the texture (version 3);
-- depth, painter order, layer, tint colour with alpha, greyscale amount, an
+- depth, painter order, layer, tint colour from 0 to 1 with alpha, of which red,
+  green and blue may go to 2 on a quad that takes light, greyscale amount, an
   optional glow, sampling (`Nearest` or `Linear`), and a pickable flag;
 - `shade`: a brightness from 0 to 2 at each corner, multiplied with the
   colour before greyscale. It blends linearly across the two triangles the

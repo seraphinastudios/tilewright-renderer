@@ -334,7 +334,10 @@ between pixels has its quads made for that frame alone.
   - *Look.* A picture has a tint, whose factors go to 2 and which the slope light
     multiplies up to that limit, and can be mirrored: one picture then serves
     several kinds of ground, with lines that run two ways. The object's own tint,
-    greyscale, alpha, water, cliff, fog and light work as on other ground.
+    greyscale, alpha, water, cliff, fog and light work as on other ground, and so
+    does what [lies on it](SCENE.md#cover): each quad takes the kind, the land and its
+    place on the tile. What lies takes the shade of the slope but not the tint, so on
+    ground of a kind the quad's colour has all of that.
   - *Kept worlds.* A new picture under a number makes only the quads of its own
     ground anew.
 - **Slope light.** An optional light shades ground by how its slope faces it,

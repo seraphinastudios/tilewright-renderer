@@ -183,6 +183,12 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { flat: flatPictures } = pictures;
     assert.ok(flatPictures.rgbaDifference <= 1, `RGBA differs by ${flatPictures.rgbaDifference}`);
     assert.ok(flatPictures.semanticEqual && flatPictures.depthEqual && flatPictures.coverageEqual);
+    // What lies on them is the reference's, and takes no notice of their tint.
+    const { covered: snowed } = pictures;
+    assert.ok(snowed.rgbaDifference <= 1, `RGBA differs by ${snowed.rgbaDifference}`);
+    assert.ok(snowed.semanticEqual && snowed.depthEqual && snowed.coverageEqual);
+    assert.ok(snowed.lies > 5_000 && snowed.closes > snowed.lies, `${snowed.lies}, ${snowed.closes}`);
+    assert.ok(snowed.tinted < snowed.closes / 50, `${snowed.tinted} of ${snowed.closes}`);
     assert.equal(pictures.picks.wrong, 0);
     assert.ok(pictures.picks.ground > 100);
     assert.notEqual(pictures.changed.digests.rgba8, pictures.digests.rgba8);

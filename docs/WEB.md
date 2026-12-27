@@ -908,7 +908,8 @@ world.setCover([{ least: 31, most: 204 }]);
   name one as their `cover`. Later calls add kinds or change those they name. What a kind
   leaves out follows from its `joints`: `dark` for paving and other art whose joints fill
   first, `rows` for roof tiles, `none` for grass and sand. Its three shares add up to 178.
-- Objects take a `cover` if they are ground without `water`, or stand and have `shapes` or
+- Objects take a `cover` if they are ground without `water`, with a
+  [`picture`](#ground-pictures) or art of its own, or stand and have `shapes` or
   `faces`. Pictures that stand take none, nor do `emissive` objects. The upright sides of
   walls stay bare.
 - Give walls a kind of their own with `soft: 255`: `wall: { soft: 255 }`. What lies on their
@@ -937,7 +938,7 @@ world.setCover([{ least: 31, most: 204 }]);
   tile. All else stays as it was. This costs such a world about 1.5 ms more on a step.
 - With `setLighting`, ground that has a kind takes its light and fog where its art lies to
   the pixel, up to half a pixel off. So some colours change a little when `setCover` turns
-  from `null` to anything else, even if nothing lies: by a few steps of 255, and by up to
+  from `null` to anything else, even if nothing lies, but not that of a `picture`: by a few steps of 255, and by up to
   about 20 at the edge of tiles that nobody has seen. Where something will fall, begin with
   `[]`.
 - Put a roof on the level above its house, and give that level land of its own. A roof on
