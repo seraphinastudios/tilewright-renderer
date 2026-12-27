@@ -26,6 +26,8 @@ mod seams;
 #[cfg(test)]
 mod sheet_frames;
 mod smooth;
+mod solid;
+mod solid_world;
 mod storey_cut;
 mod surfaces;
 mod ui;
@@ -52,6 +54,10 @@ pub use relief::{
     relief_map, relief_provider, relief_scene, with_quads, with_reliefs,
 };
 pub use smooth::smooth_world_scene;
+pub use solid_world::{
+    ISOMETRIC_SCALE, ISOMETRIC_TURN, isometric_camera, solid_probe_digest, solid_world,
+    solid_world_provider, solid_world_scene,
+};
 pub use storey_cut::storey_cut_world_scene;
 pub use surfaces::surfaces_world_scene;
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
@@ -75,8 +81,8 @@ use tilewright_render_api::{
     TargetKind, TargetLimits,
 };
 use tilewright_render_resources::{
-    DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_SAMPLES,
-    MAXIMUM_SCENE_TEXTURES, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
+    DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_MODEL_BYTES, MAXIMUM_SAMPLES,
+    MAXIMUM_SCENE_TEXTURES, Model, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
     SMOOTH_SAMPLES, Surface, add_working_set_bytes, bloom_rgba8, for_each_relief_pixel,
     frame_in_image, glow_rgba8, grade_rgba8, light_quad_rgba8, line_rgba8, quad_frame, quad_texel,
     relief_bend, relief_lean, relief_part, sample_light, shade_quad_rgba8, vignette_rgba8,
@@ -102,6 +108,7 @@ pub const RELIEF_VERTEX_BYTES: u64 = 28;
 pub(crate) struct Images<'a> {
     resources: &'a dyn ResourceProvider,
     loaded: HashMap<TextureIdentity, Arc<Rgba8Image>>,
+    models: HashMap<TextureIdentity, Arc<Model>>,
     bytes: u64,
 }
 
@@ -110,6 +117,7 @@ impl<'a> Images<'a> {
         Self {
             resources,
             loaded: HashMap::new(),
+            models: HashMap::new(),
             bytes: 0,
         }
     }
@@ -136,6 +144,28 @@ impl<'a> Images<'a> {
             .map_err(|_| RenderError::LimitExceeded)?;
         self.loaded.insert(key, image.clone());
         Ok(image)
+    }
+
+    /// A model file, which counts as a texture of its length does.
+    pub(crate) fn model(&mut self, key: TextureIdentity) -> Result<Arc<Model>, RenderError> {
+        if let Some(model) = self.models.get(&key) {
+            return Ok(model.clone());
+        }
+        let blob = self
+            .resources
+            .load(ResourceRequest {
+                id: key.0,
+                revision: key.1,
+                digest: key.2,
+                maximum_bytes: MAXIMUM_MODEL_BYTES,
+            })
+            .map_err(resource_error)?;
+        self.bytes = add_working_set_bytes(self.bytes, blob.bytes().len() as u64)
+            .map_err(|_| RenderError::LimitExceeded)?;
+        let model = Model::read(blob.bytes());
+        let model = Arc::new(model.map_err(|error| RenderError::Resource(error.to_string()))?);
+        self.models.insert(key, model.clone());
+        Ok(model)
     }
 }
 
@@ -300,18 +330,12 @@ impl Renderer for ReferenceRenderer {
             semantic_ids: vec![0; pixel_count],
             depth: vec![i16::MIN; pixel_count],
             coverage: vec![0; pixel_count],
+            solid: None,
             metrics: RecoveryMetrics::default(),
         };
         // The same per-scene texture bound as every other renderer, checked
         // before any resource is loaded.
-        let distinct = request
-            .scene
-            .quads()
-            .iter()
-            .flat_map(|quad| request.scene.textures_of(quad))
-            .chain(particles::run_textures(request.scene))
-            .collect::<std::collections::HashSet<_>>();
-        if distinct.len() > MAXIMUM_SCENE_TEXTURES {
+        if request.scene.textures().len() > MAXIMUM_SCENE_TEXTURES {
             return Err(RenderError::LimitExceeded);
         }
         let mut images = Images::new(request.resources.as_ref());
@@ -319,9 +343,18 @@ impl Renderer for ReferenceRenderer {
         let runs = particles::prepare(request.scene, &mut images)?;
         let mut runs = runs.iter().peekable();
         let world = request.scene.world_quads();
+        if let Some(scene) = request.scene.solid() {
+            let most = SceneLimits::default().maximum_raster_samples;
+            solid::draw(scene, &mut images, &mut output, most)?;
+        }
         // Where art that may show through what covers it is in sight.
         let mut marks = vec![false; pixel_count];
-        let mut smooth = SmoothFrame::new(&self.samples, clear, pixel_count);
+        // A solid world has one sample a pixel, and no quads that need more.
+        let samples = match request.scene.solid() {
+            Some(_) => &[],
+            None => self.samples.as_slice(),
+        };
+        let mut smooth = SmoothFrame::new(samples, clear, pixel_count);
         for (index, quad) in request.scene.quads().iter().enumerate() {
             particles::draw_before(index, &mut runs, &mut output, &mut smooth);
             if index == world {
@@ -366,7 +399,7 @@ impl Renderer for ReferenceRenderer {
             finish(&mut output, request.scene);
         }
         output.metrics.frames_submitted = 1;
-        output.metrics.resource_requests = images.loaded.len() as u64;
+        output.metrics.resource_requests = (images.loaded.len() + images.models.len()) as u64;
         output.metrics.uploaded_bytes = images.bytes;
         output.metrics.vertex_count = (request.scene.quads().len() as u64) * 6;
         let quads = request.scene.quads();
