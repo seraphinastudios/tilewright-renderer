@@ -7,7 +7,9 @@
 use super::{WebRenderer, busy, js_error};
 use crate::errors::CodedError;
 use tilewright_render_api::Renderer as _;
-use tilewright_render_resources::{ResourceProvider as _, ResourceRequest};
+use tilewright_render_resources::{
+    DEFAULT_MAXIMUM_RESOURCE_BYTES, ResourceProvider as _, ResourceRequest,
+};
 use tilewright_render_testkit::{
     CoverView, cover_land_scene, cover_provider, cover_relief_scene, cover_world_scene, with_cover,
 };
@@ -123,7 +125,7 @@ impl WebRenderer {
                 id,
                 revision,
                 digest,
-                maximum_bytes: usize::MAX,
+                maximum_bytes: DEFAULT_MAXIMUM_RESOURCE_BYTES,
             });
             let blob = blob.map_err(invalid)?;
             let side = |at: usize| {
