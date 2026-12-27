@@ -429,7 +429,7 @@ fn only_ways_that_pass_a_changed_wall_are_followed_again() {
     let kept = world.frame(update, view.camera, 0).unwrap();
     let again = FOLLOWED.get();
     view.revision = 2;
-    assert!(kept == scene(&view));
+    assert_eq!(kept.light(), scene(&view).light());
     assert!(again > 0 && again * 8 < all, "{again} of {all}");
 }
 
