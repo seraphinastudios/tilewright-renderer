@@ -113,7 +113,7 @@ mod tests {
     /// Every texture of the corpus worlds.
     fn textures() -> WebTextures {
         let (store, provider) = (WebTextures::default(), world_provider().unwrap());
-        for texture in (101..=106).map(world_texture) {
+        for texture in (101..=108).map(world_texture) {
             let blob = provider
                 .load(ResourceRequest {
                     id: texture.id,
