@@ -10,15 +10,20 @@ use std::{
 };
 use tilewright_render_api::{Error as RenderError, FrameOutput, SolidPlanes};
 use tilewright_render_resources::{
-    BoneMatrix, Model, ModelKind, SolidPicture, SolidPoint, SolidTriangle, SolidView, Spot,
-    level_triangles, picture_place, surface_rgb, surface_tint,
+    BoneMatrix, Model, ModelKind, SolidCorner, SolidPicture, SolidPoint, SolidTriangle, SolidView,
+    Spot, level_triangles, picture_place, surface_rgb, surface_tint,
 };
 use tilewright_scene::{
-    MAXIMUM_SOLID_TRIANGLES, SolidModel, SolidScene, SolidThing, TextureIdentity,
+    MAXIMUM_SOLID_TRIANGLES, SolidModel, SolidScene, SolidSprite, SolidThing, TextureIdentity,
 };
 
 /// How many points of a thing are kept while its triangles are drawn.
 const RECENT: usize = 256;
+
+/// The least alpha of a picture that shows. Calm reading rounds, and gives 127.5 on
+/// the border of an opaque and a clear texel, 128 for texels of 128, and even mixes of
+/// the two. This lies between them, so rounding never decides.
+const HALF: f64 = 127.7;
 
 /// A model of the scene with its pictures, one for each surface.
 struct Loaded {
@@ -111,9 +116,11 @@ pub fn draw(
         .iter()
         .map(|thing| level_triangles(&models[thing.model as usize].model, thing.level).len() as u64)
         .sum();
-    if triangles > MAXIMUM_SOLID_TRIANGLES {
+    // Of each sprite there are three boards at most.
+    if triangles + 6 * scene.sprites.len() as u64 > MAXIMUM_SOLID_TRIANGLES {
         return Err(RenderError::LimitExceeded);
     }
+    let mut frames = HashMap::new();
     let pixels = output.semantic_ids.len();
     let mut frame = Frame {
         view: SolidView::new(&scene.camera, output.width, output.height),
@@ -128,6 +135,18 @@ pub fn draw(
     for thing in &scene.things {
         let matrices = pose(thing, &models)?;
         frame.draw(thing, &models[thing.model as usize], &matrices)?;
+    }
+    for sprite in &scene.sprites {
+        let key = (sprite.texture, sprite.frame);
+        let picture = match frames.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let image = images.get(sprite.texture)?;
+                let picture = SolidPicture::of_frame(image.as_ref(), sprite.frame);
+                entry.insert(picture.map_err(|error| unfit(&error.to_string()))?)
+            }
+        };
+        frame.draw_sprite(sprite, picture)?;
     }
     let Frame { planes, .. } = frame;
     output.solid = Some(planes);
@@ -182,68 +201,117 @@ impl Frame<'_> {
             };
             let number = usize::from(first.surface);
             let surface = &model.surfaces()[number];
-            let Some(triangle) = SolidTriangle::new([a, b, c].map(|point| point.corner)) else {
-                continue;
-            };
-            if !triangle.front() && !surface.both_sides {
-                continue;
-            }
-            let (width, height) = (self.output.width, self.output.height);
-            let bounds = triangle.bounds(width, height);
-            let seen = u64::from(bounds.right.saturating_sub(bounds.left))
-                * u64::from(bounds.bottom.saturating_sub(bounds.top));
-            self.left = self
-                .left
-                .checked_sub(seen)
-                .ok_or(RenderError::LimitExceeded)?;
-
-            let picture = loaded.pictures[number].as_deref().map(|picture| {
-                let sides = picture.sides();
-                let places =
-                    [first, second, third].map(|point| picture_place(point.texture, surface));
-                let [across, along] = [0, 1]
-                    .map(|axis| triangle.slope(places.map(|place| place[axis] * sides[axis])));
-                let spot = Spot::new([across[0], along[0]], [across[1], along[1]]);
-                (picture, places, spot)
-            });
-            let shades = [first, second, third].map(|point| f64::from(point.shade) / 255.0);
-            let facings = [a, b, c].map(|point| point.facing);
-            let side = if triangle.front() { 127.0 } else { -127.0 };
-            let (planes, output) = (&mut self.planes, &mut *self.output);
-            let reading = self.scene.reading;
-            triangle.for_each_pixel(width, height, |pixel| {
-                let at = pixel.y as usize * width as usize + pixel.x as usize;
-                if pixel.depth < planes.depth[at] {
-                    return;
-                }
-                let blend = |values: [f64; 3]| -> f64 {
-                    values
-                        .into_iter()
-                        .zip(pixel.weights)
-                        .map(|(value, share)| value * share)
-                        .sum()
-                };
-                let mut art = [255.0; 3];
-                if let Some((picture, places, spot)) = &picture {
-                    let place = [0, 1].map(|axis| blend(places.map(|place| place[axis])));
-                    let [red, green, blue, alpha] = picture.read(place, spot, reading);
-                    if alpha < 128.0 {
-                        return;
-                    }
-                    art = [red, green, blue];
-                }
-                let [red, green, blue] = surface_rgb(art, blend(shades), tints[number]);
-                output.rgba8[at * 4..at * 4 + 4].copy_from_slice(&[red, green, blue, 255]);
-                output.semantic_ids[at] = thing.semantic_id.0;
-                output.coverage[at] = 255;
-                planes.depth[at] = pixel.depth;
-                let facing: [f64; 3] =
-                    std::array::from_fn(|axis| blend(facings.map(|facing| facing[axis])));
-                planes.facing[at] = whole_facing(facing, side);
-            });
+            let picture = loaded.pictures[number].as_deref();
+            let places = [first, second, third].map(|point| picture_place(point.texture, surface));
+            self.triangle(&Paint {
+                corners: [a, b, c].map(|point| point.corner),
+                picture: picture.map(|picture| (picture, places)),
+                shades: [first, second, third].map(|point| f64::from(point.shade) / 255.0),
+                facings: [a, b, c].map(|point| point.facing),
+                tint: tints[number],
+                both_sides: surface.both_sides,
+                turns: true,
+                semantic_id: thing.semantic_id.0,
+            })?;
         }
         Ok(())
     }
+
+    fn draw_sprite(
+        &mut self,
+        sprite: &SolidSprite,
+        picture: &SolidPicture,
+    ) -> Result<(), RenderError> {
+        for board in self.view.boards(sprite, self.scene.art) {
+            for corners in [[0, 1, 2], [0, 2, 3]] {
+                self.triangle(&Paint {
+                    corners: corners.map(|corner| board.corners[corner]),
+                    picture: Some((picture, corners.map(|corner| board.texture[corner]))),
+                    shades: [1.0; 3],
+                    facings: [board.facing; 3],
+                    tint: [1.0; 3],
+                    both_sides: board.both_sides,
+                    turns: false,
+                    semantic_id: sprite.semantic_id.0,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn triangle(&mut self, paint: &Paint<'_>) -> Result<(), RenderError> {
+        let Some(triangle) = SolidTriangle::new(paint.corners) else {
+            return Ok(());
+        };
+        if !triangle.front() && !paint.both_sides {
+            return Ok(());
+        }
+        let (width, height) = (self.output.width, self.output.height);
+        let bounds = triangle.bounds(width, height);
+        let seen = u64::from(bounds.right.saturating_sub(bounds.left))
+            * u64::from(bounds.bottom.saturating_sub(bounds.top));
+        self.left = self
+            .left
+            .checked_sub(seen)
+            .ok_or(RenderError::LimitExceeded)?;
+
+        let picture = paint.picture.map(|(picture, places)| {
+            let sides = picture.sides();
+            let [across, along] =
+                [0, 1].map(|axis| triangle.slope(places.map(|place| place[axis] * sides[axis])));
+            let spot = Spot::new([across[0], along[0]], [across[1], along[1]]);
+            (picture, places, spot)
+        });
+        let behind = paint.turns && !triangle.front();
+        let side = if behind { -127.0 } else { 127.0 };
+        let (planes, output) = (&mut self.planes, &mut *self.output);
+        let reading = self.scene.reading;
+        triangle.for_each_pixel(width, height, |pixel| {
+            let at = pixel.y as usize * width as usize + pixel.x as usize;
+            if pixel.depth < planes.depth[at] {
+                return;
+            }
+            let blend = |values: [f64; 3]| -> f64 {
+                values
+                    .into_iter()
+                    .zip(pixel.weights)
+                    .map(|(value, share)| value * share)
+                    .sum()
+            };
+            let mut art = [255.0; 3];
+            if let Some((picture, places, spot)) = &picture {
+                let place = [0, 1].map(|axis| blend(places.map(|place| place[axis])));
+                let [red, green, blue, alpha] = picture.read(place, spot, reading);
+                if alpha < HALF {
+                    return;
+                }
+                art = [red, green, blue];
+            }
+            let [red, green, blue] = surface_rgb(art, blend(paint.shades), paint.tint);
+            output.rgba8[at * 4..at * 4 + 4].copy_from_slice(&[red, green, blue, 255]);
+            output.semantic_ids[at] = paint.semantic_id;
+            output.coverage[at] = 255;
+            planes.depth[at] = pixel.depth;
+            let facing: [f64; 3] =
+                std::array::from_fn(|axis| blend(paint.facings.map(|facing| facing[axis])));
+            planes.facing[at] = whole_facing(facing, side);
+        });
+        Ok(())
+    }
+}
+
+/// A triangle and how it looks.
+struct Paint<'a> {
+    corners: [SolidCorner; 3],
+    /// With the places of the corners in it.
+    picture: Option<(&'a SolidPicture, [[f64; 2]; 3])>,
+    shades: [f64; 3],
+    facings: [[f64; 3]; 3],
+    tint: [f64; 3],
+    both_sides: bool,
+    /// Whether it faces the other way when it is seen from behind.
+    turns: bool,
+    semantic_id: u32,
 }
 
 /// A direction as three bytes, `side` long.
@@ -272,8 +340,9 @@ mod tests {
         Finish, MIDDLE_DEPTH, Model, ModelKind, ModelLevel, ModelParts, level_triangles,
     };
     use tilewright_scene::{
-        Grade, Layer, Quad, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidCamera,
-        SolidModel, SolidReading, SolidScene, SolidThing, TextureIdentity,
+        Grade, Layer, Quad, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidArt,
+        SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite, SolidThing, Stands,
+        TextureIdentity, TextureRect,
     };
 
     const WIDTH: u32 = 240;
@@ -300,7 +369,7 @@ mod tests {
 
     /// The digest of the pictures of a solid world. The browser test
     /// (`packages/tilewright-render/test/smoke.test.mjs`) expects the same.
-    const PROBE: &str = "17f1659accaec42c19e958aaba3d2621f47599d66123f1284b168cf6d617ae0a";
+    const PROBE: &str = "58be6d01e958b42596c14021e114a09f467042718bb3e1376ddbe53c30611ee8";
 
     #[test]
     fn a_solid_world_is_the_same_everywhere() {
@@ -390,6 +459,8 @@ mod tests {
                     reading: SolidReading::default(),
                     models: Vec::new(),
                     things: Vec::new(),
+                    art: SolidArt::ISOMETRIC,
+                    sprites: Vec::new(),
                 },
                 names: 0,
             }
@@ -434,6 +505,20 @@ mod tests {
             self.solid.models.push(SolidModel {
                 model,
                 textures: vec![picture],
+            });
+        }
+
+        /// A sprite in the middle of the world, whose foot is in the middle of its frame.
+        fn stand(&mut self, texture: TextureIdentity, frame: TextureRect, stands: Stands) {
+            self.solid.sprites.push(SolidSprite {
+                semantic_id: SemanticId(u32::try_from(self.solid.sprites.len()).unwrap() + 20_000),
+                part: 0,
+                texture,
+                frame,
+                foot: [frame.width, frame.height].map(|side| (side / 2).cast_signed()),
+                place: [0; 3],
+                stands,
+                rank: 0,
             });
         }
 
@@ -630,6 +715,182 @@ mod tests {
         assert_eq!(draw(2 * 32 * 32 - 1), Err(Error::LimitExceeded));
     }
 
+    const ALONG_SOUTH: Stands = Stands::Along {
+        side: 32_768,
+        back: 0,
+    };
+
+    #[test]
+    fn a_sprite_counts_as_six_triangles() {
+        let mut many = tile(true, false);
+        many.corners = [0, 1, 2].repeat(256);
+        many.levels[0].corners = vec![3 * 256];
+        let mut world = World::new(FROM_SOUTH);
+        // Room for 256 more triangles.
+        world.add(&many, None, &vec![[0; 3]; 16_383]);
+        // Where there are not too many, this stops it before it draws.
+        world.solid.things[0].pose = 1;
+        let picture = world.picture(1, |_, _| [255; 4]);
+        let mut with = |count| {
+            world.solid.sprites.clear();
+            for _ in 0..count {
+                world.stand(picture, TextureRect::whole(1, 1), Stands::Flat);
+            }
+            world.render()
+        };
+        assert!(matches!(with(42), Err(Error::Resource(_))));
+        assert_eq!(with(43), Err(Error::LimitExceeded));
+    }
+
+    #[test]
+    fn frames_of_a_sheet_look_as_painted_wherever_their_foot_is() {
+        let texel = |x: u32, y: u32| [x, y, 9, 25].map(|part| u8::try_from(part * 10).unwrap());
+        let mut world = World::new(isometric_camera([0; 3]));
+        let sheet = world.picture(8, texel);
+        let stands = [
+            Stands::Free { back: 0 },
+            Stands::Free { back: 900 },
+            ALONG_SOUTH,
+            Stands::OnWall { side: 16_384 },
+            Stands::Flat,
+        ];
+        // The foot within the frames, below them and above them.
+        for (stands, foot_y) in (stands.iter()).flat_map(|own| [2, 9, -3].map(|y| (*own, y))) {
+            world.solid.sprites.clear();
+            // The left half of the sheet and, two pixels further, the right one.
+            for (x, foot_x) in [(0, 5), (4, -1)] {
+                let frame = TextureRect {
+                    x,
+                    y: 2,
+                    width: 4,
+                    height: 5,
+                };
+                world.stand(sheet, frame, stands);
+                world.solid.sprites.last_mut().unwrap().foot = [foot_x, foot_y];
+            }
+            let frame = world.render().unwrap();
+            let shown = frame.semantic_ids.iter().filter(|id| **id != 0).count();
+            assert_eq!(shown, 2 * 4 * 5, "{stands:?} {foot_y}");
+            for (id, first, left) in [(20_000, 0, -5), (20_001, 4, 1)] {
+                for (x, y) in (0..5_u32).flat_map(|y| (0..4_u32).map(move |x| (x, y))) {
+                    let column = (WIDTH / 2 + x).strict_add_signed(left);
+                    let row = (HEIGHT / 2 + y).strict_add_signed(-foot_y);
+                    let at = (row * WIDTH + column) as usize;
+                    assert_eq!(frame.semantic_ids[at], id, "{stands:?} {foot_y}");
+                    let [red, green, blue, _] = texel(first + x, 2 + y);
+                    assert_eq!(frame.rgba8[at * 4..at * 4 + 3], [red, green, blue]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn half_covered_texels_show_however_they_are_read() {
+        let mut world = World::new(isometric_camera([0; 3]));
+        let mut count = |alpha, turn, calm| {
+            let picture = world.picture(48, |_, _| [200, 0, 0, alpha]);
+            world.solid.sprites.clear();
+            world.stand(picture, TextureRect::whole(48, 48), ALONG_SOUTH);
+            world.solid.camera.turn = turn;
+            world.solid.reading.calm = calm;
+            let ids = world.render().unwrap().semantic_ids;
+            ids.iter().filter(|id| **id != 0).count()
+        };
+        for turn in [ISOMETRIC_TURN, 1_000, 5_000] {
+            for calm in [0, 1, 128, 256] {
+                let whole = count(255, turn, calm);
+                assert!(whole > 1_000);
+                assert_eq!(count(128, turn, calm), whole, "{turn} {calm}");
+                assert_eq!(count(127, turn, calm), 0, "{turn} {calm}");
+            }
+        }
+    }
+
+    #[test]
+    fn surfaces_that_are_cut_out_show_half_covered_texels_too() {
+        let mut world = World::new(isometric_camera([0; 3]));
+        world.solid.reading.calm = 1;
+        let mut wall = tile(true, true);
+        wall.surfaces[0].cut_out = true;
+        let mut count = |alpha| {
+            let picture = world.picture(48, |_, _| [200, 0, 0, alpha]);
+            world.solid.models.clear();
+            world.solid.things.clear();
+            world.add(&wall, Some(picture), &[[0; 3]]);
+            let ids = world.render().unwrap().semantic_ids;
+            ids.iter().filter(|id| **id != 0).count()
+        };
+        let whole = count(255);
+        assert!(whole > 500);
+        assert_eq!([count(128), count(127)], [whole, 0]);
+    }
+
+    #[test]
+    fn outlines_have_no_specks() {
+        let mut world = World::new(isometric_camera([0; 3]));
+        world.solid.reading.calm = 256;
+        // With bars of one texel, the next smaller size is 128 all over.
+        for (bar, softness) in [(5, 0), (1, 128)] {
+            let texel = |x: u32, _| [200, 0, 0, if x / bar % 2 == 1 { 255 } else { 0 }];
+            let picture = world.picture(48, texel);
+            world.solid.reading.softness = softness;
+            // Quarters of a pixel to the right, so that borders lie on middles of pixels.
+            for step in 0..8 {
+                world.solid.sprites.clear();
+                let frame = TextureRect::whole(48, 48);
+                world.stand(picture, frame, Stands::Free { back: 0 });
+                world.solid.sprites[0].place = [step * 64 / 3, 0, -step * 64 / 3];
+                let ids = world.render().unwrap().semantic_ids;
+                for column in 0..WIDTH as usize {
+                    let shown = ids.iter().skip(column).step_by(WIDTH as usize);
+                    let shown = shown.filter(|id| **id != 0).count();
+                    assert!([0, 48].contains(&shown), "{bar} {step}: {shown}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neighbouring_ranks_are_told_apart() {
+        // A tile side is 16 pixels wide and 8 high, the least for which that holds.
+        let mut world = World::new(SolidCamera {
+            scale: 16 << 22,
+            ..isometric_camera([0; 3])
+        });
+        let picture = world.picture(200, |_, _| [255; 4]);
+        world.stand(picture, TextureRect::whole(140, 150), Stands::Flat);
+        world.stand(picture, TextureRect::whole(200, 200), Stands::Flat);
+        // The lower one comes later.
+        world.solid.sprites[0].rank = 1;
+        world.solid.sprites[0].foot = [70, 77];
+        world.solid.sprites[0].place = [137, 0, 59];
+        for turn in (0..32).map(|step| step * 2_048 + 11) {
+            world.solid.camera.turn = turn;
+            let upper = |world: &World| {
+                let ids = world.render().unwrap().semantic_ids;
+                ids.iter().filter(|id| **id == 20_000).count()
+            };
+            let both = upper(&world);
+            let lower = world.solid.sprites.pop().unwrap();
+            assert_eq!(both, upper(&world), "{turn}");
+            world.solid.sprites.push(lower);
+        }
+    }
+
+    #[test]
+    fn a_sprite_faces_whoever_sees_it() {
+        let mut world = World::new(FROM_SOUTH);
+        let picture = world.picture(16, |_, _| [255; 4]);
+        world.stand(picture, TextureRect::whole(16, 16), ALONG_SOUTH);
+        for (turn, south) in [(0, 127), (32_768, -127)] {
+            world.solid.camera.turn = turn;
+            let solid = world.render().unwrap().solid.unwrap();
+            let mut seen = solid.facing.iter().filter(|facing| **facing != [0; 3]);
+            assert!(seen.clone().count() > 50);
+            assert!(seen.all(|facing| *facing == [0, 0, south]), "{turn}");
+        }
+    }
+
     type Change<'a> = &'a dyn Fn(&mut SolidScene);
 
     #[test]
@@ -658,6 +919,17 @@ mod tests {
             assert!(text.contains(expected), "{text}");
         }
         assert!(render(&changed(|solid| solid.things[4].pose = 12), false).is_ok());
+    }
+
+    #[test]
+    fn a_frame_outside_its_texture_is_refused() {
+        let case = crate::SolidCase::all().swap_remove(0);
+        let mut cases = crate::SolidCases::new();
+        let mut scene = cases.scene(&case, true).unwrap();
+        let size = [64, 64];
+        assert!(crate::draw_case(&cases, &scene, 0, size).is_some());
+        scene.sprites[0].frame.x = 1;
+        assert!(crate::draw_case(&cases, &scene, 0, size).is_none());
     }
 
     #[test]

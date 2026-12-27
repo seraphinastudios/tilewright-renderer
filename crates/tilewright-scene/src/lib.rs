@@ -43,9 +43,10 @@ pub use relief::{
 };
 pub use reveal::{EdgeLine, LinePlace, MAXIMUM_SCENE_LINES, Reveal};
 pub use solid::{
-    MAXIMUM_SCALE, MAXIMUM_SOLID_MODELS, MAXIMUM_SOLID_TEXTURES, MAXIMUM_SOLID_THINGS,
-    MAXIMUM_SOLID_TRIANGLES, MAXIMUM_TILT, PLACE_STEPS_PER_TILE, READING_STEPS, SCALE_STEPS,
-    SolidCamera, SolidModel, SolidReading, SolidScene, SolidThing,
+    MAXIMUM_SCALE, MAXIMUM_SOLID_FRAME_TEXELS, MAXIMUM_SOLID_MODELS, MAXIMUM_SOLID_SPRITES,
+    MAXIMUM_SOLID_TEXTURES, MAXIMUM_SOLID_THINGS, MAXIMUM_SOLID_TRIANGLES, MAXIMUM_SPRITE_SIDE,
+    MAXIMUM_TILT, PLACE_STEPS_PER_TILE, READING_STEPS, SCALE_STEPS, STEP_BACK_END, SolidArt,
+    SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite, SolidThing, Stands,
 };
 use std::{collections::HashSet, fmt, sync::Arc};
 pub use vignette::{MAXIMUM_VIGNETTE_CENTER, MAXIMUM_VIGNETTE_RADIUS, Vignette};
@@ -60,7 +61,8 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// version 8 an optional [`Grade`], version 9 [`Reveal`], version 10 an
 /// optional [`Vignette`], version 11 [`Particle`]s, version 12
 /// [`QuadRelief`], version 13 [`EdgeLine`] and [`Reveal::Aside`], version 14 an
-/// optional [`SolidScene`], and version 16 an optional [`SceneCover`].
+/// optional [`SolidScene`], version 15 its [`SolidSprite`]s, and version 16 an
+/// optional [`SceneCover`].
 pub const SCENE_BUNDLE_VERSION: u32 = 16;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1

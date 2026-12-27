@@ -60,7 +60,7 @@ impl Shapes {
     }
 
     /// All six sides of a block between two corners.
-    fn block(&mut self, surface: u8, low: [i16; 3], high: [i16; 3]) {
+    pub(crate) fn block(&mut self, surface: u8, low: [i16; 3], high: [i16; 3]) {
         let ([west, down, north], [east, up, south]) = (low, high);
         let mut side = |facing, places| self.side(surface, facing, 255, places);
         side(

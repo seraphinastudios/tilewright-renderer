@@ -33,9 +33,8 @@ impl SceneBundle {
             return Err(Error::InvalidValue);
         }
         let world = self.world_quads();
-        let things = self.solid().into_iter().flat_map(|solid| &solid.things);
-        let mut identities: HashSet<_> = things
-            .map(|thing| (thing.semantic_id, thing.part))
+        let mut identities: HashSet<_> = (self.solid().into_iter())
+            .flat_map(crate::SolidScene::identities)
             .chain(self.quads.iter().map(|quad| (quad.semantic_id, quad.part)))
             .collect();
         for quad in quads {

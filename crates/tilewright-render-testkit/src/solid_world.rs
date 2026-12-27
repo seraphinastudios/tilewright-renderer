@@ -7,22 +7,23 @@
 use crate::{
     FakeResourceProvider, ReferenceRenderer, digest_of,
     models::{Shapes, arm_model, blades_model, box_model, sleeve_model, stairs_model, surface},
-    offscreen_target, texture_envelope,
+    offscreen_target,
+    solid_cases::{SolidCase, SolidCases, draw_case},
+    texture_envelope,
 };
 use std::sync::Arc;
-use tilewright_render_api::{RenderRequest, Renderer};
+use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
 use tilewright_render_resources::{Finish, Model, ModelError, ModelKind};
 use tilewright_scene::{
-    Digest256, Error as SceneError, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidCamera,
-    SolidModel, SolidReading, SolidScene, SolidThing, TextureIdentity, Viewport,
+    Digest256, Error as SceneError, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidArt,
+    SolidCamera, SolidModel, SolidReading, SolidScene, SolidThing, TextureIdentity, Viewport,
 };
 
-/// The scale at which a tile is 48 pixels wide in an isometric view: 24 times the
-/// square root of 2 for a tile side.
-pub const ISOMETRIC_SCALE: u32 = 142_359_398;
+/// The scale at which a tile is 48 pixels wide in an isometric view.
+pub const ISOMETRIC_SCALE: u32 = SolidArt::ISOMETRIC.scale;
 
 /// The turn of an isometric view: to the north-west.
-pub const ISOMETRIC_TURN: u16 = 57_344;
+pub const ISOMETRIC_TURN: u16 = SolidArt::ISOMETRIC.turn;
 
 /// Which way the camera of an isometric world looks, at a place in the world.
 #[must_use]
@@ -37,7 +38,7 @@ pub const fn isometric_camera(middle: [i32; 3]) -> SolidCamera {
 
 /// Gives sides that face different ways different shades, as solid scenes have
 /// no light yet.
-fn with_shaded_sides(model: &Model) -> Result<Model, ModelError> {
+pub(crate) fn with_shaded_sides(model: &Model) -> Result<Model, ModelError> {
     let mut parts = model.parts();
     for point in &mut parts.points {
         point.shade = match point.facing {
@@ -214,6 +215,8 @@ pub fn solid_world() -> Result<SolidScene, ModelError> {
         ..arm
     };
     Ok(SolidScene {
+        art: SolidArt::ISOMETRIC,
+        sprites: Vec::new(),
         camera: isometric_camera([0; 3]),
         reading: SolidReading::default(),
         models: Parts::new()?.named(),
@@ -258,35 +261,56 @@ pub fn solid_world_scene(turn: u16, width: u32, height: u32) -> Result<SceneBund
 }
 
 /// Everything that comes out of [`solid_world`] from two sides, read crisp, calm
-/// and halfway between with some softness, as bytes. `None` if it cannot be drawn.
+/// and halfway between with some softness, and of all [`SolidCase`]s with their
+/// pictures, as bytes. `None` if one cannot be drawn.
 fn solid_probe() -> Option<Vec<u8>> {
     let (width, height) = (240, 160);
     let resources = solid_world_provider().ok()?;
     let mut bytes = Vec::new();
+    let mut put = |frame: FrameOutput| {
+        let solid = frame.solid?;
+        bytes.extend(frame.rgba8);
+        bytes.extend(frame.coverage);
+        bytes.extend(frame.semantic_ids.iter().flat_map(|id| id.to_le_bytes()));
+        bytes.extend(solid.depth.iter().flat_map(|depth| depth.to_le_bytes()));
+        bytes.extend(
+            solid
+                .facing
+                .iter()
+                .flatten()
+                .map(|part| part.cast_unsigned()),
+        );
+        Some(())
+    };
+    let between = SolidReading {
+        calm: 128,
+        softness: 100,
+    };
+    let mut cases = SolidCases::new();
+    for case in SolidCase::all() {
+        let mut scene = cases.scene(&case, true)?;
+        scene.reading = between;
+        put(draw_case(&cases, &scene, 5_000, [208, 176])?)?;
+    }
     for turn in [ISOMETRIC_TURN, 5_000] {
-        for (calm, softness) in [(0, 0), (128, 100), (256, 0)] {
+        for reading in [
+            SolidReading::default(),
+            between,
+            SolidReading {
+                calm: 256,
+                softness: 0,
+            },
+        ] {
             let scene = solid_world_scene(turn, width, height).ok()?;
             let mut solid = scene.solid()?.clone();
-            solid.reading = SolidReading { calm, softness };
+            solid.reading = reading;
             let scene = scene.with_solid(Some(solid)).ok()?;
             let mut renderer = ReferenceRenderer::new(offscreen_target(width, height)).ok()?;
             let request = RenderRequest {
                 scene: &scene,
                 resources: resources.clone(),
             };
-            let frame = renderer.render(request).ok()?;
-            let solid = frame.solid?;
-            bytes.extend(frame.rgba8);
-            bytes.extend(frame.coverage);
-            bytes.extend(frame.semantic_ids.iter().flat_map(|id| id.to_le_bytes()));
-            bytes.extend(solid.depth.iter().flat_map(|depth| depth.to_le_bytes()));
-            bytes.extend(
-                solid
-                    .facing
-                    .iter()
-                    .flatten()
-                    .map(|part| part.cast_unsigned()),
-            );
+            put(renderer.render(request).ok()?)?;
         }
     }
     Some(bytes)

@@ -20,6 +20,7 @@ mod smooth;
 mod solid;
 mod solid_color;
 mod solid_picture;
+mod solid_sprite;
 #[cfg(test)]
 mod solid_tests;
 mod vignette;
@@ -61,6 +62,7 @@ pub use solid::{
 };
 pub use solid_color::{light_of, stored_light, surface_rgb, surface_tint};
 pub use solid_picture::{SolidPicture, Spot};
+pub use solid_sprite::{SolidBoard, place_on_sprite};
 use std::fmt;
 use tilewright_scene::{
     Digest256, Glow, LIGHT_STEPS, Layer, LightField, Quad, QuadLight, QuadRelief, ResourceId,
