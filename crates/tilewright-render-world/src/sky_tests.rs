@@ -447,6 +447,11 @@ fn the_top_of_a_wall_below_a_closed_room_minds_the_floor_that_comes_last() {
         view.revision += 1;
         let mut update = crate::WorldUpdate::default();
         update.walls.insert(1, Some(walls));
+        // Walls of the top's own level change with it, far away.
+        let mut own = WallField::clone(&view.walls[&0]);
+        own.tiles[0].sides[0] = floor;
+        view.walls.insert(0, Arc::new(own));
+        update.walls.insert(0, view.walls.get(&0).cloned());
         let kept = world.frame(update, view.camera, 0).unwrap();
         assert!(kept == scene(&view), "floor {floor}");
     }
