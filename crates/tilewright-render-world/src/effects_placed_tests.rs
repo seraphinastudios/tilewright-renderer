@@ -1757,13 +1757,16 @@ fn runs(view: &WorldView) -> (Vec<usize>, usize) {
 #[test]
 fn an_effect_over_everything_is_covered_by_nothing() {
     for projection in [ISOMETRIC, TOP_DOWN] {
-        let mut views = vec![bridge(projection), house(projection)];
-        let mut people = field(projection);
+        let mut views = vec![(bridge(projection), 0), (house(projection), 0)];
+        let [mut people, mut on_deck] = [field(projection), bridge(projection)];
         for (id, tile) in (900..).zip([[4, 4], [5, 5], [4, 6]]) {
-            people.objects.push(WorldObject {
-                layer_rank: 9,
-                ..person(id, tile)
-            });
+            for (view, surface) in [(&mut people, 0), (&mut on_deck, 1)] {
+                view.objects.push(WorldObject {
+                    layer_rank: 9,
+                    surface,
+                    ..person(id, tile)
+                });
+            }
         }
         // Copies of what shows through draw after the whole world.
         let mut ghosts = people.clone();
@@ -1772,7 +1775,7 @@ fn an_effect_over_everything_is_covered_by_nothing() {
                 ghost.show_through = 0.4;
             }
         }
-        views.extend([people, ghosts]);
+        views.extend([(people, 0), (on_deck, 1), (ghosts, 0)]);
         if projection == ISOMETRIC {
             let mut hills = field(projection);
             hills.heights = HeightField {
@@ -1781,22 +1784,47 @@ fn an_effect_over_everything_is_covered_by_nothing() {
                 height: 4,
                 heights: vec![Some(40); 36],
             };
-            views.push(hills);
+            views.push((hills, 0));
         }
-        for (index, view) in views.iter().enumerate() {
-            for flat in [false, true] {
+        for (index, (view, surface)) in views.iter().enumerate() {
+            for (flat, moved) in [(false, false), (true, false), (false, true)] {
                 let emitter = EmitterSpec { flat, ..spot(6.0) };
-                let low = PlacedEffect {
+                let mut low = PlacedEffect {
                     layer_rank: 0,
+                    surface: *surface,
                     ..placed(emitter, [4.4, 4.4], 1.0)
                 };
+                if moved {
+                    // What it left behind stays there.
+                    let away = EffectMove {
+                        tile: [4.4, 2.4],
+                        ..EffectMove::default()
+                    };
+                    low.go(&away, 500, Some(500));
+                }
                 let (between, all) = runs(&with(view, [low.clone()]));
                 assert!(between[0] < all, "{projection:?} {index} covers nothing");
                 let (front, all) = runs(&with(view, [in_front(low)]));
-                assert_eq!(front, [all], "{projection:?} {index} {flat}");
+                assert_eq!(front, [all], "{projection:?} {index} {flat} {moved}");
             }
         }
     }
+}
+
+/// Copies that show through count on after all draws, here up to 66,000.
+#[test]
+fn an_effect_over_everything_is_in_front_of_a_very_full_world() {
+    let mut view = field(ISOMETRIC);
+    let crowd = (900..).zip((0..9).cycle()).take(33_000);
+    view.objects.extend(crowd.map(|(id, x)| WorldObject {
+        show_through: 0.4,
+        ..person(id, [x, 4])
+    }));
+    let rain = in_front(placed(spot(6.0), [4.4, 4.4], 1.0));
+    let scene = compile(&with(&view, [rain]), SceneLimits::default()).unwrap();
+    let last = scene.quads().last().unwrap().painter_order;
+    assert!(last > 1 << 16, "{last}");
+    assert_eq!(scene.particle_runs()[0].quads, scene.quads().len());
 }
 
 /// No deck, floor or bank ends what is over everything.
@@ -2023,9 +2051,19 @@ fn an_effect_over_everything_takes_its_part_of_what_there_is_room_for() {
     ];
     assert_eq!((front, back), (vec![230], vec![200]));
 
-    let rain = in_front(placed(fountain(4_000), [4.5, 4.5], 0.0));
-    let all = scene(&with(&view, (0..10).map(|_| rain.clone())));
-    let count = all.particles().len();
-    assert!(count <= MAXIMUM_SCENE_PARTICLES && count > MAXIMUM_SCENE_PARTICLES * 9 / 10);
-    assert_eq!(all.particle_runs().len(), 1);
+    // Chance thins the last one that shows, and may leave more than fit.
+    let mut full = 0;
+    for seed in 0..4 {
+        let rain = PlacedEffect {
+            seed,
+            ..in_front(placed(fountain(4_000), [4.5, 4.5], 0.0))
+        };
+        let all = with(&view, (0..10).map(|_| rain.clone()));
+        let all = compile(&all, SceneLimits::default()).unwrap();
+        let count = all.particles().len();
+        assert!(count <= MAXIMUM_SCENE_PARTICLES && count > MAXIMUM_SCENE_PARTICLES * 9 / 10);
+        assert_eq!(all.particle_runs().len(), 1);
+        full += usize::from(count == MAXIMUM_SCENE_PARTICLES);
+    }
+    assert!(full > 0);
 }
