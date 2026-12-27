@@ -1,0 +1,610 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Ground that shows parts of large pictures, pixel by pixel: against a slow
+//! reference that knows nothing of quads, and tiles that meet without a gap or
+//! a double pixel.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
+use crate::{
+    FakeResourceProvider, ReferenceRenderer, offscreen_target, texture_envelope,
+    world::{STONE, TURF},
+    world_provider, world_texture,
+};
+use std::{collections::BTreeMap, sync::Arc};
+use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
+use tilewright_render_resources::for_each_quad_pixel;
+use tilewright_render_world::{
+    Anchor, Camera, CliffArt, CornerRule, GroundPicture, HeightField, Projection, RetainedWorld,
+    Stretch, TextureRef, WorldObject, WorldView, compile,
+};
+use tilewright_scene::{ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId};
+
+const ISO: Projection = Projection::Isometric {
+    tile_width: 48,
+    tile_height: 24,
+};
+const TOP_DOWN: Projection = Projection::TopDown { tile_size: 32 };
+/// Tiles along a side of a land.
+const SIDE: i64 = 9;
+
+/// Dice that always fall the same way.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % sides
+    }
+
+    fn share(&mut self) -> f64 {
+        self.roll(100_003) as f64 / 100_003.0
+    }
+
+    fn pick<T: Copy>(&mut self, all: &[T]) -> T {
+        all[self.roll(all.len() as u64) as usize]
+    }
+}
+
+/// The same view, all ground of which shows parts of one picture instead of its
+/// own art. It draws with the corpus's textures.
+pub(crate) fn with_pictures(mut view: WorldView) -> WorldView {
+    let tile = match view.camera.projection {
+        Projection::Isometric { .. } => [96, 48],
+        Projection::TopDown { .. } => [32, 32],
+    };
+    let picture = GroundPicture::new(world_texture(TURF), tile);
+    view.ground_pictures.insert(0, picture);
+    let ground = view.objects.iter_mut();
+    for ground in ground.filter(|object| object.anchor == Anchor::Ground) {
+        ground.animation.frames.clear();
+        ground.picture = Some(0);
+    }
+    view
+}
+
+/// A picture over this many tiles, `detail` texels to an art pixel, each texel
+/// of which tells which one it is.
+fn numbered(
+    provider: &FakeResourceProvider,
+    projection: Projection,
+    id: u64,
+    [across, down]: [u32; 2],
+    detail: u32,
+) -> GroundPicture {
+    let tile = match projection {
+        Projection::Isometric {
+            tile_width,
+            tile_height,
+        } => [tile_width, tile_height],
+        Projection::TopDown { tile_size } => [tile_size; 2],
+    }
+    .map(|side| side * detail);
+    let [width, height] = [tile[0] * across, tile[1] * down];
+    let texels: Vec<_> = (0..height)
+        .flat_map(|y| (0..width).map(move |x| number([x, y].map(i64::from))))
+        .collect();
+    let (bytes, digest) = texture_envelope(width, height, &texels);
+    provider.insert(ResourceId(id), 1, bytes).unwrap();
+    let texture = TextureRef {
+        id: ResourceId(id),
+        revision: 1,
+        digest,
+        width,
+        height,
+    };
+    GroundPicture::new(texture, tile)
+}
+
+/// The colour of a texel of [`numbered`].
+fn number([x, y]: [i64; 2]) -> [u8; 4] {
+    let high = (x >> 8) + ((y >> 8) << 4);
+    [x & 255, y & 255, high, 255].map(|value| value as u8)
+}
+
+fn draw(scene: &SceneBundle, resources: &Arc<FakeResourceProvider>, smooth: bool) -> FrameOutput {
+    let viewport = scene.viewport();
+    let target = offscreen_target(viewport.width, viewport.height);
+    let mut renderer = ReferenceRenderer::new(target).unwrap();
+    renderer.set_smooth_edges(smooth);
+    let resources = resources.clone();
+    renderer.render(RenderRequest { scene, resources }).unwrap()
+}
+
+/// A land of `SIDE` × `SIDE` tiles from `origin` on, seen from its middle.
+fn land(
+    projection: Projection,
+    origin: [i64; 2],
+    heights: &[i32],
+    pictures: BTreeMap<u16, GroundPicture>,
+    kind: impl Fn([i64; 2]) -> u16,
+) -> WorldView {
+    let tiles = (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| [origin[0] + x, origin[1] + y]));
+    let objects = (1..)
+        .zip(tiles)
+        .map(|(id, tile)| WorldObject::pictured(SemanticId(id), tile, 0, kind(tile)))
+        .collect();
+    let camera = Camera {
+        projection,
+        center: origin.map(|first| first as f64 + SIDE as f64 / 2.0),
+        zoom: 1.0,
+        width: 90,
+        height: 66,
+        sampling: Sampling::Nearest,
+    };
+    // One row more on each side, so that every corner lies between four tiles.
+    let heights = HeightField {
+        origin: origin.map(|first| first - 1),
+        width: SIDE as u32 + 2,
+        height: SIDE as u32 + 2,
+        heights: heights.iter().map(|height| Some(*height)).collect(),
+    };
+    WorldView {
+        revision: 1,
+        ground_layer_ranks: 1,
+        clear_color: [0.0, 0.0, 0.0, 1.0],
+        stretch: Stretch {
+            rule: CornerRule::Mean,
+            ..Stretch::default()
+        },
+        heights,
+        ground_pictures: pictures,
+        objects,
+        ..RetainedWorld::new(camera, SceneLimits::default()).view()
+    }
+}
+
+/// Heights for [`land`]: these, picked at random.
+fn bumps(dice: &mut Dice, of: &[i32]) -> Vec<i32> {
+    (0..(SIDE + 2) * (SIDE + 2))
+        .map(|_| dice.pick(of))
+        .collect()
+}
+
+/// What a point of the screen shows, worked out tile by tile from the rules of
+/// `GroundPicture` alone.
+struct Slow<'a> {
+    view: &'a WorldView,
+    /// How far ground moves to lie on whole pixels at whole zooms.
+    shift: [f64; 2],
+    /// Where the corners of each object lie.
+    corners: Vec<[[f64; 2]; 4]>,
+}
+
+type Shown = (u32, [u8; 4]);
+
+impl<'a> Slow<'a> {
+    fn new(view: &'a WorldView) -> Self {
+        let mut slow = Self {
+            view,
+            shift: [0.0; 2],
+            corners: Vec::new(),
+        };
+        if view.camera.zoom.fract() == 0.0 {
+            // Every corner of level ground lies a whole number of pixels away
+            // from this one.
+            let tile = view.objects[0].tile;
+            let corner = slow.corner(tile, 0.0);
+            slow.shift = corner.map(|at| (at + 0.5).floor() - at);
+        }
+        let corners = view.objects.iter().map(|object| {
+            let [x, y] = object.tile;
+            let around = [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]];
+            around.map(|tile| slow.corner(tile, slow.height(tile)))
+        });
+        slow.corners = corners.collect();
+        slow
+    }
+
+    fn world(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        match self.view.camera.projection {
+            Projection::Isometric {
+                tile_width,
+                tile_height,
+            } => [
+                (x - y) * f64::from(tile_width) / 2.0,
+                (x + y) * f64::from(tile_height) / 2.0,
+            ],
+            Projection::TopDown { tile_size } => [x, y].map(|at| at * f64::from(tile_size)),
+        }
+    }
+
+    fn corner(&self, tile: [i64; 2], height: f64) -> [f64; 2] {
+        let camera = &self.view.camera;
+        // Near the camera, so that far tiles are as exact as any.
+        let middle = camera.center.map(f64::floor);
+        let near = [0, 1].map(|axis| tile[axis] as f64 - middle[axis]);
+        let center = [0, 1].map(|axis| camera.center[axis] - middle[axis]);
+        let ([x, y], [cx, cy]) = (self.world(near), self.world(center));
+        let zoom = f64::from(camera.zoom);
+        [
+            (x - cx) * zoom + f64::from(camera.width) / 2.0,
+            (y - height - cy) * zoom + f64::from(camera.height) / 2.0,
+        ]
+    }
+
+    /// The mean of the four tiles around a corner.
+    fn height(&self, [x, y]: [i64; 2]) -> f64 {
+        let tiles = [[x - 1, y - 1], [x, y - 1], [x - 1, y], [x, y]];
+        let heights = tiles.map(|[x, y]| self.view.heights.get(x, y).unwrap());
+        f64::from(heights.iter().sum::<i32>()) / 4.0
+    }
+
+    /// The texel of a picture at a point of a tile.
+    fn texel(&self, object: &WorldObject, [east, south]: [f64; 2]) -> [u8; 4] {
+        let picture = &self.view.ground_pictures[&object.picture.unwrap()];
+        let [x, y] = object.tile;
+        let iso = matches!(self.view.camera.projection, Projection::Isometric { .. });
+        // In half tiles from above right, or in tiles from above.
+        let (tile, at) = if iso {
+            ([x - y, x + y], [east - south, east + south])
+        } else {
+            ([x, y], [east, south])
+        };
+        let halves = if iso { 2 } else { 1 };
+        let size = [picture.texture.width, picture.texture.height].map(i64::from);
+        let texel = [0, 1].map(|axis| {
+            let step = i64::from(picture.tile[axis]) / halves;
+            let into = tile[axis].rem_euclid(size[axis] / step) * step;
+            let texel = (at[axis] * step as f64).floor() as i64;
+            (into + texel).rem_euclid(size[axis])
+        });
+        number(if picture.mirrored {
+            [size[0] - 1 - texel[0], texel[1]]
+        } else {
+            texel
+        })
+    }
+
+    /// What lies at a point: the frontmost tile, which is the one drawn last.
+    fn at(&self, point: [f64; 2]) -> Shown {
+        // Art lies a little further up and to the left; from above as far as
+        // all ground does, but for whole zooms.
+        let camera = &self.view.camera;
+        let above = matches!(camera.projection, Projection::TopDown { .. });
+        let tie = if above && camera.zoom.fract() != 0.0 {
+            1.0 / 128.0
+        } else {
+            1.0 / 16.0
+        };
+        let point = [0, 1].map(|axis| point[axis] + tie - self.shift[axis]);
+        let tiles = self.view.objects.iter().zip(&self.corners);
+        let mut shown = (i64::MIN, (0, [0, 0, 0, 255]));
+        for (object, corners) in tiles {
+            let front = object.tile[0] + object.tile[1];
+            if front > shown.0
+                && let Some(at) = self.within(object, corners, point)
+            {
+                shown = (front, (object.semantic_id.0, self.texel(object, at)));
+            }
+        }
+        shown.1
+    }
+
+    /// Where in the tile of an object, with these corners, a point lies.
+    fn within(
+        &self,
+        object: &WorldObject,
+        corners: &[[f64; 2]; 4],
+        point: [f64; 2],
+    ) -> Option<[f64; 2]> {
+        if matches!(self.view.camera.projection, Projection::TopDown { .. }) {
+            let [first, _, last, _] = corners;
+            let at = [0, 1].map(|axis| (point[axis] - first[axis]) / (last[axis] - first[axis]));
+            return at.iter().all(|at| (0.0..1.0).contains(at)).then_some(at);
+        }
+        let beyond = |axis: usize| {
+            corners.iter().all(|corner| corner[axis] < point[axis])
+                || corners.iter().all(|corner| corner[axis] > point[axis])
+        };
+        if beyond(0) || beyond(1) {
+            return None;
+        }
+        let bilinear = |[east, south]: [f64; 2]| {
+            let weights = [
+                (1.0 - east) * (1.0 - south),
+                east * (1.0 - south),
+                east * south,
+                (1.0 - east) * south,
+            ];
+            [0, 1].map(|axis| {
+                (0..4)
+                    .map(|at| weights[at] * corners[at][axis])
+                    .sum::<f64>()
+            })
+        };
+        // The picture's lower edge runs from the left corner to the right one.
+        let picture = &self.view.ground_pictures[&object.picture.unwrap()];
+        let down = i64::from(2 * picture.texture.height / picture.tile[1]);
+        let level = (object.tile[0] + object.tile[1] + 1).rem_euclid(down) == 0;
+        // Bent ground is made of 4 × 4 cells, each of two triangles.
+        for cell in 0..16 {
+            let triangles = if level && cell % 4 + cell / 4 == 3 {
+                [[3, 0, 1], [1, 2, 3]]
+            } else {
+                [[0, 1, 2], [0, 2, 3]]
+            };
+            let [column, row] = [cell % 4, cell / 4].map(f64::from);
+            let cell = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+                .map(|[east, south]| [(column + east) / 4.0, (row + south) / 4.0]);
+            for triangle in triangles {
+                let at = triangle.map(|corner| cell[corner]);
+                let [a, b, c] = at.map(bilinear);
+                let area = cross(a, b, c);
+                if area.abs() < 1.0e-9 {
+                    continue;
+                }
+                let weights = [
+                    cross(point, b, c) / area,
+                    cross(a, point, c) / area,
+                    cross(a, b, point) / area,
+                ];
+                if weights.iter().all(|weight| *weight >= -1.0e-9) {
+                    return Some([0, 1].map(|axis| {
+                        (0..3)
+                            .map(|corner| weights[corner] * at[corner][axis])
+                            .sum()
+                    }));
+                }
+            }
+        }
+        None
+    }
+}
+
+fn cross(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// How many pixels of a frame show something that lies nowhere within `reach`
+/// of their centre.
+fn wrong(view: &WorldView, frame: &FrameOutput, reach: f64) -> usize {
+    let slow = Slow::new(view);
+    let width = view.camera.width as usize;
+    let pixels = frame.semantic_ids.iter().zip(frame.rgba8.chunks_exact(4));
+    pixels
+        .enumerate()
+        .filter(|(index, (id, rgba))| {
+            let center = [index % width, index / width].map(|at| at as f64 + 0.5);
+            let is = |shown: Shown| shown.0 == **id && shown.1 == **rgba;
+            let mut steps = [0.0, -1.0, 1.0, -0.5, 0.5].iter();
+            !steps.any(|down| {
+                let mut steps = [0.0, -1.0, 1.0, -0.5, 0.5].iter();
+                steps.any(|across| {
+                    is(slow.at([center[0] + across * reach, center[1] + down * reach]))
+                })
+            })
+        })
+        .count()
+}
+
+/// Random lands, near and far, whose every pixel shows the texel that belongs
+/// there.
+#[test]
+fn every_pixel_shows_its_part_of_a_picture() {
+    let far = 1 << 39;
+    let mut shown = 0;
+    for (seed, projection) in (1..).zip([ISO, ISO, ISO, TOP_DOWN]) {
+        let mut dice = Dice(seed * 0x9e37_79b9);
+        for case in 0..10 {
+            let provider = Arc::new(FakeResourceProvider::default());
+            let pictures = (0..3).map(|kind| {
+                let tiles = [0; 2].map(|_| dice.pick(&[1, 2, 3, 5]));
+                let detail = dice.pick(&[1, 2]);
+                let picture = numbered(&provider, projection, 1 + u64::from(kind), tiles, detail);
+                let mirrored = dice.roll(3) == 0;
+                (
+                    kind,
+                    GroundPicture {
+                        mirrored,
+                        ..picture
+                    },
+                )
+            });
+            let pictures = pictures.collect();
+            let origin =
+                [0; 2].map(|_| dice.pick(&[0, -5, 77, far, -far]) + dice.roll(40).cast_signed());
+            // Level ground, a slope for each tile or bumps.
+            let heights: &[i32] = dice.pick(&[&[0][..], &[0, 0, 0, 16], &[0, 3, 9, 14]]);
+            let level = heights.len() == 1 || projection == TOP_DOWN;
+            let heights = if projection == TOP_DOWN {
+                bumps(&mut dice, &[0])
+            } else {
+                bumps(&mut dice, heights)
+            };
+            let mut view = land(projection, origin, &heights, pictures, |[x, y]| {
+                ((x * 5 + y * 3 + x.div_euclid(4)).rem_euclid(3)) as u16
+            });
+            view.camera.zoom = dice.pick(&[1.0, 1.0, 2.0, 0.5, 0.71, 1.5, 1.37]);
+            for axis in 0..2 {
+                view.camera.center[axis] += dice.share() * 4.0 - 2.0;
+            }
+            view.camera.width -= dice.roll(2) as u32;
+            view.camera.height -= dice.roll(2) as u32;
+            let scene = compile(&view, SceneLimits::default()).unwrap();
+            let frame = draw(&scene, &provider, false);
+            // Exactly, except where corners are rounded.
+            let whole = view.camera.zoom.fract() == 0.0;
+            let reach = if whole && level { 0.0 } else { 1.0 / 32.0 };
+            let bad = wrong(&view, &frame, reach);
+            assert_eq!(bad, 0, "seed {seed}, {case}: {:?} {origin:?}", view.camera);
+            shown += frame.semantic_ids.iter().filter(|id| **id != 0).count();
+        }
+    }
+    assert!(shown > 180_000, "{shown}");
+}
+
+/// Every pixel in the middle of a land belongs to exactly one quad, whatever
+/// the ground does, and no quad reaches out of its picture.
+#[test]
+fn tiles_meet_without_a_gap_or_a_double_pixel() {
+    let provider = FakeResourceProvider::default();
+    let picture = numbered(&provider, ISO, 1, [2, 2], 1);
+    let mut dice = Dice(5);
+    // Too low to fold over itself.
+    let bent = bumps(&mut dice, &[0, 0, 1, 2, 5]);
+    let level = bumps(&mut dice, &[0]);
+    let centers = [[4.5, 4.5], [4.13, 4.81], [4.0, 5.0], [4.250_000_000_1, 4.5]];
+    for heights in [level, bent] {
+        let pictures = BTreeMap::from([(0, picture)]);
+        let mut view = land(ISO, [0, 0], &heights, pictures, |_| 0);
+        for zoom in (25_u16..=300).step_by(5).chain([33, 67, 99, 101]) {
+            for center in centers {
+                view.camera.zoom = f32::from(zoom) / 100.0;
+                view.camera.center = center;
+                // Less than the land, however small it is.
+                let side = (100.0 * view.camera.zoom) as u32;
+                view.camera.width = side.clamp(1, 90);
+                view.camera.height = (side / 2).clamp(1, 66);
+                let scene = compile(&view, SceneLimits::default()).unwrap();
+                let (width, height) = (view.camera.width, view.camera.height);
+                let mut counts = vec![0_u8; (width * height) as usize];
+                for quad in scene.quads() {
+                    for_each_quad_pixel(quad, width, height, |_, _, index, u, v, _| {
+                        assert!([u, v].iter().all(|at| (0.0..=1.0).contains(at)));
+                        counts[index] += 1;
+                    });
+                }
+                let bad = counts.iter().filter(|count| **count != 1).count();
+                assert_eq!(bad, 0, "zoom {zoom} at {center:?}");
+            }
+        }
+    }
+}
+
+/// Half-transparent ground of one colour is that one colour all over: each
+/// sample of each pixel takes one tile, and none takes the background.
+#[test]
+fn smooth_edges_meet_too() {
+    let provider = Arc::new(FakeResourceProvider::default());
+    let (bytes, digest) = texture_envelope(96, 48, &vec![[255; 4]; 96 * 48]);
+    provider.insert(ResourceId(1), 1, bytes).unwrap();
+    let texture = TextureRef {
+        id: ResourceId(1),
+        revision: 1,
+        digest,
+        width: 96,
+        height: 48,
+    };
+    let mut dice = Dice(6);
+    let bent = bumps(&mut dice, &[0, 0, 1, 2, 5]);
+    let level = bumps(&mut dice, &[0]);
+    for heights in [level, bent] {
+        let pictures = BTreeMap::from([(0, GroundPicture::new(texture, [48, 24]))]);
+        let mut view = land(ISO, [0, 0], &heights, pictures, |_| 0);
+        for object in &mut view.objects {
+            object.alpha = 0.5;
+        }
+        view.smooth_edges = true;
+        for zoom in [1.0, 2.0, 3.0, 0.5, 0.71, 1.1, 1.37, 2.5] {
+            for _ in 0..4 {
+                view.camera.zoom = zoom;
+                view.camera.center = [0; 2].map(|_| 4.0 + dice.share());
+                view.camera.width = ((100.0 * zoom) as u32).min(90);
+                view.camera.height = ((50.0 * zoom) as u32).min(66);
+                let scene = compile(&view, SceneLimits::default()).unwrap();
+                let frame = draw(&scene, &provider, true);
+                let first = &frame.rgba8[..4];
+                assert!(first[0] > 100 && first[0] < 150, "{first:?}");
+                let same = frame.rgba8.chunks_exact(4).all(|pixel| pixel == first);
+                assert!(same, "zoom {zoom} at {:?}", view.camera.center);
+            }
+        }
+    }
+}
+
+/// A camera that moves by whole pixels moves the picture of the ground and
+/// changes nothing in it.
+#[test]
+fn ground_stands_still_while_the_camera_moves() {
+    let provider = Arc::new(FakeResourceProvider::default());
+    let pictures: BTreeMap<_, _> = [([3, 2], 2), ([1, 5], 1)]
+        .into_iter()
+        .enumerate()
+        .map(|(kind, (tiles, detail))| {
+            let picture = numbered(&provider, ISO, 1 + kind as u64, tiles, detail);
+            (kind as u16, picture)
+        })
+        .collect();
+    let mut dice = Dice(9);
+    let heights = bumps(&mut dice, &[0, 0, 3, 9]);
+    let kind = |[x, y]: [i64; 2]| (x + y * 3).rem_euclid(2) as u16;
+    for zoom in [1.0, 2.0, 0.5, 1.5, 0.71, 1.37] {
+        let mut view = land(ISO, [-4, 3], &heights, pictures.clone(), kind);
+        view.camera.zoom = zoom;
+        view.camera = view.camera.on_whole_pixels();
+        let before = draw(
+            &compile(&view, SceneLimits::default()).unwrap(),
+            &provider,
+            false,
+        );
+        for step in 1..5_i64 {
+            let [right, down] = [step * 3 - 7, 5 - step * 2];
+            // As far in tiles as these pixels are.
+            let [x, y] = [right as f64 / 24.0, down as f64 / 12.0].map(|at| at / f64::from(zoom));
+            let mut moved = view.clone();
+            moved.camera.center[0] += f64::midpoint(x, y);
+            moved.camera.center[1] += f64::midpoint(-x, y);
+            moved.camera = moved.camera.on_whole_pixels();
+            let scene = compile(&moved, SceneLimits::default()).unwrap();
+            let after = draw(&scene, &provider, false);
+            let [width, height] = [view.camera.width, view.camera.height].map(i64::from);
+            let mut compared = 0;
+            for y in 0..height {
+                for x in 0..width {
+                    let from = [x + right, y + down];
+                    if (0..width).contains(&from[0]) && (0..height).contains(&from[1]) {
+                        let [old, new] = [from, [x, y]].map(|[x, y]| (y * width + x) as usize * 4);
+                        let same = before.rgba8[old..old + 4] == after.rgba8[new..new + 4];
+                        assert!(same, "zoom {zoom}, step {step}: {x}, {y}");
+                        compared += 1;
+                    }
+                }
+            }
+            assert!(compared > 4_000, "{compared}");
+        }
+    }
+}
+
+/// Cliffs hang from the ground above them and reach the one below.
+#[test]
+fn cliffs_leave_no_gap_beside_the_ground() {
+    let provider = world_provider().unwrap();
+    let mut dice = Dice(12);
+    let heights = bumps(&mut dice, &[0, 0, 1, 20, 22, 36]);
+    let mut view = with_pictures(land(ISO, [0, 0], &heights, BTreeMap::new(), |_| 0));
+    view.stretch.cliff_threshold = Some(12);
+    for object in &mut view.objects {
+        object.cliff = Some(CliffArt {
+            texture: world_texture(STONE),
+            rect: None,
+        });
+    }
+    let mut cliffs = 0;
+    for zoom in [1.0, 2.0, 0.5, 0.75, 1.1, 1.5, 1.37] {
+        view.camera.zoom = zoom;
+        view.camera.width = (60.0 * zoom) as u32;
+        view.camera.height = (40.0 * zoom) as u32;
+        for _ in 0..30 {
+            view.camera.center = [0; 2].map(|_| 3.5 + 1.5 * dice.share());
+            let scene = compile(&view, SceneLimits::default()).unwrap();
+            let stone = ResourceId(STONE);
+            let of_stone = scene
+                .quads()
+                .iter()
+                .filter(|quad| quad.resource_id == stone);
+            cliffs += of_stone.count();
+            let frame = draw(&scene, &provider, false);
+            let whole = frame.semantic_ids.iter().all(|id| *id != 0);
+            assert!(whole, "zoom {zoom} at {:?}", view.camera.center);
+        }
+    }
+    assert!(cliffs > 1_000, "{cliffs}");
+}
