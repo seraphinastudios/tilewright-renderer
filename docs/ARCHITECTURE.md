@@ -461,7 +461,9 @@ between pixels has its quads made for that frame alone.
   - *Faces.* Their corners, not their normals, say what can lie on one: nothing if it is
     steeper than about 73° or its normals look down, and in isometric views lines down the
     slope if it is not level. A face lies on its own tile whatever light it takes, so a
-    window sill is as its wall's tile is and not as the one in front.
+    window sill is as its wall's tile is and not as the one in front. One past the tiles
+    its object stands on, such as an eave, is as the tile whose light it shows. A
+    face that something can lie on takes the same light with `facing` as without.
   - *Tops of walls.* One lies as openly as the less open of the two tiles it stands
     between, so those around a room are bare and that of a garden wall is not, whichever
     tile the wall belongs to. It blends along the wall only: what comes in by a door does
@@ -483,10 +485,10 @@ between pixels has its quads made for that frame alone.
     it shows (`light_tile`), so at the edge of what is seen it can have other fog than the
     rest of its object, as in lit views. All else there takes no light, and lamps, walls,
     shares of ambient light and the sky still count for nothing. With `lighting`, level
-    ground with a kind takes the light where its art lies to the pixel, which moves it by a
-    few steps of 255 at most. In a view too wide for its light, ground past the lit tiles is
-    bare, and ground with a kind has the fog of the nearest lit tile, as all has in lit
-    views.
+    ground with a kind takes light and fog where its art lies to the pixel, which changes
+    it by a few steps of 255, and by up to about 20 at the edge of what is unseen. In a
+    view too wide for its light, ground past the lit tiles is bare, and ground with a kind
+    has the fog of the nearest lit tile, as all has in lit views.
   - *The pattern* lies fast on the world if the camera stands on whole pixels
     (`Camera::on_whole_pixels`). Between them it is up to half a pixel off.
   - *Cost.* Amounts, the look and more kinds change no quad and no land. A walk can send

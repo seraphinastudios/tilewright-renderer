@@ -11,7 +11,7 @@ use tilewright_render_world::{
     AmbientField, Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow,
     Cutaway, FogField, GlowEffect, HeightField, HiddenLine, MAXIMUM_ANIMATION_FRAMES,
     MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_OBJECT_FACES, MAXIMUM_TILE_COORDINATE, ObjectFace, Shadow,
-    Sky, SkyLight, TextureRef, Visibility, Wall, WallField, Water, WorldObject,
+    Sky, SkyLight, TextureRef, Visibility, Wall, WallField, WallTop, Water, WorldObject,
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -346,16 +346,22 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
 }
 
 /// A face: 12 numbers of corners, 8 of texture coordinates, 12 of normals, 4
-/// of shade, its alpha, the way to its light's tile, whether it is the top of a
-/// wall, a 0, then its art as a frame.
+/// of shade, its alpha, the way to its light's tile, which wall it is the top of
+/// (0 none, 1 south, 2 east), a 0, then its art as a frame.
 fn decode_face(face: &[u8], textures: &WebTextures) -> Result<ObjectFace, CodedError> {
     let words = Words(face);
     let art = decode_frame(
         &Words(&face[OBJECT_FACE_BYTES - OBJECT_FRAME_BYTES..]),
         textures,
     )?;
-    let [east, south, wall_top, rest] = words.bytes::<4>(37 * 4).map(u8::cast_signed);
-    if !(0..=1).contains(&wall_top) || rest != 0 || art.millis != 0 {
+    let [east, south, wall_top, rest] = words.bytes::<4>(37 * 4);
+    let wall_top = match wall_top {
+        0 => None,
+        1 => Some(WallTop::South),
+        2 => Some(WallTop::East),
+        _ => return Err(malformed("a face holds unknown values")),
+    };
+    if rest != 0 || art.millis != 0 {
         return Err(malformed("a face holds unknown values"));
     }
     Ok(ObjectFace {
@@ -366,8 +372,8 @@ fn decode_face(face: &[u8], textures: &WebTextures) -> Result<ObjectFace, CodedE
         normals: std::array::from_fn(|corner| words.floats(20 + corner * 3)),
         shade: words.floats(32),
         alpha: words.float(36),
-        light_tile: [east, south],
-        wall_top: wall_top == 1,
+        light_tile: [east, south].map(u8::cast_signed),
+        wall_top,
     })
 }
 
@@ -750,7 +756,12 @@ fn encode_face(bytes: &mut Vec<u8>, face: &ObjectFace) {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     let [east, south] = face.light_tile.map(i8::cast_unsigned);
-    bytes.extend_from_slice(&[east, south, u8::from(face.wall_top), 0]);
+    let wall_top = match face.wall_top {
+        None => 0,
+        Some(WallTop::South) => 1,
+        Some(WallTop::East) => 2,
+    };
+    bytes.extend_from_slice(&[east, south, wall_top, 0]);
     let art = AnimationFrame {
         texture: face.texture,
         rect: face.rect,
@@ -782,8 +793,8 @@ mod tests {
     use crate::textures::WebTextures;
     use tilewright_render_world::{
         Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow, GlowEffect,
-        HiddenLine, MAXIMUM_OBJECT_FACES, ObjectFace, Shadow, TextureRef, Visibility, Water,
-        WorldObject,
+        HiddenLine, MAXIMUM_OBJECT_FACES, ObjectFace, Shadow, TextureRef, Visibility, WallTop,
+        Water, WorldObject,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -907,7 +918,7 @@ mod tests {
             shade: [0.25, 0.5, 1.0, 2.0],
             alpha: 0.75,
             light_tile: [-128, 127],
-            wall_top: true,
+            wall_top: Some(WallTop::East),
         }
     }
 
@@ -927,7 +938,11 @@ mod tests {
                 face(texture),
                 ObjectFace {
                     rect: None,
-                    wall_top: false,
+                    wall_top: None,
+                    ..face(texture)
+                },
+                ObjectFace {
+                    wall_top: Some(WallTop::South),
                     ..face(texture)
                 },
             ],
@@ -940,7 +955,7 @@ mod tests {
             3 * OBJECT_HEAD_BYTES
                 + 6 * OBJECT_FRAME_BYTES
                 + 3 * OBJECT_PIVOT_BYTES
-                + 2 * OBJECT_FACE_BYTES
+                + 3 * OBJECT_FACE_BYTES
         );
         assert_eq!(decode(&bytes, &textures), Ok(objects));
         assert_eq!(decode(&[], &textures), Ok(vec![]));
@@ -990,7 +1005,7 @@ mod tests {
         let many = u32::try_from(MAXIMUM_OBJECT_FACES).unwrap() + 1;
         assert!(refused(160, many).contains("too many faces"));
         // The mark of a wall's top, the byte after it, a duration, and another texture.
-        assert!(refused(start + 37 * 4, 2 << 16).contains("unknown values"));
+        assert!(refused(start + 37 * 4, 3 << 16).contains("unknown values"));
         assert!(refused(start + 37 * 4, 255 << 16).contains("unknown values"));
         assert!(refused(start + 37 * 4, 1 << 24).contains("unknown values"));
         assert!(refused(start + 46 * 4, 1).contains("unknown values"));

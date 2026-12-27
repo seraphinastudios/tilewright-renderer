@@ -38,7 +38,7 @@ pub use effects::{
 pub use effects_placed::{EffectArt, EffectStyle, MAXIMUM_WORLD_EFFECTS, PlacedEffect};
 use effects_placed::{Particles, effects_ok};
 pub use effects_way::{EffectMove, EffectWay};
-pub use faces::{MAXIMUM_LIGHT_TILE_DISTANCE, MAXIMUM_OBJECT_FACES, ObjectFace};
+pub use faces::{MAXIMUM_LIGHT_TILE_DISTANCE, MAXIMUM_OBJECT_FACES, ObjectFace, WallTop};
 use faces::{faces_ok, faces_reach};
 pub use levels::{
     Cutaway, FogField, FogStyle, Level, MAXIMUM_CUTAWAY_TILES, MAXIMUM_LEVELS, Visibility,
@@ -2915,22 +2915,31 @@ impl Projector {
             Projection::Isometric { .. } => CoverWay::Flat,
             Projection::TopDown { .. } => CoverWay::Round,
         };
-        let layer = if object.surface > 0 {
-            LandLayer::Above
-        } else {
-            LandLayer::Ground
-        };
-        self.cover(object, layer, way)
+        self.cover(object, None, way, [false; 2])
     }
 
-    /// What can lie on a quad of an object, if it is of a kind. Its layer is a
+    /// What can lie on a quad of an object, if it is of a kind: on the top of a
+    /// wall, on a side of it, and on the tile before that whose light it shows if
+    /// `back` says so. Its layer is a
     /// [`LandLayer`] until [`land::name_layers`] knows where each level's begin.
-    fn cover(&self, object: &WorldObject, layer: LandLayer, way: CoverWay) -> QuadCover {
+    fn cover(
+        &self,
+        object: &WorldObject,
+        top: Option<WallTop>,
+        way: CoverWay,
+        back: [bool; 2],
+    ) -> QuadCover {
+        let layer = match top {
+            _ if object.overhead || object.surface > 0 => LandLayer::Above,
+            None => LandLayer::Ground,
+            Some(WallTop::South) => LandLayer::SouthTop,
+            Some(WallTop::East) => LandLayer::EastTop,
+        };
         object
             .cover
             .filter(|_| self.covers)
             .and_then(|kind| QuadCover::new(kind, layer as u8, way))
-            .unwrap_or(QuadCover::NONE)
+            .map_or(QuadCover::NONE, |cover| cover.behind(back))
     }
 
     /// The `water` of an object's quad whose corners lie `at` these points,

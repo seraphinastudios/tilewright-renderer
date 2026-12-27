@@ -377,7 +377,7 @@ fn face_cover(face: &ObjectFace, kind: u8) -> QuadCover {
     };
     // A sill takes the light in front of its wall, but lies on its own tile.
     let front = face.light_tile.map(|away| away > 0);
-    let of_wall = face.wall_top || front != [false; 2];
+    let of_wall = face.wall_top.is_some() || front != [false; 2];
     quad_cover(kind, if of_wall { GROUND } else { ABOVE }, way).behind(front)
 }
 

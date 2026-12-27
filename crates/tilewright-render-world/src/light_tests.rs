@@ -11,7 +11,8 @@
 use super::{
     AmbientField, Anchor, Camera, Error, Flicker, FogField, HeightField, Level, Light, Lighting,
     MAXIMUM_LEVELS, MAXIMUM_LIGHTS, ObjectFace, Projection, RetainedWorld, Shadow, Sky, SkyLight,
-    Stretch, TextureRef, Visibility, Wall, WallField, WorldObject, WorldUpdate, WorldView, compile,
+    Stretch, TextureRef, Visibility, Wall, WallField, WallTop, WorldObject, WorldUpdate, WorldView,
+    compile,
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{
@@ -1176,7 +1177,7 @@ pub(crate) fn side(axis: usize) -> ObjectFace {
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: if axis == 1 { [0, 1] } else { [1, 0] },
-        wall_top: false,
+        wall_top: None,
     }
 }
 
@@ -1533,7 +1534,7 @@ pub(crate) fn flat(height: f32, wall_top: bool) -> ObjectFace {
         corners: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|[x, y]| [x, y, height]),
         normals: [[0.0, 0.0, 1.0]; 4],
         light_tile: [0, 0],
-        wall_top,
+        wall_top: wall_top.then_some(WallTop::South),
         ..side(SOUTH)
     }
 }
@@ -2120,7 +2121,7 @@ fn wall_tops_stay_lit_while_the_camera_walks() {
             .iter_mut()
             .flat_map(|object| &mut object.faces)
         {
-            face.wall_top = false;
+            face.wall_top = None;
         }
         let mut sizes = std::collections::BTreeSet::new();
         for step in 0..8 {
@@ -2506,7 +2507,7 @@ fn kept_wall_tops_are_those_of_a_fresh_view() {
                 .objects
                 .iter_mut()
                 .flat_map(|object| &mut object.faces);
-            faces.for_each(|face| face.wall_top = false);
+            faces.for_each(|face| face.wall_top = None);
             let [marked, plain] = [&fresh, &scene(&plain)]
                 .map(|scene| scene.light().map_or(0, |light| light.levels()));
             topped += u32::from(marked > plain);

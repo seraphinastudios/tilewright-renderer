@@ -7,7 +7,6 @@
 use crate::{
     Anchor, AnimationFrame, Cutter, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX,
     Sight, SlopeLight, TextureRef, WorldObject, WorldView, finite,
-    land::LandLayer,
     light::{Part, TILE_OFFSET, within_storey},
     span_of,
 };
@@ -82,10 +81,21 @@ pub struct ObjectFace {
     /// tiles less known, as it does on the ground there. The object as a whole
     /// is still hidden while its own front tile is unseen.
     pub light_tile: [i8; 2],
-    /// It is the top of a wall. The higher it lies in its storey, the less the
-    /// walls of its own level shade it from the sky: at the storey's top, not at
-    /// all. Shapes mark the tops of their walls.
-    pub wall_top: bool,
+    /// It is the top of a wall, on this side of the tile whose light it shows. The
+    /// higher it lies in its storey, the less the walls of its own level shade it
+    /// from the sky: at the storey's top, not at all. Shapes mark the tops of
+    /// their walls.
+    pub wall_top: Option<WallTop>,
+}
+
+/// The two front sides of a tile, on which walls stand.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WallTop {
+    /// Between the tile and the one at y + 1. A post at the tile's corner counts
+    /// as this too.
+    South,
+    /// Between the tile and the one at x + 1.
+    East,
 }
 
 impl ObjectFace {
@@ -230,27 +240,15 @@ impl Projector {
             CoverWay::Falling
         };
         // A sill takes the light in front of its wall, but lies on its own tile.
-        let back = [0, 1].map(|axis| {
+        // Eaves past the object's tiles lie as the roof does whose light they show.
+        let tile = [0, 1].map(|axis| {
             let middle = points.iter().map(|point| point[axis]).sum::<f64>() / 4.0;
-            f64::from(face.light_tile[axis]) - middle.floor() >= 1.0
+            middle.floor()
         });
-        let layer = if object.overhead || object.surface > 0 {
-            LandLayer::Above
-        } else if face.wall_top {
-            // One along the tile's south side reaches all along x.
-            let [x, y] = [0, 1].map(|axis| {
-                let all = points.iter().map(|point| point[axis]);
-                all.fold(f64::INFINITY, f64::min)
-            });
-            if y < x {
-                LandLayer::EastTop
-            } else {
-                LandLayer::SouthTop
-            }
-        } else {
-            LandLayer::Ground
-        };
-        self.cover(object, layer, way).behind(back)
+        let own = [0, 1].map(|axis| (0.0..f64::from(object.footprint[axis])).contains(&tile[axis]));
+        let back = [0, 1]
+            .map(|axis| own == [true; 2] && f64::from(face.light_tile[axis]) - tile[axis] >= 1.0);
+        self.cover(object, face.wall_top, way, back)
     }
 
     /// Emits an object's faces in the order it lists them. As
@@ -337,7 +335,7 @@ impl Projector {
                     }),
                 )
             });
-            if face.wall_top {
+            if face.wall_top.is_some() {
                 // Without lighting there is no other light on tops.
                 if let Some(light) = &mut light
                     && self.lighting.is_some()
@@ -346,6 +344,8 @@ impl Projector {
                     light.level += Part::Tops as u16;
                 }
             } else if let Some(light) = &mut light
+                // What lies there needs the place on the tile.
+                && !covered
                 && self.lighting.is_some_and(|lighting| lighting.facing)
                 && let Some(axis) = face.outward()
             {

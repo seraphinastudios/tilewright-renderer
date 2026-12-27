@@ -16,7 +16,7 @@ use crate::{
     Projector, RetainedWorld, Sky, SlopeLight, Stretch, UpdateError, Visibility, Water,
     WorldObject, WorldUpdate, compile,
     effects_placed_tests::{Random, scene},
-    faces::ObjectFace,
+    faces::{ObjectFace, WallTop},
     kept::{MADE, NONE_WHOLE, PLACED},
     light_tests::texture,
 };
@@ -306,7 +306,7 @@ fn face(dice: &mut Dice) -> ObjectFace {
         shade: [1.0, 0.9, 0.8, 0.7],
         alpha: 1.0,
         light_tile: [0, 1],
-        wall_top: dice.one_in(4),
+        wall_top: dice.one_in(4).then_some(WallTop::South),
     }
 }
 
