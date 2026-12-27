@@ -353,7 +353,7 @@ const library = new FigureLibrary(renderer, await (await fetch(address)).json(),
   firstId: 1_000_000, // the library counts texture IDs up from here
   outline: { shade: 165 }, // or one colour; none if left out
 });
-await library.loadSheets(); // behind the loading screen
+await library.loadSheets(); // and all parts; behind the loading screen
 
 // When a look arrives or changes; undefined if the file lacks the body.
 person.figure = library.figure(
@@ -390,10 +390,10 @@ renderer.submitWorld(world, { clockMillis });
 ```
 
 - **Time.** `workMillis` is the limit for a frame, 2 ms by default, which the
-  page may change at any time. `work` makes one picture if any can be made, even
-  for a limit of 0; otherwise a slow machine would never show anybody. It starts no other that
-  would probably outlast its limit. The limit is a target: a picture under way
-  is not stopped if it takes longer than expected
+  page may change at any time. `work` reads one part or makes one picture if any can
+  be, even for a limit of 0; otherwise a slow machine would never show anybody. It
+  starts no other that would probably outlast its limit. The limit is a target: a
+  picture under way is not stopped if it takes longer than expected
   ([measurements](FRAME-TIME.md#a-crowd-of-figures)). A new picture's upload to
   the GPU happens when it is first drawn, outside this limit.
 - **Who comes first.** People wait, not pictures. Each figure has one wish, the
@@ -428,6 +428,30 @@ renderer.submitWorld(world, { clockMillis });
   that fails is tried again after five seconds if it is still needed. Until then
   the figure is drawn without the shape whose sheet it is; only the body's own
   sheet keeps a figure away.
+- **Parts.** The library fetches a [part](FIGURES.md#parts) of the file once, when
+  somebody first wears a shape in it. Until it is there a picture waits as for a
+  sheet, and one that needs several parts is made once, when all are there. A part
+  that fails is told to `onError` and tried again after five seconds if it is still
+  needed; until then its shapes are left out. `work` reads at most one part in a
+  call, however many have arrived. `library.places` has the places of all shapes by
+  name, whether their part is loaded or not. Names, and dyes and layers of shapes
+  that are known, are checked by `figure`; if a look turns out wrong once a part is
+  read, `onError` is told and this figure keeps to the shapes known before that.
+- **Fetching yourself.** `fetchSheet(address, signal, info)` replaces `fetch`, for
+  example to try again on a bad connection. `info`, a `FigureFetchInfo`, says what
+  the file is for: `kind` is `part` or `sheet`, and `shapes` names the shapes that
+  miss something without it. For a part these are all its shapes. For a sheet they
+  are those known by then that use it, themselves or through their `instead`: the
+  sheet of `hair_braid_low` names `hair_braid` as well. The list is empty if only a
+  body uses the sheet. All files that are needed load side by side, and one that
+  takes minutes holds up only the looks that need it. A sheet counts as failed only
+  once its colour, guide and relief files have all come or failed.
+- **Before somebody buys a piece**, `await library.load('hair_braid')` tells whether
+  all its files can be loaded: the part and every sheet of that shape and of its
+  `instead`, for all actions and builds. What a guide marks is checked only when a
+  picture is made. It gives `false`, and never rejects, if one of them fails or has
+  failed in the last five seconds, if the file has no shape of exactly this name, or
+  if the library ends. It reads the part at once, not in `work`.
 - **Many people.** Walls and floors in the same detail need a part of the store as
   well. Then there is room for about 200 people in sight at double detail. Above
   that, change to a second set of art at half the size, with a library of its own,

@@ -268,6 +268,30 @@ async function fromFile(renderer) {
     },
     shapes: { flag: { place: 'hand', areas: ['cloth'], art: { blob: arts[1] } } },
   };
+  // The same with the flag in a part, whose sheet counts anew.
+  const { shapes, sheets: [first, second], ...rest } = file;
+  const inParts = {
+    ...rest,
+    pixels: 2,
+    sheets: [first],
+    shapes: {},
+    parts: { flag: { file: 'flag.json', shapes: { flag: 'hand' } } },
+  };
+  const own = structuredClone(shapes);
+  for (const entry of Object.values(own.flag.art.blob.frames).flat(2)) {
+    if (entry) {
+      entry[0] = 0;
+    }
+  }
+  const part = {
+    format: 'tilewright.figure-part/1',
+    pixels: 2,
+    frame: BOX,
+    feet: FEET,
+    sheets: [second],
+    shapes: own,
+  };
+  blobs['flag.json'] = new Blob([JSON.stringify(part)]);
   const upload = async (id, blob) =>
     renderer.uploadTexture({ id, ...(await decodeSheet(await blob.arrayBuffer())) });
   const [body, flag] = await Promise.all(
@@ -318,7 +342,7 @@ async function fromFile(renderer) {
       return { mode: 'loop', frames };
     });
     for (const pixels of [1, 2]) {
-      const library = new FigureLibrary(renderer, { ...file, pixels }, {
+      const library = new FigureLibrary(renderer, pixels === 2 ? inParts : file, {
         firstId: (nextId += 1_000),
         fetchSheet: async (address) => blobs[address.split('/').pop()],
         ...lined,

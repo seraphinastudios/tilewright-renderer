@@ -42,6 +42,7 @@ export type { DyeInput, FigureInput, FigureLayerInput, FigurePartInput, OutlineI
 export { decodeSheet, type SheetPixels } from './sheet.js';
 export {
   Figure,
+  type FigureFetchInfo,
   FigureLibrary,
   type FigureLibraryOptions,
   type FigureLibraryState,
