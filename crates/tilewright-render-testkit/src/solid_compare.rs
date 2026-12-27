@@ -5,6 +5,7 @@
 
 use std::fmt;
 use tilewright_render_api::FrameOutput;
+use tilewright_render_resources::DEPTH_STEPS;
 
 /// The most that a colour inside a surface may be off, of 255.
 const COLOR: u8 = 2;
@@ -119,20 +120,30 @@ impl SolidDifference {
     }
 
     /// As [`Self::is_near`] for cards that keep 4 bits, which is the least that they
-    /// must. Their corners are up to 1/32 pixel off, and with them depths and colours
-    /// everywhere. Of all pictures together, 1 of 1,000 pixels shows another thing and 1
-    /// of 10,000 a foreign one. `worst` is for the caller: it stays below 6 but where a
-    /// surface is seen from its edge, or two lie almost in one plane.
+    /// must. Their corners are up to 1/32 pixel off, and with them the depth of every
+    /// slanted surface, by 4 tile sides at most, and the texel that a crisp pixel shows
+    /// near the border of two. Of all pictures together, 1 of 1,000 pixels shows another
+    /// thing, 1 of 10,000 a foreign one, 1 of 1,000 another direction and 20 of 1,000
+    /// another colour. `worst` is for the caller: it stays below 6 but where a surface is
+    /// seen from its edge, or two lie almost in one plane.
     #[must_use]
     pub fn is_near_with_4_bits(&self) -> bool {
-        self.share(self.other + self.tied) <= 1.0 && self.share(self.foreign) <= 0.1
+        self.share(self.other + self.tied) <= 1.0
+            && self.share(self.foreign) <= 0.1
+            && self.colors_are_near(20.0)
+            && i64::from(self.depth_most) <= 4 * DEPTH_STEPS
+            && self.share(self.facing) <= 1.0
     }
 
     fn values_are_near(&self, most: f64) -> bool {
-        per_thousand(self.color_inside, self.inside) <= most
-            && per_thousand(self.color_edges, self.pixels - self.inside) <= most
+        self.colors_are_near(most)
             && self.share(self.depth) <= most
             && self.share(self.facing) <= most
+    }
+
+    fn colors_are_near(&self, most: f64) -> bool {
+        per_thousand(self.color_inside, self.inside) <= most
+            && per_thousand(self.color_edges, self.pixels - self.inside) <= most
     }
 
     /// `count` of a thousand pixels.
@@ -235,5 +246,23 @@ mod tests {
         });
         assert_eq!((planes.depth, planes.depth_most, planes.facing), (1, 4, 1));
         assert!(found(|shown| shown.solid = None).foreign > 0);
+    }
+
+    /// What such a card gets wrong is little, so a picture in which one kind of value is
+    /// wrong everywhere is not near.
+    #[test]
+    fn a_card_that_keeps_4_bits_may_not_be_wrong_everywhere() {
+        let deep = found(|shown| shown.solid.as_mut().unwrap().depth.fill(24_000));
+        assert!(deep.is_near_with_4_bits() && !deep.is_near());
+        let wrong: [fn(&mut FrameOutput); 3] = [
+            |shown| shown.rgba8.fill(110),
+            |shown| shown.solid.as_mut().unwrap().depth.fill(1 << 23),
+            |shown| shown.solid.as_mut().unwrap().facing.fill([0, -127, 0]),
+        ];
+        assert!(
+            wrong
+                .iter()
+                .all(|wrong| !found(wrong).is_near_with_4_bits())
+        );
     }
 }

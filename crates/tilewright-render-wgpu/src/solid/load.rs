@@ -426,4 +426,57 @@ mod tests {
         // What this frame needs stays.
         assert_eq!(left(&[(9, 200), (9, 100), (8, 1)], 9), [1, 2]);
     }
+
+    /// Two worlds in turn, each of which takes all the room there is.
+    #[test]
+    fn a_world_makes_room_for_the_next() {
+        use tilewright_render_api::{RenderRequest, Renderer as _};
+        use tilewright_render_testkit::{
+            SolidCase, SolidCases, SolidStreet, offscreen_target, solid_scene,
+        };
+        let new = || crate::WgpuRenderer::new(offscreen_target(240, 160));
+        let Ok(mut card) = new() else {
+            eprintln!("skipping worlds in turn: no supported adapter");
+            return;
+        };
+        let street = SolidStreet::new().unwrap();
+        let mut cases = SolidCases::new();
+        let case = cases.scene(&SolidCase::all()[0], true).unwrap();
+        let worlds = [
+            (
+                street.scene(20, 0, SolidStreet::camera(0)),
+                street.provider(),
+            ),
+            (case, cases.provider()),
+        ];
+        let worlds = worlds.map(|(solid, resources)| {
+            let scene = solid_scene(solid, 240, 160).unwrap();
+            let request = RenderRequest {
+                scene: &scene,
+                resources: resources.clone(),
+            };
+            let alone = new().unwrap().render(request).unwrap();
+            (scene, resources, alone)
+        });
+        for (scene, resources, alone) in worlds.iter().chain(&worlds).chain(&worlds) {
+            let request = RenderRequest {
+                scene,
+                resources: resources.clone(),
+            };
+            let shown = card.render(request).unwrap();
+            assert!(shown.rgba8 == alone.rgba8 && shown.solid == alone.solid);
+            // Nothing of the world before is left.
+            assert_eq!(
+                shown.metrics.resource_requests,
+                alone.metrics.resource_requests
+            );
+            let kept = &mut card.solid.as_mut().unwrap().kept;
+            let most = DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES;
+            kept.models.values_mut().for_each(|held| held.bytes = most);
+            kept.pictures
+                .values_mut()
+                .for_each(|held| held.bytes = most);
+            kept.sheets.values_mut().for_each(|held| held.bytes = most);
+        }
+    }
 }

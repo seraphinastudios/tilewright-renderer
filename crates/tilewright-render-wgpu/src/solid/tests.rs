@@ -10,18 +10,18 @@ use bytemuck::bytes_of;
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
 use tilewright_render_resources::{
-    DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES, MIDDLE_DEPTH, ResourceProvider, ResourceRequest,
-    SolidView, turn_steps,
+    DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES, MAXIMUM_MODEL_BYTES, MIDDLE_DEPTH, Model,
+    ModelParts, ResourceProvider, ResourceRequest, SolidView, turn_steps,
 };
 use tilewright_render_testkit::{
     FakeResourceProvider, ReferenceRenderer, SolidCase, SolidCases, SolidDifference, SolidStreet,
-    graded_bloom_world_scene, offscreen_target, seen_from, solid_scene, solid_world,
+    digest_of, graded_bloom_world_scene, offscreen_target, seen_from, solid_scene, solid_world,
     solid_world_provider, synthetic_scene, texture_envelope, world_provider,
 };
 use tilewright_scene::{
     Bloom, Grade, Layer, MAXIMUM_SCALE, MAXIMUM_TILT, Quad, ResourceId, SceneBundle, SceneLimits,
-    SemanticId, SolidArt, SolidCamera, SolidReading, SolidScene, SolidSprite, SolidThing, Stands,
-    TextureRect, Vignette,
+    SemanticId, SolidArt, SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite,
+    SolidThing, Stands, TextureRect, Vignette,
 };
 
 const SIZE: [u32; 2] = [240, 160];
@@ -222,6 +222,56 @@ fn a_sprite_with_a_corner_too_far_away_is_left_out() {
     }
 }
 
+/// Seen almost level, the part of a tall sprite that lies on the ground reaches many
+/// thousands of tile sides away. Where it shows, it must still lie in its own plane.
+#[test]
+fn tall_sprites_are_right_when_seen_almost_level() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let (width, height) = (96, 1_024);
+    let texels = vec![[200, 100, 50, 255]; (width * height) as usize];
+    let (bytes, digest) = texture_envelope(width, height, &texels);
+    let resources = Arc::new(FakeResourceProvider::default());
+    resources.insert(ResourceId(1), 1, bytes).unwrap();
+    let side = SolidArt::ISOMETRIC.turn.wrapping_add(1 << 15);
+    for tilt in [1, 2, 5] {
+        let mut all = SolidDifference::default();
+        for number in 0..24_u16 {
+            // Each on a ground of its own, so that no two lie in one plane.
+            let sprites = (0..4_u8).map(|at| {
+                let turn = f64::from(number) * 0.7 + f64::from(at) * 1.9;
+                #[allow(clippy::cast_possible_truncation)]
+                let [east, south] = [turn.sin(), turn.cos()].map(|part| (part * 5_000.0) as i32);
+                SolidSprite {
+                    semantic_id: SemanticId(u32::from(at) + 1),
+                    part: 0,
+                    texture: (ResourceId(1), 1, digest),
+                    frame: TextureRect::whole(width, height),
+                    foot: [48, 1_004],
+                    place: [east, i32::from(at) * 300 - 1_500, south],
+                    stands: Stands::Along { side, back: 500 },
+                    rank: at,
+                }
+            });
+            let solid = SolidScene {
+                camera: SolidCamera {
+                    middle: [0; 3],
+                    tilt,
+                    ..SolidStreet::camera(number.wrapping_mul(40_503))
+                },
+                things: Vec::new(),
+                models: Vec::new(),
+                sprites: sprites.collect(),
+                ..solid_world().unwrap()
+            };
+            all.join(&beside.compare(&alone(solid), resources.clone()));
+        }
+        eprintln!("tilt {tilt}: {all}");
+        assert!(all.worst <= 2.0 && all.foreign == 0, "{tilt}: {all}");
+    }
+}
+
 #[test]
 fn the_interface_gets_what_a_solid_world_leaves_of_the_memory() {
     let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
@@ -230,7 +280,14 @@ fn the_interface_gets_what_a_solid_world_leaves_of_the_memory() {
     };
     let scene = with_sign(alone(solid_world().unwrap()));
     let resources = solid_world_provider().unwrap();
+    let (_, first) = card.load_solid(&scene, resources.as_ref()).unwrap();
+    // It costs the same when all of it is there already.
     let (_, mut charged) = card.load_solid(&scene, resources.as_ref()).unwrap();
+    assert!(first.requests > 0 && charged.requests == 0);
+    assert_eq!(
+        (first.bytes, &first.textures),
+        (charged.bytes, &charged.textures)
+    );
     // Models as their files, and each texture once, however many surfaces show it.
     let solid = scene.solid().unwrap();
     let textures: HashSet<_> = solid.textures().collect();
@@ -686,6 +743,107 @@ fn only_what_changes_is_sent() {
     assert_eq!(draw(64, 9_000), (list, 0));
 }
 
+/// wgpu keeps what is sent until the next frame that draws, so poses that change while a
+/// window is hidden would pile up.
+#[test]
+fn a_frame_that_is_not_drawn_works_out_no_poses() {
+    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+        eprintln!("skipping frames that are not drawn: no supported adapter");
+        return;
+    };
+    let street = SolidStreet::new().unwrap();
+    let scene = alone(street.scene(20, 0, SolidStreet::camera(0)));
+    let request = RenderRequest {
+        scene: &scene,
+        resources: street.provider(),
+    };
+    let hidden = card.encode_presented(&request, crate::OUTPUT_FORMAT, |_| {
+        Err::<((), wgpu::TextureView), _>(Error::SurfaceUnavailable)
+    });
+    assert!(matches!(hidden, Err(Error::SurfaceUnavailable)));
+    assert_eq!(card.render(request).unwrap().metrics.poses_made, 24);
+}
+
+/// Another model than that of the test world, under a name of its own.
+fn changed_model(
+    resources: &FakeResourceProvider,
+    named: &SolidModel,
+    change: impl FnOnce(&mut ModelParts),
+) -> SolidModel {
+    let (id, revision, digest) = named.model;
+    let request = ResourceRequest {
+        id,
+        revision,
+        digest,
+        maximum_bytes: MAXIMUM_MODEL_BYTES,
+    };
+    let mut parts = Model::read(resources.load(request).unwrap().bytes())
+        .unwrap()
+        .parts();
+    change(&mut parts);
+    let bytes = Model::make(&parts).unwrap().bytes().to_vec();
+    let model = (ResourceId(990), 1, digest_of(&bytes));
+    resources.insert(model.0, model.1, bytes).unwrap();
+    SolidModel {
+        model,
+        textures: vec![None; parts.surfaces.len()],
+    }
+}
+
+#[test]
+fn a_piece_takes_the_pose_of_its_own_body() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let resources = solid_world_provider().unwrap();
+    let mut solid = solid_world().unwrap();
+    // The same bones in other poses, so that the sleeve fits both.
+    let other = changed_model(&resources, &solid.models[3], |parts| parts.poses.reverse());
+    solid.models.push(other);
+    let [arm, sleeve] = [solid.things[4], solid.things[5]];
+    let place = [arm.place[0] + 6_144, arm.place[1], arm.place[2]];
+    let semantic_id = SemanticId(8);
+    solid.things.extend([
+        SolidThing {
+            semantic_id,
+            place,
+            model: 6,
+            ..arm
+        },
+        SolidThing {
+            semantic_id,
+            place,
+            body: Some(6),
+            ..sleeve
+        },
+    ]);
+    let found = beside.compare(&alone(solid), resources);
+    assert!(found.is_near(), "{found}");
+}
+
+#[test]
+fn a_body_without_shapes_shows_nothing_but_its_pieces() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let resources = solid_world_provider().unwrap();
+    let mut solid = solid_world().unwrap();
+    solid.models[3] = changed_model(&resources, &solid.models[3], |parts| {
+        parts.levels.clear();
+        parts.surfaces.clear();
+        parts.points.clear();
+        parts.weights.clear();
+        parts.corners.clear();
+    });
+    // The arm and its sleeve have one identity.
+    solid.things[4].semantic_id = SemanticId(8);
+    let [truth, shown] = beside.draw(&alone(solid), resources).map(Result::unwrap);
+    let mut found = SolidDifference::default();
+    found.add(&truth, &shown);
+    assert!(found.is_near(), "{found}");
+    assert!(truth.semantic_ids.contains(&4) && !truth.semantic_ids.contains(&8));
+}
+
 #[test]
 fn a_world_with_too_many_points_is_refused_before_anything_is_drawn() {
     let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
@@ -803,6 +961,8 @@ fn painted_and_solid_worlds_take_turns() {
     let [other_width, other_height] = [97, 211];
     let mut allocated = Vec::new();
     let painted = draw(&mut card, false, SIZE);
+    // Painted worlds pay for nothing of this.
+    assert!(card.solid.is_none());
     let solid = draw(&mut card, true, SIZE);
     assert!(painted.solid.is_none() && solid.solid.is_some());
     for smooth in [true, false] {
@@ -813,6 +973,8 @@ fn painted_and_solid_worlds_take_turns() {
         draw(&mut card, true, [other_width, other_height]);
         allocated.push(targets(&card));
         draw(&mut card, false, [other_width, other_height]);
+        let passes = card.solid.as_ref().unwrap();
+        assert!(passes.depth.is_none() && passes.planes.is_none());
         card.resize(SIZE[0], SIZE[1]).unwrap();
         assert!(draw(&mut card, true, SIZE).rgba8 == solid.rgba8);
         let again = draw(&mut card, false, SIZE);

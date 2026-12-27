@@ -115,10 +115,9 @@ fn corner(thing: Thing, own: vec3<i32>) -> vec4<i32> {
   );
 }
 
-fn in_picture(corner: vec4<i32>) -> vec4<f32> {
+fn in_picture(corner: vec2<i32>, depth: f32) -> vec4<f32> {
   let half = frame.size * 128.0;
-  let at = (vec2<f32>(corner.xy) - half) / half;
-  let depth = f32(corner.z + 8388608) / 16777216.0 + f32(corner.w) / 4294967296.0;
+  let at = (vec2<f32>(corner) - half) / half;
   return vec4(at.x, -at.y, depth, 1.0);
 }
 
@@ -148,8 +147,10 @@ fn vertex_model(in: ModelIn, @builtin(vertex_index) number: u32) -> Out {
   ));
   let facing = own / max(length(own), 1.0);
   let turn = vec2<f32>(in.turn) / 1073741824.0;
+  let at = corner(Thing(in.stands, in.turn), vec3<i32>(point.xyz));
+  let depth = f32(at.z + 8388608) / 16777216.0 + f32(at.w) / 4294967296.0;
   var out: Out;
-  out.at = in_picture(corner(Thing(in.stands, in.turn), vec3<i32>(point.xyz)));
+  out.at = in_picture(at.xy, depth);
   out.place = vec2<f32>(in.texture * ((flags >> 16u) & 255u)) / 65536.0;
   out.shade = in.shade.z;
   out.facing = vec3(
@@ -163,16 +164,16 @@ fn vertex_model(in: ModelIn, @builtin(vertex_index) number: u32) -> Out {
 }
 
 struct BoardIn {
-  // Its four corners, as `corner` gives them.
+  // Its four corners in 1/256 pixel.
   @location(0) x: vec4<i32>,
   @location(1) y: vec4<i32>,
-  @location(2) depth: vec4<i32>,
-  @location(3) rest: vec4<u32>,
+  // Those that are drawn go from 0 to 1.
+  @location(2) depth: vec4<f32>,
   // Where its upper and lower edges are in the picture.
-  @location(4) rows: vec2<f32>,
-  @location(5) facing: vec4<f32>,
+  @location(3) rows: vec2<f32>,
+  @location(4) facing: vec4<f32>,
   // Which of its two triangles show, 1 and 2.
-  @location(6) id_flags_shown: vec3<u32>,
+  @location(5) id_flags_shown: vec3<u32>,
 }
 
 @vertex
@@ -183,7 +184,7 @@ fn vertex_board(in: BoardIn, @builtin(vertex_index) number: u32) -> Out {
   let right = which == 1u || which == 2u;
   let upper = which >= 2u;
   var out: Out;
-  out.at = in_picture(vec4(in.x[which], in.y[which], in.depth[which], i32(in.rest[which])));
+  out.at = in_picture(vec2(in.x[which], in.y[which]), in.depth[which]);
   if (in.id_flags_shown.z & select(1u, 2u, second)) == 0u {
     out.at = vec4(2.0, 2.0, 0.0, 1.0);
   }

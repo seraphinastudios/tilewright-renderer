@@ -4,6 +4,7 @@
 //! Which points of posed models are kept, and where.
 
 use std::collections::{BTreeMap, HashMap};
+use tilewright_render_api::Error;
 
 /// Points are given out in blocks of so many.
 const BLOCK: u32 = 64;
@@ -31,6 +32,13 @@ struct Kept {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct Full;
 
+impl From<Full> for Error {
+    fn from(_: Full) -> Self {
+        let what = "solid scene: its poses have more points than the graphics card keeps";
+        Self::Resource(what.to_owned())
+    }
+}
+
 /// Room for a number of points. What was not needed for longest goes first.
 pub(super) struct Shelf {
     blocks: u32,
@@ -51,17 +59,27 @@ impl Shelf {
         }
     }
 
-    /// Finds room for all poses of a frame, each once, with its number of points.
-    /// Returns those that are new and have to be written, with their first point.
+    /// Whether there is room for all poses of a frame, each once, with its number of
+    /// points.
     ///
     /// # Errors
-    /// [`Full`] if they do not all fit. Nothing changes then.
-    pub fn frame(&mut self, needed: &[(PoseKey, u32)]) -> Result<Vec<(PoseKey, u32)>, Full> {
+    /// [`Full`] if not.
+    pub fn check(&self, needed: &[(PoseKey, u32)]) -> Result<(), Full> {
         let blocks = |points: u32| u64::from(points.div_ceil(BLOCK));
         let all: u64 = needed.iter().map(|(_, points)| blocks(*points)).sum();
         if all > u64::from(self.blocks) {
             return Err(Full);
         }
+        Ok(())
+    }
+
+    /// Finds room for all poses of a frame. Returns those that are new and have to be
+    /// written, with their first point.
+    ///
+    /// # Errors
+    /// As [`Self::check`]. Nothing changes then.
+    pub fn frame(&mut self, needed: &[(PoseKey, u32)]) -> Result<Vec<(PoseKey, u32)>, Full> {
+        self.check(needed)?;
         self.frame += 1;
         let mut missing = Vec::new();
         for (key, points) in needed {

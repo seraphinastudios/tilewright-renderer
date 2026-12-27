@@ -4,7 +4,7 @@
 //! Where models in space lie in a picture, and which pixels their triangles
 //! cover. All in whole numbers, so every machine gets the same pixels.
 
-use crate::{BoneMatrix, Model, ModelLevel, ModelSurface, PixelBounds, SUBPIXEL_STEPS, covers};
+use crate::{BoneMatrix, Model, ModelSurface, PixelBounds, SUBPIXEL_STEPS, covers};
 use std::ops::Range;
 use tilewright_scene::{PLACE_STEPS_PER_TILE, SolidCamera, SolidScene};
 
@@ -506,32 +506,30 @@ const fn weight(from: SolidCorner, to: SolidCorner, x: i64, y: i64) -> i64 {
 }
 
 /// The level of detail that shows for one that a thing asks for: the simplest if the
-/// model has fewer.
+/// model has fewer. A body may have none at all, and then shows nothing.
 #[must_use]
 pub fn shown_level(model: &Model, level: u8) -> usize {
     usize::from(level).min(model.levels().len().saturating_sub(1))
 }
 
 /// The numbers of the points that a level of detail has, which no other level uses.
-///
-/// # Panics
-/// For a level that the model has not.
+/// There are none in a level that the model has not.
 #[must_use]
 pub fn level_points(model: &Model, level: usize) -> Range<usize> {
-    let count = |level: &ModelLevel| level.points as usize;
-    let first = model.levels()[..level].iter().map(count).sum();
-    first..first + count(&model.levels()[level])
+    let mut counts = model.levels().iter().map(|level| level.points as usize);
+    let first = counts.by_ref().take(level).sum();
+    first..first + counts.next().unwrap_or(0)
 }
 
-/// Where the corners of a surface are in [`Model::corner_block`], in a level of
-/// detail that the model has. Each corner is two bytes.
+/// Where the corners of surfaces are in [`Model::corner_block`], in a level of detail
+/// that the model has, or nowhere for a model without any. Each corner is two bytes.
 fn corner_bytes(model: &Model, level: usize, surfaces: Range<usize>) -> Range<usize> {
-    let levels = model.levels();
     let count = |corners: &[u32]| corners.iter().map(|count| *count as usize).sum::<usize>();
-    let before = levels[..level].iter().map(|level| count(&level.corners));
-    let first = before.sum::<usize>() + count(&levels[level].corners[..surfaces.start]);
-    let corners = count(&levels[level].corners[surfaces]);
-    2 * first..2 * (first + corners)
+    let mut levels = model.levels().iter().map(|level| &level.corners[..]);
+    let before: usize = levels.by_ref().take(level).map(count).sum();
+    let own = levels.next().unwrap_or_default();
+    let first = before + count(&own[..surfaces.start]);
+    2 * first..2 * (first + count(&own[surfaces]))
 }
 
 fn triangles(bytes: &[u8]) -> impl ExactSizeIterator<Item = [usize; 3]> + '_ {
@@ -603,7 +601,8 @@ pub fn solid_parts<'a>(scene: &SolidScene, models: impl Fn(usize) -> &'a Model) 
     for (thing, stands) in scene.things.iter().enumerate() {
         let model = models(stands.model as usize);
         let level = shown_level(model, stands.level);
-        for (surface, corners) in model.levels()[level].corners.iter().enumerate() {
+        let shown = model.levels().get(level).into_iter();
+        for (surface, corners) in shown.flat_map(|level| &level.corners).enumerate() {
             if *corners > 0 {
                 parts.push(SolidPart {
                     thing,

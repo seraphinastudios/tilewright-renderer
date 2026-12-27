@@ -23,7 +23,8 @@ use std::{borrow::Cow, collections::HashMap, ops::Range, sync::Arc};
 use tilewright_render_api::{Error, SolidPlanes};
 use tilewright_render_resources::{
     BoneMatrix, MIDDLE_DEPTH, SUBPIXEL_STEPS, SolidBoard, SolidPart, SolidTriangle, SolidView,
-    level_points, posed_point, shown_level, solid_parts, surface_tint, thing_pose, turn_steps,
+    level_points, level_triangles, posed_point, shown_level, solid_parts, surface_tint, thing_pose,
+    turn_steps,
 };
 use tilewright_scene::{MAXIMUM_SOLID_TRIANGLES, READING_STEPS, SceneBundle, SolidScene};
 
@@ -75,9 +76,9 @@ impl Instance {
 struct Board {
     x: [i32; 4],
     y: [i32; 4],
-    /// Whole steps from the middle, and the 256ths left over.
-    depth: [i32; 4],
-    rest: [u8; 4],
+    /// Those that are drawn go from 0 to 1. The others may be far outside: the plane of
+    /// the board would tilt if they were held near it.
+    depth: [f32; 4],
     rows: [f32; 2],
     facing: [i8; 4],
     id: u32,
@@ -86,9 +87,9 @@ struct Board {
 }
 
 impl Board {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-        0 => Sint32x4, 1 => Sint32x4, 2 => Sint32x4, 3 => Uint8x4, 4 => Float32x2,
-        5 => Snorm8x4, 6 => Uint32x3
+    const ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+        0 => Sint32x4, 1 => Sint32x4, 2 => Float32x4, 3 => Float32x2, 4 => Snorm8x4,
+        5 => Uint32x3
     ];
 }
 
@@ -167,14 +168,30 @@ struct PlanesTarget {
     padded_row: u32,
 }
 
-/// A solid world that is loaded, and what is to be sent for it.
+/// The body that holds a thing, and its pose, as [`thing_pose`] gives them.
+type Pose = Option<(u32, u16)>;
+
+/// A solid world that is loaded and fits on the card. Its poses are worked out and sent
+/// only for a frame that draws.
 pub(crate) struct SolidFrame {
-    view: Frame,
+    view: SolidView,
+    models: Vec<Loaded>,
+    /// For each sprite.
+    pictures: Vec<CardPicture>,
+    /// For each thing, the second `None` for one that no picture can show.
+    poses: Vec<Pose>,
+    stands: Vec<Option<Stands>>,
+    /// Each pose once, with its number of points, and a thing that takes it.
+    needed: Vec<(PoseKey, u32)>,
+    thing_of: HashMap<PoseKey, usize>,
+}
+
+/// What is to be sent for a frame, and drawn.
+#[derive(Default)]
+struct Lists {
     instances: Vec<Instance>,
     boards: Vec<Board>,
     calls: Vec<Call>,
-    /// Poses worked out for this frame.
-    posed: u64,
     vertices: u64,
 }
 
@@ -497,10 +514,9 @@ fn whole(at: usize) -> u32 {
 /// The surfaces of all things that a picture can show, in the order of the reference.
 /// Those in a row that share a model, a level of detail and a surface go into one call.
 fn list_things(
-    frame: &mut SolidFrame,
+    lists: &mut Lists,
     scene: &SolidScene,
-    models: &[Loaded],
-    stands: &[Option<Stands>],
+    SolidFrame { models, stands, .. }: &SolidFrame,
     shelf: &Shelf,
     blank: &wgpu::BindGroup,
 ) {
@@ -528,7 +544,7 @@ fn list_things(
             flags |= TURNS;
         }
         let skipped = whole(level_points(model, part.level).start);
-        let first = frame.instances.len();
+        let first = lists.instances.len();
         for part in parts {
             let thing = &scene.things[part.thing];
             let Some(stands) = &stands[part.thing] else {
@@ -536,7 +552,7 @@ fn list_things(
             };
             let base = shelf.first(&stands.pose).unwrap_or(0);
             #[allow(clippy::cast_possible_truncation)]
-            frame.instances.push(Instance {
+            lists.instances.push(Instance {
                 place: thing.place,
                 turn: stands.turn,
                 tint: surface_tint(surface, &thing.dyes).map(|part| part as f32),
@@ -546,8 +562,8 @@ fn list_things(
             });
         }
         let corners = part.corners(model);
-        frame.vertices += corners.len() as u64 * parts.len() as u64;
-        frame.calls.push(Call {
+        lists.vertices += corners.len() as u64 * parts.len() as u64;
+        lists.calls.push(Call {
             look: Look {
                 board: false,
                 cut_out: surface.cut_out && picture.is_some(),
@@ -558,7 +574,7 @@ fn list_things(
                 loaded.model.clone(),
                 whole(corners.start)..whole(corners.end),
             )),
-            all: first..frame.instances.len(),
+            all: first..lists.instances.len(),
         });
     }
 }
@@ -573,8 +589,7 @@ fn board_of(board: &SolidBoard, id: u32, sizes: u32, size: [u32; 2]) -> Option<B
             .all(|corner| test(corner.x, corner.y, corner.depth))
     };
     let [right, bottom] = size.map(|side| i64::from(side) * SUBPIXEL_STEPS);
-    let steps = 256;
-    let farthest = 2 * MIDDLE_DEPTH * steps;
+    let farthest = 2 * MIDDLE_DEPTH * 256;
     if all(&|x, _, _| x < 0)
         || all(&|x, _, _| x > right)
         || all(&|_, y, _| y < 0)
@@ -586,9 +601,10 @@ fn board_of(board: &SolidBoard, id: u32, sizes: u32, size: [u32; 2]) -> Option<B
     }
     let shows = |picked: [usize; 3]| SolidTriangle::new(picked.map(|at| corners[at])).is_some();
     let halves = u32::from(shows([0, 1, 2])) | u32::from(shows([0, 2, 3])) << 1;
-    // What shows fits in 32 bits; the depth of what reaches further than any world is
-    // held there.
-    let near = |value: i64| i32::try_from(value.clamp(-(1 << 30), 1 << 30)).unwrap_or(0);
+    // A corner that does not fit in 32 bits is of no triangle that shows.
+    let near = |value: i64| i32::try_from(value).unwrap_or(0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let depth = corners.map(|corner| (corner.depth as f64 / farthest as f64) as f32);
     #[allow(clippy::cast_possible_truncation)]
     let facing = {
         let length = board.facing.iter().map(|part| part * part).sum::<f64>();
@@ -602,8 +618,7 @@ fn board_of(board: &SolidBoard, id: u32, sizes: u32, size: [u32; 2]) -> Option<B
     (halves != 0).then(|| Board {
         x: corners.map(|corner| near(corner.x)),
         y: corners.map(|corner| near(corner.y)),
-        depth: corners.map(|corner| near(corner.depth.div_euclid(steps) - MIDDLE_DEPTH)),
-        rest: corners.map(|corner| u8::try_from(corner.depth.rem_euclid(steps)).unwrap_or(0)),
+        depth,
         rows,
         facing,
         id,
@@ -615,10 +630,9 @@ fn board_of(board: &SolidBoard, id: u32, sizes: u32, size: [u32; 2]) -> Option<B
 /// The pieces of all sprites, which come after the things. Those in a row that show the
 /// same frame go into one call.
 fn list_sprites(
-    frame: &mut SolidFrame,
+    lists: &mut Lists,
     scene: &SolidScene,
-    pictures: &[CardPicture],
-    view: &SolidView,
+    SolidFrame { view, pictures, .. }: &SolidFrame,
     size: [u32; 2],
 ) {
     let mut last = None;
@@ -628,13 +642,13 @@ fn list_sprites(
             let Some(own) = board_of(&board, id, picture.sizes, size) else {
                 continue;
             };
-            let at = frame.boards.len();
-            frame.boards.push(own);
-            frame.vertices += 6;
+            let at = lists.boards.len();
+            lists.boards.push(own);
+            lists.vertices += 6;
             let key = (sprite.texture, sprite.frame, board.both_sides);
-            match frame.calls.last_mut() {
+            match lists.calls.last_mut() {
                 Some(call) if last == Some(key) => call.all.end = at + 1,
-                _ => frame.calls.push(Call {
+                _ => lists.calls.push(Call {
                     look: Look {
                         board: true,
                         cut_out: true,
@@ -650,17 +664,17 @@ fn list_sprites(
     }
 }
 
-/// Which poses a frame needs, and how each thing stands. `None` for one that no picture
-/// can show.
+/// How each thing stands. `None` for one that no picture can show.
 fn stands_of(
     scene: &SolidScene,
     models: &[Loaded],
-    poses: &[Option<(u32, u16)>],
+    poses: &[Pose],
     view: &SolidView,
 ) -> Vec<Option<Stands>> {
     let stands = scene.things.iter().zip(poses).map(|(thing, pose)| {
         let model = &models[thing.model as usize].model;
-        view.shows(thing.place).then(|| Stands {
+        let shows = view.shows(thing.place) && !model.model.levels().is_empty();
+        shows.then(|| Stands {
             pose: PoseKey {
                 model: model.number,
                 // A model has three levels at most.
@@ -671,6 +685,27 @@ fn stands_of(
         })
     });
     stands.collect()
+}
+
+/// The poses that things take, each once, with its number of points, and for each a thing
+/// that takes it.
+fn needed_poses(
+    scene: &SolidScene,
+    models: &[Loaded],
+    stands: &[Option<Stands>],
+) -> (Vec<(PoseKey, u32)>, HashMap<PoseKey, usize>) {
+    let mut needed = Vec::new();
+    let mut thing_of = HashMap::new();
+    for (thing, stands) in stands.iter().enumerate() {
+        let Some(stands) = stands else { continue };
+        thing_of.entry(stands.pose).or_insert_with(|| {
+            let model = &models[scene.things[thing].model as usize].model.model;
+            let points = level_points(model, usize::from(stands.pose.level));
+            needed.push((stands.pose, whole(points.len())));
+            thing
+        });
+    }
+    (needed, thing_of)
 }
 
 impl WgpuRenderer {
@@ -710,8 +745,7 @@ impl WgpuRenderer {
             .iter()
             .map(|thing| {
                 let model = &models[thing.model as usize].model.model;
-                let level = &model.levels()[shown_level(model, thing.level)];
-                level.corners.iter().copied().map(u64::from).sum::<u64>() / 3
+                level_triangles(model, thing.level).len() as u64
             })
             .sum();
         // Of each sprite there are three boards at most.
@@ -729,35 +763,26 @@ impl WgpuRenderer {
             .iter()
             .map(|sprite| loader.frame(sprite.texture, sprite.frame))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut charged = loader.charged;
-        let size = [self.target.width, self.target.height];
-        let view = SolidView::new(&solid.camera, size[0], size[1]);
+        let charged = loader.charged;
+        let view = SolidView::new(&solid.camera, self.target.width, self.target.height);
         let stands = stands_of(solid, &models, &poses, &view);
-        let (made, sent) = passes.pose(&self.queue, solid, &models, &poses, &stands)?;
-        charged.uploaded += sent;
+        let (needed, thing_of) = needed_poses(solid, &models, &stands);
+        passes.shelf.check(&needed)?;
         passes.kept.tidy();
-        let mut frame = SolidFrame {
-            view: new_frame(solid, &view, size),
-            instances: Vec::new(),
-            boards: Vec::new(),
-            calls: Vec::new(),
-            posed: made,
-            vertices: 0,
+        let frame = SolidFrame {
+            view,
+            models,
+            pictures,
+            poses,
+            stands,
+            needed,
+            thing_of,
         };
-        list_things(
-            &mut frame,
-            solid,
-            &models,
-            &stands,
-            &passes.shelf,
-            &passes.blank,
-        );
-        list_sprites(&mut frame, solid, &pictures, &view, size);
         Ok((Some(frame), charged))
     }
 
-    /// Sends what of a solid world has changed, for a frame that ends in a target of
-    /// `format`.
+    /// Works out new poses and sends what of a solid world has changed, for a frame that
+    /// ends in a target of `format`.
     pub(crate) fn ensure_solid(
         &mut self,
         scene: &SceneBundle,
@@ -765,9 +790,15 @@ impl WgpuRenderer {
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
     ) -> Result<Option<SolidDraws>, Error> {
-        let (Some(frame), Some(passes)) = (frame, &mut self.solid) else {
+        let (Some(solid), Some(frame), Some(passes)) = (scene.solid(), frame, &mut self.solid)
+        else {
             return Ok(None);
         };
+        let size = [self.target.width, self.target.height];
+        let (posed, mut uploaded) = passes.pose(&self.queue, solid, &frame)?;
+        let mut lists = Lists::default();
+        list_things(&mut lists, solid, &frame, &passes.shelf, &passes.blank);
+        list_sprites(&mut lists, solid, &frame, size);
         // It has a target of its own when something changes the finished world.
         let (format, writes) = if has_finish(scene) {
             (OUTPUT_FORMAT, wgpu::ColorWrites::ALL)
@@ -775,12 +806,12 @@ impl WgpuRenderer {
             (format, writes)
         };
         let limit = self.device.limits().max_buffer_size;
-        let mut uploaded = 0;
-        if passes.sent.view != Some(frame.view) {
-            let bytes = bytes_of(&frame.view);
+        let view = new_frame(solid, &frame.view, size);
+        if passes.sent.view != Some(view) {
+            let bytes = bytes_of(&view);
             self.queue.write_buffer(&passes.view, 0, bytes);
             uploaded += bytes.len() as u64;
-            passes.sent.view = Some(frame.view);
+            passes.sent.view = Some(view);
         }
         let mut allocated = 0;
         let mut send = |cache: &mut Option<VertexCache>, sent: &mut Vec<u8>, bytes: &[u8]| {
@@ -798,30 +829,30 @@ impl WgpuRenderer {
         let instances = send(
             &mut passes.instances,
             &mut passes.sent.instances,
-            cast_slice(&frame.instances),
+            cast_slice(&lists.instances),
         )?;
         let boards = send(
             &mut passes.boards,
             &mut passes.sent.boards,
-            cast_slice(&frame.boards),
+            cast_slice(&lists.boards),
         )?;
         let (depth, target_allocated) = passes.depth(&self.device, target_extent(self.target));
         let target = Target::Color(format, writes, 1);
-        let pipelines = frame
+        let pipelines = lists
             .calls
             .iter()
             .map(|call| passes.pipeline(&self.device, call.look, target))
             .collect();
         Ok(Some(SolidDraws {
-            calls: frame.calls,
+            calls: lists.calls,
             pipelines,
             binding: passes.binding.clone(),
             instances,
             boards,
             depth,
             uploaded,
-            posed: frame.posed,
-            vertices: frame.vertices,
+            posed,
+            vertices: lists.vertices,
             allocated,
             target_allocated,
         }))
@@ -950,30 +981,14 @@ impl SolidPasses {
         &mut self,
         queue: &wgpu::Queue,
         scene: &SolidScene,
-        models: &[Loaded],
-        poses: &[Option<(u32, u16)>],
-        stands: &[Option<Stands>],
+        frame: &SolidFrame,
     ) -> Result<(u64, u64), Error> {
-        let mut needed = Vec::new();
-        let mut thing_of = HashMap::new();
-        for (thing, stands) in stands.iter().enumerate() {
-            let Some(stands) = stands else { continue };
-            thing_of.entry(stands.pose).or_insert_with(|| {
-                let model = &models[scene.things[thing].model as usize].model.model;
-                let points = level_points(model, usize::from(stands.pose.level));
-                needed.push((stands.pose, whole(points.len())));
-                thing
-            });
-        }
-        let new = self.shelf.frame(&needed).map_err(|_| {
-            Error::Resource(
-                "solid scene: its poses have more points than the graphics card keeps".to_owned(),
-            )
-        })?;
-        let mut matrices: HashMap<Option<(u32, u16)>, Vec<BoneMatrix>> = HashMap::new();
+        let SolidFrame { models, poses, .. } = frame;
+        let new = self.shelf.frame(&frame.needed)?;
+        let mut matrices: HashMap<Pose, Vec<BoneMatrix>> = HashMap::new();
         let mut bytes = 0;
         for (key, first) in &new {
-            let thing = thing_of[key];
+            let thing = frame.thing_of[key];
             let model = &models[scene.things[thing].model as usize].model.model;
             let matrices = matrices.entry(poses[thing]).or_insert_with(|| {
                 let of_body = poses[thing].and_then(|(body, pose)| {

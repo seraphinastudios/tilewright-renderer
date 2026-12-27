@@ -449,11 +449,17 @@ its place, and never lay two models in one plane.
 
 Whether a model fits its body, has the pose and gets the right textures shows only
 when the scene is drawn: `render` then returns `Error::Resource`. More than 4,194,304
-triangles, where a sprite counts as six, are `Error::LimitExceeded`. Two limits belong to
-one renderer only: the CPU reference refuses more pixels to look at than the default
-`maximum_raster_samples` with `Error::LimitExceeded`, and a graphics card refuses poses
-that have more than 2,097,152 points together with `Error::Resource`. That is room for
-some 1,300 different poses of a person with 1,536 points, however many people share them.
+triangles, where a sprite counts as six, are `Error::LimitExceeded`. A body without shapes
+shows nothing. Three limits belong to one renderer only:
+
+- The CPU reference refuses more pixels to look at than the default
+  `maximum_raster_samples` with `Error::LimitExceeded`.
+- A graphics card refuses poses that have more than 2,097,152 points together with
+  `Error::Resource`. Each pose counts as the next multiple of 64 points. That is room for
+  some 1,300 different poses of a person with 1,536 points, however many people share them.
+- `render` on a graphics card reads 16 bytes a pixel back, in rows filled up to 256 bytes,
+  and refuses more than 268,435,456 together with `Error::LimitExceeded`. Only pictures of
+  more than 16,600,000 pixels whose width is no multiple of 16 can have more.
 
 `FrameOutput::solid` holds the real depth of each pixel and which way its surface
 faces, below the interface. `semantic_ids` and `coverage` work as ever. `depth` is at its
@@ -531,9 +537,14 @@ but for two things. A pixel whose middle lies almost on the border of two surfac
 show the other one, and two different surfaces that lie in one plane by chance may show
 through each other in other places. Cards keep the corners of a triangle in parts of a
 pixel. Nearly all keep 8 bits: then another thing shows at some 0.001 of 1,000 pixels.
-They must keep 4 (`SUBPIXEL_BITS` in WebGL 2): then it is 0.5 of 1,000, 2 in the worst
-picture of a usual view, and more where a surface is seen exactly from its edge.
-`SolidDifference` in the test kit counts all this and has the limits that the tests hold.
+They must keep 4: then it is 0.5 of 1,000, 2 in the worst picture of a usual view, and
+more where a surface is seen exactly from its edge. Corners are up to 1/32 pixel off
+there, so the depth of every slanted surface is a little off too, and a crisp pixel near
+the border of two texels may show the other one. `SUBPIXEL_BITS` in WebGL 2 is the least
+that a browser promises: it can be 4 for a card that keeps 8. Where the camera looks
+almost level, at a tilt of less than a degree, depths on level surfaces are off on every
+card, by up to a third of a tile side. `SolidDifference` in the test kit counts all this
+and has the limits that the tests hold.
 
 A pose of a model is worked out once and then stays on the card, whichever things take
 it, until its room is needed for others. `RecoveryMetrics::poses_made` counts those that a
