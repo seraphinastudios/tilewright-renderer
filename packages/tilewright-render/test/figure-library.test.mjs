@@ -1463,7 +1463,7 @@ test('a file split into parts shows every look as the whole one', () => {
         action,
         facings.map((parts) =>
           parts.map(
-            (part) => part && { ...part, sheet: sheets[part.sheet].color.replace('../', '') },
+            (part) => part && { ...part, sheet: sheets[part.sheet].color.replace(/^\.\.\//, '') },
           ),
         ),
       ]),
