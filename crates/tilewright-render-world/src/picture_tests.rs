@@ -6,8 +6,8 @@
 
 use crate::{
     Anchor, CliffArt, Error, FACE_PARTS, GroundPicture, GroundPictureError, HeightField, Level,
-    Projection, Projector, RetainedWorld, SlopeLight, TextureRef, UpdateError, Water, WorldObject,
-    WorldUpdate, WorldView, compile,
+    Lighting, Projection, Projector, RetainedWorld, SlopeLight, TextureRef, UpdateError, Water,
+    WorldObject, WorldUpdate, WorldView, compile,
     tests::{field, ground, iso_view, quads_of, texture},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -324,12 +324,75 @@ fn water_cliffs_levels_and_surfaces_work_as_on_other_ground() {
         assert_eq!(first.depth, other.depth);
         assert_eq!(first.painter_order, other.painter_order);
         assert_eq!(first.water.is_some(), id == 1);
-        // Water runs through all quads of a tile as through one.
-        let [water, others] = [&quads, &others].map(|quads| {
-            let points = quads.iter().filter_map(|quad| quad.water);
-            points.map(|water| format!("{water:?}")).collect::<Vec<_>>()
-        });
-        assert_eq!(water.len(), others.len());
+        let [water, others] =
+            [&quads, &others].map(|quads| quads.iter().filter(|quad| quad.water.is_some()).count());
+        assert_eq!(water, others, "{id}");
+    }
+}
+
+/// Each part of a tile takes the light and the water of its own corners, as it
+/// takes its own part of the picture.
+#[test]
+fn light_and_water_lie_as_the_picture_does() {
+    for (tile, bent, count) in [
+        ([2, 1], false, 1),
+        ([0, 0], false, 2),
+        ([2, 1], true, 16),
+        ([0, 0], true, 20),
+    ] {
+        let heights = if bent {
+            hill(tile)
+        } else {
+            HeightField::empty()
+        };
+        let mut view = world(grass(), &[tile], heights);
+        view.camera.center = [0.5, 0.5];
+        [view.camera.width, view.camera.height] = [400, 300];
+        view.lighting = Some(Lighting::default());
+        view.objects[0].water = Some(Water::default());
+        let quads = quads_of(&view, 1);
+        assert_eq!(quads.len(), count);
+        let mut low = [f32::INFINITY; 2];
+        for quad in &quads {
+            let light = quad.light.unwrap().at.map(|[x, y, _]| [x, y]);
+            let size = f32::from(Water::default().size);
+            let water = quad.water.unwrap().at.map(|at| at.map(|at| at * size));
+            // From corner to corner in tiles, by the picture: half a tile
+            // right and half a tile down are 1/16 of it.
+            let steps = quad.uvs.map(|uv| {
+                let [right, down] = [0, 1].map(|axis| (uv[axis] - quad.uvs[0][axis]) * 16.0);
+                [f32::midpoint(right, down), (down - right) / 2.0]
+            });
+            for points in [light, water] {
+                for (point, step) in points.iter().zip(steps) {
+                    for axis in [0, 1] {
+                        let moved = point[axis] - points[0][axis];
+                        assert!((moved - step[axis]).abs() < 0.01, "{quad:?}");
+                    }
+                }
+            }
+            for at in light {
+                low = [low[0].min(at[0]), low[1].min(at[1])];
+            }
+        }
+        let other = WorldObject {
+            picture: None,
+            animation: ground(1, [0, 0]).animation,
+            ..view.objects[0].clone()
+        };
+        view.objects = vec![other].into();
+        // Other art fills the rectangle around the tile, so only its middle lies
+        // at the same place.
+        let others = quads_of(&view, 1);
+        let points = others.iter().flat_map(|quad| quad.light.unwrap().at);
+        let points: Vec<_> = points.collect();
+        #[allow(clippy::cast_precision_loss)]
+        let start = [0, 1]
+            .map(|axis| points.iter().map(|at| at[axis]).sum::<f32>() / points.len() as f32 - 0.5);
+        assert!(
+            (0..2).all(|axis| near(low[axis], start[axis])),
+            "{low:?} {start:?}"
+        );
     }
 }
 
