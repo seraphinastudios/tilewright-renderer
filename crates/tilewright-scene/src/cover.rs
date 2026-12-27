@@ -20,7 +20,7 @@ pub const MAXIMUM_COVER_LAYERS: u32 = MAXIMUM_LIGHT_LEVELS * 2;
 pub const MAXIMUM_COVER_TILES: usize = 1 << 20;
 
 /// What the three shares of a [`CoverKind`] add up to. A surface that holds all
-/// that falls on it is closed as soon as more than this lies there, of 255.
+/// that falls on it is closed at the latest when more than this lies there, of 255.
 pub const COVER_CLOSED: u8 = 178;
 
 /// Steps a pixel has in [`SceneCover::cell`].
@@ -106,7 +106,9 @@ impl Default for CoverLook {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CoverKind {
     /// How much of what lies stays on it: 255 for all. With less it is covered
-    /// later and never as thick. Below 179 it never closes.
+    /// later and never as thick. It never closes if this is not above the highest
+    /// threshold of its points: [`COVER_CLOSED`] without joints, and less for art
+    /// without white texels under [`CoverJoints::Dark`].
     pub holds: u8,
     /// What fills first.
     pub joints: CoverJoints,
@@ -296,8 +298,9 @@ impl QuadCover {
     }
 
     /// The same for a quad that lies on the tile before
-    /// [`QuadLight::tiles`], along x or y or both: the top of a wall takes the
-    /// light in front of it, but what lies there is its own tile's.
+    /// [`QuadLight::tiles`], along x or y or both: a window sill takes the light
+    /// in front of its wall, but what lies there is its own tile's. That tile must
+    /// be in the light field too.
     #[must_use]
     pub const fn behind(self, [x, y]: [bool; 2]) -> Self {
         Self {
@@ -476,6 +479,14 @@ mod tests {
         assert!(scene(Some(cover()), edge(1, [true, false])).is_ok());
         check(Some(cover()), edge(0, [true, false]));
         check(Some(cover()), edge(1, [false, true]));
+        // The last value of each range fits.
+        let last = SceneCover {
+            kinds: vec![SAND; 15],
+            cell: 16_384,
+            corner: [4_194_304, -4_194_304],
+            ..cover()
+        };
+        assert!(scene(Some(last), named(14, 1)).is_ok());
         // Values outside their ranges, whether a quad uses them or not.
         let kinds = |change: fn(&mut CoverKind)| {
             let mut kind = SAND;
@@ -484,6 +495,10 @@ mod tests {
         };
         for change in [
             (|cover| cover.land = Arc::new(land(2, 2))) as fn(&mut SceneCover),
+            |cover| {
+                let tiles = vec![CoverTile::default(); 9];
+                cover.land = Arc::new(CoverLand::new(3, 3, 1, tiles).unwrap());
+            },
             |cover| cover.kinds = vec![SAND; 16],
             |cover| cover.cell = 255,
             |cover| cover.cell = 16_385,
@@ -537,10 +552,14 @@ mod tests {
                 quad.line = LinePlace::new(0);
             }),
         ] {
-            for (kind, fits) in [(None, true), (QuadCover::new(0, 0, CoverWay::Flat), false)] {
-                let mut quad = quad(kind.unwrap_or(QuadCover::NONE));
+            let kind = QuadCover::new(0, 0, CoverWay::Flat).unwrap();
+            // Without a kind it does not matter what else the cover says.
+            let behind = QuadCover::NONE.behind([true, false]);
+            for (cover, fits) in [(QuadCover::NONE, true), (behind, true), (kind, false)] {
+                let mut quad = quad(cover);
                 change(&mut quad);
-                assert_eq!(scene(Some(cover()), quad).is_ok(), fits, "{quad:?}");
+                let scene = scene(Some(self::cover()), quad);
+                assert_eq!(scene.is_ok(), fits, "{quad:?}");
             }
         }
         let mut halo = quad(QuadCover::NONE);
@@ -567,6 +586,8 @@ mod tests {
         let make = |width, height, layers, tiles| CoverLand::new(width, height, layers, tiles);
         assert_eq!(make(3, 2, 1, tiles.clone()), Err(Error::InvalidValue));
         assert_eq!(make(0, 2, 1, vec![]), Err(Error::InvalidValue));
+        let most = vec![CoverTile::default(); 1 << 20];
+        assert_eq!(make(4_096, 1, 256, most).unwrap().layers(), 256);
         assert_eq!(make(1, 1, 257, vec![]), Err(Error::LimitExceeded));
         assert_eq!(make(1_024, 1_025, 1, vec![]), Err(Error::LimitExceeded));
         assert_eq!(

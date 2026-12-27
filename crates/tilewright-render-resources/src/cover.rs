@@ -134,48 +134,52 @@ fn brightness([red, green, blue, _]: [u8; 4]) -> u8 {
     u8::try_from((red * 77 + green * 150 + blue * 29) >> 8).unwrap_or(u8::MAX)
 }
 
-/// For each texel of an image how late cover fills it if its kind has
+/// For each texel of a frame, row by row, how late cover fills it if its kind has
 /// [`tilewright_scene::CoverJoints::Rows`]: 0 in the darkest rows, 255 on the
 /// brightest.
 ///
 /// The middle brightness of the 17 texels around it in its row takes away lines
-/// that cross the rows. The share of the image's texels that are darker takes the
+/// that cross the rows. The share of the frame's texels that are darker takes the
 /// place of that brightness, so that dark and pale art are covered alike. Texels
 /// with an alpha below 128 do not count and are 255.
 ///
-/// Rows must run along the image's width. An image that is an atlas is taken as
-/// one, so frames less than 8 texels apart touch each other's ends.
+/// Rows must run along the frame's width. The frame must lie in the image, and what
+/// else the image holds makes no difference.
 #[must_use]
-pub fn cover_rows(image: &impl Texels) -> Vec<u8> {
-    let width = image.width() as usize;
-    let whole: Vec<Option<u8>> = image
-        .pixels()
-        .chunks_exact(4)
-        .map(|texel| {
-            let texel = [texel[0], texel[1], texel[2], texel[3]];
-            (texel[3] >= 128).then(|| brightness(texel))
-        })
-        .collect();
-    let mut middles = Vec::with_capacity(whole.len());
-    for row in whole.chunks_exact(width) {
-        let mut near = [0_u16; 256];
-        let mut count = 0_u16;
-        for value in row.iter().take(COVER_ROW_REACH).flatten() {
-            near[usize::from(*value)] += 1;
-            count += 1;
+pub fn cover_rows(image: &impl Texels, frame: TextureRect) -> Vec<u8> {
+    let [left, top, width, height] =
+        [frame.x, frame.y, frame.width, frame.height].map(|side| side as usize);
+    let rows = image.pixels().chunks_exact(image.width() as usize * 4);
+    let mut middles = Vec::new();
+    // The brightness of the texels around one, from the darkest.
+    let mut near: Vec<u8> = Vec::with_capacity(2 * COVER_ROW_REACH + 2);
+    for row in rows.skip(top).take(height) {
+        let texels = row.chunks_exact(4).skip(left).take(width);
+        let row: Vec<Option<u8>> = texels
+            .map(|texel| {
+                let texel = [texel[0], texel[1], texel[2], texel[3]];
+                (texel[3] >= 128).then(|| brightness(texel))
+            })
+            .collect();
+        near.clear();
+        let mut ahead = row.iter();
+        // Inserted one by one, as a general sort takes much more code.
+        let mut take_in = |near: &mut Vec<u8>| {
+            if let Some(Some(value)) = ahead.next() {
+                near.insert(near.partition_point(|other| other < value), *value);
+            }
+        };
+        for _ in 0..COVER_ROW_REACH {
+            take_in(&mut near);
         }
         for (x, own) in row.iter().enumerate() {
-            if let Some(value) = row.get(x + COVER_ROW_REACH).copied().flatten() {
-                near[usize::from(value)] += 1;
-                count += 1;
-            }
+            take_in(&mut near);
             if let Some(gone) = x.checked_sub(COVER_ROW_REACH + 1)
                 && let Some(value) = row[gone]
             {
-                near[usize::from(value)] -= 1;
-                count -= 1;
+                near.remove(near.partition_point(|other| *other < value));
             }
-            middles.push(own.map(|_| middle(&near, count)));
+            middles.push(own.map(|_| near[(near.len() - 1) / 2]));
         }
     }
     let mut counts = [0_u64; 256];
@@ -194,18 +198,6 @@ pub fn cover_rows(image: &impl Texels) -> Vec<u8> {
         .into_iter()
         .map(|value| value.map_or(u8::MAX, |value| ranks[usize::from(value)]))
         .collect()
-}
-
-/// The lower middle one of the values that `near` counts.
-fn middle(near: &[u16; 256], count: u16) -> u8 {
-    let mut left = count.div_ceil(2);
-    for (value, count) in (0..=u8::MAX).zip(near) {
-        if left <= *count {
-            return value;
-        }
-        left -= count;
-    }
-    u8::MAX
 }
 
 /// How much lies at a point of a quad, from 0 to 255: what its place takes of the
@@ -276,12 +268,12 @@ pub fn cover_joint(texel: [u8; 4]) -> u8 {
     brightness(texel)
 }
 
-/// The place in [`cover_rows`] that belongs to a texture coordinate of a frame:
-/// the texel that nearest sampling reads. `width` is the image's.
+/// The place in [`cover_rows`] that belongs to a texture coordinate of its frame:
+/// the texel that nearest sampling reads.
 #[must_use]
-pub fn cover_row_index(frame: TextureRect, width: u32, u: f32, v: f32) -> usize {
+pub fn cover_row_index(frame: TextureRect, u: f32, v: f32) -> usize {
     let [x, y] = nearest_texel(frame, u, v);
-    (frame.y + y) as usize * width as usize + (frame.x + x) as usize
+    y as usize * frame.width as usize + x as usize
 }
 
 /// The colour of a quad where something covers it, for a texel of its art. What
@@ -643,6 +635,12 @@ mod tests {
         assert_eq!([here(1.0, 2.0), here(2.0, 2.0)], [20, 200]);
         assert_eq!([here(1.0, 3.0), here(2.0, 3.0)], [100, 220]);
         assert_eq!([here(1.5, 2.0), here(1.0, 2.5)], [110, 60]);
+        // The nearest whole number, and the 64th that begins just after a point.
+        assert_eq!(
+            [here(1.0 + 1.0 / 64.0, 2.0), here(1.0, 2.0 + 3.0 / 64.0)],
+            [23, 24]
+        );
+        assert_eq!(here(1.4999, 2.0), 110);
         // Its own tile alone counts, wherever the point is.
         assert_eq!([here(-5.0, 0.0), here(9.0, 9.0)], [20, 220]);
         // The same from the tile after it, and from other layers and quads.
@@ -664,6 +662,55 @@ mod tests {
         let edge = cover(tile, &[amount(200, 200)]);
         let here = [1.0, 1.5, 2.0].map(|x| cover_here(&edge, &quad, [x, 2.5, 0.0]));
         assert_eq!(here, [200, 100, 0]);
+    }
+
+    #[test]
+    fn how_much_lies_is_what_it_says_at_any_point() {
+        // With fractions and spelt out.
+        let expected = |cover: &SceneCover, at: [f32; 2]| {
+            let tile = cover.land.tile(1, [1, 2]);
+            let round = |value: f64| (value + 0.499).floor();
+            let [right, below] = [f64::from(at[0]) - 1.0, f64::from(at[1]) - 2.0]
+                .map(|part| ((part + 1.0 / 1_023.0) * 64.0).floor().clamp(0.0, 64.0) / 64.0);
+            let blend = |corners: [u8; 4]| {
+                let [first, across, both, down] = corners.map(f64::from);
+                let upper = first + (across - first) * right;
+                let lower = down + (both - down) * right;
+                (upper + (lower - upper) * below + 0.5).floor()
+            };
+            let mix =
+                |from: f64, to: f64, part: f64| round((from * (255.0 - part) + to * part) / 255.0);
+            let [one, other] = tile.areas.map(|area| cover.amounts[usize::from(area)]);
+            let second = blend(tile.second);
+            let least = mix(one.least.into(), other.least.into(), second);
+            let most = mix(one.most.into(), other.most.into(), second);
+            round(mix(least, most, blend(tile.place)) * blend(tile.open) / 255.0)
+        };
+        let mut chance = Chance(5);
+        for _ in 0..50_000 {
+            let mut four = || [0; 4].map(|_: u8| chance.byte());
+            let tile = CoverTile {
+                areas: [0, 1],
+                second: four(),
+                place: four(),
+                open: four().map(|open| open | 128),
+            };
+            let amounts = [four(), four()].map(|[least, most, ..]| CoverAmount { least, most });
+            let cover = cover(tile, &amounts);
+            let quad = light(QuadCover::new(0, 1, CoverWay::Flat).unwrap(), [1, 2, 2, 3]);
+            // On a 64th, where centres of pixels often lie, or half a step on.
+            let mut place =
+                |first: f32| first + f32::from(u8::try_from(chance.below(129)).unwrap()) / 128.0;
+            let at = [place(1.0), place(2.0)];
+            let here = |[x, y]: [f32; 2]| cover_here(&cover, &quad, [x, y, 0.0]);
+            assert!(
+                (f64::from(here(at)) - expected(&cover, at)).abs() < 0.1,
+                "{at:?} {tile:?}"
+            );
+            // Blends whose last bits differ give the same.
+            assert_eq!(here(at.map(f32::next_down)), here(at), "{at:?}");
+            assert_eq!(here(at.map(f32::next_up)), here(at), "{at:?}");
+        }
     }
 
     #[test]
@@ -713,6 +760,10 @@ mod tests {
         }
     }
 
+    fn whole_rows(image: &Rgba8Image) -> Vec<u8> {
+        cover_rows(image, TextureRect::whole(image.width, image.height))
+    }
+
     #[test]
     fn rows_stay_and_the_lines_across_them_go() {
         // Tiles 6 wide and 8 high, whose lowest row and left column are dark.
@@ -725,18 +776,18 @@ mod tests {
                     [value, value, value, 255]
                 })
                 .collect();
-            cover_rows(&image(48, &texels))
+            whole_rows(&image(48, &texels))
         };
-        let rows = tiles(60, 140);
-        for (y, row) in rows.chunks_exact(48).enumerate() {
+        let own = tiles(60, 140);
+        for (y, row) in own.chunks_exact(48).enumerate() {
             let expected = if y % 8 == 7 { 15 } else { 143 };
             assert_eq!(row, [expected; 48], "{y}");
         }
         // Dark and pale art are alike.
-        assert_eq!(rows, tiles(10, 40));
-        assert_eq!(rows, tiles(200, 255));
+        assert_eq!(own, tiles(10, 40));
+        assert_eq!(own, tiles(200, 255));
         // Art of one tone has no rows.
-        assert_eq!(cover_rows(&image(2, &[[90, 80, 70, 255]; 6])), [127; 6]);
+        assert_eq!(whole_rows(&image(2, &[[90, 80, 70, 255]; 6])), [127; 6]);
     }
 
     #[test]
@@ -772,9 +823,37 @@ mod tests {
                     u8::try_from((darker * 2 + same) * 255 / (all.len() * 2)).unwrap()
                 })
                 .collect();
-            assert_eq!(cover_rows(&image(width, &texels)), expected);
+            assert_eq!(whole_rows(&image(width, &texels)), expected);
         }
-        assert_eq!(cover_rows(&image(1, &[[0; 4]])), [255]);
+        assert_eq!(whole_rows(&image(1, &[[0; 4]])), [255]);
+    }
+
+    #[test]
+    fn a_frame_of_an_atlas_has_the_rows_of_a_texture_of_its_own() {
+        let mut chance = Chance(6);
+        // Frames side by side, the second far brighter than the first.
+        let texels: Vec<[u8; 4]> = (0..60 * 20)
+            .map(|index| {
+                let light = if index % 60 < 30 { 0 } else { 160 };
+                let value = chance.byte() / 3 + light;
+                [value, value, value, 255]
+            })
+            .collect();
+        let atlas = image(60, &texels);
+        for frame in [[0, 0, 30, 20], [30, 0, 30, 20], [25, 3, 11, 9]] {
+            let [x, y, width, height] = frame;
+            let frame = TextureRect {
+                x,
+                y,
+                width,
+                height,
+            };
+            let own: Vec<[u8; 4]> = (y..y + height)
+                .flat_map(|y| (x..x + width).map(move |x| (y * 60 + x) as usize))
+                .map(|index| texels[index])
+                .collect();
+            assert_eq!(cover_rows(&atlas, frame), whole_rows(&image(width, &own)));
+        }
     }
 
     #[test]
@@ -792,7 +871,8 @@ mod tests {
             let [u, v] = [0; 2].map(|_: u8| f32::from(chance.byte()) / 255.0);
             let drawn =
                 crate::sample_frame_rgba8(&art, frame, u, v, tilewright_scene::Sampling::Nearest);
-            assert_eq!(cover_row_index(frame, 20, u, v), usize::from(drawn[0]));
+            let index = usize::from(drawn[0] - 43);
+            assert_eq!(cover_row_index(frame, u, v), index / 20 * 11 + index % 20);
         }
     }
 }

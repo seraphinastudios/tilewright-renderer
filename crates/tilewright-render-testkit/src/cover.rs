@@ -8,7 +8,8 @@
 use crate::{FakeResourceProvider, digest_of, relief::envelope, world::compiled};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::{
-    Error as ResourceError, Rgba8Image, cover_pattern, cover_rows, covered,
+    Error as ResourceError, Rgba8Image, cover_cell, cover_here, cover_pattern, cover_quad_rgba8,
+    cover_rows, covered,
 };
 use tilewright_render_world::{
     AmbientField, Anchor, BlockShape, Camera, HeightField, Light, Lighting, Material, ObjectFace,
@@ -17,8 +18,9 @@ use tilewright_render_world::{
 };
 use tilewright_scene::{
     COVER_AREAS, COVER_CELL_STEPS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook,
-    CoverTile, CoverWay, Digest256, Error, LightField, Quad, QuadCover, QuadLight, ResourceId,
-    Sampling, SceneBundle, SceneCover, SceneLimits, SceneTables, SemanticId,
+    CoverTile, CoverWay, Digest256, Error, Layer, LightField, Quad, QuadCover, QuadLight,
+    ResourceId, Sampling, SceneBundle, SceneCover, SceneLimits, SceneTables, SemanticId,
+    TextureRect,
 };
 
 const FIRST_ART: u64 = 501;
@@ -607,15 +609,16 @@ pub fn with_cover(
     )
 }
 
-/// The pattern, the rows of each art, and what the rule says of many points, as
-/// bytes.
+/// The pattern, the rows of each art, and what the rule and the drawing say of
+/// many points, as bytes.
 fn probe() -> Option<Vec<u8>> {
     let mut bytes: Vec<u8> = cover_pattern().iter().flatten().copied().collect();
     let provider = cover_provider().ok()?;
     let mut images = crate::Images::new(provider.as_ref());
     for (id, (_, _, art)) in (FIRST_ART..).zip(arts()) {
         let image: Arc<Rgba8Image> = images.get((ResourceId(id), 1, digest_of(&art))).ok()?;
-        bytes.extend(cover_rows(image.as_ref()));
+        let whole = TextureRect::whole(image.width(), image.height());
+        bytes.extend(cover_rows(image.as_ref(), whole));
     }
     let look = CoverLook::default();
     let ways = [
@@ -634,11 +637,43 @@ fn probe() -> Option<Vec<u8>> {
             bytes.extend(color.unwrap_or_default());
         }
     }
+    let scene = cover_world_scene(&CoverView::new(96, 64, Some([CoverView::THIN; 2]))).ok()?;
+    let (cover, quad) = (scene.cover()?, scene.quads().first()?);
+    for step in 0..4_096_i32 {
+        let part = |set| f32::from(u8::try_from(chance(step, 1, set)).unwrap_or(u8::MAX)) / 255.0;
+        let [width, height] = cover.land.size();
+        let light = QuadLight {
+            level: 0,
+            tiles: [
+                0,
+                0,
+                u16::try_from(width).ok()?,
+                u16::try_from(height).ok()?,
+            ],
+            at: [[0.0; 3]; 4],
+            cover: quad_cover(KIND_STONE, u8::from(step % 2 == 0), CoverWay::Flat),
+        };
+        #[allow(clippy::cast_precision_loss)] // Few tiles.
+        let at = [part(0) * width as f32, part(1) * height as f32, 0.0];
+        bytes.push(cover_here(cover, &light, at));
+        let cell = cover_cell(cover, [step.unsigned_abs() * 7, step.unsigned_abs() * 3]);
+        bytes.extend(cell.map(i32::to_le_bytes).concat());
+        let quad = Quad {
+            color: [1.0; 4],
+            grayscale: part(2),
+            layer: [Layer::World, Layer::Effect][usize::from(step % 2 == 0)],
+            ..*quad
+        };
+        let lit = [part(3) * 2.0, part(4) * 2.0, part(5) * 2.0, part(6)];
+        let texel = [0.0, 0.0, 0.0, part(7) * 255.0];
+        let color = cover_quad_rgba8(cover.look.body, texel, &quad, part(8) * 2.0, lit, 700);
+        bytes.extend(color);
+    }
     Some(bytes)
 }
 
-/// The SHA-256 of all that the rule for cover works out in whole numbers, all 0
-/// if it could not be. It is the same on every machine.
+/// The SHA-256 of what the rule for cover and its drawing work out, all 0 if it
+/// could not be. It is the same on every machine.
 #[must_use]
 pub fn cover_probe_digest() -> Digest256 {
     probe().map_or(Digest256([0; 32]), |bytes| digest_of(&bytes))
@@ -648,16 +683,27 @@ pub fn cover_probe_digest() -> Digest256 {
 #[allow(clippy::manual_assert_eq)] // Frames are too large to print.
 mod tests {
     use super::*;
-    use crate::{ReferenceRenderer, offscreen_target};
+    use crate::{RELIEF_MAP_ID, ReferenceRenderer, offscreen_target, relief_map};
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
-    use tilewright_render_resources::{cover_cell, cover_here, cover_joint, for_each_relief_pixel};
+    use tilewright_render_resources::{
+        DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES, cover_joint, for_each_relief_pixel, relief_bend,
+        relief_lean, sample_frame_rgba8,
+    };
+    use tilewright_scene::{QuadRelief, Sprite, Viewport};
 
     fn draw(scene: &SceneBundle, smooth: bool) -> FrameOutput {
+        draw_with(scene, smooth, cover_provider().unwrap())
+    }
+
+    fn draw_with(
+        scene: &SceneBundle,
+        smooth: bool,
+        resources: Arc<FakeResourceProvider>,
+    ) -> FrameOutput {
         let viewport = scene.viewport();
         let target = offscreen_target(viewport.width, viewport.height);
         let mut renderer = ReferenceRenderer::new(target).unwrap();
         renderer.set_smooth_edges(smooth);
-        let resources = cover_provider().unwrap();
         renderer.render(RenderRequest { scene, resources }).unwrap()
     }
 
@@ -689,7 +735,7 @@ mod tests {
 
     /// The digest of [`cover_probe_digest`]. The browser test
     /// (`packages/tilewright-render/test/smoke.test.mjs`) expects the same.
-    const PROBE: &str = "6a6089f354aa4f2613804e026bfde27bf4b06c8173e751478cc017fc7f48cdfe";
+    const PROBE: &str = "1af4169a08f536c56021af27033404e2939b5987f907d0bc3f50ba7c610a3f6b";
 
     #[test]
     fn the_rule_is_the_same_everywhere() {
@@ -706,7 +752,9 @@ mod tests {
     fn nothing_changes_where_nothing_lies() {
         for smooth in [false, true] {
             let plain = draw(&scene(None), smooth);
-            let bare = draw(&scene(Some([BARE; 2])), smooth);
+            let mut bare = draw(&scene(Some([BARE; 2])), smooth);
+            // The rows of the five roofs count as a texture does.
+            bare.metrics.uploaded_bytes -= 5 * 48 * 32;
             assert!(plain == bare);
             let closed = draw(&scene(Some([CoverView::CLOSED; 2])), smooth);
             assert!(plain.rgba8 != closed.rgba8);
@@ -767,8 +815,217 @@ mod tests {
         assert!(counts.iter().all(|count| *count > 500), "{counts:?}");
     }
 
-    /// One quad that shows a part of the art texel by pixel, at a place where the
-    /// rule can be followed by hand.
+    /// A quad on one tile, whose first pixel is (3, 2).
+    #[allow(clippy::cast_precision_loss)]
+    fn alone(
+        (resource_id, resource_digest): (ResourceId, Digest256),
+        frame: TextureRect,
+        [width, height]: [u32; 2],
+        cover: QuadCover,
+    ) -> Quad {
+        let light = QuadLight {
+            level: 0,
+            tiles: [0, 0, 1, 1],
+            at: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|[x, y]| [x, y, 0.0]),
+            cover,
+        };
+        Quad {
+            light: Some(light),
+            ..Quad::from(Sprite {
+                semantic_id: SemanticId(1),
+                resource_id,
+                resource_revision: 1,
+                resource_digest,
+                frame: Some(frame),
+                x: 3.0,
+                y: 2.0,
+                width: width as f32,
+                height: height as f32,
+                depth: 0,
+                painter_order: 0,
+                color: [1.0; 4],
+                sampling: Sampling::Nearest,
+                layer: Layer::World,
+            })
+        }
+    }
+
+    /// A scene of 104 × 72 pixels with one quad and the same light everywhere.
+    fn lone_scene(
+        quad: &Quad,
+        cover: &SceneCover,
+        light: [u16; 4],
+        relief: Option<QuadRelief>,
+        clock: u64,
+    ) -> SceneBundle {
+        let tables = SceneTables {
+            light: Some(Arc::new(
+                LightField::new(1, 1, 1, 2, vec![light; 8]).unwrap(),
+            )),
+            reliefs: relief.into_iter().collect(),
+            cover: Some(Arc::new(cover.clone())),
+            ..SceneTables::default()
+        };
+        let viewport = Viewport {
+            width: 104,
+            height: 72,
+            scale_milli: 1_000,
+        };
+        let limits = SceneLimits::default();
+        SceneBundle::from_tables(1, clock, viewport, [0.0; 4], tables, [*quad], limits).unwrap()
+    }
+
+    /// One tile of one kind, on which more lies from left to right.
+    fn lone_cover(kind: CoverKind) -> SceneCover {
+        let tile = CoverTile {
+            place: [0, 255, 255, 0],
+            open: [255; 4],
+            ..CoverTile::default()
+        };
+        SceneCover {
+            land: Arc::new(CoverLand::new(1, 1, 1, vec![tile]).unwrap()),
+            amounts: [CoverAmount {
+                least: 20,
+                most: 190,
+            }; COVER_AREAS],
+            kinds: vec![kind],
+            look: CoverLook::default(),
+            corner: [-300, 77],
+            cell: COVER_CELL_STEPS,
+        }
+    }
+
+    #[test]
+    fn a_frame_of_an_atlas_is_covered_as_a_texture_of_its_own() {
+        // The five roofs, dark and pale, side by side in one texture.
+        let arts = arts();
+        let roofs = &arts[..ROOFS];
+        let texels = (0..32)
+            .flat_map(|y| {
+                roofs
+                    .iter()
+                    .map(move |(.., bytes)| &bytes[12 + y * 192..][..192])
+            })
+            .flat_map(|row| row.chunks_exact(4))
+            .map(|texel| [texel[0], texel[1], texel[2], texel[3]]);
+        let atlas = envelope(48 * 5, 32, texels);
+        let resources = cover_provider().unwrap();
+        let id = ResourceId(900);
+        resources.insert(id, 1, atlas.clone()).unwrap();
+        let whole = TextureRect::whole(48, 32);
+        for kind in kinds() {
+            for (index, (.., bytes)) in (0..).zip(roofs) {
+                let own = (ResourceId(FIRST_ART + u64::from(index)), digest_of(bytes));
+                let frame = TextureRect {
+                    x: index * 48,
+                    ..whole
+                };
+                let textures = [(own, whole), ((id, digest_of(&atlas)), frame)];
+                let [apart, together] = textures.map(|(texture, frame)| {
+                    let quad = alone(texture, frame, [48, 32], quad_cover(0, 0, CoverWay::Rising));
+                    let light = [32_767, 32_767, 32_767, 0];
+                    let scene = lone_scene(&quad, &lone_cover(kind), light, None, 0);
+                    draw_with(&scene, false, resources.clone())
+                });
+                assert!(apart.rgba8 == together.rgba8, "{index} {kind:?}");
+            }
+        }
+    }
+
+    /// Light, relief, greyscale and the effect of a layer on what lies, and joints
+    /// read as the art is, worked out by hand but for a step of rounding.
+    #[test]
+    fn what_lies_is_lit_as_the_art_is() {
+        let map = relief_map().unwrap();
+        let resources = cover_provider().unwrap();
+        resources.insert(RELIEF_MAP_ID, 1, map.clone()).unwrap();
+        let mut maps = crate::Images::new(resources.as_ref());
+        let (id, digest) = (
+            ResourceId(FIRST_ART + WALL as u64),
+            digest_of(&arts()[WALL].2),
+        );
+        let image = maps.get((id, 1, digest)).unwrap();
+        let map_image = maps.get((RELIEF_MAP_ID, 1, digest_of(&map))).unwrap();
+        // The art's first 16 × 16 texels, on 50 × 30 pixels.
+        let frame = TextureRect::whole(16, 16);
+        let size = [50, 30];
+        let way = CoverWay::Flat;
+        let cover = lone_cover(kinds()[usize::from(KIND_STONE)]);
+        let ways = [[3.0, 2.0, 1.5, 0.8], [-2.0, 1.0, 1.0, 1.0], [0.0; 4]];
+        let quad = Quad {
+            sampling: Sampling::Linear,
+            relief: Some(0),
+            ..alone((id, digest), frame, size, quad_cover(0, 0, way))
+        };
+        let relief = QuadRelief {
+            resource_id: RELIEF_MAP_ID,
+            resource_revision: 1,
+            resource_digest: digest_of(&map),
+            origin: [8, 4],
+            ways: [ways; 4],
+        };
+        // A warm lamp, brighter than day, or a faint and greyish light.
+        for (lamp, layer) in [
+            ([60_000, 40_000, 14_000, 0], Layer::World),
+            ([26_000, 20_000, 30_000, 12_000], Layer::Effect),
+        ] {
+            let lit = Quad { layer, ..quad };
+            let scene = lone_scene(&lit, &cover, lamp, Some(relief), 900);
+            let drawn = draw_with(&scene, false, resources.clone());
+            // All pixels lie wholly inside the quad, so smooth edges change nothing.
+            assert!(drawn.rgba8 == draw_with(&scene, true, resources.clone()).rgba8);
+            let light = lamp.map(|part| f64::from(part) / 32_767.0);
+            let mut seen = [0; 3];
+            for (y, x) in (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (y, x))) {
+                #[allow(clippy::cast_precision_loss)]
+                let [u, v] = [
+                    (x as f32 + 0.5) / size[0] as f32,
+                    (y as f32 + 0.5) / size[1] as f32,
+                ];
+                let texel = sample_frame_rgba8(image.as_ref(), frame, u, v, Sampling::Linear);
+                let here = cover_here(&cover, &quad.light.unwrap(), [u, v, 0.0]);
+                let pixel = [x + 3, y + 2];
+                let cell = cover_cell(&cover, pixel);
+                let joint = cover_joint(texel);
+                let color = covered(joint, cell, way, 255, here, &cover.kinds[0], &cover.look);
+                seen[0] += 1;
+                let Some(color) = color else { continue };
+                let part = TextureRect {
+                    x: 8,
+                    y: 4,
+                    ..frame
+                };
+                let lean = relief_lean(&map_image, part, u, v, Sampling::Linear);
+                let bend = relief_bend(lean, ways).map(f64::from);
+                let bright = [0, 1, 2].map(|channel| light[channel] * bend[channel]);
+                let most = bright.into_iter().fold(1.0, f64::max);
+                seen[1] += u32::from(most > 1.0);
+                seen[2] += 1;
+                let lit = [0, 1, 2].map(|part| f64::from(color[part]) * bright[part] / most);
+                let gray = lit[0] * 0.299 + lit[1] * 0.587 + lit[2] * 0.114;
+                let lit = lit.map(|value| (value + (gray - value) * light[3]).round());
+                let swap = if layer == Layer::Effect {
+                    0.9 * 0.15
+                } else {
+                    0.0
+                };
+                let expected = [0, 1, 2].map(|part| lit[part] + (lit[2 - part] - lit[part]) * swap);
+                let index = (pixel[1] * 104 + pixel[0]) as usize * 4;
+                let pixel = &drawn.rgba8[index..index + 4];
+                let close = |(own, value): (&u8, f64)| (f64::from(*own) - value).abs() < 1.01;
+                assert!(
+                    pixel.iter().zip(expected).all(close) && pixel[3] == 255,
+                    "{x} {y}: {pixel:?}, not {expected:?}"
+                );
+            }
+            // Some are covered and some are not.
+            assert!(seen[2] > 300 && seen[0] - seen[2] > 300, "{seen:?}");
+            assert_eq!(seen[1] > 100, layer == Layer::World, "{seen:?}");
+        }
+    }
+
+    /// One quad that shows a part of the art, each texel as one pixel or as four, at
+    /// a place where the rule can be followed by hand.
     #[test]
     #[allow(clippy::too_many_lines)] // One scene, made and followed.
     fn random_quads_show_what_the_rule_says() {
@@ -780,16 +1037,14 @@ mod tests {
         let byte = |value: i32| u8::try_from(value).unwrap();
         let arts = arts();
         let mut seen = [0_u32; 2];
-        for _ in 0..300 {
+        for _ in 0..150 {
             let art = usize::try_from(below(6)).unwrap();
             let (width, height, bytes) = &arts[art];
-            let image = &bytes[12..];
-            let own = |x: u32, y: u32| (y * width + x) as usize;
-            let rows = {
+            let image = {
                 let resources = cover_provider().unwrap();
                 let mut images = crate::Images::new(resources.as_ref());
                 let id = ResourceId(FIRST_ART + art as u64);
-                cover_rows(images.get((id, 1, digest_of(bytes))).unwrap().as_ref())
+                images.get((id, 1, digest_of(bytes))).unwrap()
             };
             let patch_share = byte(below(100));
             let joint_share = byte(below(79));
@@ -833,81 +1088,72 @@ mod tests {
                 u32::try_from(below(20)).unwrap(),
                 u32::try_from(below(10)).unwrap(),
             ];
-            let light = QuadLight {
-                level: 0,
-                tiles: [0, 0, 1, 1],
-                at: [
-                    [0.0, 0.0, 0.0],
-                    [1.0, 0.0, 0.0],
-                    [1.0, 1.0, 0.0],
-                    [0.0, 1.0, 0.0],
-                ],
-                cover: quad_cover(1, 0, way),
+            let frame = TextureRect {
+                x: left,
+                y: top,
+                width: width - left,
+                height: height - top,
             };
+            let sampling = [Sampling::Nearest, Sampling::Linear][usize::from(below(2) == 0)];
+            let times = u32::try_from(1 + below(2)).unwrap();
+            let size = [frame.width, frame.height].map(|side| side * times);
+            #[allow(clippy::cast_precision_loss)]
+            let sides = size.map(|side| side as f32);
+            let texture = (ResourceId(FIRST_ART + art as u64), digest_of(bytes));
             let quad = Quad {
-                light: Some(light),
-                ..Quad::from(tilewright_scene::Sprite {
-                    semantic_id: SemanticId(1),
-                    resource_id: ResourceId(FIRST_ART + art as u64),
-                    resource_revision: 1,
-                    resource_digest: digest_of(bytes),
-                    frame: Some(tilewright_scene::TextureRect {
-                        x: left,
-                        y: top,
-                        width: width - left,
-                        height: height - top,
-                    }),
-                    x: 3.0,
-                    y: 2.0,
-                    #[allow(clippy::cast_precision_loss)]
-                    width: (width - left) as f32,
-                    #[allow(clippy::cast_precision_loss)]
-                    height: (height - top) as f32,
-                    depth: 0,
-                    painter_order: 0,
-                    color: [1.0; 4],
-                    sampling: Sampling::Nearest,
-                    layer: tilewright_scene::Layer::World,
-                })
+                sampling,
+                ..alone(texture, frame, size, quad_cover(1, 0, way))
             };
-            let field = LightField::new(1, 1, 1, 2, vec![[32_767, 32_767, 32_767, 0]; 8]);
-            let tables = SceneTables {
-                light: Some(Arc::new(field.unwrap())),
-                cover: Some(Arc::new(cover.clone())),
-                ..SceneTables::default()
-            };
-            let viewport = tilewright_scene::Viewport {
-                width: 64,
-                height: 40,
-                scale_milli: 1_000,
-            };
-            let limits = SceneLimits::default();
-            let scene = SceneBundle::from_tables(1, 0, viewport, [0.0; 4], tables, [quad], limits);
-            let frame = draw(&scene.unwrap(), false);
-            for (y, x) in (top..*height).flat_map(|y| (left..*width).map(move |x| (y, x))) {
-                let texel: [u8; 4] = image[own(x, y) * 4..][..4].try_into().unwrap();
-                let pixel = [x - left + 3, y - top + 2];
+            let light = quad.light.unwrap();
+            let scene = lone_scene(&quad, &cover, [32_767, 32_767, 32_767, 0], None, 0);
+            let shown = draw(&scene, false);
+            // The quad ends between pixels nowhere, so smooth edges change nothing.
+            assert!(draw(&scene, true).rgba8 == shown.rgba8);
+            let rows = cover_rows(image.as_ref(), frame);
+            for (y, x) in (0..size[1]).flat_map(|y| (0..size[0]).map(move |x| (y, x))) {
+                let pixel = [x + 3, y + 2];
                 #[allow(clippy::cast_precision_loss)]
                 let at = [
-                    ((x - left) as f32 + 0.5) / (width - left) as f32,
-                    ((y - top) as f32 + 0.5) / (height - top) as f32,
+                    (x as f32 + 0.5) / sides[0],
+                    (y as f32 + 0.5) / sides[1],
                     0.0,
                 ];
+                let texel = sample_frame_rgba8(image.as_ref(), frame, at[0], at[1], sampling);
                 let here = cover_here(&cover, &light, at);
                 let joint = if joints == CoverJoints::Rows {
-                    rows[own(x, y)]
+                    rows[(y / times * frame.width + x / times) as usize]
                 } else {
                     cover_joint(texel)
                 };
                 let cell = cover_cell(&cover, pixel);
                 let color = covered(joint, cell, way, 255, here, &kind, &cover.look);
                 let expected = color.map_or(texel, |[red, green, blue]| [red, green, blue, 255]);
-                let index = (pixel[1] * 64 + pixel[0]) as usize * 4;
-                assert_eq!(frame.rgba8[index..index + 4], expected, "{x} {y} {kind:?}");
+                let index = (pixel[1] * 104 + pixel[0]) as usize * 4;
+                assert_eq!(shown.rgba8[index..index + 4], expected, "{x} {y} {kind:?}");
                 seen[usize::from(color.is_some())] += 1;
             }
         }
         assert!(seen.iter().all(|count| *count > 50_000), "{seen:?}");
+    }
+
+    #[test]
+    fn rows_count_as_a_texture_does() {
+        let resources = cover_provider().unwrap();
+        let mut images = crate::Images::new(resources.as_ref());
+        let key = (ResourceId(FIRST_ART), 1, digest_of(&arts()[0].2));
+        let image = images.get(key).unwrap();
+        let frame = |width| TextureRect::whole(width, 32);
+        let before = images.bytes;
+        for _ in 0..2 {
+            let rows = images.rows(key, &image, frame(24)).unwrap();
+            assert_eq!((rows.len(), images.bytes), (24 * 32, before + 24 * 32));
+        }
+        // Just over the limit, and just inside.
+        images.bytes = DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES - 48 * 32 + 1;
+        let refused = images.rows(key, &image, frame(48));
+        assert_eq!(refused, Err(tilewright_render_api::Error::LimitExceeded));
+        images.bytes = DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES - 48 * 32;
+        assert!(images.rows(key, &image, frame(48)).is_ok());
     }
 
     #[test]

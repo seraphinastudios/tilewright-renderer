@@ -841,9 +841,7 @@ fn validate_quad(
     let light_ok = quad
         .light
         .is_none_or(|quad| light.is_some_and(|field| quad.fits(field)) && quad.cover_fits(cover));
-    let covered = quad
-        .light
-        .is_some_and(|light| light.cover != QuadCover::NONE);
+    let covered = quad.light.is_some_and(|light| light.cover.kind().is_some());
     let cover_ok = !covered
         || (quad.water.is_none()
             && !quad.spot

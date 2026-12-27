@@ -114,8 +114,8 @@ pub(crate) struct Images<'a> {
     resources: &'a dyn ResourceProvider,
     loaded: HashMap<TextureIdentity, Arc<Rgba8Image>>,
     models: HashMap<TextureIdentity, Arc<Model>>,
-    /// The rows of [`cover_rows`], for the textures that need them.
-    rows: HashMap<TextureIdentity, Arc<[u8]>>,
+    /// The rows of [`cover_rows`], for the frames that need them.
+    rows: HashMap<(TextureIdentity, TextureRect), Arc<[u8]>>,
     bytes: u64,
 }
 
@@ -154,10 +154,23 @@ impl<'a> Images<'a> {
         Ok(image)
     }
 
-    /// The rows of a loaded texture, worked out once.
-    fn rows(&mut self, key: TextureIdentity, image: &Rgba8Image) -> Arc<[u8]> {
-        let rows = self.rows.entry(key);
-        rows.or_insert_with(|| cover_rows(image).into()).clone()
+    /// The rows of a frame of a loaded texture, worked out once. They count as a
+    /// texture of a byte for each texel does.
+    fn rows(
+        &mut self,
+        key: TextureIdentity,
+        image: &Rgba8Image,
+        frame: TextureRect,
+    ) -> Result<Arc<[u8]>, RenderError> {
+        if let Some(rows) = self.rows.get(&(key, frame)) {
+            return Ok(rows.clone());
+        }
+        let bytes = u64::from(frame.width) * u64::from(frame.height);
+        self.bytes =
+            add_working_set_bytes(self.bytes, bytes).map_err(|_| RenderError::LimitExceeded)?;
+        let rows: Arc<[u8]> = cover_rows(image, frame).into();
+        self.rows.insert((key, frame), rows.clone());
+        Ok(rows)
     }
 
     /// A model file, which counts as a texture of its length does.
@@ -387,12 +400,14 @@ impl Renderer for ReferenceRenderer {
             });
             let relief = relief.transpose()?;
             let cover = quad.light.zip(request.scene.cover());
-            let cover = cover.and_then(|(light, cover)| {
-                let kind = cover.kind_of(&light)?;
-                let rows =
-                    (kind.joints == CoverJoints::Rows).then(|| images.rows(quad.texture(), &image));
-                Some(QuadLies { cover, kind, rows })
+            let cover = cover.and_then(|(light, cover)| Some((cover, cover.kind_of(&light)?)));
+            let cover = cover.map(|(cover, kind)| {
+                let rows = (kind.joints == CoverJoints::Rows)
+                    .then(|| images.rows(quad.texture(), &image, frame));
+                let rows = rows.transpose()?;
+                Ok::<_, RenderError>(QuadLies { cover, kind, rows })
             });
+            let cover = cover.transpose()?;
             let art = QuadArt {
                 quad,
                 image: &image,
@@ -484,7 +499,7 @@ fn pixel_count(width: u32, height: u32) -> Result<usize, RenderError> {
 struct QuadLies<'a> {
     cover: &'a SceneCover,
     kind: &'a CoverKind,
-    /// The rows of the quad's texture, if its kind asks for them.
+    /// The rows of the quad's frame, if its kind asks for them.
     rows: Option<Arc<[u8]>>,
 }
 
@@ -532,9 +547,7 @@ impl QuadArt<'_> {
         let light = self.quad.light?;
         let here = cover_here(cover, &light, surface.light);
         let joint = match (kind.joints, rows) {
-            (CoverJoints::Rows, Some(rows)) => {
-                rows[cover_row_index(self.frame, self.image.width(), u, v)]
-            }
+            (CoverJoints::Rows, Some(rows)) => rows[cover_row_index(self.frame, u, v)],
             (CoverJoints::Dark, _) => {
                 let sampling = self.quad.sampling;
                 cover_joint(sample_quad_rgba8(self.image, self.frame, u, v, sampling))

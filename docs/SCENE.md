@@ -119,9 +119,9 @@ make it.
 `CoverLand` holds layers of tiles, each as large as the light field and from the same
 first tile. A quad reads one layer. Two surfaces over the same tile need two: a floor
 under a roof is dry while the roof is white. The top of a wall belongs with the floor
-it stands on, so that it is dry in a room and not on a garden wall. It lies on its own
-tile even where it takes the light of the one in front of it: `QuadCover::behind` says
-so.
+it stands on, so that it is dry in a room and not on a garden wall. A window sill takes
+the light of the tile in front of its wall, but what lies there is its own tile's:
+`QuadCover::behind` says so. That tile must be in the light field too.
 
 A `CoverTile` has at each of its corners:
 
@@ -137,6 +137,10 @@ So more or less of it needs other amounts, 16 bytes in all, and never other land
 quads. Scenes share the land through its `Arc`. Neighbours that give their common
 corner the same numbers meet softly, and hard where they do not, as at a wall.
 
+Land belongs to the tiles of one light field. When the field begins at another tile or
+has another size, make the land anew for it. Another size is refused, but no check
+notices another first tile.
+
 ### The rule
 
 `covered` in `tilewright-render-resources` is the one place that decides what a point
@@ -150,27 +154,44 @@ threshold = share(patches × patch_share + joint × joint_share + grain × grain
 covered where lies > threshold
 ```
 
-- The point on the tile is taken in 64ths, so that renderers whose blends between the
-  corners differ in the last bits still agree.
-- `stays` is 255 for a surface that looks up more than halfway, 0 for one steeper than
-  about 75°, and falls evenly between them. Every painted surface with a kind counts
-  as level.
+- The amount at the point comes from its place, the blend of `QuadLight::at` there.
+  First 1/1023 of a tile is added along x and y, as for light. The tile is that number
+  rounded down, but one of the quad's own. The place on it is what is left × 64,
+  rounded down and held to 0 to 64. Centres of pixels often lie exactly on a 64th, and
+  thanks to the small addition renderers whose blends differ in the last bits still agree.
+- With that place, `second`, `place` and `open` blend between the corners. Each corner
+  counts (64 − its distance along x) × (64 − its distance along y), which is 4,096 for
+  all four, and the blend is (sum + 2,048) / 4,096, rounded down. `least` and `most`
+  are then each share(first area × (255 − `second`) + second area × `second`), and the
+  amount is share(`least` × (255 − `place`) + `most` × `place`).
+- `stays` is (up − 64) × 4, held to 0 to 255, where up is 255 for level ground and 0
+  for a wall. So it is 255 for a surface that looks up at least halfway and 0 for one
+  steeper than about 75°. Every painted surface with a kind counts as level.
 - `patches` and `grain` come from `cover_pattern`, 256 × 256 texels that code makes,
   the same bytes everywhere. Both have every number from 0 to 255 equally often. They
   are read at the point's `cover_cell`: the pixel of the world it lies on, which is the
-  pixel of the viewport plus `corner`, in squares of `cell`. Patches are read at half
-  that size and run as the quad's `CoverWay` says. All of it repeats after 512
-  squares.
+  pixel of the viewport plus `corner`, × 256 / `cell`, rounded down. `grain` is read at
+  that square (x, y). `patches` are read at column x / 2, and at a row that the quad's
+  `CoverWay` gives: y / 2 for `Round`, y for `Flat`, y + x / 2 for `Rising` and y − x / 2
+  for `Falling`, with halves rounded down. All of it repeats after 512 squares.
 - `joint` is how late the art fills there. With `CoverJoints::Dark` it is the texel's
   brightness, `cover_joint`, so dark joints fill first. `CoverJoints::Rows` is for
-  roofs: `cover_rows` works out one number for each texel once for a texture. It keeps
-  the dark rows and drops the short joints between the tiles of a row, which would
-  look like a grid.
+  roofs: `cover_rows` works out one number for each texel, once for each frame of a
+  texture. It keeps the dark rows and drops the short joints between the tiles of a row,
+  which would look like a grid. Nothing outside the frame counts, so a roof in an atlas
+  fills as one in a texture of its own. Cut a picture into quads by texture coordinates,
+  not by frames, or each piece fills by itself. The numbers of each frame count towards
+  the textures of the scene, a byte for each texel, right after the quad's art and
+  relief map.
 
 The three shares of a kind add up to 178. So whatever the kind and the art, a surface
-that `holds` all is closed as soon as 179 of 255 lie there, and there is no other
-amount at which some of its points stay bare for ever. With less than 255, `holds` makes
-a kind close later and stay thinner; below 179 it never closes.
+that `holds` all is closed at the latest when 179 of 255 lie there. With
+`CoverJoints::Dark`, art without white texels closes sooner: grey paving at about 134,
+while sand beside it still has bare points. With less than 255, `holds` makes a kind
+close later and stay thinner. A kind never closes if `holds` is not above its highest
+threshold. That is 178 without joints, and with dark ones about `patch_share` +
+`grain_share` + `joint_share` × the art's greatest brightness / 255. With the numbers
+for stone below, art no brighter than 160 has 133, so it closes from 134 on.
 
 Good first numbers for patches, joints and grain are 40, 122 and 16 for stone, 100, 0
 and 78 for sand and other art without joints, and 24, 126 and 28 for roofs with rows.
@@ -185,7 +206,9 @@ good first numbers. More patches make large blots, and more grain makes flicker.
 
 A covered point takes one of three tones: `rim` up to `soft` over its threshold,
 `deep` more than 128 over it, and `body` between them. `trodden` moves all three
-towards `pressed`, for streets: closed as well, but in another tone.
+towards `pressed`, for streets: closed as well, but in another tone. Each channel
+changes by ((`pressed` − `body`) × `trodden` + 127) / 255, rounded down below 0 too, and
+is held to 0 to 255.
 
 The tone takes the place of the tinted colour, so tint does not change it. Its alpha
 stays the art's and so do picking, coverage and depth. Shade, light and relief then
