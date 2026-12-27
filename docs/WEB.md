@@ -437,6 +437,15 @@ renderer.submitWorld(world, { clockMillis });
   name, whether their part is loaded or not. Names, and dyes and layers of shapes
   that are known, are checked by `figure`; if a look turns out wrong once a part is
   read, `onError` is told and this figure keeps to the shapes known before that.
+- **What a picture lacks.** `strip.missing` lists the pieces that were left out
+  because their part or sheet, or that of what stands in for them, failed or found
+  no room in the texture store. They have the names in the look, `sword_long` even if
+  the file only has `sword`. The list is empty as a rule and belongs to the action
+  and facing of the strip. Not in it are a piece that is still loading, as `strip`
+  then gives the picture before; a name for which the file has nothing; and what
+  another piece hides. When a missing piece has loaded, `strip` gives a new picture
+  with it, without a new `figure`. What `onError` was told of a look that is wrong
+  itself is not listed either.
 - **Bodies.** `library.bodies` has the [age group](FIGURES.md#children-and-teens) of
   every body by name, and whether it is `playable`. Leave out those that are not
   where players choose.

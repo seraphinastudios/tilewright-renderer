@@ -12,6 +12,7 @@
 
 import { TilewrightError } from './errors.js';
 import {
+  type FigureArt,
   type FigureBodyInfo,
   type FigureFile,
   type FigurePartFile,
@@ -20,6 +21,7 @@ import {
   type FigureSheet,
   type LookInput,
   type ResolvedLayer,
+  type UnreadPiece,
   bodiesOf,
   readFigureFile,
   readFigurePart,
@@ -105,6 +107,11 @@ export interface FigureStrip {
    * `offset` of an object on the same tile.
    */
   readonly points: ReadonlyMap<string, readonly (FigurePoint | null)[]>;
+  /**
+   * Pieces that this picture lacks because their part or sheet has failed, by the
+   * names in the look: empty as a rule. Once they load, a new picture has them.
+   */
+  readonly missing: readonly string[];
 }
 
 export interface FigureLibraryState {
@@ -125,6 +132,8 @@ interface Picture {
   readonly strip: FigureStrip;
   /** 0 for one that shares the clear texture. */
   readonly bytes: number;
+  /** The same for each list of what somebody misses in it. */
+  readonly strips: Map<string, FigureStrip>;
   /** Failed sheets of shapes it had to leave out. */
   readonly missing: readonly Sheet[];
   /** How many figures show it. Counted anew by every `work`. */
@@ -138,7 +147,12 @@ interface Resolved {
   readonly key: string;
   readonly layers: readonly ResolvedLayer[];
   /** What it lacks because of parts that are not read, with the look itself. */
-  readonly lacks?: { readonly parts: readonly Part[]; readonly look: LookInput };
+  readonly lacks?: {
+    readonly parts: readonly Part[];
+    /** The names in the look that they are for, but for hidden ones. */
+    readonly names: readonly string[];
+    readonly look: LookInput;
+  };
   /** Whether one of those is on its way and has not failed yet. */
   readonly waits: boolean;
 }
@@ -166,8 +180,11 @@ interface Wish {
 /** What the library knows of one figure. */
 interface Person {
   look: Resolved;
-  /** What it was given last. */
+  /** What it was given last, and for which look. */
   shown: Picture | undefined;
+  from: Resolved;
+  /** Its strip of that. */
+  strip: FigureStrip | undefined;
   wish: Wish | undefined;
   /** Its place in the line. */
   since: number;
@@ -218,10 +235,10 @@ export class Figure {
       throw new TilewrightError('invalid-argument', 'before is a figure of another library');
     }
     this.#library = library;
-    const { shown, wish, since } = before
+    const { shown, from, strip, wish, since } = before
       ? before.#person
-      : { shown: undefined, wish: undefined, since: Infinity };
-    this.#person = { look, shown, wish, since, noRoom: false };
+      : { shown: undefined, from: look, strip: undefined, wish: undefined, since: Infinity };
+    this.#person = { look, shown, from, strip, wish, since, noRoom: false };
   }
 
   /**
@@ -351,8 +368,10 @@ export class FigureLibrary {
     // An older wish may have come true for somebody else.
     const older = wish && this.#byKey.get(wish.key);
     const picture = this.#byKey.get(key);
-    if (picture ?? older) {
-      person.shown = picture ?? older;
+    if (picture) {
+      this.#show(person, picture, look);
+    } else if (wish && older) {
+      this.#show(person, older, wish.look);
     }
     if (picture && !stale(picture)) {
       person.wish = undefined;
@@ -370,7 +389,7 @@ export class FigureLibrary {
         this.#ready(person.wish);
       }
     }
-    return person.shown?.gone ? undefined : person.shown?.strip;
+    return person.shown?.gone ? undefined : person.strip;
   }
 
   /**
@@ -546,18 +565,20 @@ export class FigureLibrary {
 
   /** The layers of a look, and what they lack as long as parts are not read. */
   #resolve(look: LookInput): Resolved | undefined {
-    const files = new Set<FigurePartFile>();
-    const layers = resolveLook(this.#file, look, files);
+    const unread: UnreadPiece[] = [];
+    const layers = resolveLook(this.#file, look, unread);
     if (layers === undefined) {
       return undefined;
     }
     const key = layers
       .map(({ name, dyes }) => `${name}:${dyes.map((dye) => dye?.color ?? '').join()}`)
       .join(';');
-    if (files.size === 0) {
+    if (unread.length === 0) {
       return { key, layers, waits: false };
     }
+    const files = new Set(unread.map(({ file }) => file));
     const parts = [...files].map((file) => this.#parts.get(file) as Part);
+    const names = unread.flatMap(({ asked, hidden }) => (hidden ? [] : [asked]));
     const waits = parts.some(({ retryAt }) => retryAt === 0);
     // A copy: the page may change its own before they are there.
     const { body, dyes = [], parts: pieces = [] } = look;
@@ -566,7 +587,7 @@ export class FigureLibrary {
       dyes: [...dyes],
       parts: pieces.map((piece) => ({ ...piece, dyes: [...(piece.dyes ?? [])] })),
     };
-    const lacks = { parts, look: copy };
+    const lacks = { parts, names, look: copy };
     // Nobody shows a picture that lacks what is still to come.
     return { key: waits ? `${key}?` : key, layers, lacks, waits };
   }
@@ -741,9 +762,32 @@ export class FigureLibrary {
     if (person.shown) {
       person.shown.users -= 1;
     }
-    person.shown = picture;
+    this.#show(person, picture, person.wish?.look ?? person.look);
     person.wish = undefined;
     this.#use(picture);
+  }
+
+  /** Equal looks share a picture, also one that lacks a piece of only one of them. */
+  #show(person: Person, picture: Picture, look: Resolved): void {
+    if (person.shown === picture && person.from === look) {
+      return;
+    }
+    const { strip, missing: sheets } = picture;
+    const names = look.layers.flatMap(({ asked, art }) => {
+      const sheet = this.#sheetOf(art, strip.action, strip.facing);
+      return asked !== undefined && sheet && sheets.includes(sheet) ? [asked] : [];
+    });
+    const missing = [...new Set([...names, ...(look.lacks?.names ?? [])])];
+    const key = JSON.stringify(missing);
+    const own = picture.strips.get(key) ?? { ...strip, missing };
+    picture.strips.set(key, own);
+    Object.assign(person, { shown: picture, from: look, strip: own });
+  }
+
+  /** The sheet of one facing of an action: the file has all its frames in one. */
+  #sheetOf(art: FigureArt, action: string, facing: number): Sheet | undefined {
+    const part = art.frames.get(action)?.[facing - 1].find((one) => one !== null);
+    return part ? this.#sheets[art.sheets?.get(part.sheet) ?? part.sheet] : undefined;
   }
 
   /** Counts somebody who shows a picture, which is now the last to go. */
@@ -871,9 +915,7 @@ export class FigureLibrary {
     for (const shown of wish.look.layers) {
       const { art, lift, dyes, place } = shown;
       const parts = art.frames.get(wish.action)?.[wish.facing - 1] ?? [];
-      // The file has them all in one sheet.
-      const part = parts.find((one) => one !== null);
-      const sheet = part && this.#sheets[art.sheets?.get(part.sheet) ?? part.sheet];
+      const sheet = this.#sheetOf(art, wish.action, wish.facing);
       if (sheet && !sheet.handles) {
         void this.#load(sheet);
         if (place !== undefined && sheet.retryAt > 0) {
@@ -956,8 +998,10 @@ export class FigureLibrary {
       animation,
       scale: [scale, scale],
       points,
+      missing: [],
     };
-    const picture = { key, strip, bytes, missing, users: 0, next: undefined, gone: false };
+    const strips = new Map([['[]', strip]]);
+    const picture = { key, strip, strips, bytes, missing, users: 0, next: undefined, gone: false };
     this.#pictures.add(picture);
     this.#byKey.set(key, picture);
     this.#bytes += bytes;

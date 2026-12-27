@@ -1505,9 +1505,9 @@ test('names are looked up in all parts before one is read', () => {
   split(json, KINDS);
   const read = readFigureFile(json);
   const look = (...parts) => {
-    const lacks = new Set();
+    const lacks = [];
     const found = resolveLook(read, { body: 'man', parts }, lacks);
-    return [...found.slice(1).map(({ name }) => name), ...[...lacks].map(({ file }) => file)];
+    return [...found.slice(1).map(({ name }) => name), ...lacks.map(({ file: { file } }) => file)];
   };
   assert.deepEqual(look({ shape: 'sword_long' }, { shape: 'helmet' }), [
     'helmet',
@@ -2187,4 +2187,74 @@ test('a library tells which bodies a player may choose', async (context) => {
   const { library } = await subject(context, { load: false }, { json: family() });
   assert.deepEqual(library.bodies.get('child'), { ageGroup: 'child', playable: false });
   assert.deepEqual([...library.bodies.keys()], ['man', 'ox', 'child']);
+});
+
+test('a strip names the pieces of its look that failed', async (context) => {
+  const state = await apart(context);
+  const { fetchSheet } = state;
+  const broken = new Set(['weapons.json', 'ring.png']);
+  state.fetchSheet = (address, signal, info) =>
+    broken.has(address.slice(address.lastIndexOf('/') + 1))
+      ? Promise.reject(new Error('offline'))
+      : fetchSheet(address, signal, info);
+  const looks = [
+    // By the names in the look, each once. What the file lacks is not among them.
+    state.look('sword_long', 'sword_long', 'left_ring', 'right_ring', 'crown'),
+    state.look('left_ring'),
+    state.look('sword'),
+    state.look(),
+  ];
+  const people = looks.map((look) => state.library.figure(look));
+  assert.deepEqual(state.frame(people, 99), [undefined, undefined, undefined, undefined]);
+  const strips = await state.run(people);
+  const missing = (list) => list.map((strip) => strip.missing);
+  assert.deepEqual(missing(strips), [
+    ['left_ring', 'right_ring', 'sword_long'],
+    ['left_ring'],
+    ['sword'],
+    [],
+  ]);
+  // Two who show the same picture, of whom one has no sword to miss.
+  assert.equal(strips[2].texture, strips[3].texture);
+  // The same strips as long as nothing changes, also while it is tried again.
+  const same = (list) => list.every((strip, index) => strip === strips[index]);
+  assert.ok(same(state.frame(people, 99)));
+  state.clock += 5_000;
+  assert.ok(same(await state.run(people)));
+  broken.clear();
+  state.clock += 5_000;
+  const whole = await state.run(people);
+  assert.deepEqual(missing(whole), [[], [], [], []]);
+  assert.equal(whole[3], strips[3]);
+  assert.notEqual(whole[2].texture, strips[2].texture);
+});
+
+test('a strip does not name what is hidden or on its way', async (context) => {
+  const json = file();
+  json.shapes.helmet.hides = ['hair'];
+  json.shapes.helmet.takes = [];
+  const state = await apart(context, {}, { json });
+  state.slow.set('hair.json').set('weapons.json');
+  const look = state.look('braid', 'helmet');
+  const hidden = state.library.figure(look);
+  const bare = state.library.figure(state.look('braid'));
+  await state.run([hidden, bare]);
+  state.slow.get('hair.json').reject(new Error('offline'));
+  const [one, two] = await state.run([hidden, bare]);
+  assert.deepEqual([one.missing, two.missing], [[], ['braid']]);
+  // The old picture stays while the sword is on its way, and so does its list.
+  const next = state.library.figure(state.look('sword'), bare);
+  assert.deepEqual(await state.run([next]), [two]);
+  state.slow.get('weapons.json').reject(new Error('offline'));
+  assert.deepEqual((await state.run([next]))[0].missing, ['sword']);
+});
+
+test('a strip names a piece for whose sheet the store has no room', async (context) => {
+  const state = await apart(context);
+  await state.run([state.library.figure(state.look())]);
+  state.sheetBytes = 4_000;
+  state.store = 3_000;
+  const [strip] = await state.run([state.library.figure(state.look('left_ring'))]);
+  assert.deepEqual(strip.missing, ['left_ring']);
+  assert.deepEqual(state.errors, ['limit-exceeded']);
 });

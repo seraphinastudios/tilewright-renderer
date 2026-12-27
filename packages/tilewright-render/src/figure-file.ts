@@ -730,6 +730,8 @@ export interface LookPartInput {
 /** One layer of a look, once names are looked up and places are shared out. */
 export interface ResolvedLayer {
   readonly name: string;
+  /** What the look calls it; not for the body and what that wears. */
+  readonly asked?: string;
   /** Where a shape is; the body, always the first layer, has none. */
   readonly place?: string;
   readonly art: FigureArt;
@@ -753,14 +755,22 @@ function dyed(
   });
 }
 
+/** A piece of a look whose part is not read. */
+export interface UnreadPiece {
+  readonly asked: string;
+  readonly file: FigurePartFile;
+  /** Whether another piece hides its place. */
+  readonly hidden: boolean;
+}
+
 /**
  * The layers of a look from the first drawn, or `undefined` for an unknown body.
- * A shape whose part is not read yet is left out, and its part goes to `lacks`.
+ * A shape whose part is not read yet is left out and goes to `lacks`.
  */
 export function resolveLook(
   file: FigureFile,
   look: LookInput,
-  lacks?: Set<FigurePartFile>,
+  lacks?: UnreadPiece[],
 ): ResolvedLayer[] | undefined {
   const body = file.bodies.get(look.body);
   if (body === undefined) {
@@ -780,8 +790,9 @@ export function resolveLook(
     name === undefined || file.shapes.has(name) ? fitting(name) : file.parts.get(name);
   const bare = body.wears.flatMap((name) => {
     const found = fitting(name);
-    return found ? [{ ...found, colors: look.dyes, bare: true }] : [];
+    return found ? [{ ...found, colors: look.dyes, bare: true, asked: undefined }] : [];
   });
+  const unread: { asked: string; file: FigurePartFile; place: number }[] = [];
   const named = parts.flatMap(({ shape, place, dyes }) => {
     let name = NAME.test(shape) ? shape : '';
     let found = known(name);
@@ -789,16 +800,20 @@ export function resolveLook(
       name = name.slice(0, name.lastIndexOf('_'));
       found = known(name);
     }
-    found ??= known(file.places.find(({ name }) => name === place)?.plain);
+    if (!found) {
+      name = file.places.find(({ name }) => name === place)?.plain ?? '';
+      found = known(name);
+    }
     if (found && 'file' in found) {
-      lacks?.add(found);
+      unread.push({ asked: shape, file: found, place: found.shapes.get(name) as number });
       return [];
     }
-    return found ? [{ ...found, colors: dyes, bare: false }] : [];
+    return found ? [{ ...found, colors: dyes, bare: false, asked: shape }] : [];
   });
   const worn = [...bare, ...named];
   const taken = new Set(worn.flatMap(({ shape }) => shape.takes));
   const hidden = new Set(worn.flatMap(({ shape }) => shape.hides));
+  lacks?.push(...unread.map(({ place, ...piece }) => ({ ...piece, hidden: hidden.has(place) })));
   const shown = worn.flatMap((part) => {
     const { place, instead } = part.shape;
     if (hidden.has(place)) {
@@ -813,9 +828,10 @@ export function resolveLook(
   shown.sort((a, b) => Number(b.bare) - Number(a.bare) || a.shape.place - b.shape.place);
   return [
     { name: look.body, art: body.art, lift: NO_LIFT, dyes: dyed(body.areas, look.dyes) },
-    ...shown.map(({ name, shape, art, colors }) => {
+    ...shown.map(({ name, shape, art, colors, asked }) => {
       const { name: place, lift } = file.places[shape.place];
-      return { name, place, art, lift, dyes: dyed(shape.areas, colors) };
+      const own = asked === undefined ? {} : { asked };
+      return { name, ...own, place, art, lift, dyes: dyed(shape.areas, colors) };
     }),
   ];
 }
