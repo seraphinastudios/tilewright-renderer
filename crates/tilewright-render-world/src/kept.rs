@@ -11,8 +11,7 @@
 
 use crate::{
     Camera, Draw, HeightField, Lighting, Projection, Projector, Sight, SlopeLight, Stretch,
-    WorldObject, WorldView, collapsed, large::Part, light::lighting, snap, storeys::Edge,
-    surfaces::SurfaceKey,
+    WorldObject, WorldView, collapsed, large::Part, snap, storeys::Edge, surfaces::SurfaceKey,
 };
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 use tilewright_scene::{Quad, SemanticId};
@@ -169,7 +168,7 @@ impl Made {
             stretch: view.stretch,
             slope_light: view.slope_light,
             smooth_edges: view.smooth_edges,
-            light: lighting(view).map(light),
+            light: view.lighting.map(light),
             covers: view.cover.is_some(),
         }
     }

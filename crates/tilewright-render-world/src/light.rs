@@ -210,10 +210,9 @@ impl AmbientField {
     }
 }
 
-/// Checks a view's light, which changes neither its order nor its budgets.
-/// The light of a view. What lies on a world needs some, so one with cover and
-/// without light takes light that changes nothing.
-pub(crate) fn lighting(view: &WorldView) -> Option<Lighting> {
+/// The light of a view. What lies on ground needs some, so one with cover and
+/// without light takes light that changes nothing but for its fog.
+fn lighting(view: &WorldView) -> Option<Lighting> {
     view.lighting.or_else(|| {
         view.cover.is_some().then(|| Lighting {
             // Fog then ends at a tile's edge, as it does without light.
@@ -223,11 +222,16 @@ pub(crate) fn lighting(view: &WorldView) -> Option<Lighting> {
     })
 }
 
-/// The sky, which counts with light that was asked for.
-fn sky_of(view: &WorldView) -> Option<crate::Sky> {
-    view.sky.filter(|_| view.lighting.is_some())
+/// Something of a view that only counts with light that was asked for.
+fn asked<T: Clone + Default>(view: &WorldView, what: &T) -> T {
+    if view.lighting.is_some() {
+        what.clone()
+    } else {
+        T::default()
+    }
 }
 
+/// Checks a view's light, which changes neither its order nor its budgets.
 pub(crate) fn light_ok(view: &WorldView) -> Result<(), Error> {
     let limit = Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
     let mut cells = 0;
@@ -1859,7 +1863,7 @@ pub(crate) fn within_storey(light: &QuadLight, tall: &[f32]) -> bool {
 /// of walls: what is in view must not decide how those look.
 #[allow(clippy::cast_possible_truncation)]
 pub(crate) fn tall(view: &WorldView) -> Vec<f32> {
-    let Some(lighting) = lighting(view) else {
+    let Some(lighting) = view.lighting else {
         return Vec::new();
     };
     let storeys = storeys(view);
@@ -1867,7 +1871,7 @@ pub(crate) fn tall(view: &WorldView) -> Vec<f32> {
     let parts = 2 + usize::from(lighting.facing);
     let room = storeys.len() * parts <= MAXIMUM_LIGHT_LEVELS as usize;
     let height = |index: usize| {
-        let Some(sky) = sky_of(view).filter(|_| room) else {
+        let Some(sky) = view.sky.filter(|_| room) else {
             return 0.0;
         };
         storeys
@@ -2050,7 +2054,7 @@ pub(crate) fn light_quads(
         *cache = LightCache::default();
         return Ok(None);
     };
-    if sky_of(view).is_some() && too_many_shadows(objects) {
+    if asked(view, &view.sky).is_some() && too_many_shadows(objects) {
         return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
     }
     let storeys = storeys(view);
@@ -2143,8 +2147,6 @@ pub(crate) fn light_quads(
         let place = storeys.binary_search_by_key(&level, |(level, _)| *level);
         (level, place.map_or(0.0, |place| tall[place].min(1.0)))
     };
-    // Lamps and shares of ambient light count with light that was asked for.
-    let wanted = view.lighting.is_some();
     let inputs = Inputs {
         lighting,
         front,
@@ -2156,18 +2158,10 @@ pub(crate) fn light_quads(
         topped: topped.into_iter().map(share).collect(),
         tops: Arc::new(tops),
         storeys,
-        lights: if wanted {
-            view.lights.clone()
-        } else {
-            BTreeMap::new()
-        },
-        brightness: if wanted { flicker(view) } else { Vec::new() },
-        walls: view.walls.clone(),
-        ambient: if wanted {
-            view.ambient.clone()
-        } else {
-            BTreeMap::new()
-        },
+        lights: asked(view, &view.lights),
+        brightness: asked(view, &flicker(view)),
+        walls: asked(view, &view.walls),
+        ambient: asked(view, &view.ambient),
         fog: view.fog.clone(),
         fog_style: view.fog_style,
         sky: None,
@@ -2189,7 +2183,7 @@ fn lit(
         inputs.shown = Arc::clone(&last.shown);
     }
     let sky_changes = sky(view, objects, &inputs, &mut cache.sky);
-    inputs.sky = sky_of(view).map(|_| cache.sky.revision());
+    inputs.sky = asked(view, &view.sky).map(|_| cache.sky.revision());
     // Only a field that is all done says what the next one can take from it.
     let last = match cache.last.take() {
         Some((last, field)) if last == inputs => {
@@ -2217,7 +2211,7 @@ fn sky(
     inputs: &Inputs,
     cache: &mut SkyCache,
 ) -> SkyChanges {
-    let Some(sky) = sky_of(view) else {
+    let Some(sky) = asked(view, &view.sky) else {
         *cache = SkyCache::default();
         return SkyChanges::default();
     };

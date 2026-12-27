@@ -1115,8 +1115,8 @@ pub struct WorldView {
     /// Per level, how much ambient light reaches its tiles.
     pub ambient: BTreeMap<i16, Arc<AmbientField>>,
     /// What lies on the ground, such as snow; `None`, the default, for nothing.
-    /// It takes the light, so a view with it and without `lighting` takes plain
-    /// light, in which everything looks as it does without.
+    /// It takes the light of its ground. In a view without `lighting` that is
+    /// plain light, and everything looks as it does without cover.
     pub cover: Option<Cover>,
     /// Per level, where that can lie. Nothing lies on tiles that the fog calls
     /// unseen, and those beside them look as if they were not there.
@@ -2061,7 +2061,7 @@ impl Projector {
             smooth_edges: view.smooth_edges,
             maximum_span: f64::from(limits.maximum_dimension) - SPAN_MARGIN_PX,
             top_level: view.levels.keys().copied().fold(0, i16::max),
-            lighting: light::lighting(view),
+            lighting: view.lighting,
             covers: view.cover.is_some(),
             light_origin: view.camera.center.map(|value| value.floor() as i64),
             levels: {
@@ -2866,11 +2866,6 @@ impl Projector {
     }
 
     /// As [`Self::light`], for any tiles.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
     fn light_at(
         &self,
         tile: [i64; 2],
@@ -2879,14 +2874,31 @@ impl Projector {
         emissive: bool,
         at: [[f64; 3]; 4],
     ) -> Option<QuadLight> {
-        let lighting = self.lighting.filter(|_| !emissive)?;
+        let lit = self.lighting.is_some() && !emissive;
+        lit.then(|| self.light_of(tile, footprint, level, at))
+    }
+
+    /// As [`Self::light_at`], also in a view without light.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn light_of(
+        &self,
+        tile: [i64; 2],
+        footprint: [u16; 2],
+        level: i16,
+        at: [[f64; 3]; 4],
+    ) -> QuadLight {
         let first = [0, 1].map(|axis| tile[axis] - self.light_origin[axis]);
         let edge = |axis: usize, across: i64| {
             (first[axis] + across + TILE_OFFSET).clamp(0, i64::from(u16::MAX)) as u16
         };
         let [across, down] = footprint.map(i64::from);
-        let full = f64::from(lighting.fade_height).max(1.0);
-        Some(QuadLight {
+        let full = self.lighting.map_or(1.0, |lighting| lighting.fade_height);
+        let full = f64::from(full).max(1.0);
+        QuadLight {
             level: level_name(self.levels.binary_search(&level).unwrap_or(0)),
             tiles: [edge(0, 0), edge(1, 0), edge(0, across), edge(1, down)],
             at: at.map(|[x, y, height]| {
@@ -2894,7 +2906,7 @@ impl Projector {
                     .map(|value| value.clamp(-65_536.0, 65_536.0) as f32)
             }),
             cover: QuadCover::NONE,
-        })
+        }
     }
 
     /// What can lie on an object's ground.
@@ -3131,9 +3143,28 @@ impl Projector {
             } else {
                 part_base
             };
+            let cover = self.ground_cover(object);
+            // What lies needs light, which then has the fog, also in a view
+            // without any. All else there keeps its own.
+            let covered = cover.kind().is_some();
+            let base = if covered {
+                self.base_quad(object, frame, painter_order, repeat, sight.clear())
+            } else {
+                base
+            };
             let base = Quad {
                 part: part_base,
                 ..base
+            };
+            let lit = covered || self.lighting.is_some() && !object.emissive;
+            let light = |at: [[f64; 2]; 4]| QuadLight {
+                cover,
+                ..self.light_of(
+                    object.tile,
+                    object.footprint,
+                    object.level,
+                    at.map(|[x, y]| [x, y, 0.0]),
+                )
             };
             let shades = self.corner_shades(view, object);
             match self.projection {
@@ -3235,23 +3266,14 @@ impl Projector {
                     // The quad of these texture coordinates, with its light
                     // and water. Bent ground has 16 of them a tile, so what
                     // it does without is not worked out.
-                    let cover = self.ground_cover(object);
                     let laid = |uvs: [[f64; 2]; 4]| {
                         let images = uvs.map(|[u, v]| [u * art_w, v * art_h]);
-                        let lit = |image| {
-                            // What lies ends with its tile as sharply as water.
-                            let [x, y] = if cover.kind().is_some() {
-                                lands(image)
-                            } else {
-                                inside(image)
-                            };
-                            [x, y, 0.0]
+                        // What lies ends with its tile as sharply as water.
+                        let at = |image| {
+                            if covered { lands(image) } else { inside(image) }
                         };
-                        let light = self
-                            .lighting
-                            .and_then(|_| self.light(object, images.map(lit)));
                         Quad {
-                            light: light.map(|light| QuadLight { cover, ..light }),
+                            light: lit.then(|| light(images.map(at))),
                             water: object
                                 .water
                                 .map(|water| self.water(object, water, images.map(lands))),
@@ -3373,12 +3395,7 @@ impl Projector {
                         Quad {
                             uvs,
                             shade: shades.unwrap_or([1.0; 4]),
-                            light: self
-                                .light(object, at.map(|[x, y]| [x, y, 0.0]))
-                                .map(|light| {
-                                    let cover = self.ground_cover(object);
-                                    QuadLight { cover, ..light }
-                                }),
+                            light: lit.then(|| light(at)),
                             water: object.water.map(|water| self.water(object, water, at)),
                             ..base
                         },
@@ -3886,6 +3903,15 @@ impl Sight {
             opacity: 1.0,
             tint: [1.0; 3],
             grayscale: 0.0,
+        }
+    }
+
+    /// The same without its fog, for what takes that with its light.
+    fn clear(self) -> Self {
+        Self {
+            cut: self.cut,
+            opacity: self.opacity,
+            ..Self::plain()
         }
     }
 

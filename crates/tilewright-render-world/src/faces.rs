@@ -12,7 +12,8 @@ use crate::{
     span_of,
 };
 use tilewright_scene::{
-    CoverWay, MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, QuadCover, SceneLimits, TextureRect,
+    CoverWay, MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, QuadCover, QuadLight, SceneLimits,
+    TextureRect,
 };
 
 /// Most faces one object may have.
@@ -296,6 +297,10 @@ impl Projector {
         };
         let lift = f64::from(object.z) * f64::from(self.stretch.pixels_per_unit) - down;
         for (part, face) in (0_u16..).zip(&object.faces) {
+            let cover = self.face_cover(object, face);
+            // As on ground, what lies needs light, which then has the fog.
+            let covered = cover.kind().is_some();
+            let sight = if covered { sight.clear() } else { sight };
             let base = self.base_quad(object, face.frame(), painter_order, repeat, sight);
             let points = face.corners.map(|corner| corner.map(f64::from));
             let corners = points.map(|[x, y, z]| {
@@ -316,24 +321,26 @@ impl Projector {
                 .normals
                 .map(|normal| view.slope_light.face_shade(normal));
             let [east, south] = face.light_tile.map(i64::from);
-            let mut light = self.light_at(
-                [object.tile[0] + east, object.tile[1] + south],
-                [1, 1],
-                object.level,
-                object.emissive,
-                points.map(|[x, y, z]| {
-                    [
-                        x + moved[0] - east as f64,
-                        y + moved[1] - south as f64,
-                        z + lift,
-                    ]
-                }),
-            );
-            if let Some(light) = &mut light {
-                light.cover = self.face_cover(object, face);
-            }
+            let lit = covered || self.lighting.is_some() && !object.emissive;
+            let mut light = lit.then(|| QuadLight {
+                cover,
+                ..self.light_of(
+                    [object.tile[0] + east, object.tile[1] + south],
+                    [1, 1],
+                    object.level,
+                    points.map(|[x, y, z]| {
+                        [
+                            x + moved[0] - east as f64,
+                            y + moved[1] - south as f64,
+                            z + lift,
+                        ]
+                    }),
+                )
+            });
             if face.wall_top {
+                // Without lighting there is no other light on tops.
                 if let Some(light) = &mut light
+                    && self.lighting.is_some()
                     && within_storey(light, &self.tall)
                 {
                     light.level += Part::Tops as u16;

@@ -477,17 +477,28 @@ between pixels has its quads made for that frame alone.
     land, and nothing about it changes another tile: neither its land nor its walls. Its
     neighbours look as if it were not there, and can change when it comes in sight. Of the
     fog only that counts, so land that fades in costs nothing here.
-  - *Light.* What lies takes the light of what it lies on. A view with cover and without
-    `lighting` takes plain light, in which art looks as it does without; lamps, shares of
-    ambient light and the sky still count for nothing. In a view too wide for its light,
-    ground past the lit tiles is bare.
+  - *Light.* What lies takes the light of what it lies on. In a view without `lighting`,
+    ground and faces that something can lie on take plain light, which has only the fog of
+    their tiles, and look as they do without cover. For a face that is the tile whose light
+    it shows (`light_tile`), so at the edge of what is seen it can have other fog than the
+    rest of its object, as in lit views. All else there takes no light, and lamps, walls,
+    shares of ambient light and the sky still count for nothing. With `lighting`, level
+    ground with a kind takes the light where its art lies to the pixel, which moves it by a
+    few steps of 255 at most. In a view too wide for its light, ground past the lit tiles is
+    bare, and ground with a kind has the fog of the nearest lit tile, as all has in lit
+    views.
   - *The pattern* lies fast on the world if the camera stands on whole pixels
     (`Camera::on_whole_pixels`). Between them it is up to half a pixel off.
   - *Cost.* Amounts, the look and more kinds change no quad and no land. A walk can send
-    the edge that comes in as a `LandPart`, which costs what the part does. A kept world
+    the edge that comes in as a `LandPart`, which costs what the part does and a little
+    for each square of the level's land: about 0.5 ms for 1,024 × 1,024 tiles, and next
+    to nothing for as many as are in view. A kept world
     works out only the squares of 4 × 4 tiles beside a tile whose land or walls changed, or
     that was seen for the first time, and shares the others with its last scene, bit for bit
-    what a fresh view gives. An update that is refused leaves the land as it was.
+    what a fresh view gives. With `lighting`, 4 levels of 60 × 60 tiles add 0.3 to 0.4 ms
+    to a step of a walk and nothing to a frame at rest. Without it they add about 1.5 ms
+    and 0.3 ms, as their ground then takes light that it does without otherwise. An update
+    that is refused leaves the land as it was.
 - **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
   front edges end higher than the neighbours in front, a face covers the drop:
   both front sides in isometric views, the lower one in top-down views. The
@@ -910,7 +921,8 @@ machines without a graphics card too.
   the world has a fixed place there, and only squares are sent that are not those of the
   last land (`land.rs`). The pattern, 128 KiB, is sent once. The
   amounts are 16 bytes, and all that is sent while more falls; the view of the pattern
-  is another 16 when the corner moves, and the 15 kinds are 240. Nothing is sent at rest.
+  is another 16 when the corner moves, where the land begins in its texture is 16 when
+  that moves, and the 15 kinds are 240. Nothing is sent at rest.
 - **Rows.** The numbers for roofs are worked out once a frame of a texture, a byte for
   each texel, and lie side by side on a sheet that belongs to the texture. It grows when
   it is full, so quads of the same art still share a draw call. An art gets more sheets, and

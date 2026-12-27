@@ -124,6 +124,16 @@ pub struct CoverKind {
     pub trodden: u8,
 }
 
+impl CoverKind {
+    /// Whether its shares add up, and it has none of joints without any.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        let shares = [self.patch_share, self.joint_share, self.grain_share];
+        shares.into_iter().map(u32::from).sum::<u32>() == u32::from(COVER_CLOSED)
+            && (self.joints != CoverJoints::None || self.joint_share == 0)
+    }
+}
+
 /// What a surface's art says about where cover lies first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CoverJoints {
@@ -350,14 +360,9 @@ impl Eq for CoverLand {}
 impl SceneCover {
     /// `light` is the scene's.
     pub(crate) fn valid(&self, light: Option<&LightField>) -> bool {
-        let kind = |kind: &CoverKind| {
-            let shares = [kind.patch_share, kind.joint_share, kind.grain_share];
-            shares.into_iter().map(u32::from).sum::<u32>() == u32::from(COVER_CLOSED)
-                && (kind.joints != CoverJoints::None || kind.joint_share == 0)
-        };
         light.is_some_and(|field| field.size() == self.land.size)
             && self.kinds.len() <= MAXIMUM_COVER_KINDS
-            && self.kinds.iter().all(kind)
+            && self.kinds.iter().all(CoverKind::valid)
             && (COVER_CELL_STEPS..=MAXIMUM_COVER_CELL).contains(&self.cell)
             && self
                 .corner
@@ -778,6 +783,11 @@ mod tests {
             whole = CoverLand::new(size[0], size[1], 2, &tiles).unwrap();
             assert_ne!(whole, land);
         }
+        // The same squares, but not the same tiles of them.
+        let squares = make([0, 0], [8, 4]).unwrap().squares()[..2].to_vec();
+        let [first, next] =
+            [0, 1].map(|x| CoverLand::from_squares([5, 1], 1, [x, 0], squares.clone()).unwrap());
+        assert_ne!(first, next);
         assert_eq!(
             CoverLand::from_squares([5, 1], 1, [0, 0], vec![None]),
             Err(Error::InvalidValue)
