@@ -481,7 +481,10 @@ export interface GroundPictureInput {
   readonly tile: Point;
   /** Factors for red, green and blue, 0 to 2; 1 by default. The brightest stays at white. */
   readonly tint?: readonly [number, number, number];
-  /** Turns the picture left to right, so that lines in it run the other way; false by default. */
+  /**
+   * Turns the picture left to right, so that lines in it run the other way, and
+   * tile (0, 0) starts at its top right corner; false by default.
+   */
   readonly mirrored?: boolean;
 }
 
