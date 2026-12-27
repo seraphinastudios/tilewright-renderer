@@ -536,15 +536,18 @@ fn ground_stands_still_while_the_camera_moves() {
     let mut dice = Dice(9);
     let heights = bumps(&mut dice, &[0, 0, 3, 9]);
     let kind = |[x, y]: [i64; 2]| (x + y * 3).rem_euclid(2) as u16;
-    for zoom in [1.0, 2.0, 0.5, 1.5, 0.71, 1.37] {
+    // The last puts corners right between two of the places they may take.
+    for zoom in [1.0, 2.0, 0.5, 1.5, 0.71, 1.37, 1.0 + 2.0 / 1_024.0] {
         let mut view = land(ISO, [-4, 3], &heights, pictures.clone(), kind);
         view.camera.zoom = zoom;
         view.camera = view.camera.on_whole_pixels();
-        let before = draw(
-            &compile(&view, SceneLimits::default()).unwrap(),
-            &provider,
-            false,
-        );
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        let before = draw(&scene, &provider, false);
+        let corners: BTreeMap<_, _> = scene
+            .quads()
+            .iter()
+            .map(|quad| ((quad.semantic_id, quad.part), quad.positions))
+            .collect();
         for step in 1..5_i64 {
             let [right, down] = [step * 3 - 7, 5 - step * 2];
             // As far in tiles as these pixels are.
@@ -554,6 +557,18 @@ fn ground_stands_still_while_the_camera_moves() {
             moved.camera.center[1] += f64::midpoint(-x, y);
             moved.camera = moved.camera.on_whole_pixels();
             let scene = compile(&moved, SceneLimits::default()).unwrap();
+            let mut met = 0;
+            for quad in scene.quads() {
+                let Some(old) = corners.get(&(quad.semantic_id, quad.part)) else {
+                    continue;
+                };
+                let now = quad
+                    .positions
+                    .map(|[x, y]| [x + right as f32, y + down as f32]);
+                assert_eq!(now, *old, "zoom {zoom}, step {step}");
+                met += 1;
+            }
+            assert!(met > 50, "{met}");
             let after = draw(&scene, &provider, false);
             let [width, height] = [view.camera.width, view.camera.height].map(i64::from);
             let mut compared = 0;

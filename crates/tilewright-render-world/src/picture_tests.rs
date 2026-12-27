@@ -6,7 +6,7 @@
 
 use crate::{
     Anchor, CliffArt, Error, FACE_PARTS, GroundPicture, GroundPictureError, HeightField, Level,
-    Projection, RetainedWorld, SlopeLight, TextureRef, UpdateError, Water, WorldObject,
+    Projection, Projector, RetainedWorld, SlopeLight, TextureRef, UpdateError, Water, WorldObject,
     WorldUpdate, WorldView, compile,
     tests::{field, ground, iso_view, quads_of, texture},
 };
@@ -170,6 +170,27 @@ fn tiles_of_every_shape_meet_to_the_last_bit() {
         }
         assert!(met > 500, "{met}");
     }
+}
+
+/// Lines that cut floors and the sides of cliffs come to a corner by other
+/// steps than the ground does, and rounding differs between them.
+#[test]
+#[allow(clippy::cast_precision_loss)]
+fn rounding_moves_no_corner() {
+    let mut view = world(grass(), &[[0, 0]], HeightField::empty());
+    // Every other row of corners lies right between two places it may take.
+    view.camera.zoom = 1.0 + 2.0 / 1_024.0;
+    let mut places = std::collections::BTreeSet::new();
+    for step in 0..500 {
+        view.camera.center = [0.37 * f64::from(step), 0.21 * f64::from(step)];
+        view.camera = view.camera.on_whole_pixels();
+        let projector = Projector::new(&view, SceneLimits::default());
+        let [_, down] = projector.screen(projector.world(1.0, 0.0, 0.0));
+        let down = projector.picture_edge(1, down);
+        // Cameras on whole pixels see it at the same part of one.
+        places.insert((down.rem_euclid(1.0) * 1_024.0) as i64);
+    }
+    assert_eq!(places.len(), 1, "{places:?}");
 }
 
 #[test]
