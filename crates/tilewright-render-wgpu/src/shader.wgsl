@@ -21,10 +21,14 @@ struct VertexOutput {
     @location(10) shade: vec3<f32>,
 };
 
+// What the vertex shaders know of each quad: see QuadRecord in records.rs. It is
+// the same for all of a frame, as is what else is in the first group.
+@group(0) @binding(0) var records: texture_2d<u32>;
+
 // The sampler binding remains in the shared resource layout. Texel loads
 // implement the reference's staged RGBA8 interpolation without depending on
 // a backend's filter precision or atlas-coordinate normalization.
-@group(0) @binding(0) var sprite_texture: texture_2d<f32>;
+@group(1) @binding(0) var sprite_texture: texture_2d<f32>;
 const FLAG_GLOW: u32 = 1u;
 const FLAG_ALIGNED: u32 = 2u;
 const FLAG_SHADED: u32 = 4u;
@@ -66,51 +70,89 @@ const GLOW_DIRECTIONS = array<vec2<f32>, 16>(
 // Must match tilewright_render_resources::GRAYSCALE_WEIGHTS.
 const GRAYSCALE_WEIGHTS = vec3<f32>(0.299, 0.587, 0.114);
 
-fn placed(
-    position: vec3<f32>,
-    color: vec4<f32>,
-    uv: vec2<f32>,
-    effect: f32,
-    grayscale: f32,
-    glow_color: vec4<f32>,
-    glow_radius: vec2<f32>,
-    flags: u32,
-    frame: vec4<u32>,
-    screen_rect: vec4<f32>,
-    uv_rect: vec4<f32>,
-) -> VertexOutput {
+// Texels of a quad's record.
+const QUAD_TEXELS: u32 = 16u;
+// The corners of a quad's two triangles, 4 bits each from the lowest: 0, 1, 2,
+// then 0, 2, 3.
+const CORNERS: u32 = 0x320210u;
+
+// A texel of the records, of which 2,048 are in a row.
+fn record(place: u32) -> vec4<u32> {
+    return textureLoad(records, vec2<i32>(i32(place & 2047u), i32(place >> 11u)), 0);
+}
+
+fn numbers(place: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(record(place));
+}
+
+fn halves(words: vec2<u32>) -> vec4<u32> {
+    return vec4<u32>(words.x & 0xffffu, words.x >> 16u, words.y & 0xffffu, words.y >> 16u);
+}
+
+// What the record of a vertex's quad says about it.
+struct Loaded {
+    // The record's first texel.
+    quad: u32,
+    corner: u32,
+    // The depth, the effect's amount, the greyscale and the flags.
+    tone: vec4<u32>,
+    // The frame and the tiles whose light the quad may show, in halves.
+    areas: vec4<u32>,
+    // In halves the light's layer and samples a tile, then the place of the
+    // relief's record, then the four corners' shades in halves.
+    more: vec4<u32>,
+    // The corner's place and texture coordinates.
+    place: vec4<f32>,
+    // Its glow radius, or where it lies in its water, and its place in the light.
+    ways: vec4<f32>,
+}
+
+fn load(vertex: u32) -> Loaded {
+    var loaded: Loaded;
+    let quad = vertex / 6u * QUAD_TEXELS;
+    let corner = (CORNERS >> (vertex % 6u * 4u)) & 3u;
+    loaded.quad = quad;
+    loaded.corner = corner;
+    loaded.tone = record(quad + 4u);
+    loaded.areas = record(quad + 5u);
+    loaded.more = record(quad + 6u);
+    loaded.place = numbers(quad + 7u + corner * 2u);
+    loaded.ways = numbers(quad + 8u + corner * 2u);
+    return loaded;
+}
+
+fn position_of(loaded: Loaded) -> vec4<f32> {
+    return vec4<f32>(loaded.place.xy, bitcast<f32>(loaded.tone.x), 1.0);
+}
+
+// The corner's shade, in steps.
+fn shade_of(loaded: Loaded) -> u32 {
+    let pair = select(loaded.more.z, loaded.more.w, loaded.corner > 1u);
+    return (pair >> ((loaded.corner & 1u) * 16u)) & 0xffffu;
+}
+
+fn placed(loaded: Loaded) -> VertexOutput {
+    let quad = loaded.quad;
+    let shade = shade_of(loaded);
     var output: VertexOutput;
-    output.position = vec4<f32>(position, 1.0);
-    output.color = color;
-    output.uv = uv;
-    output.effect = effect;
-    output.grayscale = grayscale;
-    output.glow_color = glow_color;
-    output.glow_radius = glow_radius;
-    output.flags = flags;
-    output.frame = vec4<f32>(frame);
-    output.screen_rect = screen_rect;
-    output.uv_rect = uv_rect;
-    // Each corner's shade fills the high half of its flags.
-    output.shade = vec3<f32>(f32(flags >> 16u) / SHADE_STEPS, glow_radius);
+    output.position = position_of(loaded);
+    output.color = numbers(quad);
+    output.uv = loaded.place.zw;
+    output.effect = bitcast<f32>(loaded.tone.y);
+    output.grayscale = bitcast<f32>(loaded.tone.z);
+    output.glow_color = numbers(quad + 1u);
+    output.glow_radius = loaded.ways.xy;
+    output.flags = loaded.tone.w;
+    output.frame = vec4<f32>(halves(loaded.areas.xy));
+    output.screen_rect = numbers(quad + 2u);
+    output.uv_rect = numbers(quad + 3u);
+    output.shade = vec3<f32>(f32(shade) / SHADE_STEPS, loaded.ways.xy);
     return output;
 }
 
 @vertex
-fn vertex_main(
-    @location(0) position: vec3<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) effect: f32,
-    @location(4) grayscale: f32,
-    @location(5) glow_color: vec4<f32>,
-    @location(6) glow_radius: vec2<f32>,
-    @location(7) flags: u32,
-    @location(8) frame: vec4<u32>,
-    @location(9) screen_rect: vec4<f32>,
-    @location(10) uv_rect: vec4<f32>,
-) -> VertexOutput {
-    return placed(position, color, uv, effect, grayscale, glow_color, glow_radius, flags, frame, screen_rect, uv_rect);
+fn vertex_main(@builtin(vertex_index) vertex: u32) -> VertexOutput {
+    return placed(load(vertex));
 }
 
 // Round nonnegative byte-domain values as Rust f32::round does. WGSL round
@@ -255,15 +297,15 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
     return marked(colored(input, vec4<f32>(1.0, 1.0, 1.0, 0.0)));
 }
 
-// Scenes with a light field draw through the entry points below, which add a
-// second vertex buffer and the field's texture. Every tile owns its samples,
-// so blending never reads another tile's.
+// Scenes with a light field draw through the entry points below, which read the
+// field's texture. Every tile owns its samples, so blending never reads another
+// tile's.
 //
 // The texture wraps around: light_room has the place of the field's first tile
 // in it, and how many tiles it has room for, which are no fewer than the
 // field's.
-@group(1) @binding(0) var light_field: texture_2d_array<u32>;
-@group(1) @binding(1) var<uniform> light_room: vec4<f32>;
+@group(0) @binding(1) var light_field: texture_2d_array<u32>;
+@group(0) @binding(2) var<uniform> light_room: vec4<f32>;
 // Must match tilewright_scene::LIGHT_STEPS.
 const LIGHT_STEPS: f32 = 32767.0;
 // Must match tilewright_render_resources::LIGHT_NUDGE.
@@ -292,25 +334,19 @@ struct LitVertexOutput {
     @location(13) @interpolate(flat) light_layer: vec2<u32>,
 };
 
+// Where a corner lies in the light field, as light_at.
+fn light_place(loaded: Loaded) -> vec3<f32> {
+    return vec3<f32>(loaded.ways.zw, numbers(loaded.quad + 15u)[loaded.corner]);
+}
+
+fn light_layer(loaded: Loaded) -> vec2<u32> {
+    return vec2<u32>(loaded.more.x & 0xffffu, loaded.more.x >> 16u);
+}
+
 @vertex
-fn vertex_lit(
-    @location(0) position: vec3<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) effect: f32,
-    @location(4) grayscale: f32,
-    @location(5) glow_color: vec4<f32>,
-    @location(6) glow_radius: vec2<f32>,
-    @location(7) flags: u32,
-    @location(8) frame: vec4<u32>,
-    @location(9) screen_rect: vec4<f32>,
-    @location(10) uv_rect: vec4<f32>,
-    @location(11) light_at: vec3<f32>,
-    @location(12) light_tiles: vec4<u32>,
-    @location(13) light_layer: vec2<u32>,
-) -> LitVertexOutput {
-    let plain = placed(position, color, uv, effect, grayscale, glow_color, glow_radius,
-                       flags, frame, screen_rect, uv_rect);
+fn vertex_lit(@builtin(vertex_index) vertex: u32) -> LitVertexOutput {
+    let loaded = load(vertex);
+    let plain = placed(loaded);
     var output: LitVertexOutput;
     output.position = plain.position;
     output.color = plain.color;
@@ -324,9 +360,9 @@ fn vertex_lit(
     output.screen_rect = plain.screen_rect;
     output.uv_rect = plain.uv_rect;
     output.shade = plain.shade;
-    output.light_at = light_at;
-    output.light_tiles = vec4<f32>(light_tiles);
-    output.light_layer = light_layer;
+    output.light_at = light_place(loaded);
+    output.light_tiles = vec4<f32>(halves(loaded.areas.zw));
+    output.light_layer = light_layer(loaded);
     return output;
 }
 

@@ -339,9 +339,7 @@ pub fn relief_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        LIGHT_VERTEX_BYTES, PARTICLE_BYTES, RELIEF_VERTEX_BYTES, ReferenceRenderer, VERTEX_BYTES,
-    };
+    use crate::{PARTICLE_BYTES, QUAD_BYTES, RELIEF_BYTES, ReferenceRenderer};
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_resources::{NormalRelief, relief_from_normals};
     use tilewright_scene::{Particle, ParticleRun, ParticleShape};
@@ -442,7 +440,7 @@ mod tests {
         assert_eq!(frame.metrics.uploaded_bytes, (32 * 16 + 48 * 24) * 4);
         assert_eq!(
             frame.metrics.vertex_allocation_bytes,
-            10 * 6 * (VERTEX_BYTES + LIGHT_VERTEX_BYTES) + 9 * 6 * RELIEF_VERTEX_BYTES
+            10 * QUAD_BYTES + 9 * RELIEF_BYTES
         );
         let spot = Particle {
             center: [60, 60],
@@ -467,7 +465,7 @@ mod tests {
         let unlit = picture(&alone(1));
         assert_eq!(
             unlit.metrics.vertex_allocation_bytes,
-            6 * (VERTEX_BYTES + LIGHT_VERTEX_BYTES + RELIEF_VERTEX_BYTES)
+            QUAD_BYTES + RELIEF_BYTES
         );
 
         let without = Arc::new(FakeResourceProvider::default());

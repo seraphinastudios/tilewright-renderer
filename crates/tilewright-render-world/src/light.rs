@@ -521,10 +521,11 @@ pub(crate) fn lookups(
     found.into_iter().flatten()
 }
 
-/// The tiles whose light somebody sees: those of the squares that show, but for the
-/// unseen ones, which fog leaves dark whatever light they get.
+/// The tiles whose light somebody sees: those that show, but for the unseen ones,
+/// which fog leaves dark whatever light they get.
 struct Seeable<'a> {
     shown: &'a Shown,
+    tiles: &'a Tiles,
     fog: &'a BTreeMap<i16, Arc<FogField>>,
 }
 
@@ -728,7 +729,7 @@ impl Mask {
         walls: Option<Vec<Vec<Wall>>>,
         changes: &mut Changes,
     ) {
-        let Seeable { shown, fog } = seeable;
+        let Seeable { shown, tiles, fog } = seeable;
         let old = walls.map(|walls| std::mem::replace(&mut self.walls, walls));
         let mut maze = None;
         let steps = self.steps as usize;
@@ -762,16 +763,16 @@ impl Mask {
         let missing: Vec<(usize, Vec<bool>)> = (0..self.lit.len())
             .filter_map(|storey| {
                 let level = self.stack.storeys[storey].level;
-                let blocks = shown.level(level)?;
+                let seen = tiles.level(level)?;
                 let fog = fog.get(&level).map(Arc::as_ref);
                 let done = self.lit[storey].as_ref().map(|lit| lit.done.as_slice());
-                let tiles = (0..self.reach.size[1]).flat_map(|y| {
+                let reach = (0..self.reach.size[1]).flat_map(|y| {
                     (0..self.reach.size[0]).map(move |x| [x, y].map(|side| side as i64))
                 });
-                let missing = tiles.enumerate().map(|(index, tile)| {
+                let missing = reach.enumerate().map(|(index, tile)| {
                     let tile = [0, 1].map(|axis| self.reach.origin[axis] + tile[axis]);
                     !done.is_some_and(|done| done[index])
-                        && shown.has(blocks, tile)
+                        && shown.has(seen, tile)
                         && !unseen(fog, tile)
                 });
                 let missing: Vec<bool> = missing.collect();
@@ -1778,8 +1779,11 @@ struct Inputs {
     origin: [i64; 2],
     size: [u32; 2],
     levels: Vec<i16>,
+    /// The squares anything shows the light of.
     shown: Arc<Shown>,
-    /// Those of them with faces that take only the light in front of them,
+    /// The tiles of those that anything does.
+    tiles: Arc<Tiles>,
+    /// Those of the levels with faces that take only the light in front of them,
     /// whose edges the field holds as more levels after all others.
     faced: Vec<i16>,
     /// Those with tops of walls, whose light comes after that, and how much of
@@ -1904,10 +1908,10 @@ pub(crate) fn tall(view: &WorldView) -> Vec<f32> {
         .collect()
 }
 
-/// The tiles whose light any quad shows, in squares of [`FIELD_STEP`] tiles of
-/// the world so that it does not change with every step of a camera. A view is
-/// no rectangle of tiles and most levels have few of them, so these are far from
-/// all tiles of a field; the others stay dark.
+/// The squares of [`FIELD_STEP`] tiles of the world in which any quad shows light.
+/// They do not change with every step of a camera. A view is no rectangle of tiles
+/// and most levels have few of them, so these are far from all of a field; the
+/// others stay dark.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Shown {
     first: [i64; 2],
@@ -1944,18 +1948,10 @@ impl Shown {
         shown
     }
 
-    /// Adds the tiles from a first one up to the one before `end` on the level
-    /// at an index.
-    fn add(&mut self, index: usize, start: [i64; 2], end: [i64; 2]) {
-        let place = |tile: [i64; 2]| {
-            [0, 1].map(|axis| {
-                usize::try_from(tile[axis].div_euclid(FIELD_STEP) - self.first[axis]).unwrap_or(0)
-            })
-        };
-        let (from, to) = (place(start), place(end.map(|side| side - 1)));
-        let squares = &mut self.levels[index].1;
-        for row in from[1]..=to[1] {
-            squares[row * self.size[0] + from[0]..=row * self.size[0] + to[0]].fill(true);
+    /// Adds the squares of a level at an index in which any of these tiles are.
+    fn add(&mut self, index: usize, tiles: &[TileBits]) {
+        for (shows, tiles) in self.levels[index].1.iter_mut().zip(tiles) {
+            *shows |= *tiles != 0;
         }
     }
 
@@ -1987,8 +1983,10 @@ impl Shown {
         [0, 1].map(|axis| self.first[axis] + place[axis] as i64)
     }
 
-    fn has(&self, squares: &[bool], tile: [i64; 2]) -> bool {
-        self.square(squares, tile.map(|side| side.div_euclid(FIELD_STEP)))
+    /// Whether a tile of the world is one of some of a level's.
+    fn has(&self, tiles: &[TileBits], tile: [i64; 2]) -> bool {
+        let place = self.place(tile.map(|side| side.div_euclid(FIELD_STEP)));
+        place.is_some_and(|place| tiles[place] & tile_bit(tile) != 0)
     }
 
     /// How many squares there are, on all levels.
@@ -1997,6 +1995,81 @@ impl Shown {
         levels
             .map(|(_, squares)| squares.iter().filter(|shown| **shown).count())
             .sum()
+    }
+}
+
+/// The bit of a tile of the world in its square.
+fn tile_bit(tile: [i64; 2]) -> TileBits {
+    let [x, y] = tile.map(|side| side.rem_euclid(FIELD_STEP));
+    1 << (y * FIELD_STEP + x)
+}
+
+/// The tiles whose light any quad shows, for each layer of a field by itself: a wall
+/// may show the light in front of it where nobody sees the ground. Only these are
+/// worked out, and all others are dark, in every frame. So one that comes to show was
+/// dark in the last field and is written in that same frame, whatever changed while
+/// nothing showed it.
+#[derive(Clone, Debug, PartialEq)]
+struct Tiles {
+    /// Per layer as [`Inputs::layer`] counts them, by the places of [`Shown`].
+    layers: Vec<Vec<TileBits>>,
+    /// Per level, by its number, those that show on any of its layers.
+    levels: Vec<(i16, Vec<TileBits>)>,
+}
+
+impl Tiles {
+    /// None of the tiles of a field with that many layers, in squares as `shown` has.
+    fn new(shown: &Shown, layers: usize) -> Self {
+        let none = vec![0; shown.size[0] * shown.size[1]];
+        let levels = shown.levels.iter();
+        Self {
+            layers: vec![none.clone(); layers],
+            levels: levels.map(|(level, _)| (*level, none.clone())).collect(),
+        }
+    }
+
+    /// All of the tiles of these squares.
+    #[cfg(test)]
+    fn all(shown: &Shown) -> Self {
+        let mut tiles = Self::new(shown, 0);
+        for (_, tiles) in &mut tiles.levels {
+            tiles.fill(TileBits::MAX);
+        }
+        tiles
+    }
+
+    /// Adds tiles to a layer, from a first one of the world up to the one before `end`.
+    fn add(&mut self, shown: &Shown, layer: usize, start: [i64; 2], end: [i64; 2]) {
+        // The squares along an axis, and which of their columns or rows are meant.
+        let along = |axis: usize| {
+            let (start, end) = (start[axis], end[axis]);
+            (start.div_euclid(FIELD_STEP)..=(end - 1).div_euclid(FIELD_STEP)).map(move |square| {
+                let first = square * FIELD_STEP;
+                (
+                    square,
+                    (start - first).max(0)..(end - first).min(FIELD_STEP),
+                )
+            })
+        };
+        for (y, rows) in along(1) {
+            for (x, columns) in along(0) {
+                let row = columns.fold(0, |bits: TileBits, x| bits | 1 << x);
+                let bits = rows
+                    .clone()
+                    .fold(0, |bits: TileBits, y| bits | row << (y * FIELD_STEP));
+                if let Some(place) = shown.place([x, y]) {
+                    self.layers[layer][place] |= bits;
+                }
+            }
+        }
+    }
+
+    /// Those that show on any layer of a level, if it is in view.
+    fn level(&self, level: i16) -> Option<&[TileBits]> {
+        let place = self
+            .levels
+            .binary_search_by_key(&level, |(level, _)| *level);
+        Some(&self.levels[place.ok()?].1)
     }
 }
 
@@ -2111,6 +2184,7 @@ pub(crate) fn light_quads(
     let size = span.map(|side| side as u32);
     let mut shown = Shown::new(first, size, &levels);
     let mut tops = Shown::new(first, size, &topped);
+    let mut tiles = Tiles::new(&shown, levels.len() + faced.len() + topped.len());
     for quad in &mut *quads {
         let Some(light) = &mut quad.light else {
             continue;
@@ -2157,10 +2231,28 @@ pub(crate) fn light_quads(
             }
         }
         let corner = |from| [0, 1].map(|axis| first[axis] + i64::from(light.tiles[from + axis]));
-        shown.add(place(&levels), corner(0), corner(2));
-        if part == Part::Tops {
-            tops.add(place(&topped), corner(0), corner(2));
+        tiles.add(&shown, usize::from(light.level), corner(0), corner(2));
+    }
+    #[cfg(test)]
+    if WHOLE_SQUARES.get() {
+        for tiles in tiles.layers.iter_mut().flatten() {
+            *tiles = if *tiles == 0 { 0 } else { TileBits::MAX };
         }
+    }
+    // The levels of the layers, as they were numbered above.
+    let numbers = levels.iter().chain(&faced).chain(&topped);
+    for (layer, number) in tiles.layers.iter().zip(numbers) {
+        let index = levels.binary_search(number).unwrap_or(0);
+        shown.add(index, layer);
+        for (any, tiles) in tiles.levels[index].1.iter_mut().zip(layer) {
+            *any |= tiles;
+        }
+    }
+    for (index, layer) in tiles.layers[levels.len() + faced.len()..]
+        .iter()
+        .enumerate()
+    {
+        tops.add(index, layer);
     }
     let front = front(view.camera.projection);
     let share = |level: i16| {
@@ -2174,6 +2266,7 @@ pub(crate) fn light_quads(
         size,
         levels,
         shown: Arc::new(shown),
+        tiles: Arc::new(tiles),
         faced,
         topped: topped.into_iter().map(share).collect(),
         tops: Arc::new(tops),
@@ -2201,6 +2294,9 @@ fn lit(
         && last.shown == inputs.shown
     {
         inputs.shown = Arc::clone(&last.shown);
+        if last.tiles == inputs.tiles {
+            inputs.tiles = Arc::clone(&last.tiles);
+        }
     }
     let sky_changes = sky(view, objects, &inputs, &mut cache.sky);
     inputs.sky = asked(view, &view.sky).map(|_| cache.sky.revision());
@@ -2284,77 +2380,35 @@ fn view_tiles(camera: &Camera) -> usize {
 thread_local! {
     /// Tiles written into light fields, for tests.
     pub(crate) static WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether all tiles of a square count as shown if any does, for tests that compare
+    /// the light of those that show with it.
+    pub(crate) static WHOLE_SQUARES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The shown tiles of a field whose light may be other than in the last one. All
-/// others are taken from there.
+/// The tiles of a field whose light may be other than in the last one. What shows and
+/// did there is taken from it for all others.
 struct Changes {
     shown: Arc<Shown>,
     /// Per level of the field, by its squares row by row, the tiles of each.
     squares: Vec<Vec<TileBits>>,
 }
 
-/// All tiles of a square, or none.
-fn all_tiles(all: bool) -> TileBits {
-    if all { TileBits::MAX } else { 0 }
+/// Whether a field is made from these in the same ways as one from others, so that a
+/// tile has the same light in both if nothing changed there.
+#[allow(clippy::float_cmp)]
+fn alike(inputs: &Inputs, last: &Inputs) -> bool {
+    last.lighting == inputs.lighting
+        && last.front == inputs.front
+        && last.fog_style == inputs.fog_style
+        && last.sky.is_some() == inputs.sky.is_some()
 }
 
 impl Changes {
-    /// What of a field cannot be in the last one: everything if there is none
-    /// or it was made in other ways, or else what did not show there.
-    #[allow(clippy::float_cmp)]
-    fn new(inputs: &Inputs, last: Option<&Inputs>) -> Self {
-        // Squares on the edge of a field that does not begin with one are
-        // not whole.
-        let whole = |inputs: &Inputs| {
-            let sides = [0, 1].map(|axis| {
-                inputs.origin[axis].rem_euclid(FIELD_STEP) == 0
-                    && i64::from(inputs.size[axis]) % FIELD_STEP == 0
-            });
-            sides == [true; 2]
-        };
-        let last = last.filter(|last| {
-            whole(inputs)
-                && whole(last)
-                && last.lighting == inputs.lighting
-                && last.front == inputs.front
-                && last.fog_style == inputs.fog_style
-        });
-        let shown = Arc::clone(&inputs.shown);
-        let squares = shown.levels.iter().map(|(level, squares)| {
-            let faced = |inputs: &Inputs| inputs.faced.binary_search(level).is_ok();
-            let before = last
-                .filter(|last| faced(last) || !faced(inputs))
-                .and_then(|last| Some((last, last.shown.level(*level)?)));
-            let Some((last, before)) = before else {
-                return squares.iter().map(|shows| all_tiles(*shows)).collect();
-            };
-            let tops = inputs.tops.level(*level).unwrap_or_default();
-            // The lamps and the sky note a storey's new height as well. This does
-            // not count on it.
-            let tops_before = last
-                .tops
-                .level(*level)
-                .filter(|_| last.share(*level) == inputs.share(*level))
-                .unwrap_or_default();
-            if Arc::ptr_eq(&last.shown, &inputs.shown) && tops == tops_before {
-                return vec![0; squares.len()];
-            }
-            let places = (0..squares.len()).map(|place| shown.square_at(place));
-            places
-                .zip(squares)
-                .map(|(square, shows)| {
-                    all_tiles(
-                        *shows && !last.shown.square(before, square)
-                            || inputs.tops.square(tops, square)
-                                && !last.tops.square(tops_before, square),
-                    )
-                })
-                .collect()
-        });
+    fn new(shown: &Arc<Shown>) -> Self {
+        let levels = shown.levels.iter();
         Self {
-            squares: squares.collect(),
-            shown,
+            squares: levels.map(|(_, squares)| vec![0; squares.len()]).collect(),
+            shown: Arc::clone(shown),
         }
     }
 
@@ -2373,9 +2427,8 @@ impl Changes {
 
     /// Notes a tile of a level.
     fn tile(&mut self, level: i16, tile: [i64; 2]) {
-        let [x, y] = tile.map(|side| side.rem_euclid(FIELD_STEP));
         let square = tile.map(|side| side.div_euclid(FIELD_STEP));
-        self.square(level, square, 1 << (y * FIELD_STEP + x));
+        self.square(level, square, tile_bit(tile));
     }
 
     /// Notes all tiles that a mask lights.
@@ -2458,10 +2511,9 @@ fn field(
     (sky, sky_changes): (&[SkyLevel], &SkyChanges),
 ) -> Result<LightField, tilewright_scene::Error> {
     let earlier = last.map(|(last, _)| last);
-    let last =
-        last.filter(|(last, _)| last.sky.is_some() == inputs.sky.is_some() && !sky_changes.all);
-    let mut changes = Changes::new(inputs, last.map(|(last, _)| last));
-    if let Some((last, _)) = last {
+    let like = earlier.filter(|last| !sky_changes.all && alike(inputs, last));
+    let mut changes = Changes::new(&inputs.shown);
+    if let Some(last) = like {
         changes.fields(inputs, last);
         for ((level, x, y), tiles) in &sky_changes.tiles {
             changes.square(*level, [*x, *y], *tiles);
@@ -2469,58 +2521,58 @@ fn field(
     }
     refresh(inputs, earlier, masks, &mut changes);
     let steps = inputs.lighting.steps;
-    let count = inputs.levels.len() + inputs.faced.len() + inputs.topped.len();
-    let mut squares = kept(inputs, last, &changes);
-    let across = squares.len() / count;
+    let count = inputs.tiles.layers.len();
+    let [across, down] = inputs.shown.size;
+    let mut squares = vec![None; count * across * down];
     let mut sums = Sums::new(steps as usize);
     let mut samples = vec![[0; 4]; 2 * SQUARE * (steps * steps) as usize];
     for (index, level) in inputs.levels.iter().enumerate() {
-        let stale = &changes.squares[index];
-        if stale.iter().all(|tiles| *tiles == 0) {
-            continue;
-        }
-        let tops = inputs.layer(*level, Part::Tops);
-        let faces = inputs.layer(*level, Part::Faced);
+        // Faces come last: they sum the lamps in another way.
+        let layers = [Part::All, Part::Tops, Part::Faced]
+            .map(|part| inputs.layer(*level, part).map(|layer| (part, layer)));
         let sky = inputs.sky.and_then(|_| sky.get(index));
-        let light = Plane::new(inputs, *level, masks);
-        for place in (0..stale.len()).filter(|place| stale[*place] != 0) {
-            let square = changes.shown.square_at(place);
-            // Light that turns out as it was stays the last field's, so that
-            // renderers know it.
-            let before = |part: Part| last.and_then(|last| square_of(last, *level, part, square));
-            let mut keep = |layer: usize, part, samples: &[[u16; 4]]| {
-                let same = before(part).filter(|last| last[..] == *samples);
-                squares[layer * across + place] =
-                    Some(same.map_or_else(|| samples.into(), Arc::clone));
-            };
-            let sky = sky.and_then(|sky| sky.square(place));
-            // Gives the tiles to write, with the others as they were.
-            let begin = |part, samples: &mut [[u16; 4]]| match before(part) {
-                Some(last) if stale[place] != TileBits::MAX => {
-                    samples.copy_from_slice(last);
-                    stale[place]
-                }
-                _ => {
-                    samples.fill([0; 4]);
-                    TileBits::MAX
-                }
-            };
-            light.sum(square, &mut sums);
-            let tiles = begin(Part::All, &mut samples);
-            light.write((square, tiles), None, &sums, sky, &mut samples);
-            keep(index, Part::All, &samples);
-            if let Some(layer) = tops
-                && let Some(share) = inputs.share(*level)
-                && inputs.tops.level(*level).is_some_and(|tops| tops[place])
-            {
-                let tiles = begin(Part::Tops, &mut samples);
-                light.write((square, tiles), Some(share), &sums, sky, &mut samples);
-                keep(layer, Part::Tops, &samples);
+        // Most frames change most levels nowhere.
+        let light = std::cell::LazyCell::new(|| Plane::new(inputs, *level, masks));
+        for (place, changed) in changes.squares[index].iter().enumerate() {
+            if !inputs.shown.levels[index].1[place] {
+                continue;
             }
-            if let Some(layer) = faces {
-                let tiles = begin(Part::Faced, &mut samples);
-                light.write_edges((square, tiles), &mut sums, sky, &mut samples);
-                keep(layer, Part::Faced, &samples);
+            let square = inputs.shown.square_at(place);
+            let sky = sky.and_then(|sky| sky.square(place));
+            let mut summed = false;
+            for (part, layer) in layers.into_iter().flatten() {
+                let shows = inputs.tiles.layers[layer][place];
+                if shows == 0 {
+                    continue;
+                }
+                let before = last.and_then(|last| shown_before(inputs, last, *level, part, square));
+                let (showed, before) = before.map_or((0, None), |(tiles, light)| (tiles, light));
+                let showed = if like.is_some() { showed } else { 0 };
+                let stale = shows & (changed | !showed);
+                let into = &mut squares[layer * across * down + place];
+                if stale == 0 && showed == shows {
+                    *into = before.cloned();
+                    continue;
+                }
+                match before {
+                    Some(before) if stale != shows => samples.copy_from_slice(before),
+                    _ => samples.fill([0; 4]),
+                }
+                light.clear((square, showed & !shows), &mut samples);
+                if part == Part::Faced {
+                    light.write_edges((square, stale), &mut sums, sky, &mut samples);
+                } else {
+                    if stale != 0 && !summed {
+                        light.sum(square, &mut sums);
+                        summed = true;
+                    }
+                    let share = inputs.share(*level).filter(|_| part == Part::Tops);
+                    light.write((square, stale), share, &sums, sky, &mut samples);
+                }
+                // Light that turns out as it was stays the last field's, so that
+                // renderers know it.
+                let same = before.filter(|before| before[..] == samples);
+                *into = Some(same.map_or_else(|| samples.as_slice().into(), Arc::clone));
             }
         }
     }
@@ -2533,49 +2585,23 @@ fn field(
     )
 }
 
-/// The square of a field that holds a part of a level's light.
-fn square_of(
-    (inputs, field): &(Inputs, Arc<LightField>),
+/// Which tiles of a square a field showed on a part of a level, and their light. Those
+/// on tops of walls count only if what they show of the light high up is the same.
+fn shown_before<'a>(
+    inputs: &Inputs,
+    (last, field): &'a (Inputs, Arc<LightField>),
     level: i16,
     part: Part,
     square: [i64; 2],
-) -> Option<&LightSquare> {
-    let layer = inputs.layer(level, part)?;
-    let [across, down] = inputs.shown.size;
-    field.squares()[layer * across * down + inputs.shown.place(square)?].as_ref()
-}
-
-/// The squares of a field before any is worked out: those of the last one where
-/// nothing changed. The others are dark.
-fn kept(
-    inputs: &Inputs,
-    last: Option<&(Inputs, Arc<LightField>)>,
-    changes: &Changes,
-) -> Vec<Option<LightSquare>> {
-    let [across, down] = inputs.shown.size;
-    let layers = inputs.levels.len() + inputs.faced.len() + inputs.topped.len();
-    let mut squares = vec![None; layers * across * down];
-    let Some(last) = last else {
-        return squares;
-    };
-    for (index, level) in inputs.levels.iter().enumerate() {
-        for (part, shown) in [
-            (Part::All, &inputs.shown),
-            (Part::Faced, &inputs.shown),
-            (Part::Tops, &inputs.tops),
-        ] {
-            let Some((layer, shown)) = inputs.layer(*level, part).zip(shown.level(*level)) else {
-                continue;
-            };
-            let first = layer * across * down;
-            for (place, into) in squares[first..][..across * down].iter_mut().enumerate() {
-                if shown[place] && changes.squares[index][place] == 0 {
-                    *into = square_of(last, *level, part, inputs.shown.square_at(place)).cloned();
-                }
-            }
-        }
+) -> Option<(TileBits, Option<&'a LightSquare>)> {
+    if part == Part::Tops && last.share(level) != inputs.share(level) {
+        return None;
     }
-    squares
+    let layer = last.layer(level, part)?;
+    let place = last.shown.place(square)?;
+    let [across, down] = last.shown.size;
+    let light = field.squares()[layer * across * down + place].as_ref();
+    Some((last.tiles.layers[layer][place], light))
 }
 
 /// Brings the masks of the lights in reach up to date.
@@ -2588,9 +2614,10 @@ fn refresh(
 ) {
     let steps = inputs.lighting.steps;
     let same_shown =
-        last.is_some_and(|last| Arc::ptr_eq(&last.shown, &inputs.shown) && last.fog == inputs.fog);
+        last.is_some_and(|last| Arc::ptr_eq(&last.tiles, &inputs.tiles) && last.fog == inputs.fog);
     let seeable = Seeable {
         shown: &inputs.shown,
+        tiles: &inputs.tiles,
         fog: &inputs.fog,
     };
     // The levels whose walls are still those of the last field.
@@ -2823,6 +2850,20 @@ impl<'a> Plane<'a> {
         all.enumerate()
             .filter(move |(index, _)| tiles >> index & 1 == 1)
             .map(move |(_, [x, y])| [from[0] + x, from[1] + y])
+    }
+
+    /// Leaves tiles of a square dark.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn clear(&self, (square, tiles): ([i64; 2], TileBits), samples: &mut [[u16; 4]]) {
+        let steps = self.inputs.lighting.steps as usize;
+        let side = SIDE * steps;
+        let [from, _] = self.span(square);
+        for tile in self.tiles(square, tiles) {
+            let [column, row] = [0, 1].map(|axis| (tile[axis] - from[axis]) as usize * steps);
+            for row in (row..row + steps).chain(side + row..side + row + steps) {
+                samples[row * side + column..][..steps].fill([0; 4]);
+            }
+        }
     }
 
     /// Writes the ground plane and then the raised one on tiles of a square, with what
@@ -3349,7 +3390,8 @@ mod tests {
         let mut dice = Dice(4);
         let light = dice.light();
         let levels = LEVELS.map(|(level, _)| level);
-        let shown = Shown::all([-500; 2], [1_500; 2], &levels);
+        let shown = Arc::new(Shown::all([-500; 2], [1_500; 2], &levels));
+        let tiles = Tiles::all(&shown);
         let mut mask = dice.mask(&light, &LEVELS);
         let home = mask.stack.home;
         let middle = light.position.map(|at| at.floor() as i64);
@@ -3365,16 +3407,10 @@ mod tests {
             };
             let seeable = Seeable {
                 shown: &shown,
+                tiles: &tiles,
                 fog: &BTreeMap::from([(mask.stack.storeys[home].level, Arc::new(fog))]),
             };
-            let mut changes = Changes {
-                squares: shown
-                    .levels
-                    .iter()
-                    .map(|(_, all)| vec![0; all.len()])
-                    .collect(),
-                shown: Arc::new(shown.clone()),
-            };
+            let mut changes = Changes::new(&shown);
             mask.light(&seeable, None, &mut changes);
             let done = &mask.lit[home].as_ref().unwrap().done;
             assert_eq!(done[index], known != Visibility::Unseen);
@@ -3391,17 +3427,12 @@ mod tests {
             let light = dice.light();
             let mut old = dice.mask(&light, &LEVELS);
             let levels = LEVELS.map(|(level, _)| level);
-            let shown = Shown::all([-500; 2], [1_500; 2], &levels);
-            let mut changes = Changes {
-                squares: shown
-                    .levels
-                    .iter()
-                    .map(|(_, all)| vec![0; all.len()])
-                    .collect(),
-                shown: Arc::new(shown.clone()),
-            };
+            let shown = Arc::new(Shown::all([-500; 2], [1_500; 2], &levels));
+            let tiles = Tiles::all(&shown);
+            let mut changes = Changes::new(&shown);
             let seeable = Seeable {
                 shown: &shown,
+                tiles: &tiles,
                 fog: &BTreeMap::new(),
             };
             old.light(&seeable, None, &mut changes);

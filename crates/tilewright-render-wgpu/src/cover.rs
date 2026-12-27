@@ -3,7 +3,7 @@
 
 //! What quads with cover draw with besides others.
 
-use crate::{Inputs, Vertex, land::LandTexture, light::LightTexture, relief};
+use crate::{Inputs, land::LandTexture, relief};
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -169,8 +169,7 @@ impl<'a> Batch<'a> {
 
     /// What the art is bound as for the pipelines for cover, if they draw them:
     /// where something can lie, or `between` two calls where it can. To change
-    /// the pipeline and the light's binding twice costs more than the longer
-    /// shader does on one call.
+    /// the pipeline twice costs more than the longer shader does on one call.
     pub fn binding(&self, between: bool) -> Option<&'a wgpu::BindGroup> {
         self.binding.filter(|_| self.lies || between && self.can)
     }
@@ -183,7 +182,7 @@ pub fn needs_rows(cover: &SceneCover, quad: &Quad) -> bool {
         .is_some_and(|kind| kind.joints == CoverJoints::Rows)
 }
 
-/// A quad's cover for the high bytes of [`crate::LightVertex::layer`]: the land's layer,
+/// A quad's cover for the high bytes of the light's layer in its record: the land's layer,
 /// and then its kind and 1 in bits 0 to 3, its way in 4 and 5 and what
 /// [`tilewright_scene::QuadCover::back`] says in 6 and 7. All 0 without a kind.
 pub fn packed(light: &QuadLight) -> [u16; 2] {
@@ -194,45 +193,6 @@ pub fn packed(light: &QuadLight) -> [u16; 2] {
     let [x, y] = cover.back();
     let own = (u16::from(kind) + 1) | (cover.way() as u16) << 4 | x << 6 | y << 7;
     [u16::from(cover.layer()) << 8, own << 8]
-}
-
-const ROWS_OFFSET: wgpu::BufferAddress =
-    std::mem::offset_of!(Vertex, glow_radius) as wgpu::BufferAddress;
-
-/// Where a quad's rows lie takes the place of its glow, which it has none of.
-const fn with_rows<const COUNT: usize>(shader_location: u32) -> [wgpu::VertexAttribute; COUNT] {
-    let rows = wgpu::VertexAttribute {
-        format: wgpu::VertexFormat::Float32x2,
-        offset: ROWS_OFFSET,
-        shader_location,
-    };
-    let mut attributes = [rows; COUNT];
-    let mut index = 0;
-    while index + 1 < COUNT {
-        attributes[index] = relief::ATTRIBUTES[index];
-        index += 1;
-    }
-    attributes
-}
-
-const ATTRIBUTES: [wgpu::VertexAttribute; 9] = with_rows(11);
-const RELIEF_ATTRIBUTES: [wgpu::VertexAttribute; 9] = with_rows(15);
-
-/// The vertex buffers of the pipelines for quads with cover, with a relief map
-/// or without.
-pub fn layouts(relief: bool) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
-    let [_, light, ways] = relief::layouts();
-    let quads = wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: if relief {
-            &RELIEF_ATTRIBUTES
-        } else {
-            &ATTRIBUTES
-        },
-    };
-    let layouts = [quads, light, ways].map(Some);
-    layouts[..if relief { 3 } else { 2 }].to_vec()
 }
 
 /// What of a scene's cover is in the uniform buffer: the amounts, the view, where
@@ -284,49 +244,75 @@ fn told(cover: &SceneCover, place: [u32; 4]) -> Told {
     told
 }
 
+/// What the frame's group has for quads with cover: the land, the pattern and what
+/// [`told`] says.
+#[derive(Clone, PartialEq)]
+pub struct CoverViews {
+    land: wgpu::TextureView,
+    pattern: wgpu::TextureView,
+    told: wgpu::Buffer,
+}
+
+impl CoverViews {
+    /// For a frame in which nothing lies, whose pipelines read none of it.
+    pub fn none(device: &wgpu::Device) -> Self {
+        let pattern = create_texture(
+            device,
+            "Tilewright no cover",
+            flat(1, 1),
+            wgpu::TextureFormat::Rg8Uint,
+        );
+        Self {
+            land: LandTexture::none(device),
+            pattern: pattern.create_view(&wgpu::TextureViewDescriptor::default()),
+            told: create_told(device),
+        }
+    }
+
+    /// The land, the pattern and the uniform, in the order of their bindings.
+    pub fn resources(&self) -> [wgpu::BindingResource<'_>; 3] {
+        [
+            wgpu::BindingResource::TextureView(&self.land),
+            wgpu::BindingResource::TextureView(&self.pattern),
+            self.told.as_entire_binding(),
+        ]
+    }
+}
+
+fn create_told(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Tilewright cover"),
+        size: std::mem::size_of::<Told>() as wgpu::BufferAddress,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 /// What a scene's quads with cover draw with, whatever their art.
 pub struct CoverPasses {
     /// The art and the rows of its frames.
     pub art_layout: wgpu::BindGroupLayout,
-    /// The light and where what lies.
-    pub light_layout: wgpu::BindGroupLayout,
     pattern: wgpu::TextureView,
     /// Rows for art without any.
     no_rows: wgpu::TextureView,
     uniform: wgpu::Buffer,
     told: Option<Told>,
     land: Option<LandTexture>,
-    /// The binding for the light texture it was made with.
-    binding: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     /// Bytes written and not told yet.
     uploaded: u64,
 }
 
-fn texture_entry(
+const fn texture_entry(
     binding: u32,
     sample_type: wgpu::TextureSampleType,
-    view_dimension: wgpu::TextureViewDimension,
 ) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Texture {
             sample_type,
-            view_dimension,
+            view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
-        },
-        count: None,
-    }
-}
-
-const fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
         },
         count: None,
     }
@@ -388,7 +374,7 @@ const fn flat(width: u32, height: u32) -> wgpu::Extent3d {
 
 impl CoverPasses {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        use wgpu::{TextureSampleType as Sample, TextureViewDimension as Shape};
+        use wgpu::TextureSampleType as Sample;
         let pattern = create_texture(
             device,
             "Tilewright cover pattern",
@@ -410,54 +396,39 @@ impl CoverPasses {
             art_layout: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Tilewright covered art layout"),
                 entries: &[
-                    texture_entry(0, Sample::Float { filterable: true }, Shape::D2),
-                    texture_entry(2, Sample::Uint, Shape::D2),
-                ],
-            }),
-            light_layout: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Tilewright light and cover layout"),
-                entries: &[
-                    texture_entry(0, Sample::Uint, Shape::D2Array),
-                    uniform_entry(1),
-                    texture_entry(2, Sample::Uint, Shape::D2Array),
-                    texture_entry(3, Sample::Uint, Shape::D2),
-                    uniform_entry(4),
+                    texture_entry(0, Sample::Float { filterable: true }),
+                    texture_entry(2, Sample::Uint),
                 ],
             }),
             pattern: view(&pattern),
             no_rows: view(&no_rows),
-            uniform: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Tilewright cover"),
-                size: std::mem::size_of::<Told>() as wgpu::BufferAddress,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            uniform: create_told(device),
             told: None,
             land: None,
-            binding: None,
             uploaded: texels.len() as u64,
         }
     }
 
-    /// Writes what of a scene's cover is not there yet. Returns its binding with
-    /// the light, and how many bytes that took.
+    /// Writes what of a scene's cover is not there yet, and returns what the
+    /// frame binds of it.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         cover: &SceneCover,
-        light: &LightTexture,
-    ) -> (wgpu::BindGroup, u64) {
-        let place = self.write_land(device, queue, &cover.land);
+    ) -> CoverViews {
+        let (land, place) = self.write_land(device, queue, &cover.land);
         self.write_told(queue, &told(cover, place));
-        let binding = self.binding(device, light);
-        (binding, self.take_uploaded())
+        CoverViews {
+            land,
+            pattern: self.pattern.clone(),
+            told: self.uniform.clone(),
+        }
     }
 
-    /// Lets go of what a scene in which nothing lies does not need: the light, and
-    /// the land too unless the scene has cover.
+    /// Lets go of the land in a scene without cover. One that has cover, but in
+    /// which nothing lies yet, keeps it.
     pub fn rest(&mut self, scene: &SceneBundle) {
-        self.binding = None;
         if scene.cover().is_none() {
             self.land = None;
         }
@@ -483,56 +454,19 @@ impl CoverPasses {
         }
     }
 
-    /// Returns where the land lies in its texture.
+    /// Returns the land's texture and where in it the land lies.
     fn write_land(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         land: &Arc<CoverLand>,
-    ) -> [u32; 4] {
+    ) -> (wgpu::TextureView, [u32; 4]) {
         let kept = self.land.take().filter(|kept| kept.fits(land));
-        let mut texture = kept.unwrap_or_else(|| {
-            self.binding = None;
-            LandTexture::new(device, land)
-        });
+        let mut texture = kept.unwrap_or_else(|| LandTexture::new(device, land));
         self.uploaded += texture.write(queue, land);
-        let place = texture.place(land);
+        let found = (texture.view().clone(), texture.place(land));
         self.land = Some(texture);
-        place
-    }
-
-    fn binding(&mut self, device: &wgpu::Device, light: &LightTexture) -> wgpu::BindGroup {
-        let (view, place) = light.parts();
-        if let Some((of, binding)) = &self.binding
-            && of == view
-        {
-            return binding.clone();
-        }
-        let texture = |binding, view| wgpu::BindGroupEntry {
-            binding,
-            resource: wgpu::BindingResource::TextureView(view),
-        };
-        // `write_land` always leaves one.
-        let land = self.land.as_ref().map_or(view, LandTexture::view);
-        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Tilewright light and cover binding"),
-            layout: &self.light_layout,
-            entries: &[
-                texture(0, view),
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: place.as_entire_binding(),
-                },
-                texture(2, land),
-                texture(3, &self.pattern),
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: self.uniform.as_entire_binding(),
-                },
-            ],
-        });
-        self.binding = Some((view.clone(), binding.clone()));
-        binding
+        found
     }
 
     fn art_binding(
@@ -761,6 +695,7 @@ thread_local! {
 mod tests {
     use super::{COVER_PATTERN_SIDE, Lies, Shelves, area, inputs, lying};
     use crate::WgpuRenderer;
+    use crate::tests::open_renderer;
     use std::sync::Arc;
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
@@ -772,7 +707,7 @@ mod tests {
     };
     use tilewright_scene::{
         Bloom, COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook, CoverSquare,
-        CoverTile, CoverWay, EdgeLine, LightField, LinePlace, MAXIMUM_COVER_LAYERS, Quad,
+        CoverTile, CoverWay, EdgeLine, Layer, LightField, LinePlace, MAXIMUM_COVER_LAYERS, Quad,
         QuadCover, QuadLight, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle, SceneCover,
         SceneLimits, SceneTables, SemanticId, TextureRect,
     };
@@ -937,7 +872,7 @@ mod tests {
 
     fn renderer(scene: &SceneBundle) -> Option<WgpuRenderer> {
         let viewport = scene.viewport();
-        let renderer = WgpuRenderer::new(offscreen_target(viewport.width, viewport.height));
+        let renderer = open_renderer(offscreen_target(viewport.width, viewport.height));
         if renderer.is_err() {
             eprintln!("skipping GPU comparison: no supported adapter");
         }
@@ -1092,7 +1027,20 @@ mod tests {
                     (2, [CoverView::THIN, BARE]),
                     (3, [CoverView::CLOSED; 2]),
                 ] {
-                    let scene = village(zoom, step, amounts);
+                    // In one of them some are grey, and others have an effect's colours.
+                    let scene = lined(&village(zoom, step, amounts), |quad| {
+                        match quad.semantic_id.0 % 3 {
+                            0 if step == 0 => Quad {
+                                grayscale: 0.7,
+                                ..quad
+                            },
+                            1 if step == 0 => Quad {
+                                layer: Layer::Effect,
+                                ..quad
+                            },
+                            _ => quad,
+                        }
+                    });
                     let Some(found) = compare(&scene, &resources, smooth, 1) else {
                         return;
                     };
@@ -1860,11 +1808,12 @@ mod tests {
             let off = furthest(&shown, &expected);
             assert!(off <= 1, "{width} {levels} {steps}: {off}");
         }
-        // Without anything that lies it keeps no light, and without cover no land.
+        // Without anything that lies it binds nothing of it, and without cover it
+        // keeps no land.
         let mut kept = |scene: &SceneBundle| {
             draw(&mut card, scene, &resources);
-            let passes = card.cover.as_ref().unwrap();
-            [passes.binding.is_some(), passes.land.is_some()]
+            let binds = *card.records.as_ref().unwrap().cover() != card.no_cover;
+            [binds, card.cover.as_ref().unwrap().land.is_some()]
         };
         let bare = changed(small, |cover| cover.amounts = [BARE; COVER_AREAS]);
         let quads = small.quads().iter().map(|quad| Quad {

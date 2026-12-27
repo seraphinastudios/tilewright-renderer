@@ -2030,6 +2030,77 @@ fn a_sill_takes_its_tile_along() {
     }
 }
 
+/// A field has light only on tiles that a quad shows. What lies there needs no more:
+/// a sill in the light of the tile before its wall lies on its own, dark one. And in a
+/// view without lighting, cover lights no other tile.
+#[test]
+fn what_lies_needs_light_on_no_other_tile() {
+    let mut view = snowed(false).0.view();
+    view.ambient.clear();
+    view.lights.clear();
+    view.sky = None;
+    view.camera = camera(ISOMETRIC, [8, 8]);
+    let sill = |tile| {
+        let wall = wall_of(WallSide::Joined, window());
+        let mut object = built(ISOMETRIC, tile, wall, Some(0));
+        object
+            .faces
+            .retain(|face| face.normals[0][2] > 0.0 && face.wall_top.is_none());
+        object
+    };
+    let kind = |[x, y]: [i64; 2]| (x + y) % 5 == 0;
+    let tiles = || tiles_of(rect([4, 4], 9, 9));
+    let grounds = tiles().filter(|tile| kind(*tile));
+    let bare = tiles().filter(|[x, y]| (x + y) % 5 == 2);
+    view.objects = (grounds.map(|tile| ground(tile, 0, 0, Some(0))))
+        .chain(bare.map(|tile| ground(tile, 0, 0, None)))
+        .chain((0..4).map(|x| sill([x, 6])))
+        .zip(1..)
+        .map(|(object, id)| WorldObject {
+            semantic_id: SemanticId(id),
+            ..object
+        })
+        .collect();
+    let lit = Lighting {
+        ambient: [1.0; 3],
+        ..Lighting::default()
+    };
+    for lighting in [Some(lit), None] {
+        view.lighting = lighting;
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        let (field, land) = (scene.light().unwrap(), &scene.cover().unwrap().land);
+        let mut shown = BTreeSet::new();
+        let mut count = [0; 2];
+        for quad in scene.quads() {
+            let object = &view.objects[quad.semantic_id.0 as usize - 1];
+            let Some(light) = quad.light else {
+                assert!(lighting.is_none() && object.cover.is_none());
+                continue;
+            };
+            assert_eq!(light.cover.kind(), object.cover, "{:?}", object.tile);
+            let [x, y, end_x, end_y] = light.tiles.map(u32::from);
+            assert_eq!([end_x, end_y], [x + 1, y + 1]);
+            shown.insert((u32::from(light.level), [x, y]));
+            if light.cover.kind().is_some() {
+                let [left, up] = light.cover.back().map(u32::from);
+                let own = land.tile(light.cover.layer().into(), [x - left, y - up]);
+                assert_eq!(own.open, [255; 4], "{:?}", object.tile);
+                count[usize::from(left + up > 0)] += 1;
+            }
+        }
+        assert!(count.iter().all(|count| *count > 2), "{count:?}");
+        let ([width, height], steps) = (field.size(), field.steps());
+        for level in 0..field.levels() {
+            for [x, y] in (0..height).flat_map(|y| (0..width).map(move |x| [x, y])) {
+                let middle = [x, y].map(|tile| tile * steps + steps / 2);
+                let light = field.sample(level * 2, middle);
+                let case = format!("{level} {x} {y} {lighting:?}");
+                assert_eq!(light != [0; 4], shown.contains(&(level, [x, y])), "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn growing_snow_makes_no_quad_anew() {
     let (mut world, camera) = snowed(true);

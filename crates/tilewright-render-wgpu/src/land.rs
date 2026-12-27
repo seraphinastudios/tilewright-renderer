@@ -90,24 +90,41 @@ fn packed(tile: &CoverTile) -> [u32; 4] {
     [tile.second, tile.place, tile.open, [one, other, 0, 0]].map(u32::from_le_bytes)
 }
 
+/// A texture of land, all bare, and its view.
+fn create(device: &wgpu::Device, size: wgpu::Extent3d) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Tilewright cover land"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..wgpu::TextureViewDescriptor::default()
+    });
+    (texture, view)
+}
+
 impl LandTexture {
+    /// The smallest land there is, for a frame in which nothing lies.
+    pub fn none(device: &wgpu::Device) -> wgpu::TextureView {
+        let size = wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            // See `Room::size`.
+            depth_or_array_layers: 2,
+        };
+        create(device, size).1
+    }
+
     /// A bare texture with enough room for a land.
     pub fn new(device: &wgpu::Device, land: &CoverLand) -> Self {
         let room = Room::of(land);
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Tilewright cover land"),
-            size: room.size(),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            ..wgpu::TextureViewDescriptor::default()
-        });
+        let (texture, view) = create(device, room.size());
         let [across, down] = room.squares;
         Self {
             room,
