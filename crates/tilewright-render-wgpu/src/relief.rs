@@ -126,8 +126,8 @@ mod tests {
     };
     use tilewright_scene::{
         Bloom, Layer, LightField, Particle, ParticleRun, ParticleShape, ParticleTexture, Quad,
-        QuadLight, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits, SceneTables,
-        SemanticId, TextureRect, Viewport,
+        QuadCover, QuadLight, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits,
+        SceneTables, SemanticId, TextureRect, Viewport,
     };
 
     fn reference_error(scene: &SceneBundle, resources: &Arc<FakeResourceProvider>) -> Error {
@@ -312,6 +312,7 @@ mod tests {
                     light: world.light().cloned(),
                     reliefs: vec![relief],
                     lines: world.lines().to_vec(),
+                    cover: None,
                 },
                 world.quads().iter().map(|quad| {
                     let plain = quad.glow.is_none() && !quad.spot && quad.water.is_none();
@@ -736,6 +737,7 @@ mod tests {
                         level: 0,
                         tiles: [0, 0, 1, 1],
                         at: [[0.5, 0.5, 0.0]; 4],
+                        cover: QuadCover::NONE,
                     }),
                     relief: Some(u32::from(index)),
                     ..quad

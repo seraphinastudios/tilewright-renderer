@@ -74,8 +74,8 @@ use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
     Bloom, Digest256, EdgeLine, GLOW_SAMPLES_PER_PIXEL, Glow, Grade, Layer, LinePlace,
     MAXIMUM_BLOOM_RADIUS, MAXIMUM_SCENE_LINES, MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad,
-    QuadLight, QuadWater, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits, SceneTables,
-    SemanticId, TextureRect, Viewport, WATER_REPEAT,
+    QuadCover, QuadLight, QuadWater, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits,
+    SceneTables, SemanticId, TextureRect, Viewport, WATER_REPEAT,
 };
 
 /// Most frames one animation may list.
@@ -2941,6 +2941,7 @@ impl Projector {
                 [first[0] as f64 + x, first[1] as f64 + y, height / full]
                     .map(|value| value.clamp(-65_536.0, 65_536.0) as f32)
             }),
+            cover: QuadCover::NONE,
         })
     }
 

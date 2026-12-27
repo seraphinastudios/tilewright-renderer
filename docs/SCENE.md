@@ -23,6 +23,8 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 12 | Optional relief: a map over a quad's texture, and where the quad's light comes from. |
 | 13 | Copies that show only lines along the edge of their art, and quads that lie over others without covering them. |
 | 14 | An optional solid world: models in real space, sorted by depth. |
+| 15 | Sprites in solid worlds: pictures with four ways to stand. |
+| 16 | Optional cover: what lies on ground, roofs and wall tops, such as snow. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -36,8 +38,10 @@ version 8, as a scene has no grade unless `SceneBundle::with_grade` gives it one
 version 9, with `reveal: Reveal::None`, version 10, as a scene has no vignette
 unless `SceneBundle::with_vignette` gives it one, version 11, as a scene has no
 particles unless `SceneBundle::with_particles` gives it some, version 12, with
-`relief: None`, version 13, with `line: None`, and version 14, as a scene has no
-solid world unless `SceneBundle::with_solid` gives it one.
+`relief: None`, version 13, with `line: None`, version 14, as a scene has no solid
+world unless `SceneBundle::with_solid` gives it one, version 15, with no `sprites`,
+and version 16, with `cover: None` in `SceneTables` and `cover: QuadCover::NONE` in
+`QuadLight`.
 
 ## Quads
 
@@ -99,6 +103,129 @@ fits a WebGL2 texture. Only the samples of its own tiles count, but memory and
 the texture take whole squares, up to 128 MiB for a very narrow field. Its
 samples are whole numbers and both renderers blend them with the same arithmetic,
 so no backend's texture filtering is involved.
+
+## Cover
+
+Something can lie on the ground, the roofs and the wall tops of a painted world:
+snow, or with other colours ash or sand. `SceneTables::cover` holds a `SceneCover`,
+which says how much lies where, what kinds of surface there are and what lies looks
+like. It needs a light field, as `QuadLight::cover` names the kind of each quad's
+surface. A quad without a kind, such as the front of a wall, stays as it is.
+
+**Only the CPU reference draws cover yet.** The GPU renderer refuses a scene that has
+it with `BackendUnavailable`, and the world compiler and the browser package do not
+make it.
+
+### Where it lies
+
+`CoverLand` holds layers of tiles, each as large as the light field and from the same
+first tile. A quad reads one layer. Two surfaces over the same tile need two: a floor
+under a roof is dry while the roof is white. The top of a wall belongs with the floor
+it stands on, so that it is dry in a room and not on a garden wall. A window sill takes
+the light of the tile in front of its wall, but what lies there is its own tile's:
+`QuadCover::behind` says so. That tile must be in the light field too.
+
+A `CoverTile` has at each of its corners:
+
+- `second`: how much of the second of its two areas counts there. A scene has 8 areas,
+  each with a `CoverAmount` of its own, so two climates can meet softly over as many
+  tiles as the caller likes;
+- `place`: where the corner lies between the least amount of the areas, 0, and the
+  most, 255. High numbers beside walls and trees and low ones in the middle of a way
+  let a thin layer gather where it would. As both amounts rise, it closes from there;
+- `open`: how far it lies under open sky.
+
+So more or less of it needs other amounts, 16 bytes in all, and never other land or
+quads. Scenes share the land through its `Arc`. Neighbours that give their common
+corner the same numbers meet softly, and hard where they do not, as at a wall.
+
+Land belongs to the tiles of one light field. When the field begins at another tile or
+has another size, make the land anew for it. Another size is refused, but no check
+notices another first tile.
+
+### The rule
+
+`covered` in `tilewright-render-resources` is the one place that decides what a point
+shows. It uses whole numbers only, no clock and no chance. `share(n)` is
+(n + 127) / 255, rounded down.
+
+```text
+here      = share(amount at the point × open)                          cover_here
+lies      = share(share(here × holds) × stays)
+threshold = share(patches × patch_share + joint × joint_share + grain × grain_share)
+covered where lies > threshold
+```
+
+- The amount at the point comes from its place, the blend of `QuadLight::at` there.
+  First 1/1023 of a tile is added along x and y, as for light. The tile is that number
+  rounded down, but one of the quad's own. The place on it is what is left × 64,
+  rounded down and held to 0 to 64. Centres of pixels often lie exactly on a 64th, and
+  thanks to the small addition renderers whose blends differ in the last bits still agree.
+- With that place, `second`, `place` and `open` blend between the corners. Each corner
+  counts (64 − its distance along x) × (64 − its distance along y), which is 4,096 for
+  all four, and the blend is (sum + 2,048) / 4,096, rounded down. `least` and `most`
+  are then each share(first area × (255 − `second`) + second area × `second`), and the
+  amount is share(`least` × (255 − `place`) + `most` × `place`).
+- `stays` is (up − 64) × 4, held to 0 to 255, where up is 255 for level ground and 0
+  for a wall. So it is 255 for a surface that looks up at least halfway and 0 for one
+  steeper than about 75°. Every painted surface with a kind counts as level.
+- `patches` and `grain` come from `cover_pattern`, 256 × 256 texels that code makes,
+  the same bytes everywhere. Both have every number from 0 to 255 equally often. They
+  are read at the point's `cover_cell`: the pixel of the world it lies on, which is the
+  pixel of the viewport plus `corner`, × 256 / `cell`, rounded down. `grain` is read at
+  that square (x, y). `patches` are read at column x / 2, and at a row that the quad's
+  `CoverWay` gives: y / 2 for `Round`, y for `Flat`, y + x / 2 for `Rising` and y − x / 2
+  for `Falling`, with halves rounded down. All of it repeats after 512 squares.
+- `joint` is how late the art fills there. With `CoverJoints::Dark` it is the texel's
+  brightness, `cover_joint`, so dark joints fill first. `CoverJoints::Rows` is for
+  roofs: `cover_rows` works out one number for each texel, once for each frame of a
+  texture. It keeps the dark rows and drops the short joints between the tiles of a row,
+  which would look like a grid. Nothing outside the frame counts, so a roof in an atlas
+  fills as one in a texture of its own. Cut a picture into quads by texture coordinates,
+  not by frames, or each piece fills by itself. The numbers of each frame count towards
+  the textures of the scene, a byte for each texel, right after the quad's art and
+  relief map.
+
+The three shares of a kind add up to 178. So whatever the kind and the art, a surface
+that `holds` all is closed at the latest when 179 of 255 lie there. It closes as soon as
+more lies there than its highest threshold: about `patch_share` + `grain_share` +
+`joint_share` × the greatest `joint` that its art shows / 255. That is 178 without joints
+and often less with them. With the numbers below, stone no brighter than 160 has 133, so
+it closes from 134 on, while sand beside it still has bare points. A roof of one tone has
+a `joint` of 127 everywhere and closes from 116 on. With less than 255, `holds` makes a
+kind close later and stay thinner, and never if it is not above that threshold.
+
+Good first numbers for patches, joints and grain are 40, 122 and 16 for stone, 100, 0
+and 78 for sand and other art without joints, and 24, 126 and 28 for roofs with rows.
+
+**Amounts that look restless.** Between about 0.15 and 0.9 of what closes a surface,
+a layer that is even everywhere is a crowd of small spots, and people are hard to see
+on it. Let such an amount pass, not stay. A thin layer that stays looks calm if it
+gathers by `place`, and with little in the open: 31 for `least` and 204 for `most` are
+good first numbers. More patches make large blots, and more grain makes flicker.
+
+### How it looks
+
+A covered point takes one of three tones: `rim` up to `soft` over its threshold,
+`deep` more than 128 over it, and `body` between them. `trodden` moves all three
+towards `pressed`, for streets: closed as well, but in another tone. Each channel
+changes by ((`pressed` − `body`) × `trodden` + 127) / 255, rounded down below 0 too, and
+is held to 0 to 255.
+
+The tone takes the place of the tinted colour, so tint does not change it. Its alpha
+stays the art's and so do picking, coverage and depth. Shade, light and relief then
+apply, but never make it brighter than its tone, or it would burn out under a lamp:
+if they come to more than 1 in a channel, all three are divided by the largest, so
+the lamp keeps its colour. Greyscale and the rest follow as ever.
+
+Only art takes cover: water, spots, glows, lines and the interface have none.
+
+### Keeping it still
+
+What lies must not swim when the view moves. It does not if `corner` moves as the art
+does, so the camera must stand on whole pixels of the viewport. `cell` is best the size
+of an art pixel. The corner can be at most 4,194,304 from 0. A larger world leaves out
+any multiple of 2 × `cell` pixels, after which the pattern repeats.
 
 ## Water
 
@@ -280,11 +407,11 @@ the quads', and reject art outside its texture with `FrameOutOfBounds`.
 ## Solid worlds
 
 A scene shows its world in one of two ways and never mixes them: painted, with
-quads and particles in the order above, or solid, with models that stand in real
-space. `SceneBundle::with_solid` gives a scene a solid world. All of its quads must
-then be `Layer::Interface`, and it can have no particles. None of its quads can have a
-`line`, as only copies have one and the interface has no copies. Bloom, the vignette and
-grading cover a solid world as they do a painted one.
+quads and particles in the order above, or solid, with models and pictures that stand in
+real space. `SceneBundle::with_solid` gives a scene a solid world. All of its quads must
+then be `Layer::Interface`, and it can have no particles and no `cover`. None of its
+quads can have a `line`, as only copies have one and the interface has no copies. Bloom,
+the vignette and grading cover a solid world as they do a painted one.
 
 **Only the CPU reference draws solid worlds yet.** The GPU renderer refuses them
 with `BackendUnavailable`. They have no light, no finishes and one sample a pixel.
@@ -300,38 +427,107 @@ the caller makes with `Model::make`.
   names the body it hangs on, and `pose` is that body's.
 - **The camera** has a middle, a turn, a tilt in hundredths of a degree and a scale.
   There is no perspective. When its middle moves, the picture moves by whole pixels.
-- **The reading** says how pictures on models are read. With `calm` at 0 a pixel shows
-  one texel, which is crisp. At 256 it shows the mean of the slanted spot that it
-  covers, which stays calm while the camera turns. Values between blend the two.
+- **The reading** says how sprites and pictures on models are read. With `calm` at 0 a
+  pixel shows one texel, which is crisp. At 256 it shows the mean of the slanted spot that
+  it covers, which stays calm while the camera turns. Values between blend the two.
   `softness` makes calm pictures smaller, in 256ths of a size.
 
 Which of two things shows is decided by depth alone. At the same depth the later one
-shows, by semantic identity and part. That settles surfaces with the same corners. Others
-in one plane, such as a rug that lies turned on the ground, show through each other in
-specks, because corners are rounded to parts of a pixel. Raise the upper one by a step
-or two of its place.
+shows, by semantic identity and part, and sprites come after things. That settles surfaces
+with the same corners. Others in one plane, such as a rug that lies turned on the ground,
+show through each other in specks, because corners are rounded to parts of a pixel. Raise
+the upper one by a step or two of its place.
 
 Whether a model fits its body, has the pose and gets the right textures shows only
 when the scene is drawn: `render` then returns `Error::Resource`. More than 4,194,304
-triangles, or more pixels to look at than the default `maximum_raster_samples`, are
-`Error::LimitExceeded`.
+triangles, where a sprite counts as six, or more pixels to look at than the default
+`maximum_raster_samples`, are `Error::LimitExceeded`.
 
 `FrameOutput::solid` holds the real depth of each pixel and which way its surface
 faces, below the interface. `semantic_ids` and `coverage` work as ever. `depth` is at its
 lowest for the solid world, and interface quads write theirs as ever.
 
+### Sprites
+
+A `SolidSprite` is a picture in a solid world: a frame of a texture, the texel that is
+its foot, and the place of that foot. `SolidScene::art` says once for which view all
+sprites were painted. From there, at the same scale and with `calm` at 0, a sprite whose
+foot falls on a whole pixel looks just as it was painted. Calm reading softens it there
+too. A texel shows if half of it or more is covered. The art has at least one texel for a
+tile side.
+
+| `Stands` | Where it is | Seen from |
+|---|---|---|
+| `Free` | Upright on its foot; it turns with the viewer. What is below the foot lies on the ground. | all sides |
+| `Along` | In the upright plane through its foot that faces `side`. What is below the foot in that plane lies on the ground. | both sides |
+| `OnWall` | All of it in that plane, for what hangs on a wall | the front |
+| `Flat` | Level, at the height of its foot | above |
+
+`Along` and `OnWall` refuse a side that the art's viewer sees almost edge-on, and
+`OnWall` also one that this viewer sees from behind.
+
+- **Rank** orders sprites in one plane: the higher shows. A rank is 1/1,024 of a tile
+  side nearer, and rank 0 is that much nearer than the surface of a model there. A
+  sprite that stands on a `Flat` one needs a higher rank than that one, or the `Flat` one
+  covers its lower part. Neighbouring ranks are safe while a tile of the ground and one
+  of their plane are at least 8 pixels across in the picture where they are narrowest,
+  at up to 256 pixels for a tile side. Leave gaps between ranks for views in which either
+  is seen nearly edge-on, such as upright planes from high above, or from further away.
+- **Stepping back** (`back`) puts a sprite behind whoever stands in the same place, such
+  as a chest. 0.3 of a tile side is enough for a person. More can reach into a wall at the
+  edge of the tile, and half a tile side is refused. The sprite never sinks into the
+  ground, nor into a `Flat` sprite of a lower rank.
+- **Loot on a table that is a sprite** would vanish behind the table's plane.
+  `place_on_sprite` gives the place in that plane that looks the same in the view of the
+  art. Put the loot there, `Along` the same side and with a higher rank. On a table of two
+  sprites, take the plane of the one that the loot is painted over.
+- **A model on such a table** would sink in with its rear part. Give `place_on_sprite` a
+  foot that is as much further out from the plane as the model reaches back from its
+  place, and no more, or it shows before people who stand at the table.
+
+Which stand to take:
+
+| Thing | Stand |
+|---|---|
+| Tree, statue, also over 2 x 2 tiles | `Free`, its foot in its middle |
+| Fence, door | `Along` its long side |
+| Long table | Two sprites, its art cut from top to bottom at the corner nearest to the viewer. That corner is the foot of both, and each stands `Along` the side that it shows. As one sprite `Along` its front, it covers part of whoever stands beside its near end. |
+| Curtain, hanging sign | `Along`, its foot at its lower edge, or it hides who stands in front of it |
+| Painting | `OnWall` |
+| Carpet, deck | `Flat` |
+| Bed of 1 x 2 tiles in one picture | `Free`, its foot in its middle, 0.3 of a tile side back; try other sizes first. Whoever sleeps in it moves as far towards the viewer, by `place_on_sprite` with a plane that faces the viewer. Right in the view of the art only. |
+| Bed whose art is cut | Four sprites: the top `Flat` at the height of the mattress, the head, the foot and the side `Along`. People stand before and behind it rightly from every side. |
+
+A sprite has no other side. As the camera turns, one that stands `Along` leans and gets
+narrower until it is gone, and a `Free` bed keeps its old direction. Tables and beds need
+a model before the camera may turn.
+
+The different frames of a scene may have 67,108,864 texels together, as many as its
+textures: a renderer keeps a copy of each with its smaller sizes. Frames that do not
+overlap never come to more.
+
 ### For a renderer on the GPU
 
-It must choose the size of a picture on a model by the rule of the CPU reference, not by
-the card's own. A crisp pixel takes the smaller of two sizes from 1.45 on, counted in
-texels of the larger one along its spot's longer side. The card's own border is near the
-square root of 2, where the ground of an isometric view lies if its tiles are 48 pixels
-wide with 48 texels a side: its triangles would then show different sizes side by side.
-A place on the border of two texels shows the second one, however it was rounded.
+It must choose the size of a picture, on a model or a sprite, by the rule of the CPU
+reference, not by the card's own. A crisp pixel takes the smaller of two sizes from 1.45
+on, counted in texels of the larger one along its spot's longer side. The card's own
+border is near the square root of 2, where the ground of an isometric view lies if its
+tiles are 48 pixels wide with 48 texels a side: its triangles would then show different
+sizes side by side. A place on the border of two texels shows the second one, however it
+was rounded.
 
 It must also hold the camera's middle on a whole pixel and on a whole step of
 `FrameOutput::solid`'s depth. Otherwise surfaces that lie in one plane change their
 pixels while the view scrolls.
+
+The smaller sizes of a sprite's art are made for each frame by itself, as if the frame
+were a texture. Neighbouring frames of a sheet must not mix in them, and reading holds at
+the edges of the frame. On sprites and on surfaces that are cut out, alpha shows from
+127.7 of 255 on. Calm reading gives 127.5 on the border of an opaque and a clear texel,
+128 for texels of 128, and even mixes of the two, each a little off by rounding. A limit
+on one of these values would leave specks. `SolidView::boards` gives the pieces of a
+sprite. They cover the same pixels with the same texels where they overlap, so drawing
+them all with a depth test is enough.
 
 ## Overlays
 

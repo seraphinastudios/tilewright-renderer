@@ -71,7 +71,8 @@ SOURCE_MAPPING_URL = re.compile(rb'^//# sourceMappingURL=(\S+)\s*$', re.MULTILIN
 # feature `test-hooks`). A shipped bundle never carries them.
 TEST_HOOK_MARKERS = (b'panicForTest', b'panic_for_test', b'test panic at',
                      b'modelProbeForTest', b'model_probe_for_test',
-                     b'solidProbeForTest', b'solid_probe_for_test')
+                     b'solidProbeForTest', b'solid_probe_for_test',
+                     b'coverProbeForTest', b'cover_probe_for_test')
 LIFECYCLE_SCRIPTS = ('preinstall', 'install', 'postinstall', 'prepare', 'prepack', 'postpack',
                      'preuninstall', 'uninstall', 'postuninstall', 'dependencies')
 MAX_TARBALL_BYTES = 64 * 1024 * 1024

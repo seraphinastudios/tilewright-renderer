@@ -505,9 +505,12 @@ for (const point of ['submit', 'readback', 'create']) {
 const MODEL_PROBE = 'bab792e6ef6df6288120d0deb1c015a59562d40c5ee241cf1d307d0b52a8e87f';
 // The same for `a_solid_world_is_the_same_everywhere` in
 // crates/tilewright-render-testkit/src/solid.rs.
-const SOLID_PROBE = '17f1659accaec42c19e958aaba3d2621f47599d66123f1284b168cf6d617ae0a';
+const SOLID_PROBE = '58be6d01e958b42596c14021e114a09f467042718bb3e1376ddbe53c30611ee8';
+// The same for `the_rule_is_the_same_everywhere` in
+// crates/tilewright-render-testkit/src/cover.rs.
+const COVER_PROBE = '1af4169a08f536c56021af27033404e2939b5987f907d0bc3f50ba7c610a3f6b';
 
-test('models have the same poses and solid pictures as natively, bit by bit', TIMEOUT, async (context) => {
+test('models, solid pictures and cover are the same as natively, bit by bit', TIMEOUT, async (context) => {
   const { result, messages } = await visit('models.html', 'modelsResult');
   assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
   if (!result.hooks) {
@@ -517,4 +520,5 @@ test('models have the same poses and solid pictures as natively, bit by bit', TI
   }
   assert.equal(result.probe, MODEL_PROBE);
   assert.equal(result.solid, SOLID_PROBE);
+  assert.equal(result.cover, COVER_PROBE);
 });

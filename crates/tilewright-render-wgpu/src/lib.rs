@@ -1351,6 +1351,11 @@ impl WgpuRenderer {
                 "graphics cards cannot draw solid scenes yet".to_owned(),
             ));
         }
+        if scene.cover().is_some() {
+            return Err(Error::BackendUnavailable(
+                "graphics cards cannot draw what lies on surfaces yet".to_owned(),
+            ));
+        }
         let required = u64::try_from(scene.quads().len())
             .ok()
             .and_then(|quads| quads.checked_mul(6 * std::mem::size_of::<Vertex>() as u64))
@@ -3170,10 +3175,11 @@ mod tests {
     use super::WgpuRenderer;
     use tilewright_render_api::{Error, RenderRequest, Renderer};
     use tilewright_render_testkit::{
-        ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
-        effects_world_scene, fog_world_scene, grade_world_scene, graded_bloom_world_scene,
-        hidden_line_scenes, hidden_line_world_scene, iso_world_scene, large_art_world_scene,
-        levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
+        CoverView, ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene,
+        contact_world_scene, cover_provider, cover_world_scene, effects_world_scene,
+        fog_world_scene, grade_world_scene, graded_bloom_world_scene, hidden_line_scenes,
+        hidden_line_world_scene, iso_world_scene, large_art_world_scene, levels_world_scene,
+        lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
         moving_effects_world_scene, offscreen_target, pictures_world_scene, pivot_world_scene,
         show_through_world_scene, sky_world_scene, solid_world_provider, solid_world_scene,
         storey_cut_world_scene, storeys_world_scene, surfaces_world_scene, synthetic_provider,
@@ -3725,6 +3731,24 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(error, Error::BackendUnavailable(_)), "{error:?}");
+    }
+
+    #[test]
+    fn cover_is_refused_when_a_gpu_adapter_is_available() {
+        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(64, 48)) else {
+            eprintln!("skipping the refusal test: no supported adapter");
+            return;
+        };
+        let mut render = |amounts| {
+            renderer.render(RenderRequest {
+                scene: &cover_world_scene(&CoverView::new(64, 48, amounts)).unwrap(),
+                resources: cover_provider().unwrap(),
+            })
+        };
+        // Even where nothing lies yet.
+        let error = render(Some([tilewright_scene::CoverAmount::default(); 2])).unwrap_err();
+        assert!(matches!(error, Error::BackendUnavailable(_)), "{error:?}");
+        assert!(render(None).is_ok());
     }
 
     #[test]
@@ -4682,6 +4706,7 @@ mod tests {
                 [8.0, 0.5, 0.0],
                 [0.0, 0.5, 0.0],
             ],
+            cover: tilewright_scene::QuadCover::NONE,
         });
         let scene = tilewright_scene::SceneBundle::from_lit_quads(
             1,
@@ -4745,6 +4770,7 @@ mod tests {
                         [ends[0], ends[1], 1.0],
                         [0.0, ends[1], 0.7],
                     ],
+                    cover: tilewright_scene::QuadCover::NONE,
                 }),
                 ..*plain.unwrap()
             }
