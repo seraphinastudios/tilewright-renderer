@@ -175,7 +175,6 @@ fn tiles_of_every_shape_meet_to_the_last_bit() {
 /// Lines that cut floors and the sides of cliffs come to a corner by other
 /// steps than the ground does, and rounding differs between them.
 #[test]
-#[allow(clippy::cast_precision_loss)]
 fn rounding_moves_no_corner() {
     let mut view = world(grass(), &[[0, 0]], HeightField::empty());
     // Every other row of corners lies right between two places it may take.
@@ -188,7 +187,7 @@ fn rounding_moves_no_corner() {
         let [_, down] = projector.screen(projector.world(1.0, 0.0, 0.0));
         let down = projector.picture_edge(1, down);
         // Cameras on whole pixels see it at the same part of one.
-        places.insert((down.rem_euclid(1.0) * 1_024.0) as i64);
+        places.insert(down.rem_euclid(1.0).to_bits());
     }
     assert_eq!(places.len(), 1, "{places:?}");
 }
@@ -355,7 +354,7 @@ fn light_and_water_lie_as_the_picture_does() {
         let mut low = [f32::INFINITY; 2];
         for quad in &quads {
             let light = quad.light.unwrap().at.map(|[x, y, _]| [x, y]);
-            let size = f32::from(Water::default().size);
+            let size = Water::default().size;
             let water = quad.water.unwrap().at.map(|at| at.map(|at| at * size));
             // From corner to corner in tiles, by the picture: half a tile
             // right and half a tile down are 1/16 of it.
@@ -380,7 +379,7 @@ fn light_and_water_lie_as_the_picture_does() {
             animation: ground(1, [0, 0]).animation,
             ..view.objects[0].clone()
         };
-        view.objects = vec![other].into();
+        view.objects = vec![other];
         // Other art fills the rectangle around the tile, so only its middle lies
         // at the same place.
         let others = quads_of(&view, 1);
