@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
 
-const HEAD = 42 * 4;
+const HEAD = 52 * 4;
 const FRAME = 17 * 4;
 const FACE = 38 * 4 + FRAME;
 const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
@@ -195,6 +195,7 @@ test('a field updated to undefined goes back to its default', () => {
     shadow: { height: 20 },
     contact: {},
     showThrough: 0.5,
+    hides: false,
   };
   world.update(1, more);
   assert.notDeepEqual(sent(), plain);
@@ -266,6 +267,65 @@ test('objects show through what covers them only when asked to', () => {
   const floats = new Float32Array(records.buffer);
   assert.deepEqual([0, 1].map((index) => floats[((HEAD + FRAME) / 4) * index + 39]), [0, 0.5]);
   refused(() => world.put(tree(3, { showThrough: Number.NaN })));
+});
+
+test('hidden lines have defaults and are zero without one', () => {
+  const { world, submit } = subject();
+  const color = [1, 0.5, 0.25, 1];
+  const whole = { color, inner: [0, 0, 0, 0.5], width: 2, light: 0.75 };
+  world.put(tree(1)).put(tree(2, { hiddenLine: { color } })).put(tree(3, { hiddenLine: whole }));
+  world.put(tree(4, { hides: false }));
+  const sent = () => submit(0).find(([name]) => name === 'change')[1].slice();
+  const records = sent();
+  const size = HEAD + FRAME;
+  const line = (index) => [...new Float32Array(records.buffer, size * index + 42 * 4, 10)];
+  const flags = (index) => (new DataView(records.buffer).getUint32(size * index + 4, true) >>> 14) & 3;
+  assert.deepEqual(line(0), Array(10).fill(0));
+  assert.deepEqual(line(1), [...color, 0, 0, 0, 0, 1, 0]);
+  assert.deepEqual(line(2), [...color, 0, 0, 0, 0.5, 2, 0.75]);
+  assert.deepEqual([0, 1, 2, 3].map(flags), [0, 1, 1, 2]);
+  // Taken away, the record is that of an object that never had one.
+  world.update(3, { hiddenLine: undefined });
+  const without = sent();
+  assert.deepEqual(without, (world.put(tree(3)), sent()));
+});
+
+test('wrong hidden lines are refused, and the message names the field', () => {
+  const { world } = subject();
+  const color = [1, 1, 1, 1];
+  const refusal = (more, message) =>
+    assert.throws(
+      () => world.put(tree(1, more)),
+      (error) =>
+        error instanceof TilewrightError &&
+        error.code === 'invalid-argument' &&
+        message.test(error.message),
+      `${message}`,
+    );
+  for (const bad of [-0.5, 1.5, Number.NaN, '1']) {
+    refusal({ hiddenLine: { color: [1, bad, 1, 1] } }, /hiddenLine color/);
+    refusal({ hiddenLine: { color, inner: [1, 1, 1, bad] } }, /hiddenLine inner/);
+    refusal({ hiddenLine: { color, light: bad } }, /hiddenLine light/);
+  }
+  refusal({ hiddenLine: {} }, /hiddenLine color/);
+  refusal({ hiddenLine: { color: [1, 1, 1] } }, /hiddenLine color/);
+  for (const width of [-1, 16.5, Number.POSITIVE_INFINITY]) {
+    refusal({ hiddenLine: { color, width } }, /hiddenLine width/);
+  }
+  const hiddenLine = { color };
+  refusal({ hiddenLine, showThrough: 0.5 }, /showThrough/);
+  refusal({ hiddenLine, anchor: 'ground' }, /hiddenLine/);
+  refusal({ hides: false, anchor: 'ground' }, /hides/);
+  refusal({ hides: 0 }, /hides/);
+  refusal({ hides: null }, /hides/);
+  const corners = [[0, 1, 0], [1, 1, 0], [1, 1, 8], [0, 1, 8]];
+  const face = { texture, corners, uvs: [[0, 1], [1, 1], [1, 0], [0, 0]] };
+  const faced = { id: 1, tile: [1, 2], anchor: 'standing', faces: [face], hiddenLine };
+  assert.throws(() => world.put(faced), /hiddenLine/);
+  const material = { texture, rise: 32 };
+  const shapes = [{ kind: 'wall', south: 'solid', height: 48, material }];
+  assert.throws(() => world.put({ ...faced, faces: undefined, shapes }), /hiddenLine/);
+  assert.equal(world.size, 0);
 });
 
 test('faces are packed after the art, with what they leave out filled in', () => {

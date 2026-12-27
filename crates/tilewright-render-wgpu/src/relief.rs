@@ -183,8 +183,8 @@ mod tests {
             scene.viewport(),
             [0.0, 0.0, 0.0, 1.0],
             SceneTables {
-                light: None,
                 reliefs: scene.reliefs().to_vec(),
+                ..SceneTables::default()
             },
             scene.quads().iter().map(|quad| Quad {
                 light: None,
@@ -311,6 +311,7 @@ mod tests {
                 SceneTables {
                     light: world.light().cloned(),
                     reliefs: vec![relief],
+                    lines: world.lines().to_vec(),
                 },
                 world.quads().iter().map(|quad| {
                     let plain = quad.glow.is_none() && !quad.spot && quad.water.is_none();
@@ -470,8 +471,8 @@ mod tests {
             base.viewport(),
             [0.0, 0.0, 0.0, 1.0],
             SceneTables {
-                light: None,
                 reliefs,
+                ..SceneTables::default()
             },
             quads,
             SceneLimits::default(),
@@ -757,6 +758,7 @@ mod tests {
                             ..relief
                         })
                         .to_vec(),
+                    ..SceneTables::default()
                 },
                 quads,
                 SceneLimits::default(),

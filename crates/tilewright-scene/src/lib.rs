@@ -33,7 +33,7 @@ pub use particles::{
 pub use relief::{
     MAXIMUM_RELIEF_PLACE, MAXIMUM_RELIEF_SHARE, QuadRelief, SceneTables, TextureIdentity,
 };
-pub use reveal::Reveal;
+pub use reveal::{EdgeLine, LinePlace, MAXIMUM_SCENE_LINES, Reveal};
 use std::{collections::HashSet, fmt, sync::Arc};
 pub use vignette::{MAXIMUM_VIGNETTE_CENTER, MAXIMUM_VIGNETTE_RADIUS, Vignette};
 pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
@@ -45,9 +45,9 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// Version 4 added an optional [`LightField`] that quads can take light from.
 /// Version 5 added spots, version 6 an optional [`Bloom`], version 7 water,
 /// version 8 an optional [`Grade`], version 9 [`Reveal`], version 10 an
-/// optional [`Vignette`], version 11 [`Particle`]s, and version 12
-/// [`QuadRelief`].
-pub const SCENE_BUNDLE_VERSION: u32 = 12;
+/// optional [`Vignette`], version 11 [`Particle`]s, version 12
+/// [`QuadRelief`], and version 13 [`EdgeLine`] and [`Reveal::Aside`].
+pub const SCENE_BUNDLE_VERSION: u32 = 13;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -285,6 +285,12 @@ pub struct Quad {
     /// Whether it shows through what is drawn over it. Only quads below
     /// [`Layer::Interface`] can, and neither glows nor spots.
     pub reveal: Reveal,
+    /// Draws lines along the edge of the art instead of the art. Only a
+    /// [`Reveal::Copy`] can, and only without water and relief. The lines have
+    /// colours of their own, so its `color` and `shade` must be 1 and its
+    /// `grayscale` 0. This is their place in [`SceneTables::lines`], which means
+    /// nothing without that list, as for `relief`.
+    pub line: Option<LinePlace>,
     /// Whether this quad writes the semantic, depth and coverage planes.
     /// Glow quads must not be pickable.
     pub pickable: bool,
@@ -318,6 +324,7 @@ impl From<Sprite> for Quad {
             water: None,
             relief: None,
             reveal: Reveal::None,
+            line: None,
             pickable: true,
             sampling: sprite.sampling,
             layer: sprite.layer,
@@ -381,8 +388,9 @@ pub struct SceneLimits {
     /// Most texture samples drawing the scene may take: the sum over quads of
     /// the viewport-clipped pixels each scans (the bounding box of an
     /// axis-aligned quad, or of each of the other quads' two triangles),
-    /// times [`GLOW_SAMPLES_PER_PIXEL`] for glow quads with a nonzero radius
-    /// and 2 for quads with a relief map.
+    /// times [`GLOW_SAMPLES_PER_PIXEL`] for glow quads with a nonzero radius,
+    /// [`EdgeLine::samples_per_pixel`] for quads with a line and 2 for quads
+    /// with a relief map.
     /// It bounds overdraw and halo work on every backend.
     pub maximum_raster_samples: u64,
 }
@@ -408,6 +416,7 @@ pub struct SceneBundle {
     clear_color: [f32; 4],
     light: Option<Arc<LightField>>,
     reliefs: Vec<QuadRelief>,
+    lines: Vec<EdgeLine>,
     bloom: Option<Bloom>,
     grade: Option<Grade>,
     vignette: Option<Vignette>,
@@ -509,9 +518,10 @@ impl SceneBundle {
     ///
     /// # Errors
     /// As [`SceneBundle::from_lit_quads`], [`Error::InvalidValue`] for a
-    /// relief that is not valid, used or not, or a quad that names one the
-    /// list does not have, and [`Error::LimitExceeded`] for more reliefs than
-    /// [`SceneLimits::maximum_quads`].
+    /// relief or line that is not valid, used or not, or a quad that names one
+    /// its list does not have, [`Error::LimitExceeded`] for more reliefs or
+    /// lines than [`SceneLimits::maximum_quads`], and [`Error::TooManyLines`]
+    /// for more than [`MAXIMUM_SCENE_LINES`] lines.
     pub fn from_tables(
         revision: u64,
         clock_millis: u64,
@@ -521,7 +531,11 @@ impl SceneBundle {
         quads: impl IntoIterator<Item = Quad>,
         limits: SceneLimits,
     ) -> Result<Self, Error> {
-        let SceneTables { light, reliefs } = tables;
+        let SceneTables {
+            light,
+            reliefs,
+            lines,
+        } = tables;
         if revision == 0
             || viewport.width == 0
             || viewport.height == 0
@@ -534,12 +548,16 @@ impl SceneBundle {
         {
             return Err(Error::InvalidValue);
         }
-        if reliefs.len() > limits.maximum_quads {
+        if lines.len() > MAXIMUM_SCENE_LINES {
+            return Err(Error::TooManyLines);
+        }
+        if reliefs.len().max(lines.len()) > limits.maximum_quads {
             return Err(Error::LimitExceeded);
         }
         if !reliefs
             .iter()
             .all(|relief| relief.valid(limits.maximum_dimension))
+            || !lines.iter().all(EdgeLine::valid)
         {
             return Err(Error::InvalidValue);
         }
@@ -554,11 +572,12 @@ impl SceneBundle {
                 return Err(Error::LimitExceeded);
             }
             let bent = relief::entry(&reliefs, quad);
-            if quad.relief.is_some() && bent.is_none() {
+            let line = reveal::line_entry(&lines, quad);
+            if quad.relief.is_some() && bent.is_none() || quad.line.is_some() && line.is_none() {
                 return Err(Error::InvalidValue);
             }
             validate_quad(quad, light.as_deref(), limits.maximum_dimension)?;
-            samples = samples.saturating_add(raster_samples(quad, viewport));
+            samples = samples.saturating_add(raster_samples(quad, line, viewport));
             let texture = quad.texture();
             if last != Some(texture) {
                 textures.insert(texture);
@@ -611,6 +630,7 @@ impl SceneBundle {
             clear_color,
             light,
             reliefs,
+            lines,
             bloom: None,
             grade: None,
             vignette: None,
@@ -734,12 +754,20 @@ impl SceneBundle {
 pub enum Error {
     InvalidValue,
     LimitExceeded,
+    /// A scene or a world has more than [`MAXIMUM_SCENE_LINES`] lines.
+    TooManyLines,
     DuplicateSemanticId,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "invalid renderer scene: {self:?}")
+        match self {
+            Self::TooManyLines => write!(
+                formatter,
+                "a scene holds at most {MAXIMUM_SCENE_LINES} hidden lines"
+            ),
+            _ => write!(formatter, "invalid renderer scene: {self:?}"),
+        }
     }
 }
 
@@ -801,6 +829,7 @@ fn validate_quad(
             .is_some_and(|water| quad.spot || quad.glow.is_some() || !water.valid())
         || (quad.relief.is_some() && (quad.glow.is_some() || quad.spot || quad.water.is_some()))
         || !reveal_ok(quad)
+        || !line_ok(quad)
         || !light_ok
         || !frame_ok
     {
@@ -823,6 +852,17 @@ fn reveal_ok(quad: &Quad) -> bool {
             && !quad.spot
             && quad.layer != Layer::Interface
             && !(quad.pickable && quad.reveal == Reveal::Copy))
+}
+
+#[allow(clippy::float_cmp)]
+fn line_ok(quad: &Quad) -> bool {
+    quad.line.is_none()
+        || (quad.reveal == Reveal::Copy
+            && quad.water.is_none()
+            && quad.relief.is_none()
+            && quad.color == [1.0; 4]
+            && quad.shade == [1.0; 4]
+            && quad.grayscale == 0.0)
 }
 
 fn bounds(quad: &Quad) -> (f32, f32, f32, f32) {
@@ -849,7 +889,7 @@ fn point_bounds(points: &[[f32; 2]]) -> (f32, f32, f32, f32) {
 /// concave or self-intersecting quad pays for both. Boxes are clipped to the
 /// viewport in whole pixels and multiplied by the samples per pixel.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn raster_samples(quad: &Quad, viewport: Viewport) -> u64 {
+fn raster_samples(quad: &Quad, line: Option<&EdgeLine>, viewport: Viewport) -> u64 {
     let span = |low: f32, high: f32, size: u32| {
         let low = f64::from(low).floor().max(0.0);
         let high = f64::from(high).ceil().min(f64::from(size));
@@ -867,8 +907,11 @@ fn raster_samples(quad: &Quad, viewport: Viewport) -> u64 {
     } else {
         pixels(&[first, second, third]).saturating_add(pixels(&[first, third, fourth]))
     };
-    let per_pixel = match quad.glow {
-        Some(glow) if glow.radius_uv.iter().any(|radius| *radius > 0.0) => GLOW_SAMPLES_PER_PIXEL,
+    let per_pixel = match (quad.glow, line) {
+        (Some(glow), _) if glow.radius_uv.iter().any(|radius| *radius > 0.0) => {
+            GLOW_SAMPLES_PER_PIXEL
+        }
+        (_, Some(line)) => line.samples_per_pixel(),
         _ => 1 + u64::from(quad.relief.is_some()),
     };
     covered.saturating_mul(per_pixel)
@@ -883,8 +926,9 @@ fn valid_color(color: [f32; 4]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bloom, Digest256, Glow, Grade, Layer, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId, Reveal,
-        Sampling, SceneBundle, SceneLimits, SemanticId, Sprite, SpriteSheet, TextureRect, Viewport,
+        Bloom, Digest256, Glow, Grade, Layer, LinePlace, MAXIMUM_BLOOM_RADIUS, Quad, ResourceId,
+        Reveal, Sampling, SceneBundle, SceneLimits, SceneTables, SemanticId, Sprite, SpriteSheet,
+        TextureRect, Viewport,
     };
 
     fn sprite(order: u32, depth: i16) -> Sprite {
@@ -925,7 +969,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 12);
+        assert_eq!(scene.version(), 13);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }
@@ -1535,6 +1579,136 @@ mod tests {
         assert!(render(halo(1.0)).is_ok());
         assert_eq!(render(halo(0.5)), Err(super::Error::InvalidValue));
     }
+
+    #[test]
+    fn only_plain_copies_have_lines() {
+        let line = super::EdgeLine {
+            color: [1.0; 4],
+            inner: [0.0, 0.0, 0.0, 0.5],
+            step_uv: [0.25, 1.0],
+            light: 0.5,
+        };
+        let copy = Quad {
+            pickable: false,
+            reveal: Reveal::Copy,
+            line: LinePlace::new(1),
+            ..Quad::from(sprite(0, 0))
+        };
+        let relief = super::QuadRelief {
+            resource_id: ResourceId(2),
+            resource_revision: 1,
+            resource_digest: Digest256([2; 32]),
+            origin: [0; 2],
+            ways: [[[0.0, 0.0, 8.0, 2.0]; 3]; 4],
+        };
+        let limited = |lines, quad, maximum_quads| {
+            let tables = SceneTables {
+                reliefs: vec![relief],
+                lines,
+                ..SceneTables::default()
+            };
+            let limits = SceneLimits {
+                maximum_quads,
+                ..SceneLimits::default()
+            };
+            SceneBundle::from_tables(1, 0, viewport(), [0.0; 4], tables, [quad], limits)
+        };
+        let scene = |lines, quad| limited(lines, quad, SceneLimits::default().maximum_quads);
+        let one = super::EdgeLine {
+            inner: [0.0; 4],
+            ..line
+        };
+        let lines = || vec![one, line];
+        let samples = |quad| scene(lines(), quad).unwrap().raster_samples();
+        let plain = samples(Quad { line: None, ..copy });
+        assert!(plain > 0);
+        assert_eq!(samples(copy), 25 * plain);
+        let first = LinePlace::new(0);
+        assert_eq!(
+            samples(Quad {
+                line: first,
+                ..copy
+            }),
+            9 * plain
+        );
+        let drawn = scene(lines(), copy).unwrap();
+        assert_eq!(drawn.line_of(&drawn.quads()[0]), Some(&line));
+
+        let mut bad = vec![
+            // Not in the list.
+            Quad {
+                line: LinePlace::new(2),
+                ..copy
+            },
+            Quad {
+                shade: [0.5; 4],
+                ..copy
+            },
+            Quad {
+                color: [1.0, 1.0, 1.0, 0.5],
+                ..copy
+            },
+            Quad {
+                grayscale: 0.5,
+                ..copy
+            },
+            Quad {
+                water: Some(super::QuadWater {
+                    at: [[0.0; 2]; 4],
+                    time: 0.0,
+                    ripple: 0.0,
+                    glint: 0.0,
+                }),
+                ..copy
+            },
+            Quad {
+                relief: Some(0),
+                ..copy
+            },
+        ];
+        bad.extend(
+            [Reveal::None, Reveal::Seen, Reveal::Aside].map(|reveal| Quad { reveal, ..copy }),
+        );
+        let wrong = [f32::NAN, -0.1, 1.1];
+        let steps = wrong.iter().chain(&[0.0]).map(|step| super::EdgeLine {
+            step_uv: [0.5, *step],
+            ..line
+        });
+        let lights = wrong.map(|light| super::EdgeLine { light, ..line });
+        let colors = wrong.map(|red| super::EdgeLine {
+            color: [red, 0.0, 0.0, 1.0],
+            ..line
+        });
+        let inner = wrong.map(|red| super::EdgeLine {
+            inner: [red, 0.0, 0.0, 1.0],
+            ..line
+        });
+        for quad in bad {
+            let refused = scene(lines(), quad);
+            assert_eq!(refused, Err(super::Error::InvalidValue), "{quad:?}");
+        }
+        // Whether a quad uses them or not.
+        for bad in steps.chain(lights).chain(colors).chain(inner) {
+            let refused = scene(vec![one, line, bad], copy);
+            assert_eq!(refused, Err(super::Error::InvalidValue), "{bad:?}");
+        }
+        let many = |count| scene(vec![line; count], copy).map(|scene| scene.lines().len());
+        assert_eq!(many(65_535), Ok(65_535));
+        let refused = many(65_536).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "a scene holds at most 65535 hidden lines"
+        );
+        // The list is bounded as quads are too.
+        assert!(limited(lines(), copy, 2).is_ok());
+        let refused = limited(vec![line; 3], copy, 2);
+        assert_eq!(refused, Err(super::Error::LimitExceeded));
+        let places = [0, 65_534].map(|index| LinePlace::new(index).map(LinePlace::index));
+        assert_eq!(places, [Some(0), Some(65_534)]);
+        assert_eq!(LinePlace::new(65_535), None);
+        assert_eq!(LinePlace::new(usize::MAX), None);
+    }
+
     #[test]
     fn only_art_below_the_interface_shows_through() {
         let art = Quad {

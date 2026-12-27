@@ -85,6 +85,8 @@ pub struct WgpuRenderer {
     /// Pipelines for scenes that show art through what covers it, made when
     /// first needed.
     marking_pipelines: HashMap<PipelineKey, MarkingPipelines>,
+    /// Pipelines for quads with a line, made when first needed.
+    line_pipelines: HashMap<PipelineKey, Pipelines>,
     light_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     /// Nearest and linear samplers shared by every texture's bindings.
@@ -469,6 +471,7 @@ impl WgpuRenderer {
             surface_pipelines: HashMap::new(),
             lit_pipelines: HashMap::new(),
             marking_pipelines: HashMap::new(),
+            line_pipelines: HashMap::new(),
             light_layout,
             texture_layout,
             samplers,
@@ -868,7 +871,34 @@ impl WgpuRenderer {
                     self.ensure_marking_pipelines(format, writes, Inputs::Relief, samples)
                 }),
             }),
+            // Few scenes have any, and all others draw as if there were none.
+            lines: (marks && !scene.lines().is_empty())
+                .then(|| self.ensure_line_pipelines(format, writes, inputs, samples)),
         }
+    }
+
+    fn ensure_line_pipelines(
+        &mut self,
+        format: wgpu::TextureFormat,
+        writes: wgpu::ColorWrites,
+        inputs: Inputs,
+        samples: u32,
+    ) -> Pipelines {
+        self.line_pipelines
+            .entry((format, writes, inputs, samples))
+            .or_insert_with(|| {
+                create_pipelines(
+                    &self.device,
+                    &self.texture_layout,
+                    &self.light_layout,
+                    inputs,
+                    format,
+                    writes,
+                    Marks::Line,
+                    samples,
+                )
+            })
+            .clone()
     }
 
     fn ensure_marking_pipelines(
@@ -2234,6 +2264,8 @@ enum Marks {
     Write,
     /// Draws only where the stencil differs from the reference, and writes it.
     Copy,
+    /// The same with a shader that draws the lines of a quad.
+    Line,
 }
 
 /// How a quad treats the marks, and its stencil reference.
@@ -2244,7 +2276,9 @@ fn marks_of(quad: &Quad) -> (Marks, u32) {
     match quad.reveal {
         Reveal::None => (Marks::Write, 0),
         Reveal::Seen => (Marks::Write, 1),
+        Reveal::Copy if quad.line.is_some() => (Marks::Line, 1),
         Reveal::Copy => (Marks::Copy, 1),
+        Reveal::Aside => (Marks::Keep, 0),
     }
 }
 
@@ -2253,6 +2287,9 @@ struct MarkingPipelines {
     write: Pipelines,
     copy: Pipelines,
 }
+
+/// Lines along the edge of art, as [`tilewright_scene::EdgeLine`] says.
+const LINE_SHADER: &str = concat!(include_str!("shader.wgsl"), include_str!("line.wgsl"));
 
 /// Without `marking`, marks do not matter.
 struct PipelineSet {
@@ -2264,6 +2301,8 @@ struct PipelineSet {
 struct ScenePipelines {
     plain: PipelineSet,
     relief: Option<PipelineSet>,
+    /// For quads with a line, which have no relief.
+    lines: Option<Pipelines>,
 }
 
 /// What a pipeline reads for each quad.
@@ -2293,6 +2332,7 @@ fn create_pipelines(
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Tilewright sprite shader"),
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(match inputs {
+            _ if marks == Marks::Line => LINE_SHADER,
             Inputs::Relief => relief::SHADER,
             _ => include_str!("shader.wgsl"),
         })),
@@ -2352,6 +2392,11 @@ fn create_pipeline(
             relief::layouts().map(Some).to_vec(),
         ),
     };
+    let fragment_entry = match (marks, inputs) {
+        (Marks::Line, Inputs::Plain) => "fragment_line",
+        (Marks::Line, _) => "fragment_lit_line",
+        _ => fragment_entry,
+    };
     let switch = |on: bool| if on { 1.0 } else { 0.0 };
     let constants = [
         ("NEAREST", switch(sampling == Sampling::Nearest)),
@@ -2361,7 +2406,7 @@ fn create_pipeline(
         wgpu::StencilState::default()
     } else {
         let face = wgpu::StencilFaceState {
-            compare: if marks == Marks::Copy {
+            compare: if matches!(marks, Marks::Copy | Marks::Line) {
                 wgpu::CompareFunction::NotEqual
             } else {
                 wgpu::CompareFunction::Always
@@ -2599,6 +2644,10 @@ impl SceneDraws<'_> {
                     (None, _) | (_, Marks::Keep) => &set.plain,
                     (Some(marking), Marks::Write) => &marking.write,
                     (Some(marking), Marks::Copy) => &marking.copy,
+                    (Some(_), Marks::Line) => pipelines
+                        .lines
+                        .as_ref()
+                        .ok_or_else(|| Error::Internal("line pipelines missing".to_owned()))?,
                 };
                 pass.set_pipeline(set.get(sampling));
                 if marks != Marks::Keep {
@@ -2666,6 +2715,7 @@ struct Vertex {
     glow_radius: [f32; 2],
     /// [`FLAG_GLOW`], [`FLAG_ALIGNED`], [`FLAG_SHADED`], [`FLAG_SPOT`] and
     /// [`FLAG_WATER`], which takes over the two glow fields; the corner's shade fills the high half.
+    /// A quad's line takes over the glow fields, the colour and the greyscale.
     flags: u32,
     /// The sampled frame's texel x, y, width and height.
     frame: [u16; 4],
@@ -2746,15 +2796,20 @@ fn vertices(
     for (quad, prepared) in scene.quads().iter().zip(prepared) {
         let z = depth_value(quad);
         let effect = effect_amount(quad, scene.clock_millis());
-        let (glow_color, glow_radius, mut flags) = match (quad.glow, quad.water) {
-            (Some(glow), _) => (glow.color, [glow.radius_uv; 4], FLAG_GLOW),
-            (None, Some(water)) => (
+        let line = scene.line_of(quad);
+        let (glow_color, glow_radius, mut flags) = match (quad.glow, quad.water, line) {
+            (Some(glow), ..) => (glow.color, [glow.radius_uv; 4], FLAG_GLOW),
+            (None, None, Some(line)) => (line.color, [line.step_uv; 4], 0),
+            (None, Some(water), _) => (
                 [water.time, water.ripple, water.glint, 0.0],
                 water.at,
                 FLAG_WATER,
             ),
-            (None, None) => ([0.0; 4], [[0.0; 2]; 4], 0),
+            (None, None, None) => ([0.0; 4], [[0.0; 2]; 4], 0),
         };
+        let (color, grayscale) = line.map_or((quad.color, quad.grayscale), |line| {
+            (line.inner, line.light)
+        });
         // Frames lie inside textures no larger than the device's 2D limit,
         // which never exceeds 16 bits.
         let frame = [
@@ -2817,10 +2872,10 @@ fn vertices(
                     1.0 - y * 2.0 / viewport.height as f32,
                     z,
                 ],
-                color: quad.color,
+                color,
                 uv: bounds.unwrap_or(quad.uvs[corner]),
                 effect,
-                grayscale: quad.grayscale,
+                grayscale,
                 glow_color,
                 glow_radius: glow_radius[corner],
                 flags: flags | (shades[corner] << 16),
@@ -3111,11 +3166,12 @@ mod tests {
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
         effects_world_scene, fog_world_scene, grade_world_scene, graded_bloom_world_scene,
-        iso_world_scene, large_art_world_scene, levels_world_scene, lit_show_through_world_scene,
-        lit_water_world_scene, lit_world_scene, moving_effects_world_scene, offscreen_target,
-        pivot_world_scene, show_through_world_scene, sky_world_scene, storey_cut_world_scene,
-        storeys_world_scene, surfaces_world_scene, synthetic_provider, synthetic_scene,
-        terrain_world_scene, top_down_world_scene, water_world_scene, world_provider,
+        hidden_line_scenes, hidden_line_world_scene, iso_world_scene, large_art_world_scene,
+        levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
+        moving_effects_world_scene, offscreen_target, pivot_world_scene, show_through_world_scene,
+        sky_world_scene, storey_cut_world_scene, storeys_world_scene, surfaces_world_scene,
+        synthetic_provider, synthetic_scene, terrain_world_scene, top_down_world_scene,
+        water_world_scene, world_provider,
     };
 
     /// Renders a scene on the GPU and the reference, requiring exact
@@ -3267,6 +3323,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3783,6 +3840,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -3916,6 +3974,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling,
             layer: Layer::World,
@@ -3998,6 +4057,7 @@ mod tests {
                 water: None,
                 relief: None,
                 reveal: tilewright_scene::Reveal::None,
+                line: None,
                 pickable: true,
                 sampling: tilewright_scene::Sampling::Nearest,
                 layer: tilewright_scene::Layer::World,
@@ -4172,6 +4232,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -4277,10 +4338,22 @@ mod tests {
             water_world_scene(192, 128).unwrap(),
             lit_water_world_scene(255, 190).unwrap(),
             show_through_world_scene(224, 160).unwrap(),
+            hidden_line_world_scene(224, 160).unwrap(),
             grade_world_scene(256, 192).unwrap(),
             fog_world_scene(256, 192).unwrap(),
         ] {
             if assert_matches_reference(&scene, &world_provider().unwrap()).is_none() {
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn hidden_lines_match_the_reference_when_a_gpu_adapter_is_available() {
+        let (resources, scenes) = hidden_line_scenes().unwrap();
+        for (name, scene) in scenes {
+            println!("{name}");
+            if assert_matches_reference(&scene, &resources).is_none() {
                 return;
             }
         }
@@ -4843,6 +4916,7 @@ mod tests {
             water: None,
             relief: None,
             reveal: tilewright_scene::Reveal::None,
+            line: None,
             pickable: true,
             sampling: Sampling::Nearest,
             layer: Layer::World,
@@ -4999,13 +5073,42 @@ mod tests {
 
     #[test]
     fn shader_is_valid_portable_wgsl() {
-        let source = include_str!("shader.wgsl");
-        let module = naga::front::wgsl::parse_str(source).unwrap();
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap();
+        for source in [
+            include_str!("shader.wgsl"),
+            super::relief::SHADER,
+            super::LINE_SHADER,
+        ] {
+            let module = naga::front::wgsl::parse_str(source).unwrap();
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
+    }
+
+    /// Whatever else a scene draws, only lines get their shader.
+    #[test]
+    fn only_scenes_with_lines_make_pipelines_for_them() {
+        let resources = world_provider().unwrap();
+        for (scene, lines) in [
+            (show_through_world_scene(224, 160).unwrap(), 0),
+            (lit_show_through_world_scene(224, 160).unwrap(), 0),
+            (hidden_line_world_scene(224, 160).unwrap(), 1),
+        ] {
+            let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(224, 160)) else {
+                eprintln!("skipping GPU pipeline test: no supported adapter");
+                return;
+            };
+            let resources = resources.clone();
+            renderer
+                .render(RenderRequest {
+                    scene: &scene,
+                    resources,
+                })
+                .unwrap();
+            assert_eq!(renderer.line_pipelines.len(), lines);
+        }
     }
 }

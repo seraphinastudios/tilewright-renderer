@@ -2057,7 +2057,6 @@ mod tests {
         let most = u32::try_from(MAXIMUM_SCENE_TEXTURES).unwrap() - 2;
         for (maps, fits) in [(most, true), (most + 1, false)] {
             let tables = SceneTables {
-                light: None,
                 reliefs: (0..maps)
                     .map(|map| QuadRelief {
                         resource_id: ResourceId(u64::from(map) + 10),
@@ -2067,6 +2066,7 @@ mod tests {
                         ways: [[[0.0, 0.0, 1.0, 1.0]; 3]; 4],
                     })
                     .collect(),
+                ..SceneTables::default()
             };
             let quads = (0..maps).map(|map| Quad {
                 semantic_id: SemanticId(map + 1),
