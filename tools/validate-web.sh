@@ -42,4 +42,4 @@ fi
   && npm run bench -- --backend "${bench_backend}" --width 320 --height 180 --characters 50 \
     --frames 5 --warmup 1)
 (cd packages/tilewright-render \
-  && npm run bench:effects -- --width 320 --height 180 --effects 4 --frames 5)
+  && npm run bench:effects -- --width 320 --height 180 --effects 4 --showers 4 --frames 5)

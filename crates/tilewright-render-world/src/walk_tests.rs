@@ -264,6 +264,17 @@ impl Dice {
         [0, OPAQUE, OPAQUE, self.roll(256) as u8][self.roll(4) as usize]
     }
 
+    fn wall(&mut self) -> Wall {
+        if self.roll(3) > 0 {
+            return Wall::default();
+        }
+        Wall {
+            body: self.opacity(),
+            sides: [0; 4].map(|_: i32| self.opacity()),
+            floor: self.opacity(),
+        }
+    }
+
     fn tile(&mut self) -> [i64; 2] {
         [0; 2].map(|_: i32| 24 + self.roll(48) as i64)
     }
@@ -470,6 +481,193 @@ fn whatever_changes_a_kept_world_is_a_fresh_view() {
 #[test]
 fn whatever_changes_a_kept_isometric_world_is_a_fresh_view() {
     at_random(2);
+}
+
+/// Tiles along a side of the land in [`known_at_random`].
+const LAND: i64 = 10;
+
+/// What there is of a storey of that land, whether it is known or not: walls, and the
+/// share of ambient light.
+type Storey = (Vec<Wall>, Vec<[u8; 3]>);
+
+/// Puts what is known of a storey into an update: all within sight of a place, and
+/// what was seen before.
+fn know(update: &mut WorldUpdate, level: i16, storey: &Storey, sight: &[Visibility]) {
+    let side = LAND as u32;
+    let known = |place: usize| sight[place] != Visibility::Unseen;
+    let walls = storey.0.iter().enumerate();
+    let walls = walls.map(|(place, wall)| if known(place) { *wall } else { Wall::default() });
+    let shares = storey.1.iter().enumerate();
+    let shares = shares.map(|(place, share)| if known(place) { *share } else { [OPAQUE; 3] });
+    let walls = WallField {
+        origin: [0, 0],
+        width: side,
+        height: side,
+        tiles: walls.collect(),
+    };
+    let ambient = AmbientField {
+        origin: [0, 0],
+        width: side,
+        height: side,
+        tiles: shares.collect(),
+    };
+    let fog = FogField {
+        origin: [0, 0],
+        width: side,
+        height: side,
+        tiles: sight.to_vec(),
+    };
+    update.walls.insert(level, Some(Arc::new(walls)));
+    update.ambient.insert(level, Some(Arc::new(ambient)));
+    update.fog.insert(level, Some(Arc::new(fog)));
+}
+
+/// Walks over land of three storeys that comes to be known tile by tile and is
+/// forgotten, whose walls have tops and faces, and where walls and floors get thinner
+/// and thicker and storeys rise and sink. Compares each step with a fresh view.
+#[allow(clippy::too_many_lines)] // One thing that may happen after another.
+fn known_at_random(seed: u64, steps: u32) {
+    let mut dice = Dice(seed * 0x9e37_79b9);
+    let count = (LAND * LAND) as usize;
+    let mut view = dark();
+    view.camera.projection = Projection::Isometric {
+        tile_width: 16,
+        tile_height: 8,
+    };
+    view.camera.center = [LAND as f64 / 2.0; 2];
+    (view.camera.width, view.camera.height) = (180, 160);
+    let lighting = view.lighting.as_mut().unwrap();
+    lighting.ambient = [0.3, 0.2, 0.4];
+    lighting.tile_height = 16.0;
+    lighting.fade_height = 24.0;
+    lighting.fade = 0.5;
+    // Faces with light of their own, or with all of it.
+    lighting.facing = seed % 2 == 1;
+    let low = [1.0, 0.3, 0.15 + dice.share()];
+    let mut sky = Sky {
+        open: [0.4; 3],
+        ..Sky::default()
+    };
+    sky.lights[0] = Some(SkyLight {
+        softness: dice.roll(2) as f32 * 0.1,
+        ..SkyLight::new(low, [1.0, 0.8, 0.6])
+    });
+    view.sky = Some(sky);
+    view.objects.clear();
+    for (level, tile) in (0..3).flat_map(|level| (0..count).map(move |tile| (level, tile))) {
+        let place = [tile as i64 % LAND, tile as i64 / LAND];
+        let id = |kind: usize| SemanticId(((level * 2 + kind) * count + tile + 1) as u32);
+        let ground = WorldObject::new(id(0), place, 1, Anchor::Ground, texture(16, 16));
+        view.objects.push(WorldObject {
+            level: level as i16,
+            ..ground
+        });
+        if dice.roll(4) == 0 {
+            let wall = WorldObject::new(id(1), place, 2, Anchor::Standing, texture(16, 16));
+            view.objects.push(WorldObject {
+                level: level as i16,
+                faces: vec![flat(32.0, true), side(dice.roll(2) as usize)],
+                ..wall
+            });
+        }
+    }
+    let mut storeys: Vec<Storey> = (0..3)
+        .map(|_| {
+            let walls = (0..count).map(|_| dice.wall()).collect();
+            let shares = (0..count).map(|_| [dice.roll(256) as u8; 3]).collect();
+            (walls, shares)
+        })
+        .collect();
+    let mut sight = vec![vec![Visibility::Unseen; count]; storeys.len()];
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut update = changes(&view);
+    update.sky = Some(view.sky);
+    let mut place = [LAND / 2; 2];
+    let (mut elevations, mut raised) = ([0, 32, 64], [0; 3]);
+    // The storeys something changed on.
+    let mut work = Vec::new();
+    for step in 0..steps {
+        for level in 0..storeys.len() {
+            // The ground is no storey.
+            if level > 0 && raised != elevations {
+                let storey = Level {
+                    elevation: elevations[level],
+                    heights: HeightField::empty(),
+                };
+                update.levels.insert(level as i16, Some(Arc::new(storey)));
+            }
+            // Upstairs is often known later, or only in part.
+            if step > 0 && dice.roll(3) > 0 && !work.contains(&level) {
+                continue;
+            }
+            let far = 1 + dice.roll(5) as i64;
+            for (index, seen) in sight[level].iter_mut().enumerate() {
+                let tile = [index as i64 % LAND, index as i64 / LAND];
+                if (0..2).all(|axis| (tile[axis] - place[axis]).abs() <= far) {
+                    *seen = Visibility::Visible;
+                } else if *seen == Visibility::Visible {
+                    *seen = Visibility::Remembered;
+                }
+            }
+            know(&mut update, level as i16, &storeys[level], &sight[level]);
+        }
+        raised = elevations;
+        work.clear();
+        let kept = world
+            .frame(std::mem::take(&mut update), view.camera, 0)
+            .unwrap();
+        let fresh = scene(&world.view());
+        assert!(kept.light() == fresh.light(), "seed {seed}, step {step}");
+        assert!(kept.quads() == fresh.quads(), "seed {seed}, step {step}");
+        for _ in 0..=dice.roll(2) {
+            let level = dice.roll(3) as usize;
+            let at = dice.roll(count as u64) as usize;
+            work.push(level);
+            match dice.roll(9) {
+                0..=2 => {
+                    let axis = dice.roll(2) as usize;
+                    place[axis] = (place[axis] + dice.roll(3) as i64 - 1).clamp(0, LAND - 1);
+                }
+                3 => storeys[level].0[at] = dice.wall(),
+                4 => storeys[level].0[at].floor = dice.opacity(),
+                5 => sight[level].fill(Visibility::Unseen),
+                6 => {
+                    let high = 24 + 8 * dice.roll(3) as i32;
+                    elevations = [0, high, high + 16 * dice.roll(4) as i32];
+                }
+                7 => {
+                    let lamp = Light {
+                        level: level as i16,
+                        height: dice.share() * 40.0,
+                        softness: dice.share() * 0.5,
+                        ..Light::new(
+                            [at as i64 % LAND, at as i64 / LAND].map(|at| at as f64 + 0.5),
+                            2.0 + dice.share() * 3.0,
+                            [dice.share(), 1.0, dice.share()],
+                        )
+                    };
+                    let there = dice.roll(4) > 0;
+                    let id = dice.roll(4) as u32;
+                    update.lights.insert(id, there.then_some(lamp));
+                }
+                _ => {
+                    let id = SemanticId(90_000 + dice.roll(2) as u32);
+                    let tile = [at as i64 % LAND, at as i64 / LAND];
+                    update.put(caster(id, tile));
+                }
+            }
+        }
+        if dice.roll(6) == 0 {
+            view.camera.center[0] += f64::from(dice.share()) * 4.0 - 2.0;
+        }
+    }
+}
+
+#[test]
+fn land_that_comes_to_be_known_is_that_of_a_fresh_view() {
+    for seed in 1..=3 {
+        known_at_random(seed, 16);
+    }
 }
 
 /// How many squares with light a field has, and how many of them it shares with
@@ -935,6 +1133,14 @@ fn little_light_is_written_again() {
     update.lights.insert(15, Some(lamp));
     let colour = frame(update);
     assert!((1..whole / 2).contains(&colour), "{colour} of {whole}");
+    // One tile gets less ambient light, which its neighbours' corners share.
+    let mut ambient = AmbientField::clone(&view.ambient[&0]);
+    let index = (46 - ambient.origin[1]) * i64::from(ambient.width) + 46 - ambient.origin[0];
+    ambient.tiles[usize::try_from(index).unwrap()] = [7; 3];
+    let mut update = WorldUpdate::default();
+    update.ambient.insert(0, Some(Arc::new(ambient)));
+    let share = frame(update);
+    assert!((1..=25).contains(&share), "{share}");
 }
 
 #[test]

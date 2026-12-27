@@ -441,8 +441,10 @@ between pixels has its quads made for that frame alone.
     shadows on the storeys nearer the light alone. The field covers the
     tiles in view, in steps of 4. When a light, its flicker, a wall, the fog or
     the ambient light changes, or other tiles show, a kept world writes only the
-    squares of 4 × 4 tiles which that can reach and shares the others with
-    its last field, bit for bit what a fresh view gives. Light is only worked out
+    tiles which that can reach, and shares all squares of 4 × 4 tiles without
+    any with its last field, bit for bit what a fresh view gives. Tiles that
+    fog shows as never seen are dark whatever light they get, so lamps do not
+    look for ways there until they are seen. Light is only worked out
     for the squares of 4 × 4 tiles that a quad takes light from: an isometric
     view shows about half the tiles of its rectangle, and upper levels mostly
     a few roofs. The field has no other squares: light there is 0. A view
@@ -452,7 +454,12 @@ between pixels has its quads made for that frame alone.
     samples together; between storeys, each further level in reach counts
     twice. The sky's light is kept too, and when walls change or a level comes
     or goes, just the tiles are worked out again whose ways to a sun or up to
-    the open sky pass a changed one. Ways to a sun end after 32 tiles, and with more than
+    the open sky pass a changed one, and of their ways only those that do:
+    whether nothing or everything gets down each of the others is kept. That
+    takes 2.5 kB for each square of 4 × 4 tiles near walls and 1.7 kB for each
+    place of a sun, and goes with its level or once it is out of view. Views of
+    more than 65,536 tiles, counted over their levels, do without it and
+    follow all ways of such tiles. Ways to a sun end after 32 tiles, and with more than
     2,097,152 samples in view, counted over all of the view's levels, its
     shadows are worked out at the tiles' corners only. Objects that move with
     their shadows cost only those shadows and the encoding of the field, as a
