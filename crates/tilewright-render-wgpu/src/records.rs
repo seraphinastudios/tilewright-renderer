@@ -444,12 +444,15 @@ impl WgpuRenderer {
 #[cfg(test)]
 mod tests {
     use super::{ACROSS, QUAD_TEXELS, RELIEF_TEXELS, rows_of};
+    use tilewright_render_testkit::{QUAD_BYTES, RELIEF_BYTES};
     use tilewright_scene::SceneLimits;
 
     #[test]
     fn records_fill_whole_texels_and_never_go_on_in_the_next_row() {
         // The shader counts in these.
         assert_eq!((QUAD_TEXELS, RELIEF_TEXELS), (16, 8));
+        assert_eq!((QUAD_TEXELS * 16) as u64, QUAD_BYTES);
+        assert_eq!((RELIEF_TEXELS * 16) as u64, RELIEF_BYTES);
         assert!((ACROSS as usize).is_multiple_of(QUAD_TEXELS));
         assert!(include_str!("shader.wgsl").contains("const QUAD_TEXELS: u32 = 16u;"));
     }

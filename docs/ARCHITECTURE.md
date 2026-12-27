@@ -830,13 +830,11 @@ Lighting and weather are not part of this version.
 
 ## Cost and memory
 
-CPU work is O(pixels + quads), GPU vertex generation is O(quads), and GPU
+CPU work is O(pixels + quads), making the quads' records is O(quads), and GPU
 readback is O(pixels). A completed frame owns 11 bytes per pixel across RGBA,
 semantic, depth, and coverage planes. The GPU path additionally owns a color
 target, private depth/stencil target, at most 255 bytes of readback row padding
-per row, and 672 bytes of transient vertices per quad (six 112-byte vertices). In a
-scene with a light field or a quad with relief, every quad takes 144 more for
-light, and each quad with relief another 168: 984 in all.
+per row, and a record of 256 bytes per quad, with 128 more for a quad with relief.
 Checked arithmetic precedes every size-derived allocation. Offscreen
 targets/readback buffers are reused until resize; immutable textures are reused
 by ID/revision/digest with a hard 4,096-entry cache. A scene's missing textures
@@ -851,14 +849,23 @@ also capped at 256 MiB, and prepared quads share decoded immutable pixels
 instead of cloning them. For a solid world the CPU reference makes copies of
 pictures with all smaller sizes, which do not count towards that: at most four of a
 texture for its models, and one of each different frame of its sprites. The scene
-allows those frames 256 MiB together, before their smaller sizes. The shared vertex
-buffer grows geometrically to the next power of two, capped at the device's largest buffer (larger streams are
-rejected before they are generated), and is reused by offscreen and surface
-presentation until a larger scene is submitted; per-texture nearest/linear bind
+allows those frames 256 MiB together, before their smaller sizes. Per-texture nearest/linear bind
 groups are created only on cache misses, and consecutive quads of one texture
 with the same sampling, the same relief map, or none, and, in a scene with copies,
 the same effect on the marks, such as layered characters drawn from one atlas, share
 a draw call whether they draw the whole texture or different frames.
+
+The records of a scene's quads are in a texture, which the vertex shaders read by
+the number of the vertex (`records.rs`). There are no vertex buffers for quads: on
+WebGL2, wgpu sets every vertex attribute anew whenever the pipeline changes, with
+five calls for each, and Firefox pays for a call twice, in the page and in the
+process that draws. The texture is 2,048 texels wide, holds 128 quads a row, and
+grows to the next power of two of rows, up to the device's largest texture; scenes
+with more are rejected before anything is loaded. Three such textures take turns, so
+that none is written while the graphics card may still read it. They are reused
+until a scene needs a larger one. Bind groups go from what stays longest to what
+changes most, as wgpu binds a group again after any before it changes: first the
+records and the light for the whole frame, then the picture, then its relief map.
 
 A light field goes into one texture that stays from scene to scene. It has room
 for two more squares of 4 × 4 tiles along each side than the field that it was

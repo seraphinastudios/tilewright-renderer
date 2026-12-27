@@ -349,7 +349,7 @@ rules out.
 ## Particles
 
 A scene can carry up to 32,768 `Particle`s: small pictures for fire, smoke,
-sparks and snow. They are much cheaper than quads, 32 bytes each instead of 672,
+sparks and snow. They are much cheaper than quads, 32 bytes each instead of 256,
 and can add light instead of covering what is behind them. They have no
 identity, are never pickable, and leave the marks of [showing through](#showing-through)
 alone.
@@ -657,11 +657,10 @@ frames; a quad drawing the whole texture can share that batch too. The corpus sc
 
 ## Cost
 
-Frames cost nothing on the CPU reference. The GPU vertex carries the frame
-as four 16-bit integers, plus flat physical/UV rectangles for stable sampling;
-a vertex is 112 bytes and a quad 672 bytes. A corner's shade takes 16 spare
-bits of the vertex flags. Eleven vertex attributes and eleven inter-stage
-variables fit the WebGL2 downlevel limits. The fragment shader
+Frames cost nothing on the CPU reference. A quad's record on the GPU carries the
+frame as four 16-bit integers, plus flat physical/UV rectangles for stable
+sampling, and takes 256 bytes. The inter-stage variables fit the WebGL2 downlevel
+limits. The fragment shader
 checks frame-relative coordinates and directly loads texels inside that frame.
 The nearest and linear pipelines serve both atlas frames and whole textures.
 Linear sampling rounds horizontal then vertical blends to RGBA8, like the

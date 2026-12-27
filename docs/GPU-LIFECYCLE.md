@@ -3,7 +3,7 @@
 One `WgpuRenderer` owns one adapter, device, queue, and pipeline. Every frame
 read back offscreen uses the same render path: validate scene/target
 agreement, reuse bounded color/depth/readback targets and a geometrically
-grown vertex buffer, submit once, wait for bounded readback, strip WebGPU row
+grown textures of quad records, submit once, wait for bounded readback, strip WebGPU row
 padding, and produce exact semantic planes. `draw` takes the same path up to
 the submission, without the readback or the semantic planes, and `finish`
 waits until the GPU has finished every frame submitted so far, presented or
@@ -89,8 +89,8 @@ nothing until garbage collection; its canvas keeps its WebGL2 context for a
 later renderer. Creating a renderer on a canvas whose WebGL2 context is lost
 fails with `DeviceLost` before wgpu touches the context. A scene is prepared
 before an owned surface's frame is acquired, so a scene that fails presents
-nothing. Vertices are uploaded only once a frame is acquired, so a skipped
-frame queues no vertex upload; textures it prepared stay cached, and their
+nothing. Quads' records are uploaded only once a frame is acquired, so a skipped
+frame queues none; textures it prepared stay cached, and their
 staged writes go with the next submitted frame. Presented frames are opaque on
 every backend: surface pipelines do not write alpha and the clear writes 1. A
 suboptimal owned surface presents its frame and is reconfigured before the next
