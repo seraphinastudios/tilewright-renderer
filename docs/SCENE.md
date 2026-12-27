@@ -112,9 +112,8 @@ which says how much lies where, what kinds of surface there are and what lies lo
 like. It needs a light field, as `QuadLight::cover` names the kind of each quad's
 surface. A quad without a kind, such as the front of a wall, stays as it is.
 
-**Only the CPU reference draws cover yet.** The GPU renderer refuses a scene that has
-it with `BackendUnavailable`, and the world compiler and the browser package do not
-make it.
+The CPU reference and the GPU renderer draw it, and [ARCHITECTURE.md](ARCHITECTURE.md)
+says how. The world compiler and the browser package do not make it yet.
 
 ### Where it lies
 
@@ -290,7 +289,10 @@ tint. Linear sampling rounds art to whole bytes twice, across and then down, and
 some cards a tie falls to the other side each time, on straight quads as on slanted
 ones. So linear art can differ by 2 by itself. What makes art brighter multiplies
 that: relief, `shade` and light by up to 2 each. It can differ by 4 with relief
-alone, and by up to 16 with all three at 2.
+alone, and by up to 16 with all three at 2. Where cover has dark joints, a step in linear
+art can also decide whether something lies on a pixel. With joints in rows, a pixel whose
+centre lies on the border of two texels of a slanted quad may take the number of either,
+with linear art too, and so be covered or not.
 
 ## Showing through
 
@@ -349,7 +351,7 @@ rules out.
 ## Particles
 
 A scene can carry up to 32,768 `Particle`s: small pictures for fire, smoke,
-sparks and snow. They are much cheaper than quads, 32 bytes each instead of 672,
+sparks and snow. They are much cheaper than quads, 32 bytes each instead of 256,
 and can add light instead of covering what is behind them. They have no
 identity, are never pickable, and leave the marks of [showing through](#showing-through)
 alone.
@@ -723,11 +725,10 @@ frames; a quad drawing the whole texture can share that batch too. The corpus sc
 
 ## Cost
 
-Frames cost nothing on the CPU reference. The GPU vertex carries the frame
-as four 16-bit integers, plus flat physical/UV rectangles for stable sampling;
-a vertex is 112 bytes and a quad 672 bytes. A corner's shade takes 16 spare
-bits of the vertex flags. Eleven vertex attributes and eleven inter-stage
-variables fit the WebGL2 downlevel limits. The fragment shader
+Frames cost nothing on the CPU reference. A quad's record on the GPU carries the
+frame as four 16-bit integers, plus flat physical/UV rectangles for stable
+sampling, and takes 256 bytes. The inter-stage variables fit the WebGL2 downlevel
+limits. The fragment shader
 checks frame-relative coordinates and directly loads texels inside that frame.
 The nearest and linear pipelines serve both atlas frames and whole textures.
 Linear sampling rounds horizontal then vertical blends to RGBA8, like the

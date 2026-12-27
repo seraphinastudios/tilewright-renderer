@@ -27,14 +27,17 @@ function subject(options = {}, bundle = 'world') {
       'change',
       'clear',
       'discard',
+      'removeGroundPicture',
       'removeSurface',
       'setAmbient',
       'setCamera',
       'setClearColor',
       'setCutAtFloors',
       'setFog',
+      'setGroundPicture',
       'setGroundRanks',
       'setHeights',
+      'setLevel',
       'setLighting',
       'setStretch',
       'setSurface',
@@ -153,6 +156,90 @@ test('surfaces reach the bindings, and objects name theirs', () => {
   );
   const record = later.find(([name]) => name === 'change')[1].slice();
   assert.equal(new DataView(record.buffer).getUint32(27 * 4, true), 0x0001_fffe);
+});
+
+test('ground names a picture, which is sent once', () => {
+  const { world, submit } = subject();
+  const cliff = { texture, frame: { x: 1, y: 2, width: 3, height: 4 } };
+  const ground = { tile: [1, 2], anchor: 'ground' };
+  world.setGroundPicture(0, { texture, tile: [96, 48] });
+  world.setGroundPicture(65_535, { ...cliff, tile: [48, 24], tint: [2, 1, 0.5], mirrored: true });
+  world.setGroundPicture(4, null);
+  world.setLevel(4, { elevation: 40 });
+  world.put({ ...ground, id: 1, picture: 0 }).put({ ...ground, id: 2, picture: 65_535, cliff });
+  const calls = submit(0);
+  const frame = (name, at = 0) => {
+    const [, ...values] = calls.filter((call) => call[0] === name)[at];
+    const words = new Uint32Array(values[1].slice().buffer);
+    return [values[0], [words[0], words[2], ...words.slice(4, 8)], ...values.slice(2)];
+  };
+  assert.deepEqual(frame('setGroundPicture'), [0, [7, 1, 0, 0, 0, 0], 96, 48, 1, 1, 1, false]);
+  assert.deepEqual(frame('setGroundPicture', 1), [65_535, [7, 1, 1, 2, 3, 4], 48, 24, 2, 1, 0.5, true]);
+  assert.deepEqual(
+    calls.find(([name]) => name === 'removeGroundPicture'),
+    ['removeGroundPicture', 4],
+  );
+  // The number takes the place of the count of frames, of which there are none.
+  const records = calls.find(([name]) => name === 'change')[1].slice();
+  assert.equal(records.length, 2 * HEAD + FRAME);
+  const view = new DataView(records.buffer);
+  for (const [at, picture] of [[0, 0], [HEAD, 65_535]]) {
+    assert.equal(view.getUint32(at + 4, true) & (1 << 16), 1 << 16);
+    assert.equal(view.getUint32(at + 26 * 4, true), picture);
+  }
+  assert.equal(view.getUint32(2 * HEAD, true), 7, 'its cliff follows');
+  world.setGroundPicture(0, { texture, tile: [48, 24] });
+  assert.deepEqual(
+    submit(1).map(([name]) => name),
+    ['setGroundPicture', 'setCamera', 'submit'],
+  );
+  world.update(1, { picture: undefined, texture });
+  assert.equal(new DataView(submit(2).at(-2)[1].slice().buffer).getUint32(4, true) & (1 << 16), 0);
+});
+
+test('wrong ground pictures are refused before they are staged', () => {
+  const { world, submit } = subject();
+  submit(0);
+  const picture = { texture, tile: [96, 48] };
+  const ground = { id: 1, tile: [1, 2], anchor: 'ground', picture: 3 };
+  for (const wrong of [
+    () => world.setGroundPicture(-1, picture),
+    () => world.setGroundPicture(65_536, null),
+    () => world.setGroundPicture(1.5, picture),
+    () => world.setGroundPicture(1, { ...picture, tile: [96] }),
+    () => world.setGroundPicture(1, { ...picture, tile: [0, 48] }),
+    () => world.setGroundPicture(1, { ...picture, tile: [96, 47.5] }),
+    () => world.setGroundPicture(1, { ...picture, tint: [1, 1] }),
+    () => world.setGroundPicture(1, { ...picture, mirrored: 1 }),
+    () => world.setGroundPicture(1, { ...picture, frame: { x: 0, y: 0, width: 0, height: 1 } }),
+    () => world.put({ ...ground, picture: 65_536 }),
+    () => world.put({ ...ground, picture: null }),
+    () => world.put({ ...ground, anchor: 'standing' }),
+    () => world.put({ ...ground, texture }),
+    () => world.put({ ...ground, animation: { frames: [{ texture }] } }),
+    () => world.put({ ...ground, frame: { x: 0, y: 0, width: 1, height: 1 } }),
+    () => world.put({ ...ground, pivot: [1, 1] }),
+  ]) {
+    refused(wrong);
+  }
+  assert.equal(world.size, 0);
+  assert.deepEqual(
+    submit(1).map(([name]) => name),
+    ['setCamera', 'submit'],
+  );
+});
+
+test('art that is not there is refused before it is staged', () => {
+  const { world } = subject();
+  world.put(tree(1));
+  for (const none of [null, 0, '', Number.NaN]) {
+    for (const art of [{ texture: none }, { texture: undefined, animation: none }]) {
+      assert.throws(() => world.put(tree(2, art)));
+      assert.throws(() => world.update(1, art));
+    }
+  }
+  assert.equal(world.size, 1);
+  assert.equal(world.get(1).texture, texture);
 });
 
 test('a contact shadow has a default size and strength', () => {

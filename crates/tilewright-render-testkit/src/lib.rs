@@ -12,6 +12,9 @@ mod effects;
 mod figure_worlds;
 #[cfg(test)]
 mod ground_first;
+#[cfg(test)]
+mod ground_picture_tests;
+mod ground_pictures;
 mod hidden_line;
 mod large_art;
 mod large_seams;
@@ -41,12 +44,16 @@ pub use atlas::{
     atlas_scene, character_sheet,
 };
 pub use corpus::corpus_maximum_rgba_channel_difference;
-pub use cover::{CoverView, cover_probe_digest, cover_provider, cover_world_scene, with_cover};
+pub use cover::{
+    CoverView, cover_frames_scene, cover_land_scene, cover_probe_digest, cover_provider,
+    cover_relief_scene, cover_textures, cover_world_scene, with_cover,
+};
 pub use crowd::{
     CROWD_ATLAS_ID, CROWD_FRAME, CROWD_LAYER_IDS, CROWD_SHEET, CROWD_TILE, CROWD_TILES_ID, Crowd,
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
 };
 pub use effects::{effects_world_scene, moving_effects_world_scene};
+pub use ground_pictures::{lit_pictures_world_scene, pictures_world_scene};
 pub use hidden_line::{NamedScenes, hidden_line_scenes, hidden_line_world_scene};
 pub use large_art::large_art_world_scene;
 pub use large_seams::{SeamCase, seam_cases};
@@ -103,18 +110,13 @@ use tilewright_scene::{
     TextureRect, Viewport,
 };
 
-/// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
-/// glow colour (4) and glow radius (2) as `f32`, a `u32` of flags, the
-/// texture frame as four `u16`, and physical/UV rectangles as eight `f32`.
-pub const VERTEX_BYTES: u64 = 112;
+/// Bytes the shared WGPU renderer keeps of each quad for a frame: 16 texels of
+/// four numbers of 32 bits.
+pub const QUAD_BYTES: u64 = 256;
 
-/// Bytes of light the shared WGPU vertex layout adds in scenes with light.
-pub const LIGHT_VERTEX_BYTES: u64 = 24;
-
-/// Bytes the shared WGPU vertex layout adds for each corner of a quad with a
-/// relief map: three ways of four `i16` and the map's origin as two `u16`. In
-/// a scene with such a quad, all quads take light bytes too.
-pub const RELIEF_VERTEX_BYTES: u64 = 28;
+/// Bytes it keeps besides of each quad with a relief map: three ways of four
+/// `i16` for each corner, and the map's origin.
+pub const RELIEF_BYTES: u64 = 128;
 /// The decoded textures of one scene, loaded when first asked for.
 pub(crate) struct Images<'a> {
     resources: &'a dyn ResourceProvider,
@@ -447,14 +449,8 @@ impl Renderer for ReferenceRenderer {
         output.metrics.vertex_count = (request.scene.quads().len() as u64) * 6;
         let quads = request.scene.quads();
         let bent = quads.iter().filter(|quad| quad.relief.is_some()).count() as u64;
-        let light_bytes = if request.scene.light().is_some() || bent > 0 {
-            LIGHT_VERTEX_BYTES
-        } else {
-            0
-        };
-        output.metrics.vertex_allocation_bytes = output.metrics.vertex_count
-            * (VERTEX_BYTES + light_bytes)
-            + bent * 6 * RELIEF_VERTEX_BYTES
+        output.metrics.vertex_allocation_bytes = quads.len() as u64 * QUAD_BYTES
+            + bent * RELIEF_BYTES
             + request.scene.particles().len() as u64 * PARTICLE_BYTES;
         output.metrics.target_allocation_bytes = (pixel_count as u64) * 11 + smooth.allocated();
         output.validate()?;

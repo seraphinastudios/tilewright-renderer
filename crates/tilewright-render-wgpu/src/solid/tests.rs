@@ -5,7 +5,7 @@
 #![allow(clippy::manual_assert_eq)]
 
 use super::{Frame, Instance, POINT_BYTES, SolidPasses, new_frame, shelf::Shelf};
-use crate::WgpuRenderer;
+use crate::{WgpuRenderer, tests::open_renderer};
 use bytemuck::bytes_of;
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
@@ -36,7 +36,7 @@ impl Beside {
     /// `None` without a card.
     fn new() -> Option<Self> {
         let target = offscreen_target(SIZE[0], SIZE[1]);
-        let Ok(card) = WgpuRenderer::new(target) else {
+        let Ok(card) = open_renderer(target) else {
             eprintln!("skipping solid worlds: no supported adapter");
             return None;
         };
@@ -274,7 +274,7 @@ fn tall_sprites_are_right_when_seen_almost_level() {
 
 #[test]
 fn the_interface_gets_what_a_solid_world_leaves_of_the_memory() {
-    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+    let Ok(mut card) = open_renderer(offscreen_target(SIZE[0], SIZE[1])) else {
         eprintln!("skipping memory: no supported adapter");
         return;
     };
@@ -471,7 +471,7 @@ fn corners_of(
 
 #[test]
 fn corners_are_those_of_the_reference_bit_by_bit() {
-    let Ok(card) = WgpuRenderer::new(offscreen_target(16, 16)) else {
+    let Ok(card) = open_renderer(offscreen_target(16, 16)) else {
         eprintln!("skipping corners: no supported adapter");
         return;
     };
@@ -708,7 +708,7 @@ fn what_the_reference_refuses_the_card_refuses_too() {
 
 #[test]
 fn only_what_changes_is_sent() {
-    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+    let Ok(mut card) = open_renderer(offscreen_target(SIZE[0], SIZE[1])) else {
         eprintln!("skipping what is sent: no supported adapter");
         return;
     };
@@ -747,7 +747,7 @@ fn only_what_changes_is_sent() {
 /// window is hidden would pile up.
 #[test]
 fn a_frame_that_is_not_drawn_works_out_no_poses() {
-    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+    let Ok(mut card) = open_renderer(offscreen_target(SIZE[0], SIZE[1])) else {
         eprintln!("skipping frames that are not drawn: no supported adapter");
         return;
     };
@@ -846,7 +846,7 @@ fn a_body_without_shapes_shows_nothing_but_its_pieces() {
 
 #[test]
 fn a_world_with_too_many_points_is_refused_before_anything_is_drawn() {
-    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+    let Ok(mut card) = open_renderer(offscreen_target(SIZE[0], SIZE[1])) else {
         eprintln!("skipping too many points: no supported adapter");
         return;
     };
@@ -935,7 +935,7 @@ fn a_solid_world_is_finished_under_the_interface() {
 
 #[test]
 fn painted_and_solid_worlds_take_turns() {
-    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+    let Ok(mut card) = open_renderer(offscreen_target(SIZE[0], SIZE[1])) else {
         eprintln!("skipping turns: no supported adapter");
         return;
     };
@@ -986,7 +986,7 @@ fn painted_and_solid_worlds_take_turns() {
 
 #[test]
 fn a_solid_world_comes_back_after_a_lost_card() {
-    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+    let Ok(mut card) = open_renderer(offscreen_target(SIZE[0], SIZE[1])) else {
         eprintln!("skipping a lost card: no supported adapter");
         return;
     };
@@ -998,6 +998,6 @@ fn a_solid_world_comes_back_after_a_lost_card() {
     let before = card.render(request.clone()).unwrap();
     card.device.destroy();
     assert_eq!(card.render(request.clone()), Err(Error::DeviceLost));
-    let mut card = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])).unwrap();
+    let mut card = open_renderer(offscreen_target(SIZE[0], SIZE[1])).unwrap();
     assert!(card.render(request).unwrap().solid == before.solid);
 }

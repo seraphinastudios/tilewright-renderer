@@ -8,19 +8,19 @@
 use crate::{FakeResourceProvider, digest_of, relief::envelope, world::compiled};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_resources::{
-    Error as ResourceError, Rgba8Image, cover_cell, cover_here, cover_pattern, cover_quad_rgba8,
-    cover_rows, covered,
+    Error as ResourceError, HeightRelief, Rgba8Image, cover_cell, cover_here, cover_pattern,
+    cover_quad_rgba8, cover_rows, covered, relief_from_heights,
 };
 use tilewright_render_world::{
     AmbientField, Anchor, BlockShape, Camera, HeightField, Light, Lighting, Material, ObjectFace,
-    Projection, Shape, ShapeArt, ShapePlace, TextureRef, WallShape, WallSide, WorldObject,
+    Opening, Projection, Shape, ShapeArt, ShapePlace, TextureRef, WallShape, WallSide, WorldObject,
     shape_faces,
 };
 use tilewright_scene::{
     COVER_AREAS, COVER_CELL_STEPS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook,
     CoverTile, CoverWay, Digest256, Error, Layer, LightField, Quad, QuadCover, QuadLight,
-    ResourceId, Sampling, SceneBundle, SceneCover, SceneLimits, SceneTables, SemanticId,
-    TextureRect,
+    QuadRelief, ResourceId, Sampling, SceneBundle, SceneCover, SceneLimits, SceneTables,
+    SemanticId, TextureRect,
 };
 
 const FIRST_ART: u64 = 501;
@@ -82,6 +82,17 @@ impl CoverView {
             zoom: 1.0,
             night: false,
             amounts,
+        }
+    }
+
+    /// The picture of the corpus: the middle of the village by night, with a thin
+    /// layer in the west and a closed one in the east.
+    #[must_use]
+    pub const fn corpus() -> Self {
+        Self {
+            zoom: 1.5,
+            night: true,
+            ..Self::new(400, 288, Some([Self::THIN, Self::CLOSED]))
         }
     }
 }
@@ -224,7 +235,45 @@ pub fn cover_provider() -> Result<Arc<FakeResourceProvider>, ResourceError> {
     for (id, (_, _, bytes)) in (FIRST_ART..).zip(arts()) {
         provider.insert(ResourceId(id), 1, bytes)?;
     }
+    provider.insert(MAP, 1, bumps()?)?;
     Ok(provider)
+}
+
+/// The village's art: the name, identity, size and digest of each.
+#[must_use]
+pub fn cover_textures() -> Vec<(&'static str, ResourceId, [u32; 2], Digest256)> {
+    let names = [
+        "cover-roof-red-tiles",
+        "cover-roof-grey-tiles",
+        "cover-roof-brown-tiles",
+        "cover-roof-shingles",
+        "cover-roof-straw",
+        "cover-blocks",
+        "cover-paving",
+        "cover-sand",
+        "cover-grass",
+    ];
+    let arts = names.into_iter().zip((FIRST_ART..).zip(arts()));
+    arts.map(|(name, (id, (width, height, bytes)))| {
+        (name, ResourceId(id), [width, height], digest_of(&bytes))
+    })
+    .collect()
+}
+
+/// The relief map for [`cover_relief_scene`].
+const MAP: ResourceId = ResourceId(FIRST_ART + ARTS as u64);
+
+/// A map of 64 × 48 texels with a round bump in every square of 8.
+fn bumps() -> Result<Vec<u8>, ResourceError> {
+    let texels = (0..48_u8).flat_map(|y| (0..64_u8).map(move |x| [x, y]));
+    let heights: Vec<f32> = texels
+        .map(|at| {
+            let [x, y] = at.map(|at| f32::from(at % 8) - 3.5);
+            (4.0 - x.mul_add(x, y * y) / 6.0).max(0.0)
+        })
+        .collect();
+    let map = relief_from_heights(&heights, 64, 48, HeightRelief::default())?;
+    Ok(Rgba8Image::envelope(&map))
 }
 
 /// An object and, for each of its faces, what can lie there.
@@ -326,7 +375,10 @@ fn face_cover(face: &ObjectFace, kind: u8) -> QuadCover {
     } else {
         CoverWay::Falling
     };
-    quad_cover(kind, if face.wall_top { GROUND } else { ABOVE }, way)
+    // A sill takes the light in front of its wall, but lies on its own tile.
+    let front = face.light_tile.map(|away| away > 0);
+    let of_wall = face.wall_top || front != [false; 2];
+    quad_cover(kind, if of_wall { GROUND } else { ABOVE }, way).behind(front)
 }
 
 const HOUSES: [[i64; 2]; ROOFS] = [[1, 1], [6, 1], [11, 1], [1, 6], [6, 6]];
@@ -399,9 +451,22 @@ fn village(projection: Projection) -> Result<Vec<Built>, Error> {
             builder.shape(tile, wall, KIND_STONE)?;
         }
     }
-    // A garden wall, and steps and a slope of stone.
+    // A garden wall with a window, and steps and a slope of stone.
+    let window = Opening {
+        span: [0.15, 0.85],
+        heights: [9.0, 21.0],
+        arch: 0.0,
+        depth: 0.2,
+        panes: Vec::new(),
+        frame: None,
+    };
     for x in 1..4 {
-        let wall = wall(WallSide::Solid, WallSide::Open, stone);
+        let south = if x == 2 {
+            WallSide::Opening(Box::new(window.clone()))
+        } else {
+            WallSide::Solid
+        };
+        let wall = wall(south, WallSide::Open, stone);
         builder.shape([x, 9], wall, KIND_STONE)?;
     }
     let slabs = (stone, KIND_STONE);
@@ -575,6 +640,143 @@ pub fn cover_world_scene(view: &CoverView) -> Result<SceneBundle, Error> {
     with_cover(&scene, cover, covers)
 }
 
+/// The village with every second quad in relief.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn cover_relief_scene(view: &CoverView) -> Result<SceneBundle, Error> {
+    let scene = cover_world_scene(view)?;
+    let relief = QuadRelief {
+        resource_id: MAP,
+        resource_revision: 1,
+        resource_digest: digest_of(&bumps().map_err(|_| Error::InvalidValue)?),
+        origin: [3, 5],
+        ways: [[
+            [-0.5, 0.25, 1.0, 1.0],
+            [0.0, 0.5, 0.5, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+        ]; 4],
+    };
+    let tables = SceneTables {
+        light: scene.light().cloned(),
+        reliefs: vec![relief],
+        lines: scene.lines().to_vec(),
+        cover: scene.cover().cloned(),
+    };
+    let quads = scene.quads().iter().enumerate();
+    let quads = quads.map(|(index, quad)| Quad {
+        relief: (index % 2 == 0 && !quad.spot).then_some(0),
+        ..*quad
+    });
+    rebuilt(&scene, tables, quads)
+}
+
+/// One surface that fills the target and lies on the last tile of a layer of
+/// land, which holds something else on every other tile and layer.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds, or a
+/// layer that the land has not.
+pub fn cover_land_scene(
+    [width, height]: [u16; 2],
+    [across, down]: [u16; 2],
+    layers: u32,
+    layer: u8,
+) -> Result<SceneBundle, Error> {
+    let half = CoverAmount {
+        least: 60,
+        most: 150,
+    };
+    let view = CoverView::new(u32::from(width), u32::from(height), Some([half; 2]));
+    let village = cover_world_scene(&view)?;
+    let (Some(first), Some(cover)) = (village.quads().first(), village.cover()) else {
+        return Err(Error::InvalidValue);
+    };
+    let tiles = u32::from(across) * u32::from(down);
+    let byte = |tile: u32, set: i32| {
+        let tile = i32::try_from(tile).unwrap_or(i32::MAX);
+        u8::try_from(chance(tile, set, 30)).unwrap_or(u8::MAX)
+    };
+    let all = (0..tiles * layers).map(|tile| CoverTile {
+        areas: [byte(tile, 0) % 8, byte(tile, 1) % 8],
+        second: [2, 3, 4, 5].map(|set| byte(tile, set)),
+        place: [6, 7, 8, 9].map(|set| byte(tile, set)),
+        open: [10, 11, 12, 13].map(|set| byte(tile, set) | 128),
+    });
+    let land = CoverLand::new(across.into(), down.into(), layers, all.collect())?;
+    let light = vec![[32_767, 32_767, 32_767, 0]; tiles as usize * 8];
+    let light = LightField::new(across.into(), down.into(), 1, 2, light)?;
+    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let [right, bottom] = [across, down].map(f32::from);
+    let quad = Quad {
+        frame: None,
+        positions: corners.map(|[x, y]| [x * f32::from(width), y * f32::from(height)]),
+        uvs: corners,
+        light: Some(QuadLight {
+            level: 0,
+            tiles: [across - 1, down - 1, across, down],
+            at: corners.map(|[x, y]| [right - 1.0 + x, bottom - 1.0 + y, 0.0]),
+            cover: quad_cover(KIND_STONE, layer, CoverWay::Round),
+        }),
+        ..*first
+    };
+    let tables = SceneTables {
+        light: Some(Arc::new(light)),
+        cover: Some(Arc::new(SceneCover {
+            land: Arc::new(land),
+            amounts: [half; COVER_AREAS],
+            ..cover.as_ref().clone()
+        })),
+        ..SceneTables::default()
+    };
+    rebuilt(&village, tables, [quad])
+}
+
+/// Squares of 20 pixels side by side, up to 24 in a row, that show frames of one
+/// roof. The frames are of many sizes and overlap, and each has rows of its own.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn cover_frames_scene([width, height]: [u16; 2], count: u16) -> Result<SceneBundle, Error> {
+    let amounts = Some([CoverView::THIN; 2]);
+    let view = CoverView::new(u32::from(width), u32::from(height), amounts);
+    let village = cover_world_scene(&view)?;
+    let on_roof = |quad: &&Quad| {
+        let light = quad.light.filter(|light| light.cover.kind().is_some());
+        light.is_some() && (FIRST_ART..FIRST_ART + ROOFS as u64).contains(&quad.resource_id.0)
+    };
+    let first = village.quads().iter().find(on_roof);
+    let first = first.ok_or(Error::InvalidValue)?;
+    let quads = (0..count).map(|index| {
+        let [x, y] = [index % 24, index / 24].map(|at| f32::from(at) * 20.0);
+        let below = |end: u32, set| {
+            let chance = chance(index.into(), set, 40);
+            u32::try_from(chance).unwrap_or(0) * end / 256
+        };
+        let [left, top] = [below(20, 0), below(14, 1)];
+        let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        Quad {
+            frame: Some(TextureRect {
+                x: left,
+                y: top,
+                width: 48 - left - below(20, 2),
+                height: 32 - top - below(14, 3),
+            }),
+            positions: corners.map(|[right, down]| [x + right * 20.0, y + down * 20.0]),
+            uvs: corners,
+            painter_order: index.into(),
+            semantic_id: SemanticId(u32::from(index) + 1),
+            ..*first
+        }
+    });
+    let tables = SceneTables {
+        light: village.light().cloned(),
+        cover: village.cover().cloned(),
+        ..SceneTables::default()
+    };
+    rebuilt(&village, tables, quads)
+}
+
 /// The scene with a cover, and with what `kind` says on each quad that takes
 /// light. It keeps no bloom, vignette or grade.
 ///
@@ -598,6 +800,15 @@ pub fn with_cover(
         }),
         ..*quad
     });
+    rebuilt(scene, tables, quads)
+}
+
+/// Other quads and tables for a scene.
+fn rebuilt(
+    scene: &SceneBundle,
+    tables: SceneTables,
+    quads: impl IntoIterator<Item = Quad>,
+) -> Result<SceneBundle, Error> {
     SceneBundle::from_tables(
         scene.revision(),
         scene.clock_millis(),

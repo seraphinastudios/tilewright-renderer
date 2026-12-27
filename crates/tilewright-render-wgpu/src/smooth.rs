@@ -209,6 +209,7 @@ fn create_target(
 mod tests {
     use super::{can_smooth, target_extent};
     use crate::WgpuRenderer;
+    use crate::tests::open_renderer;
     use std::sync::Arc;
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
@@ -230,7 +231,7 @@ mod tests {
 
     fn renderer(scene: &SceneBundle) -> Option<WgpuRenderer> {
         let viewport = scene.viewport();
-        let renderer = WgpuRenderer::new(offscreen_target(viewport.width, viewport.height));
+        let renderer = open_renderer(offscreen_target(viewport.width, viewport.height));
         if renderer.is_err() {
             eprintln!("skipping GPU comparison: no supported adapter");
         }

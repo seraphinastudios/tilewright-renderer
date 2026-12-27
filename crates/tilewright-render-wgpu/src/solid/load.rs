@@ -434,7 +434,7 @@ mod tests {
         use tilewright_render_testkit::{
             SolidCase, SolidCases, SolidStreet, offscreen_target, solid_scene,
         };
-        let new = || crate::WgpuRenderer::new(offscreen_target(240, 160));
+        let new = || crate::tests::open_renderer(offscreen_target(240, 160));
         let Ok(mut card) = new() else {
             eprintln!("skipping worlds in turn: no supported adapter");
             return;

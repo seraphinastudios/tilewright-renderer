@@ -4,9 +4,9 @@
 // Headless Chromium smoke tests: the corpus atlas scene, built with the
 // TypeScript API, and world views kept in the renderer, rendered with WebGPU
 // and with WebGL2, against the CPU reference; the page helpers; lost WebGL2
-// contexts; traps; the poses of models; and solid worlds. Both backends are required:
+// contexts; traps; the poses of models; solid worlds; and cover. Both backends are required:
 // set TILEWRIGHT_REQUIRE_WEBGPU=0 to skip, rather than fail, WebGPU where the
-// browser offers no adapter. The last three need a full bundle built with
+// browser offers no adapter. The last four need a full bundle built with
 // TILEWRIGHT_WEB_TEST_HOOKS=1, as tools/validate-web.sh builds it; with that
 // variable set they fail rather than skip without the hooks.
 
@@ -143,7 +143,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       return;
     }
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
-    const { iso, flat, changed, resized, levels, open, terrain, surfaces, cut } = result;
+    const { iso, flat, changed, resized, levels, open, terrain, surfaces, pictures, cut } = result;
     const { effects, art } = result;
     const { lit, storeys, sky, skyless, contact, water, lake, relit, unlit } = result;
     const { bloom, dull, covered, badBloom } = result;
@@ -178,6 +178,17 @@ for (const backend of ['webgl2', 'webgpu']) {
     const [apart, linked] = result.joined.map(({ cracks }) => cracks);
     assert.ok(apart > 0 && linked === 0, `${apart} pixels open without links, ${linked} with them`);
     assert.deepEqual(surfaces.digests, corpusCase('world-surfaces').digests);
+    // So is ground that shows parts of larger pictures.
+    assert.deepEqual(pictures.digests, corpusCase('world-ground-pictures').digests);
+    const { flat: flatPictures } = pictures;
+    assert.ok(flatPictures.rgbaDifference <= 1, `RGBA differs by ${flatPictures.rgbaDifference}`);
+    assert.ok(flatPictures.semanticEqual && flatPictures.depthEqual && flatPictures.coverageEqual);
+    assert.equal(pictures.picks.wrong, 0);
+    assert.ok(pictures.picks.ground > 100);
+    assert.notEqual(pictures.changed.digests.rgba8, pictures.digests.rgba8);
+    assert.equal(pictures.changed.digests.semantic_u32le, pictures.digests.semantic_u32le);
+    assert.deepEqual(pictures.refused, ['invalid-world', 'invalid-world', 'invalid-world']);
+    assert.deepEqual(pictures.kept, pictures.changed.digests);
     // The same particles as in native code, to the bit.
     assert.deepEqual(effects.digests, corpusCase('world-effects').digests);
     assert.equal(effects.presented, true);
@@ -338,9 +349,9 @@ for (const backend of ['webgl2', 'webgpu']) {
     }
     // Shadows and slope light change across this road, so a neighbouring texel
     // can come out in a colour of its own.
-    for (const [name, road] of Object.entries({ surfaces, effects, art })) {
+    for (const [name, road] of Object.entries({ surfaces, pictures, changedPictures: pictures.changed, effects, art })) {
       assert.ok(road.semanticEqual && road.depthEqual && road.coverageEqual, name);
-      context.diagnostic(`${name}: ${road.unmatched} pixels match nothing near them`);
+      context.diagnostic(`${name}: ${road.unmatched} of ${road.shifted} pixels match nothing near them`);
       assert.ok(road.unmatched <= 32, `${name}: ${road.unmatched} pixels`);
     }
     // Only bent ground may shift by a texel, and only where a sample lies
@@ -548,5 +559,38 @@ for (const backend of ['webgl2', 'webgpu']) {
     assert.equal(people.bytes, 340 * 44 + people.poses * 1_536 * 16);
     assert.deepEqual(again, { bytes: 340 * 44, poses: 0 });
     assert.equal(result.afterLoss, 0);
+  });
+
+  test(`${backend} draws what lies on surfaces like the CPU reference`, TIMEOUT, async (context) => {
+    const { result, messages } = await visit(`cover.html?backend=${backend}`, 'coverResult');
+    if (result.hooks === false) {
+      assert.notEqual(process.env.TILEWRIGHT_WEB_TEST_HOOKS, '1', 'the full bundle has no test hooks');
+      context.skip('the full bundle has no test hooks; build it with TILEWRIGHT_WEB_TEST_HOOKS=1');
+      return;
+    }
+    if (result.unavailable && backend === 'webgpu' && process.env.TILEWRIGHT_REQUIRE_WEBGPU === '0') {
+      context.skip(`no WebGPU adapter: ${result.error}`);
+      return;
+    }
+    assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
+    assert.equal(result.backend, backend);
+    for (const [name, found] of Object.entries(result.pictures)) {
+      context.diagnostic(`${name}: ${JSON.stringify(found)}`);
+    }
+    for (const [name, found] of Object.entries(result.pictures)) {
+      assert.ok(found.planes, `${name}: a plane differs`);
+      // Of roofs with rows, SwiftShader now and then picks a neighbour of the same colour,
+      // which only shows once something lies there.
+      if (found.beside) {
+        assert.ok(found.own <= 12, `${name}: ${JSON.stringify(found)}`);
+      }
+    }
+    // Land on which nothing lies shows nothing, and all else shows something.
+    const { bare, ...lies } = result.lies;
+    assert.equal(bare, 0);
+    assert.ok(Object.values(lies).every((count) => count > 10_000), JSON.stringify(lies));
+    // While more falls, 16 bytes a frame, and nothing at rest.
+    assert.deepEqual(result.uploads, { rest: 0, more: 16, moreAgain: 16, same: 0, none: 0 });
+    assert.equal(result.again, 0);
   });
 }

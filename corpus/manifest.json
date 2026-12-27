@@ -121,6 +121,32 @@
       "notice": "Original procedural fixture generated from constants; no game or third-party art."
     },
     {
+      "name": "world-turf",
+      "resource_id": 107,
+      "revision": 1,
+      "width": 384,
+      "height": 192,
+      "sha256": "e4baf3f4391c6671e579db4e858c6391476b2b936e626142e21728090fd4cac8",
+      "source": "tilewright-render-testkit src/world.rs turf",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Grass over 4 x 4 isometric tiles of 96 x 48 texels: tufts and slanted lines that run on across its edges, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "world-paving",
+      "resource_id": 108,
+      "revision": 1,
+      "width": 96,
+      "height": 48,
+      "sha256": "867c37119b8ca2dad6ee9f121b6c987370983fa4dec62718a2b4cc1d7153f921",
+      "source": "tilewright-render-testkit src/world.rs paving",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Slabs with joints along the sides of 2 x 2 isometric tiles of 48 x 24 texels, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
       "name": "atlas-character-sheet",
       "resource_id": 201,
       "revision": 1,
@@ -157,6 +183,123 @@
       "author": "Seraphina Studios",
       "license": "MIT",
       "transformation": "The heights of the same wall and knob, with a level border, turned into a relief map by relief_from_heights.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-roof-red-tiles",
+      "resource_id": 501,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "e893e1a853706c6428319370c1b843e5e40b65ccd12b77b976c5b23d63c3f518",
+      "source": "tilewright-render-testkit src/cover.rs tiled",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Red roof tiles in rows of 8 texels, each row half a tile on, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-roof-grey-tiles",
+      "resource_id": 502,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "f30dbf122bc2c2df98c6af1c478ad7ece1a83fef19861d681bbb02e9337e9a4e",
+      "source": "tilewright-render-testkit src/cover.rs tiled",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "The same rows of tiles in grey.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-roof-brown-tiles",
+      "resource_id": 503,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "c0aa3fba6b189788f8b11a56cb92dd0813590eb322af4028d3bffd76c19a222f",
+      "source": "tilewright-render-testkit src/cover.rs tiled",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "The same rows of tiles in brown.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-roof-shingles",
+      "resource_id": 504,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "77da547d2dfbf0bdae8aa18afcd9afa082ea19c5d50c45ae1e24b82c4ee84939",
+      "source": "tilewright-render-testkit src/cover.rs shingled",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Rows of wooden shingles of uneven width and length, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-roof-straw",
+      "resource_id": 505,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "f81f54fce4623d3eda70df79e534b1b92644dcf46a3b903a4cd37d85b8300244",
+      "source": "tilewright-render-testkit src/cover.rs thatched",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Straw in soft rows of 16 texels with ragged ends, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-blocks",
+      "resource_id": 506,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "46acbb86f64624e79fbccfdf3a56ef68962cd91dffd6ad25b49d89beec3d6af4",
+      "source": "tilewright-render-testkit src/cover.rs blocks",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Stone blocks of 12 x 8 texels in a running bond with dark joints, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-paving",
+      "resource_id": 507,
+      "revision": 1,
+      "width": 48,
+      "height": 23,
+      "sha256": "e88b3e9a704c8fb53d3d3a1bd1b951a6ba117bdf68a37454c61c0c2503db613e",
+      "source": "tilewright-render-testkit src/cover.rs ground",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "A tile of ground of rows of slabs with dark joints, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-sand",
+      "resource_id": 508,
+      "revision": 1,
+      "width": 48,
+      "height": 23,
+      "sha256": "32bba14cd5820a0cbc5664c6e2aa6eff84d9caab4be8b1f15e708ec7134517e0",
+      "source": "tilewright-render-testkit src/cover.rs ground",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "A tile of sandy ground, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-grass",
+      "resource_id": 509,
+      "revision": 1,
+      "width": 48,
+      "height": 23,
+      "sha256": "be1ddebdc16d4f9e1cb25a1c1fb37ea02991fb27bd5209e23d7b1b3df613fdf7",
+      "source": "tilewright-render-testkit src/cover.rs ground",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "A tile of grass with darker blades, computed per texel.",
       "notice": "Original procedural fixture generated from constants; no game or third-party art."
     },
     {
@@ -199,7 +342,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16,
         "vertex_count": 18,
-        "vertex_allocation_bytes": 2016,
+        "vertex_allocation_bytes": 768,
         "target_allocation_bytes": 2816
       },
       "digests": {
@@ -221,7 +364,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16,
         "vertex_count": 18,
-        "vertex_allocation_bytes": 2016,
+        "vertex_allocation_bytes": 768,
         "target_allocation_bytes": 5797
       },
       "digests": {
@@ -243,7 +386,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16,
         "vertex_count": 66,
-        "vertex_allocation_bytes": 7392,
+        "vertex_allocation_bytes": 2816,
         "target_allocation_bytes": 25344
       },
       "digests": {
@@ -265,7 +408,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16,
         "vertex_count": 6144,
-        "vertex_allocation_bytes": 688128,
+        "vertex_allocation_bytes": 262144,
         "target_allocation_bytes": 180224
       },
       "digests": {
@@ -287,7 +430,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 3030,
-        "vertex_allocation_bytes": 339360,
+        "vertex_allocation_bytes": 129280,
         "target_allocation_bytes": 270336
       },
       "digests": {
@@ -309,7 +452,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 5008,
         "vertex_count": 168,
-        "vertex_allocation_bytes": 18816,
+        "vertex_allocation_bytes": 7168,
         "target_allocation_bytes": 67584
       },
       "digests": {
@@ -331,7 +474,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 11392,
         "vertex_count": 366,
-        "vertex_allocation_bytes": 40992,
+        "vertex_allocation_bytes": 15616,
         "target_allocation_bytes": 394240
       },
       "digests": {
@@ -353,7 +496,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 8000,
         "vertex_count": 3468,
-        "vertex_allocation_bytes": 388416,
+        "vertex_allocation_bytes": 147968,
         "target_allocation_bytes": 473088
       },
       "digests": {
@@ -375,7 +518,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 2112,
-        "vertex_allocation_bytes": 236544,
+        "vertex_allocation_bytes": 90112,
         "target_allocation_bytes": 709632
       },
       "digests": {
@@ -397,7 +540,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 2112,
-        "vertex_allocation_bytes": 245760,
+        "vertex_allocation_bytes": 99328,
         "target_allocation_bytes": 709632
       },
       "digests": {
@@ -419,7 +562,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 2112,
-        "vertex_allocation_bytes": 239872,
+        "vertex_allocation_bytes": 93440,
         "target_allocation_bytes": 709632
       },
       "digests": {
@@ -441,7 +584,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 8000,
         "vertex_count": 612,
-        "vertex_allocation_bytes": 68544,
+        "vertex_allocation_bytes": 26112,
         "target_allocation_bytes": 788480
       },
       "digests": {
@@ -463,7 +606,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 606,
-        "vertex_allocation_bytes": 67872,
+        "vertex_allocation_bytes": 25856,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -485,7 +628,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -507,7 +650,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -529,7 +672,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -551,7 +694,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 3054,
-        "vertex_allocation_bytes": 342048,
+        "vertex_allocation_bytes": 130304,
         "target_allocation_bytes": 270336
       },
       "digests": {
@@ -573,7 +716,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 532950
       },
       "digests": {
@@ -595,7 +738,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 3030,
-        "vertex_allocation_bytes": 339360,
+        "vertex_allocation_bytes": 129280,
         "target_allocation_bytes": 270336
       },
       "digests": {
@@ -617,7 +760,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -639,7 +782,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -661,7 +804,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 3582,
-        "vertex_allocation_bytes": 401184,
+        "vertex_allocation_bytes": 152832,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -683,7 +826,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 11392,
         "vertex_count": 426,
-        "vertex_allocation_bytes": 47712,
+        "vertex_allocation_bytes": 18176,
         "target_allocation_bytes": 394240
       },
       "digests": {
@@ -705,7 +848,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 11392,
         "vertex_count": 414,
-        "vertex_allocation_bytes": 46368,
+        "vertex_allocation_bytes": 17664,
         "target_allocation_bytes": 394240
       },
       "digests": {
@@ -727,7 +870,7 @@
         "resource_requests": 5,
         "uploaded_bytes": 13440,
         "vertex_count": 564,
-        "vertex_allocation_bytes": 76704,
+        "vertex_allocation_bytes": 24064,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -749,7 +892,7 @@
         "resource_requests": 5,
         "uploaded_bytes": 13440,
         "vertex_count": 1560,
-        "vertex_allocation_bytes": 212160,
+        "vertex_allocation_bytes": 66560,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -771,7 +914,7 @@
         "resource_requests": 5,
         "uploaded_bytes": 13440,
         "vertex_count": 1560,
-        "vertex_allocation_bytes": 212160,
+        "vertex_allocation_bytes": 66560,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -779,6 +922,28 @@
         "semantic_u32le": "fbb52eebaccc53396c57c6146149c286d6d8a20b8562d048091e1fafaf636e99",
         "depth_i16le": "f48c02a364c1f948494a66cc5c66075bd276872bafa3bf1c6abc053d22282849",
         "coverage_u8": "eac2d71ad55a1c39c6cb343969db26231bf986c298597b4b39189f06fd70c47d"
+      }
+    },
+    {
+      "name": "world-ground-pictures",
+      "width": 256,
+      "height": 192,
+      "clock_millis": 2000,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 750000,
+        "quad_count": 755,
+        "resource_requests": 5,
+        "uploaded_bytes": 317328,
+        "vertex_count": 4530,
+        "vertex_allocation_bytes": 193280,
+        "target_allocation_bytes": 540672
+      },
+      "digests": {
+        "rgba8": "e0cd0b6ba60ce89b1f79567dc68b951c2c09ae7f61332121502f80a6d5d8830f",
+        "semantic_u32le": "c3b1ff1bdd26354aed0851571e6db2dd3a8d480d213350991fff3bbe0dbd6be6",
+        "depth_i16le": "dc5d3489ed52b784222f04e604f634c57d19fd7093632a25fcaa4bb559c42534",
+        "coverage_u8": "d684d71c324dece6b4707921a592ba6e5f9d329d831500fa9bde1e1df5da698b"
       }
     },
     {
@@ -793,7 +958,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16384,
         "vertex_count": 204,
-        "vertex_allocation_bytes": 22848,
+        "vertex_allocation_bytes": 8704,
         "target_allocation_bytes": 78848
       },
       "digests": {
@@ -815,7 +980,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16384,
         "vertex_count": 186,
-        "vertex_allocation_bytes": 29440,
+        "vertex_allocation_bytes": 16544,
         "target_allocation_bytes": 264000
       },
       "digests": {
@@ -837,7 +1002,7 @@
         "resource_requests": 2,
         "uploaded_bytes": 6656,
         "vertex_count": 60,
-        "vertex_allocation_bytes": 9672,
+        "vertex_allocation_bytes": 3712,
         "target_allocation_bytes": 270336
       },
       "digests": {
@@ -845,6 +1010,28 @@
         "semantic_u32le": "95dab34cc9daa914b4ea415bbcf094538e61c87bfdcc5b57df367b2b4b6de443",
         "depth_i16le": "08ed66ce9a7364cd03c5f564232ef5266676aea9d7476c9c01cf8f62bd88c4e7",
         "coverage_u8": "05a86ed90437ff7f13cbcc6020cc65aa220d944d0a01c92bb94d987b931f6041"
+      }
+    },
+    {
+      "name": "world-cover",
+      "width": 400,
+      "height": 288,
+      "clock_millis": 700,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 4000000,
+        "quad_count": 174,
+        "resource_requests": 7,
+        "uploaded_bytes": 42432,
+        "vertex_count": 1044,
+        "vertex_allocation_bytes": 44544,
+        "target_allocation_bytes": 1267200
+      },
+      "digests": {
+        "rgba8": "ed665688451647949296e725be2730964a515f4aa1c8d3a1895c26874c3650d0",
+        "semantic_u32le": "5cb87063b02c9df1e413241cc03cd69f4d628ac11cac42bed5f9f897169d1bbc",
+        "depth_i16le": "2a589ae1f2fa2a6328223ff195a29c9244bec633dca49139f6f231e1d79c0eb2",
+        "coverage_u8": "232b3c7c123b8981abf423a8b3b87bf44264694b88002b5402f18d29601dba47"
       }
     },
     {
@@ -859,7 +1046,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 525316,
         "vertex_count": 546,
-        "vertex_allocation_bytes": 61152,
+        "vertex_allocation_bytes": 23296,
         "target_allocation_bytes": 1056000
       },
       "digests": {
@@ -881,7 +1068,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 525316,
         "vertex_count": 546,
-        "vertex_allocation_bytes": 61152,
+        "vertex_allocation_bytes": 23296,
         "target_allocation_bytes": 1520640
       },
       "digests": {

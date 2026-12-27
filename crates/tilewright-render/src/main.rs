@@ -14,10 +14,11 @@ use tilewright_render_api::{
     BackendPreference, FrameOutput, RenderRequest, Renderer, TargetDescriptor, TargetKind,
 };
 use tilewright_render_testkit::{
-    ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
-    dense_scene, effects_world_scene, faces_world_scene, facing_world_scene, fog_world_scene,
-    grade_world_scene, hidden_line_world_scene, iso_world_scene, large_art_world_scene,
-    levels_world_scene, lit_world_scene, moving_effects_world_scene, particles_scene,
+    CoverView, ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene,
+    contact_world_scene, cover_provider, cover_world_scene, dense_scene, effects_world_scene,
+    faces_world_scene, facing_world_scene, fog_world_scene, grade_world_scene,
+    hidden_line_world_scene, iso_world_scene, large_art_world_scene, levels_world_scene,
+    lit_world_scene, moving_effects_world_scene, particles_scene, pictures_world_scene,
     pivot_world_scene, relief_provider, relief_scene, shapes_world_scene, shared_ui_provider,
     shared_ui_scene, show_through_world_scene, sky_world_scene, storey_cut_world_scene,
     storeys_world_scene, structural_scene, surfaces_world_scene, synthetic_provider,
@@ -202,7 +203,7 @@ type CorpusCase = (
 );
 
 #[allow(clippy::too_many_lines)] // A list.
-fn corpus_cases() -> [CorpusCase; 32] {
+fn corpus_cases() -> [CorpusCase; 34] {
     [
         (
             "overlap-square",
@@ -316,12 +317,22 @@ fn corpus_cases() -> [CorpusCase; 32] {
             world_provider(),
         ),
         (
+            "world-ground-pictures",
+            pictures_world_scene(256, 192),
+            world_provider(),
+        ),
+        (
             "atlas-layered-characters",
             atlas_scene(112, 64),
             atlas_provider(),
         ),
         ("particles", particles_scene(200, 120), atlas_provider()),
         ("relief-lamps", relief_scene(192, 128), relief_provider()),
+        (
+            "world-cover",
+            cover_world_scene(&CoverView::corpus()),
+            cover_provider(),
+        ),
         (
             "shared-ui-dpi-125",
             shared_ui_scene(400, 240),

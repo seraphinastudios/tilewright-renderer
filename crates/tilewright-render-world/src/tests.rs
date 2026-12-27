@@ -60,6 +60,7 @@ pub(crate) fn iso_view(objects: Vec<WorldObject>, heights: HeightField) -> World
         effects: std::collections::BTreeMap::new(),
         effect_style: crate::EffectStyle::default(),
         slope_light: crate::SlopeLight::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         objects,
     }
 }

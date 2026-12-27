@@ -163,16 +163,17 @@ them does not count. So it is if very wide ground or floors of very many tiles
 are among them, if a level or a further surface comes or goes, even one without
 any ground, if a level is raised, if a further surface gets its first ground or
 loses its last, on whatever tile, as art draws twice only under none, if heights
-change in a view from above, or if the projection, zoom, viewport size or one of
-the settings that the order follows changes. What an object cut into pieces
-counts towards the limits is kept until more than its looks change, or the
-floors that cut it, or the heights within two tiles of it on its own surface, or
-a level or surface comes, goes, is raised or gets its first ground or loses its
-last, or the stretch, slope light, ground ranks, projection, zoom or viewport
-size change, or light begins or ends. Heights that are sent again are compared
-tile by tile of the world, wherever the field that holds them begins
-(`differences.rs`). Objects count as listed in ascending semantic ID, so a scene
-never depends on the order of earlier updates.
+change in a view from above, if a ground picture is set, exchanged or removed,
+or if the projection, zoom, viewport size or one of the settings that the order
+follows changes. What an object cut into pieces counts towards the limits is
+kept until more than its looks change, or the floors that cut it, or the heights
+within two tiles of it on its own surface, or a level or surface comes, goes, is
+raised or gets its first ground or loses its last, or the stretch, slope light,
+ground ranks, ground pictures, projection, zoom or viewport size change, or
+light begins or ends. Heights that are sent again are compared tile by tile of
+the world, wherever the field that holds them begins (`differences.rs`). Objects
+count as listed in ascending semantic ID, so a scene never depends on the order
+of earlier updates.
 
 A camera on a whole pixel moves all it sees by whole pixels. For such a camera
 quads are made around their object's tile and then placed (`kept.rs`), by
@@ -185,7 +186,8 @@ it comes, goes or moves, or the sky begins, ends or gets another wall height.
 Heights elsewhere, other objects, the rest of the sky, lights, effects and the
 clock leave them alone; water and glows only get their new time. The projection,
 zoom, view size, stretch, slope light, smooth edges, light that begins or ends,
-and its fade height and facing drop them all. A frame begins to keep only so many
+and its fade height and facing drop them all. A ground picture that is exchanged
+drops those of the ground that shows it. A frame begins to keep only so many
 quads, so that one that is all new does not take much longer for it. The light
 field, the draw order and the checks of the scene are as for any camera. A camera
 between pixels has its quads made for that frame alone.
@@ -296,6 +298,45 @@ between pixels has its quads made for that frame alone.
   wider than twice the seam bleed, and tile coordinates and the camera centre
   stay within ±2⁴⁰; a view whose projected corners overflow is rejected rather
   than culled.
+- **Ground pictures.** Ground can show its part of one picture that lies over many
+  tiles, instead of art of its own: `WorldView::ground_pictures` holds such pictures by
+  number, and an object names one with `picture` (`pictures.rs`). The part follows from
+  the object's tile alone, so the pattern runs on over tiles, levels and surfaces
+  wherever their ground shows the same picture.
+  - *Place.* The picture is drawn as level ground looks on the screen. The back
+    corner of isometric tile (0, 0) lies at its top left corner, and tile (x, y)
+    starts `(x − y) · w/2` to the right of it and `(x + y) · h/2` below, where w × h
+    is one tile in the picture, both taken around the picture's size. Top-down tiles
+    step by w and h. Its size must be a whole number of tiles, or the view is
+    refused. A picture drawn at several pixels to an art pixel shows them where the
+    zoom does; it is not made smaller well, so exchange it for a smaller one below
+    that zoom. That sends no object again.
+  - *Shape.* A tile's art of its own ends in pixel steps and overlaps its
+    neighbours. A picture is cut exactly along the tile instead: one quad, whose
+    corners neighbours share down to the last bit, so that every pixel belongs to
+    one tile at any zoom, with smooth edges too. The corners move as the ground does,
+    1/16 pixel left and up, which keeps the middle of every pixel off the edges and,
+    at whole zooms, off the borders of texels. For bent ground, where a border can
+    still run through the middle of a row of pixels, the picture lies a few
+    thousandths of a texel further that way. Beside isometric art of its own, single
+    pixels between that art's steps and the picture's edge show what lies behind both,
+    unless ground with a picture lies under that art.
+  - *The picture's edge.* A diamond over the left or right edge of the picture
+    takes two quads, and so does one over its upper or lower edge. In a picture of
+    8 × 8 tiles one tile in eight does, 1.125 quads a tile. Quads never blend over that
+    edge with linear sampling, which a soft pattern can show as a fine line there.
+  - *Slopes.* A bent tile takes the same 4 × 4 mesh as other ground, 16 quads, or 20
+    where the picture's edge runs through it. It does not reach past its tile, as
+    neighbours meet exactly. The sides of cliff faces under ground with a picture reach
+    out to its edge or to the pixel edge where those of other ground end, whichever is
+    further, so faces of both kinds meet. A floor with a picture cuts art below it along
+    its edge.
+  - *Look.* A picture has a tint, whose factors go to 2 and which the slope light
+    multiplies up to that limit, and can be mirrored: one picture then serves
+    several kinds of ground, with lines that run two ways. The object's own tint,
+    greyscale, alpha, water, cliff, fog and light work as on other ground.
+  - *Kept worlds.* A new picture under a number makes only the quads of its own
+    ground anew.
 - **Slope light.** An optional light shades ground by how its slope faces it,
   as a brightness of each corner of its quads. Level ground keeps its
   brightness, slopes towards the light gain and slopes away lose, up to the
@@ -445,9 +486,13 @@ between pixels has its quads made for that frame alone.
     any with its last field, bit for bit what a fresh view gives. Tiles that
     fog shows as never seen are dark whatever light they get, so lamps do not
     look for ways there until they are seen. Light is only worked out
-    for the squares of 4 × 4 tiles that a quad takes light from: an isometric
+    for the tiles that a quad takes light from, and that of the ground, of
+    faces and of wall tops each only where one takes it: an isometric
     view shows about half the tiles of its rectangle, and upper levels mostly
-    a few roofs. The field has no other squares: light there is 0. A view
+    a few roofs. Light is 0 on all other tiles, and the field has no squares
+    without any that show. A tile that comes to show, with the camera or under
+    somebody who steps on it, is written in that same frame, and is dark
+    again once nothing shows it. The sky's light goes by whole squares. A view
     too wide for its samples uses fewer a tile, and past that lights only the
     tiles around the camera, giving the rest the light of the nearest edge. It
     holds at most 1,024 lights, of radius 32 or less, that reach 2,097,152
@@ -800,7 +845,9 @@ between pixels has its quads made for that frame alone.
   edge to stay closed. So does standing art meant to abut its neighbours, such
   as walls built from segments.
 - **Validation.** Every quad the objects and their double-draw repeats will
-  emit (16 for a bent or unevenly shaded isometric tile, 2 for a glowing
+  emit (16 for a bent or unevenly shaded isometric tile and 4 more where the edge
+  of its ground picture runs through it, 2 for a level or evenly sloping one there, 1
+  for each repeat of such a picture under a top-down footprint, 2 for a glowing
   object, 1 more for a contact shadow, up to 65 for a cliff face, 1 for each of an
   object's faces, at most 1,024, the most pieces that the strips of large art and
   cuts under floors may take, and all of an
@@ -830,13 +877,13 @@ Lighting and weather are not part of this version.
 
 ## Cost and memory
 
-CPU work is O(pixels + quads), GPU vertex generation is O(quads), and GPU
+CPU work is O(pixels + quads), making the quads' records is O(quads), and GPU
 readback is O(pixels). A completed frame owns 11 bytes per pixel across RGBA,
 semantic, depth, and coverage planes. The GPU path additionally owns a color
 target, private depth/stencil target, at most 255 bytes of readback row padding
-per row, and 672 bytes of transient vertices per quad (six 112-byte vertices). In a
-scene with a light field or a quad with relief, every quad takes 144 more for
-light, and each quad with relief another 168: 984 in all.
+per row, and three textures for quads' records. A frame sends 256 bytes per quad, with
+128 more for a quad with relief, in whole rows of 32 KiB; each of the three has room
+for that, rounded up to a power of two of rows.
 Checked arithmetic precedes every size-derived allocation. Offscreen
 targets/readback buffers are reused until resize; immutable textures are reused
 by ID/revision/digest with a hard 4,096-entry cache. A scene's missing textures
@@ -856,15 +903,26 @@ the same copies as textures, with the models and the sheets of its frames. It fr
 frame did not need, the oldest first, while all of it is over 256 MiB or 4,096 entries,
 so what the scene itself needs always stays. A solid world also takes a texture of 32 MiB
 for posed points from the first one on, and a depth buffer of 4 bytes a pixel, which goes
-with the next painted scene. Reading a frame back takes 16 bytes a pixel more, twice. The
-shared vertex
-buffer grows geometrically to the next power of two, capped at the device's largest buffer (larger streams are
-rejected before they are generated), and is reused by offscreen and surface
-presentation until a larger scene is submitted; per-texture nearest/linear bind
+with the next painted scene. Reading a frame back takes 16 bytes a pixel more, twice.
+Per-texture nearest/linear bind
 groups are created only on cache misses, and consecutive quads of one texture
 with the same sampling, the same relief map, or none, and, in a scene with copies,
 the same effect on the marks, such as layered characters drawn from one atlas, share
 a draw call whether they draw the whole texture or different frames.
+
+The records of a scene's quads are in a texture, which the vertex shaders read by
+the number of the vertex (`records.rs`). There are no vertex buffers for quads: on
+WebGL2, wgpu sets every vertex attribute anew whenever the pipeline changes, with
+five calls for each, and Firefox pays for a call twice, in the page and in the
+process that draws. The texture is 2,048 texels wide, holds 128 quads a row, and
+grows to the next power of two of rows, up to the device's largest texture; scenes
+with more are rejected before anything is loaded. Three such textures take turns, so
+that none is written while the graphics card may still read it. They are reused
+until a scene needs a larger one. Bind groups go from what stays longest to what
+changes most, as wgpu binds a group again after any before it changes: first the
+records, the light and what lies on surfaces for the whole frame, then the picture,
+then its relief map. All pipelines for quads share the first group, though most read
+only a part of it, so that none binds it again.
 
 A light field goes into one texture that stays from scene to scene. It has room
 for two more squares of 4 × 4 tiles along each side than the field that it was
@@ -874,6 +932,46 @@ begins again at the first after the last (`light.rs`). The renderer keeps what
 it wrote to each place, shared with the fields, and writes only squares that
 another one takes the place of, neighbours together. A field that does not fit,
 or for which a new texture would be less than a quarter as large, gets a new one.
+
+### Cover on the card
+
+What lies on surfaces ([SCENE.md](SCENE.md#cover)) is drawn by two pipelines of its own,
+one for art with a relief map and one for art without (`cover.wgsl`, `cover.rs`). The
+common shader knows nothing of it, so scenes without cover cost what they did, on
+machines without a graphics card too.
+
+- **When they are made.** As soon as a scene has a `cover`, even if nothing lies yet,
+  and not when the first of it falls. Give the scene its land while it loads. Those for
+  relief follow with the first scene that has cover and a quad with relief.
+- **While all amounts are 0** the scene draws with the common pipelines, in the same
+  draw calls. It costs one look at the 8 amounts, so land can stay all year.
+- **Draw calls.** Neighbours of the same art share one as ever. If something can lie on
+  any of them, the whole call uses the pipelines for cover, so that a wall and its top
+  need no two. A quad without a kind leaves the added work out there. A call without
+  any that stands between two such calls uses them as well: to change the pipeline
+  there and back costs a processor more than the longer shader costs the card. Quads
+  that these pipelines cannot draw, which are glows, spots, water and lines, end the
+  call.
+- **What is bound.** The land, the pattern and the numbers are in the frame's group. A
+  frame in which nothing lies binds the smallest there are in their place. The rows are
+  beside the picture.
+- **What is sent.** The quads carry their cover in bytes of their records that are 0
+  without. The land is a whole-number texture of 16 bytes a tile with a layer for each
+  of its own, sent when a scene has another `Arc`. The pattern, 128 KiB, is sent once. The
+  amounts are 16 bytes, and all that is sent while more falls; the view of the pattern
+  is another 16 when the corner moves, and the 15 kinds are 240. Nothing is sent at rest.
+- **Rows.** The numbers for roofs are worked out once a frame of a texture, a byte for
+  each texel, and lie side by side on a sheet that belongs to the texture. It grows when
+  it is full, so quads of the same art still share a draw call. An art gets more sheets, and
+  its quads more calls, only when one would be higher than the device allows, or when all of
+  them would take more memory than the art itself and than eight times its rows. Many
+  long and thin frames that come into view a few at a time can do that. The rows count
+  towards the 256 MiB where the CPU reference counts them, even while nothing lies; what
+  stays empty on a sheet does not.
+- **Reads.** A covered pixel reads three texels more than one that is lit, which reads
+  nine: one of the land and two of the pattern. A roof reads one more for its rows, and
+  a pixel that nothing reaches, such as one under a roof, only the land's.
+- **What is kept.** The land stays on the card until a scene without cover is drawn.
 
 Particles take 32 bytes each in a buffer of their own, and a draw call for each
 run. Their shader, pipeline and buffer are made when a scene first has some; a
