@@ -43,10 +43,11 @@ pub use relief::{
 };
 pub use reveal::{EdgeLine, LinePlace, MAXIMUM_SCENE_LINES, Reveal};
 pub use solid::{
-    MAXIMUM_SCALE, MAXIMUM_SOLID_FRAME_TEXELS, MAXIMUM_SOLID_MODELS, MAXIMUM_SOLID_SPRITES,
-    MAXIMUM_SOLID_TEXTURES, MAXIMUM_SOLID_THINGS, MAXIMUM_SOLID_TRIANGLES, MAXIMUM_SPRITE_SIDE,
-    MAXIMUM_TILT, PLACE_STEPS_PER_TILE, READING_STEPS, SCALE_STEPS, STEP_BACK_END, SolidArt,
-    SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite, SolidThing, Stands,
+    MAXIMUM_RANK, MAXIMUM_SCALE, MAXIMUM_SOLID_FRAME_TEXELS, MAXIMUM_SOLID_MODELS,
+    MAXIMUM_SOLID_SPRITES, MAXIMUM_SOLID_TEXTURES, MAXIMUM_SOLID_THINGS, MAXIMUM_SOLID_TRIANGLES,
+    MAXIMUM_SPRITE_SIDE, MAXIMUM_TILT, PLACE_STEPS_PER_TILE, READING_STEPS, SCALE_STEPS,
+    STEP_BACK_END, SolidArt, SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite,
+    SolidThing, Stands,
 };
 use std::{collections::HashSet, fmt, sync::Arc};
 pub use vignette::{MAXIMUM_VIGNETTE_CENTER, MAXIMUM_VIGNETTE_RADIUS, Vignette};
@@ -82,7 +83,7 @@ pub const GLOW_SAMPLES_PER_PIXEL: u64 = 33;
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ResourceId(pub u64);
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Digest256(pub [u8; 32]);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

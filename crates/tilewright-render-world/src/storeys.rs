@@ -89,14 +89,26 @@ impl Cut {
     pub fn floors(&self) -> BTreeSet<(usize, u16, u32)> {
         let sides = self.sides.iter().enumerate();
         let floors = sides.flat_map(|(side, tiles)| {
-            let tiles = (0..).zip(tiles);
-            tiles.flat_map(move |(slot, floors)| {
+            // In this order no number after the last is asked for: it may not fit.
+            tiles.iter().zip(0..).flat_map(move |(floors, slot)| {
                 // Both sides start with the front tile.
                 let side = if slot == 0 { 0 } else { side };
                 floors.iter().map(move |floor| (side, slot, floor.object))
             })
         });
         floors.collect()
+    }
+
+    /// Follows it and its floors to their new indices, and says whether it is
+    /// still there. A floor that is gone keeps none that any object has.
+    pub fn renumber(&mut self, places: &[Option<u32>]) -> bool {
+        let floors = self.sides.iter_mut().flatten().flatten();
+        for floor in floors {
+            floor.object = places[floor.object as usize].unwrap_or(u32::MAX);
+        }
+        let place = places[self.object as usize];
+        self.object = place.unwrap_or(u32::MAX);
+        place.is_some()
     }
 
     /// How many draws its last pixels are at most.
@@ -186,6 +198,12 @@ impl Charge {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many objects in pieces were charged, for tests to know what is kept.
+    pub(crate) static CHARGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Kept {
     id: SemanticId,
@@ -200,9 +218,10 @@ struct Kept {
 /// - the floors that cut it: per tile along its front, whether one is drawn and
 ///   the heights of its edge. An entry holds them, and counts only for the same;
 ///   which floor it is, and why another is not drawn, does not matter,
-/// - the heights, levels and surfaces, how heights and slopes draw, the
-///   projection, the zoom, the size of the view and whether there is light, but
-///   not which: all of a view that
+/// - the heights near the object on its own surface,
+/// - which levels there are and how high they lie, which further surfaces
+///   there are and which of them lie anywhere, how heights and slopes draw, the projection, the zoom, the size
+///   of the view and whether there is light, but not which: all of a view that
 ///   [`RetainedWorld::frame`](crate::RetainedWorld::frame) compares before it
 ///   lends these, and
 /// - the limits, which a kept world never changes.
@@ -211,9 +230,10 @@ struct Kept {
 /// opacity of the object or whether it is in view: whether a view compiles must
 /// not depend on those.
 ///
-/// [`Self::forget`] drops those of objects that change, [`Projector::charges`]
-/// those of objects that are gone or no longer in pieces or cut elsewhere, a
-/// change to the rest all of them, and so does a refused frame.
+/// [`Self::forget`] drops those of objects that change or whose ground does,
+/// [`Projector::charges`] those of objects that are gone or no longer in pieces
+/// or cut elsewhere, a change to the rest all of them, and so does a refused
+/// frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Charges(Vec<Kept>);
 
@@ -233,6 +253,23 @@ pub(crate) type Cuts = Vec<Cut>;
 pub(crate) fn over(cuts: &[Cut], object: u32) -> Option<&Cut> {
     let index = cuts.binary_search_by_key(&object, |cut| cut.object);
     index.ok().map(|index| &cuts[index])
+}
+
+/// Puts what was found anew for some objects, ascending, in the place of what
+/// was known of them, in one pass over all.
+pub(crate) fn replace(cuts: &mut Cuts, found: Vec<(u32, Option<Cut>)>) {
+    if found.is_empty() {
+        return;
+    }
+    let mut known = std::mem::take(cuts).into_iter().peekable();
+    for (object, cut) in found {
+        cuts.extend(std::iter::from_fn(|| {
+            known.next_if(|known| known.object < object)
+        }));
+        known.next_if(|known| known.object == object);
+        cuts.extend(cut);
+    }
+    cuts.extend(known);
 }
 
 /// How far an object's art reaches, in art pixels from the front corner of its
@@ -361,6 +398,10 @@ impl Floors {
         Ok(Self(floors))
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The objects that lie over a tile, or on it.
     fn over(&self, [x, y]: [i64; 2]) -> impl Iterator<Item = u32> + '_ {
         let key = ((0, x), y, 0);
@@ -411,7 +452,7 @@ impl Projector {
         maximum_draws: usize,
     ) -> Result<[Cuts; 2], Error> {
         let [mut cuts, mut short] = [Vec::new(), Vec::new()];
-        if floors.0.is_empty() {
+        if floors.is_empty() {
             return Ok([cuts, short]);
         }
         let mut last_draws = 0_usize;
@@ -451,7 +492,7 @@ impl Projector {
         let margin = self.last_pixel() / self.zoom + 2.0 / self.zoom;
         // Art that repeats has no floor above it but overhead art of a
         // surface that lies nowhere.
-        if floors.0.is_empty() || object.anchor != Anchor::Standing || self.repeats(object) {
+        if floors.is_empty() || object.anchor != Anchor::Standing || self.repeats(object) {
             return Ok(None);
         }
         let [x, y] = object.tile;
@@ -695,6 +736,8 @@ impl Projector {
             let entry = if let Some(same) = same {
                 same
             } else {
+                #[cfg(test)]
+                CHARGED.with(|count| count.set(count.get() + 1));
                 Kept {
                     id,
                     edges: heights(sides).collect(),
@@ -722,10 +765,11 @@ impl Projector {
         let last_pixels = sides.into_iter().flat_map(|sides| {
             let sides = sides.into_iter().enumerate();
             sides.flat_map(|(side, edges)| {
-                let edges = (0..).zip(edges);
+                // As in `Cut::floors`, whose numbers these are.
+                let edges = edges.iter().zip(0..);
                 // Both sides start with the front tile.
-                let edges = edges.filter(move |(slot, _)| side == 0 || *slot > 0);
-                edges.filter_map(move |(slot, edge)| {
+                let edges = edges.filter(move |(_, slot)| side == 0 || *slot > 0);
+                edges.filter_map(move |(edge, slot)| {
                     let (floor, _) = (*edge)?;
                     Some(Part::LastPixels(side, slot, floor))
                 })

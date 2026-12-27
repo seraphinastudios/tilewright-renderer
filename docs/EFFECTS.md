@@ -190,6 +190,28 @@ surface.
 - `flat` particles are under everything that stands on their tile, standing
   particles too.
 
+**Over everything.** `PlacedEffect::over` puts an effect in front of all of its
+world: of every level, and of the copies that
+[show through](SCENE.md#showing-through). It is for weather: thousands of drops all
+over the view, where nobody sees which of them is behind whom. The interface still
+draws over it.
+
+- Nothing looks for places between things for them, and with no other effects in
+  view nothing of that is worked out at all. All without pictures draw in one go.
+  Pictures cost one more for each change of texture.
+- Among themselves they go by `layer_rank` and `sub_layer`, whatever tile they are
+  on, and then from the back to the front as above. All others are behind them,
+  also those of a higher rank on the same tile.
+- `flat` ones are over everybody too, but under all others that are `over`,
+  whatever their rank. Only a search would tell who stands on them. For rings of
+  rain that people cover, put a second effect there without `over`.
+- No deck, floor or bank covers or ends them, though they still start from the
+  ground, deck or floor that their effect is on. Rain also shows on people under a
+  roof. So give the tiles under one no such effect, and mind how far the drops of
+  those beside it reach.
+- Sight, a cutaway, light, `importance`, the limits below, `effect_style` and moves
+  are as for all effects. A step does not change `over`; set the effect again.
+
 **Sight.** Particles show only over tiles that are `Visible` in the fog of
 their level. A cutaway takes the effects of the levels it opens along, and those
 marked `overhead` on its own, over what it cut and one tile around.

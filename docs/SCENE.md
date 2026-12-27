@@ -435,10 +435,20 @@ the caller makes with `Model::make`.
   `softness` makes calm pictures smaller, in 256ths of a size.
 
 Which of two things shows is decided by depth alone. At the same depth the later one
-shows, by semantic identity and part, and sprites come after things. That settles surfaces
-with the same corners. Others in one plane, such as a rug that lies turned on the ground,
-show through each other in specks, because corners are rounded to parts of a pixel. Raise
-the upper one by a step or two of its place.
+shows, in this order, which `solid_parts` gives:
+
+1. the names of the model's file and of its textures, each by identity, revision and
+   digest;
+2. the level of detail that shows;
+3. the surface;
+4. the thing's semantic identity and part.
+
+Sprites come after all things, by semantic identity and part. So the things of one model
+can be drawn together, and the place of a model in the scene's list never matters, nor
+which others are there. All of this settles surfaces with the same corners. Others in one
+plane, such as a rug that lies turned on the ground, show through each other in specks,
+because corners are rounded to parts of a pixel. Raise the upper one by a step or two of
+its place, and never lay two models in one plane.
 
 Whether a model fits its body, has the pose and gets the right textures shows only
 when the scene is drawn: `render` then returns `Error::Resource`. More than 4,194,304
@@ -468,13 +478,19 @@ tile side.
 `Along` and `OnWall` refuse a side that the art's viewer sees almost edge-on, and
 `OnWall` also one that this viewer sees from behind.
 
-- **Rank** orders sprites in one plane: the higher shows. A rank is 1/1,024 of a tile
-  side nearer, and rank 0 is that much nearer than the surface of a model there. A
-  sprite that stands on a `Flat` one needs a higher rank than that one, or the `Flat` one
-  covers its lower part. Neighbouring ranks are safe while a tile of the ground and one
-  of their plane are at least 8 pixels across in the picture where they are narrowest,
-  at up to 256 pixels for a tile side. Leave gaps between ranks for views in which either
-  is seen nearly edge-on, such as upright planes from high above, or from further away.
+- **Rank** orders sprites in one plane: the higher shows. It goes from 0 to 63, and a
+  scene with a higher one is refused with `InvalidValue`. A rank is 1/256 of a tile side
+  nearer, and rank 0 is that much nearer than the surface of a model there. A sprite that
+  stands on a `Flat` one needs a higher rank than that one, or the `Flat` one covers its
+  lower part. Neighbouring ranks are safe while a tile of the ground and one of their
+  plane are at least 2 pixels across in the picture where they are narrowest.
+- **The price of a high rank:** the sprite also covers what is a little in front of it,
+  and shows through a thin wall there. Upright and facing the viewer, that is 1/256 of a
+  tile side for each rank and one more, times the cosine of the tilt: at a tilt of 30
+  degrees 0.003 of a tile side at rank 0, and 0.22 at rank 63. A `Flat` one covers the feet
+  of whoever stands on it or before it, as high as that times the sine of the tilt: at
+  rank 63 0.125 of a tile side at 30 degrees, and 0.22 at 60. So begin at 0 in each place,
+  count on by 1, and leave no large gaps.
 - **Stepping back** (`back`) puts a sprite behind whoever stands in the same place, such
   as a chest. 0.3 of a tile side is enough for a person. More can reach into a wall at the
   edge of the tile, and half a tile side is refused. The sprite never sinks into the
@@ -515,8 +531,23 @@ reference, not by the card's own. A crisp pixel takes the smaller of two sizes f
 on, counted in texels of the larger one along its spot's longer side. The card's own
 border is near the square root of 2, where the ground of an isometric view lies if its
 tiles are 48 pixels wide with 48 texels a side: its triangles would then show different
-sizes side by side. A place on the border of two texels shows the second one, however it
-was rounded.
+sizes side by side.
+
+A crisp pixel shows the texel at its place plus 1/1,024 of a texel, rounded down. A
+place on the border of two texels then shows the second one, however it was rounded: the
+numbers of cards are off by some 10,000ths of a texel. That holds for up to 4,096 texels
+across all repeats of a surface. With more, a card may show the first one. A picture that
+repeats may begin anew in the last 1,024th of a texel before its far edge. Others end with
+their last texel.
+
+`SolidView::steps` gives nine factors of 32 bits and three starts of 64 for each thing.
+Each corner is a sum of three products and a start, rounded down once by a shift.
+A card can do that in whole numbers and gets the same corners. Their places in the picture
+fit in 32 bits, but their depth may not: a card that drops the upper bits before it looks
+at them shows things that are 1,024 tile sides away as if they were near. For a thing so
+far away that no picture shows any of it, the result is `OutsidePicture`, and it is left
+out. So is each triangle of a sprite with a corner more than 2,097,152 pixels from the
+picture's top left one, which takes art with very few texels for a tile side.
 
 It must also hold the camera's middle on a whole pixel and on a whole step of
 `FrameOutput::solid`'s depth. Otherwise surfaces that lie in one plane change their

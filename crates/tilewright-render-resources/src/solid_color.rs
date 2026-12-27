@@ -137,6 +137,7 @@ mod tests {
             area: 2,
             finish: Finish::Plain,
             both_sides: false,
+            keeps_facing: false,
             cut_out: false,
             repeat: 1,
         };
