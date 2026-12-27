@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { inflateSync } from 'node:zlib';
-import { readFigureFile, resolveLook } from '../dist/figure-file.js';
+import { readFigureFile, readFigurePart, resolveLook } from '../dist/figure-file.js';
 import { FigureLibrary, TilewrightError } from '../dist/index.js';
 import { pngOf } from './png.mjs';
 
@@ -443,7 +443,7 @@ async function subject(context, options = {}, { json = file(), taken = [] } = {}
     new FigureLibrary(renderer, json, {
       firstId: 100,
       base: 'https://art.example/figures/people.json',
-      fetchSheet: (address, signal) => state.fetchSheet(address, signal),
+      fetchSheet: (...request) => state.fetchSheet(...request),
       onError: (error) => state.errors.push(error.code),
       ...options,
     });
@@ -1380,4 +1380,541 @@ test('a file too large for the device is refused', async (context) => {
       coded('limit-exceeded'),
     );
   }
+});
+
+/**
+ * Moves shapes of a file into parts, by the label of each; returns the files of
+ * the parts by name. Each has the sheets that its shapes use, numbered anew.
+ */
+function split(json, kinds) {
+  const files = {};
+  json.parts = {};
+  for (const [label, names] of Object.entries(kinds)) {
+    const used = [];
+    // Written out, as rows may be shared.
+    const moved = JSON.parse(
+      JSON.stringify(Object.fromEntries(names.map((name) => [name, json.shapes[name]]))),
+    );
+    for (const { art } of Object.values(moved)) {
+      for (const { frames } of Object.values(art)) {
+        for (const entry of Object.values(frames ?? {}).flat(2)) {
+          if (entry && !used.includes(entry[0])) {
+            used.push(entry[0]);
+          }
+          if (entry) {
+            entry[0] = used.indexOf(entry[0]);
+          }
+        }
+      }
+    }
+    files[`${label}.json`] = {
+      format: 'tilewright.figure-part/1',
+      frame: json.frame,
+      feet: json.feet,
+      ...(json.pixels ? { pixels: json.pixels } : {}),
+      // Beside the file of the part, which is in a folder of its own.
+      sheets: used.map((sheet) => {
+        const { color, ...more } = json.sheets[sheet];
+        return { ...more, color: `../${color}` };
+      }),
+      shapes: moved,
+    };
+    json.parts[label] = {
+      file: `more/${label}.json`,
+      shapes: Object.fromEntries(names.map((name) => [name, json.shapes[name].place])),
+    };
+    names.forEach((name) => delete json.shapes[name]);
+  }
+  return files;
+}
+
+const KINDS = {
+  weapons: ['sword', 'sword_two_hands', 'club'],
+  hair: ['braid'],
+  // The other form of the shield is in the file, that of the torch is not.
+  shield: ['round_shield'],
+  lights: ['torch', 'torch_belt', 'lamp'],
+  caps: ['cap', 'horns'],
+  rings: ['left_ring'],
+};
+
+/** Reads all parts of a file into it, in the order given. */
+function joined(json, files, labels = Object.keys(files)) {
+  const read = readFigureFile(json);
+  const sheets = [...read.sheets];
+  for (const label of labels) {
+    const listed = [...read.parts.values()].find(({ file }) => file === `more/${label}`);
+    const part = readFigurePart(files[label], read, listed, sheets.length);
+    sheets.push(...part.sheets);
+    part.shapes.forEach((shape, name) => read.shapes.set(name, shape));
+  }
+  return { read, sheets };
+}
+
+test('a file split into parts shows every look as the whole one', () => {
+  const whole = readFigureFile(file());
+  const json = file();
+  const files = split(json, KINDS);
+  const drawn = (read, sheets, look) =>
+    resolveLook(read, look).map(({ art, ...layer }) => ({
+      ...layer,
+      points: art.points,
+      frames: [...art.frames].map(([action, facings]) => [
+        action,
+        facings.map((parts) =>
+          parts.map(
+            (part) => part && { ...part, sheet: sheets[part.sheet].color.replace('../', '') },
+          ),
+        ),
+      ]),
+    }));
+  const names = [...Object.keys(file().shapes), 'sword_long_flame', 'cap_red', 'crown'];
+  for (const labels of [Object.keys(files), Object.keys(files).reverse()]) {
+    const { read, sheets } = joined(json, files, labels);
+    for (const body of ['man', 'ox']) {
+      for (const one of names) {
+        for (const two of names) {
+          for (const three of ['helmet', 'round_shield', 'crown']) {
+            const parts = [one, two, three].map((shape) => ({ shape, place: 'head', dyes: [7] }));
+            const look = { body, parts };
+            assert.deepEqual(drawn(read, sheets, look), drawn(whole, whole.sheets, look));
+          }
+        }
+      }
+    }
+  }
+});
+
+test('the examples of parts in docs/FIGURES.md fit its figure file', async () => {
+  const text = await readFile(new URL('../../../docs/FIGURES.md', import.meta.url), 'utf8');
+  const [json, list, part] = [...text.matchAll(/```json\n([^]*?)```/g)].map(([, one]) =>
+    JSON.parse(one),
+  );
+  const read = readFigureFile({ ...json, ...list });
+  const listed = read.parts.get('hair_braid_tips');
+  assert.equal(listed.file, 'human.braid.json');
+  const { shapes } = readFigurePart(part, read, listed, 1);
+  const { frames, sheets } = shapes.get('hair_braid_tips').art.get('human');
+  assert.equal(sheets.get(frames.get('stand')[0][0].sheet), 2);
+});
+
+test('names are looked up in all parts before one is read', () => {
+  const json = file();
+  split(json, KINDS);
+  const read = readFigureFile(json);
+  const look = (...parts) => {
+    const lacks = new Set();
+    const found = resolveLook(read, { body: 'man', parts }, lacks);
+    return [...found.slice(1).map(({ name }) => name), ...[...lacks].map(({ file }) => file)];
+  };
+  assert.deepEqual(look({ shape: 'sword_long' }, { shape: 'helmet' }), [
+    'helmet',
+    'more/weapons.json',
+  ]);
+  assert.deepEqual(look({ shape: 'crown', place: 'head' }), ['more/caps.json']);
+  assert.deepEqual(look({ shape: 'crown' }), []);
+});
+
+test('art like that of another shape is that art from other sheets', () => {
+  const change = (tips) => (json) => {
+    json.shapes.braid_tips = worn('hair', { art: { human: tips } });
+    return json;
+  };
+  const written = change({ frames: { stand: facings([1, 0, 0, 2, 2, 1, 1]) } })(file());
+  const alike = change({ like: 'braid', sheets: { 0: 1 } })(file());
+  const art = (json) => readFigureFile(json).shapes.get('braid_tips').art.get('human');
+  const { frames, points, sheets } = art(alike);
+  const braid = readFigureFile(file()).shapes.get('braid').art.get('human');
+  assert.deepEqual({ frames, points }, braid);
+  assert.deepEqual([...sheets], [[0, 1]]);
+  const [[one]] = frames.get('stand');
+  assert.deepEqual(art(written).frames.get('stand')[0][0], { ...one, sheet: 1 });
+  for (const tips of [
+    { like: 'plait', sheets: { 0: 1 } },
+    { like: 'horns', sheets: {} },
+    { like: 'braid_tips', sheets: { 0: 1 } },
+    { like: 'braid', sheets: {} },
+    { like: 'braid', sheets: { 0: 1, 1: 0 } },
+    { like: 'braid', sheets: { 1: 1 } },
+    { like: 'braid', sheets: { 0: 3 } },
+    { like: 'braid', sheets: { '00': 1 } },
+    { like: 'braid', sheets: { 9: 1 } },
+    { like: 'braid', sheets: { 0: 2 } },
+    { like: 'braid', sheets: { 0: 1 }, frames: {} },
+    { like: 1, sheets: { 0: 1 } },
+    { like: 'braid' },
+  ]) {
+    const json = change(tips)(file());
+    json.sheets.push({ size: [8, 16], color: 'narrow.png' });
+    assert.throws(() => readFigureFile(json), coded('invalid-figure'), JSON.stringify(tips));
+  }
+});
+
+test('a malformed list of parts is refused', () => {
+  const list = (change) => {
+    const json = file();
+    split(json, KINDS);
+    change(json.parts, json);
+    return json;
+  };
+  assert.doesNotThrow(() => readFigureFile(list(() => {})));
+  // The label means nothing, and neither does how a file is called.
+  assert.doesNotThrow(() => readFigureFile(list((parts) => (parts.hair.file = '0a1b.json'))));
+  for (const change of [
+    (parts) => (parts.hair.file = ''),
+    (parts) => delete parts.hair.file,
+    (parts) => delete parts.hair.shapes,
+    (parts) => (parts.hair.more = 1),
+    (parts) => (parts.hair = 'more/hair.json'),
+    (parts) => (parts['Bad Label'] = parts.hair),
+    (parts) => (parts.hair.shapes.braid = 'tail'),
+    (parts) => (parts.hair.shapes['Bad Name'] = 'hair'),
+    // Once in the file and once in another part.
+    (parts) => (parts.hair.shapes.helmet = 'head'),
+    (parts) => (parts.hair.shapes.sword = 'weapon'),
+    (parts, json) => (json.places[2].plain = 'braid'),
+    // What a body wears, and what stands in for it, is in the file.
+    (parts, json) => (json.bodies.man.wears = ['braid']),
+    (parts, json) => (json.shapes.helmet.instead = 'cap'),
+    (parts) => {
+      for (let index = 0; index < 4_096; index += 1) {
+        parts.hair.shapes[`braid_${index}`] = 'hair';
+      }
+    },
+  ]) {
+    assert.throws(() => readFigureFile(list(change)), coded('invalid-figure'), String(change));
+  }
+});
+
+test('a part that does not fit its file is refused', () => {
+  const read = (change, label = 'lights') => {
+    const json = file();
+    const files = split(json, KINDS);
+    change(files[`${label}.json`]);
+    return () => joined(json, files, [`${label}.json`]);
+  };
+  assert.doesNotThrow(read(() => {}));
+  for (const change of [
+    (part) => (part.format = 'tilewright.figure/1'),
+    (part) => (part.pixels = 2),
+    (part) => (part.frame = [8, 11]),
+    (part) => (part.feet = [4, 9]),
+    (part) => (part.actions = {}),
+    (part) => delete part.shapes.lamp,
+    (part) => (part.shapes.candle = part.shapes.lamp),
+    (part) => (part.shapes.lamp.place = 'back'),
+    (part) => (part.shapes.lamp.place = 'tail'),
+    (part) => (part.shapes.lamp.takes = ['tail']),
+    (part) => (part.shapes.lamp.instead = 'candle'),
+    // In another part, which may not be there.
+    (part) => (part.shapes.lamp.instead = 'braid'),
+    (part) => (part.shapes.lamp.art = { goat: {} }),
+    // As many frames as the file says, on sheets of its own.
+    (part) => (part.shapes.torch.art.human.frames.wave = facings([0, 0, 0, 1, 1, 0, 0])),
+    (part) => (part.shapes.torch.art.human.frames.stand = facings([1, 0, 0, 1, 1, 0, 0])),
+    // Of the same file only.
+    (part) => (part.shapes.lamp.art.human = { like: 'helmet', sheets: { 0: 0 } }),
+  ]) {
+    assert.throws(read(change), coded('invalid-figure'), String(change));
+  }
+});
+
+/**
+ * A library whose file is split into parts. `asked` lists what was fetched, and
+ * who is in `slow` answers when a test says so.
+ */
+async function apart(context, options = {}, { json = file(), kinds = KINDS } = {}) {
+  const files = split(json, kinds);
+  const asked = [];
+  const slow = new Map();
+  const state = await subject(context, { load: false, ...options }, { json });
+  state.fetchSheet = async (address, signal, info) => {
+    const name = address.slice(address.lastIndexOf('/') + 1);
+    asked.push({ name, address, signal, info });
+    if (slow.has(name)) {
+      await new Promise((resolve, reject) => {
+        slow.set(name, { resolve, reject });
+        signal.addEventListener('abort', () => reject(signal.reason));
+      });
+    }
+    return blobOf(info.kind === 'part' ? Buffer.from(JSON.stringify(files[name] ?? null)) : PNG);
+  };
+  const look = (...shapes) => ({ body: 'man', parts: shapes.map((shape) => ({ shape })) });
+  /** Runs frames until nothing changes any more. */
+  const run = async (people, frames = 12) => {
+    let strips;
+    for (let frame = 0; frame < frames; frame += 1) {
+      strips = state.frame(people, 99);
+      await settle();
+    }
+    return strips;
+  };
+  const names = () => asked.map(({ name }) => name);
+  return Object.assign(state, { files, asked, slow, look, run, names });
+}
+const layersOf = ({ layers }) => layers.length;
+
+test('a part is fetched when somebody wears of it, and everybody shares it', async (context) => {
+  const state = await apart(context);
+  const bare = state.library.figure(state.look('helmet'));
+  await state.run([bare]);
+  assert.deepEqual(state.names(), ['a.png', 'a.guide.png']);
+  const people = Array.from({ length: 200 }, (_, index) =>
+    state.library.figure({ ...state.look('sword_long'), dyes: [index % 2] }),
+  );
+  assert.ok((await state.run(people)).every(Boolean));
+  assert.deepEqual(state.names().slice(2), ['weapons.json', 'a.png', 'a.guide.png']);
+  const [part, sheet] = state.asked.slice(2);
+  assert.equal(part.address, 'https://art.example/figures/more/weapons.json');
+  // From where the part is.
+  assert.equal(sheet.address, 'https://art.example/figures/a.png');
+  assert.deepEqual(state.errors, []);
+});
+
+test('who waits for parts gets one new picture, once all are there', async (context) => {
+  const state = await apart(context);
+  const before = state.library.figure(state.look('helmet'));
+  const [old] = await state.run([before]);
+  const { length } = state.made;
+  for (const name of ['weapons.json', 'shield.json', 'rings.json']) {
+    state.slow.set(name);
+  }
+  const after = state.library.figure(state.look('sword', 'round_shield', 'left_ring'), before);
+  const newcomer = state.library.figure(state.look('sword', 'round_shield', 'left_ring'));
+  await state.run([after, newcomer]);
+  // Side by side, not one after the other.
+  assert.deepEqual(state.names().slice(2), ['weapons.json', 'shield.json', 'rings.json']);
+  assert.equal(state.library.state().waiting, 2);
+  for (const name of ['shield.json', 'weapons.json', 'rings.json']) {
+    const [kept, none] = await state.run([after, newcomer]);
+    assert.equal(kept, old);
+    assert.equal(none, undefined);
+    assert.equal(state.made.length, length);
+    state.slow.get(name).resolve();
+  }
+  const [one, two] = await state.run([after, newcomer]);
+  assert.equal(one, two);
+  assert.equal(state.made.length, length + 1);
+  assert.equal(layersOf(state.made.at(-1)), 4);
+  assert.equal(state.library.state().waiting, 0);
+});
+
+test('a fetch that never answers holds nobody else up', async (context) => {
+  const state = await apart(context);
+  state.slow.set('weapons.json').set('ring.png');
+  const stuck = [state.look('sword'), state.look('left_ring')];
+  const others = [state.look('braid'), state.look('round_shield'), state.look('helmet')];
+  const people = [...stuck, ...others].map((look) => state.library.figure(look));
+  const strips = await state.run(people);
+  assert.deepEqual(strips.map(Boolean), [false, false, true, true, true]);
+  assert.equal(state.library.state().waiting, 2);
+});
+
+test('a part that fails leaves its shapes out until it loads', async (context) => {
+  const state = await apart(context);
+  state.slow.set('weapons.json');
+  const figure = state.library.figure(state.look('sword', 'braid'));
+  await state.run([figure]);
+  state.slow.get('weapons.json').reject(new Error('offline'));
+  const [without] = await state.run([figure]);
+  assert.equal(layersOf(state.made.at(-1)), 2);
+  assert.deepEqual(state.errors, ['resource']);
+  state.clock += 4_000;
+  await state.run([figure]);
+  const tries = () => state.names().filter((name) => name === 'weapons.json').length;
+  assert.equal(tries(), 1);
+  state.clock += 1_000;
+  await state.run([figure]);
+  assert.equal(tries(), 2);
+  // Nobody waits for another try.
+  const newcomer = state.library.figure(state.look('sword', 'braid'));
+  const [still, second] = await state.run([figure, newcomer]);
+  assert.equal(still, without);
+  assert.equal(second, without);
+  state.slow.get('weapons.json').reject(new Error('offline'));
+  await settle();
+  assert.deepEqual(state.errors, ['resource']);
+  state.slow.delete('weapons.json');
+  state.clock += 5_000;
+  const [whole] = await state.run([figure]);
+  assert.notEqual(whole, without);
+  assert.equal(layersOf(state.made.at(-1)), 3);
+});
+
+test('a part that cannot be read adds nothing', async (context) => {
+  const state = await apart(context);
+  const good = state.files['weapons.json'];
+  const figure = state.library.figure(state.look('sword'));
+  const other = [{ size: [65, 16], color: 'wide.png' }];
+  for (const [bad, code] of [
+    [undefined, 'invalid-figure'],
+    [{ ...good, shapes: {} }, 'invalid-figure'],
+    [{ ...good, sheets: [...good.sheets, ...other] }, 'limit-exceeded'],
+    [{ ...good, frame: ' '.repeat(16 * 1024 * 1024) }, 'limit-exceeded'],
+  ]) {
+    state.files['weapons.json'] = bad;
+    state.errors.length = 0;
+    await state.run([figure]);
+    assert.deepEqual(state.errors, [code]);
+    assert.equal(layersOf(state.made.at(-1)), 1);
+    state.clock += 5_000;
+  }
+  state.files['weapons.json'] = good;
+  await state.run([figure]);
+  assert.equal(layersOf(state.made.at(-1)), 2);
+});
+
+test('one part is read in a frame, however many arrive', async (context) => {
+  const state = await apart(context);
+  const shapes = ['sword', 'braid', 'round_shield', 'torch', 'left_ring'];
+  const people = shapes.map((shape) => state.library.figure(state.look(shape)));
+  const { parse: before } = JSON;
+  const parse = context.mock.method(JSON, 'parse', (text) => {
+    state.clock += 1;
+    return before(text);
+  });
+  state.frame(people, 0);
+  await settle();
+  assert.equal(state.asked.filter(({ info }) => info.kind === 'part').length, 5);
+  assert.equal(parse.mock.callCount(), 0);
+  for (let count = 1; count <= 5; count += 1) {
+    state.frame(people, 0);
+    assert.equal(parse.mock.callCount(), count);
+    // That was this frame's one step.
+    assert.equal(state.count, 0);
+    await settle();
+  }
+  // Then come the last sheets, and one picture in each frame.
+  for (let frame = 0; frame < 6; frame += 1) {
+    state.frame(people, 0);
+    assert.ok(state.count <= 1);
+    await settle();
+  }
+  assert.ok(state.frame(people, 0).every(Boolean));
+});
+
+test('who takes a piece off waits for it no longer', async (context) => {
+  const state = await apart(context);
+  state.slow.set('weapons.json');
+  const look = state.look('sword', 'braid');
+  const before = state.library.figure(look);
+  await state.run([before]);
+  // The page may use its look again.
+  look.parts.pop();
+  const after = state.library.figure(state.look('braid'), before);
+  const [strip] = await state.run([after]);
+  assert.ok(strip);
+  assert.equal(state.library.state().waiting, 0);
+  state.slow.get('weapons.json').resolve();
+  const { length } = state.made;
+  assert.deepEqual(await state.run([after]), [strip]);
+  assert.equal(state.made.length, length);
+  await state.run([before]);
+  assert.equal(layersOf(state.made.at(-1)), 3);
+});
+
+test('a library that ends takes no part that is on its way', async (context) => {
+  const state = await apart(context);
+  state.slow.set('weapons.json');
+  const figure = (shape) => state.library.figure(state.look(shape));
+  state.frame([figure('sword'), figure('braid')], 9);
+  // One has arrived and is not read.
+  await settle();
+  state.library.destroy();
+  await settle();
+  assert.equal(state.asked.at(-1).signal.aborted, true);
+  state.library.work();
+  await settle();
+  assert.deepEqual(state.errors, []);
+  assert.equal(state.held.size, 0);
+  assert.equal(state.names().filter((name) => name.endsWith('.json')).length, 2);
+});
+
+test('a device lost while a part is on its way is told as ever', async (context) => {
+  const state = await apart(context);
+  state.slow.set('weapons.json');
+  const figure = state.library.figure(state.look('sword'));
+  await state.run([figure]);
+  state.fail = new TilewrightError('device-lost', 'gone');
+  state.slow.get('weapons.json').resolve();
+  await settle();
+  // It is read all the same; the sheets say why they cannot be had.
+  for (let frame = 0; frame < 2; frame += 1) {
+    state.frame([figure], 9);
+    await settle();
+  }
+  assert.deepEqual(state.names().slice(-2), ['a.png', 'a.guide.png']);
+  assert.deepEqual(state.errors, ['device-lost']);
+});
+
+test('a look that is too large once its parts are there goes without them', async (context) => {
+  const state = await apart(context, {}, { kinds: { hair: ['braid'] } });
+  const parts = Array(32).fill('helmet').with(0, 'braid');
+  const figure = state.library.figure(state.look(...parts));
+  const larger = state.look(...parts, 'helmet');
+  assert.throws(() => state.library.figure(larger), coded('limit-exceeded'));
+  await state.run([figure]);
+  // The helmet takes the place of the braid, so this one fits.
+  assert.deepEqual(state.errors, []);
+  assert.equal(layersOf(state.made.at(-1)), 32);
+  const large = await apart(context, {}, { kinds: { hair: ['cap'] } });
+  const crowd = large.library.figure(large.look('cap', ...Array(31).fill('sword')));
+  await large.run([crowd]);
+  assert.deepEqual(large.errors, ['limit-exceeded']);
+  assert.equal(layersOf(large.made.at(-1)), 32);
+  assert.equal(large.library.state().waiting, 0);
+});
+
+test('the page learns what each fetch is for', async (context) => {
+  const json = file();
+  json.sheets.push({ size: [16, 16], color: 'belt.png' }, { size: [16, 16], color: 'body.png' });
+  for (const name of ['torch_belt', 'round_shield_back']) {
+    json.shapes[name].art.human.frames.stand = facings([2, 0, 0, 2, 2, 1, 1]);
+  }
+  json.bodies.man.art.frames.stand = facings([3, 0, 0, 4, 8, 2, 1]);
+  const kinds = { lights: ['torch', 'torch_belt'], shield: ['round_shield'] };
+  const state = await apart(context, {}, { json, kinds });
+  const look = state.look('torch', 'round_shield', 'round_shield_back', 'torch_belt');
+  const figure = state.library.figure(look);
+  await state.run([figure]);
+  const infos = (name) =>
+    state.asked
+      .filter((one) => one.name === name)
+      .map(({ info: { kind, shapes } }) => [kind, ...shapes]);
+  assert.deepEqual(infos('lights.json'), [['part', 'torch', 'torch_belt']]);
+  assert.deepEqual(infos('body.png'), [['sheet']]);
+  // Of the file: the shield that uses it through its `instead` was not known yet.
+  // Of the part: the torch uses it only through its `instead`.
+  assert.deepEqual(infos('belt.png'), [
+    ['sheet', 'round_shield_back'],
+    ['sheet', 'torch', 'torch_belt'],
+  ]);
+});
+
+test('a sheet of the file names a shape of a part that hangs on it', async (context) => {
+  const json = file();
+  json.sheets.push({ size: [16, 16], color: 'belt.png' });
+  json.shapes.round_shield_back.art.human.frames.stand = facings([2, 0, 0, 2, 2, 1, 1]);
+  const state = await apart(context, {}, { json, kinds: { shield: ['round_shield'] } });
+  await state.run([state.library.figure(state.look('round_shield', 'sword_two_hands'))]);
+  const { info } = state.asked.find(({ name }) => name === 'belt.png');
+  assert.deepEqual(info, { kind: 'sheet', shapes: ['round_shield_back', 'round_shield'] });
+});
+
+test('the places of all shapes are known from the start', async (context) => {
+  const state = await apart(context);
+  const places = Object.entries(file().shapes).map(([name, { place }]) => [name, place]);
+  assert.deepEqual([...state.library.places].sort(), places.sort());
+  assert.deepEqual(state.asked, []);
+});
+
+test('all parts and sheets can be loaded at once', async (context) => {
+  const state = await apart(context);
+  await state.library.loadSheets();
+  assert.equal(state.asked.filter(({ info }) => info.kind === 'part').length, 6);
+  const { length } = state.asked;
+  const figure = state.library.figure(state.look('sword_two_hands', 'round_shield', 'torch'));
+  state.frame([figure], 9);
+  assert.ok(state.frame([figure], 9)[0]);
+  assert.equal(state.asked.length, length);
 });
