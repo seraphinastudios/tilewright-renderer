@@ -1059,9 +1059,9 @@ const ROWS: usize = 8;
 /// only the front tile counts.
 const MOST_TILES: i64 = 4_096;
 
-/// How many tiles an [`Area`] numbers at most, and how many more for each draw
-/// there.
-const CELLS: [usize; 2] = [4_096, 8];
+/// How many tiles an [`Area`] numbers at most, and how many more for each
+/// particle.
+const CELLS: [usize; 2] = [4_096, 16];
 
 #[cfg(test)]
 thread_local! {
@@ -1078,12 +1078,11 @@ struct Area {
 }
 
 impl Area {
-    /// The tiles from the first to the last with this many draws on them. If
-    /// there are far more tiles than that, searching takes less time, and it
-    /// numbers none.
-    fn new(first: [i64; 2], last: [i64; 2], draws: usize) -> Self {
+    /// The tiles from the first to the last around this many particles. If these
+    /// are few and far apart, searching takes less time, and it numbers none.
+    fn new(first: [i64; 2], last: [i64; 2], particles: usize) -> Self {
         let size = [0, 1].map(|axis| last[axis] - first[axis] + 1);
-        let most = CELLS[0].saturating_add(CELLS[1].saturating_mul(draws));
+        let most = CELLS[0].saturating_add(CELLS[1].saturating_mul(particles));
         let cells = usize::try_from(size[0].saturating_mul(size[1]));
         let few = cells.is_ok_and(|cells| cells <= most);
         #[cfg(test)]
@@ -1124,7 +1123,9 @@ impl Area {
             places[*next as usize] = *draw;
             *next += 1;
         }
-        places[starts[others] as usize..].sort_unstable();
+        let (inside, outside) = places.split_at_mut(starts[others] as usize);
+        debug_assert!(inside.is_sorted(), "the draws came in another order");
+        outside.sort_unstable();
         (places, starts)
     }
 }
@@ -1350,7 +1351,7 @@ impl<'view> Around<'view> {
                 places.extend(tiles.filter(|tile| *tile != own).map(|tile| (tile, index)));
             }
         }
-        let area = Area::new(first, last, places.len());
+        let area = Area::new(first, last, found.len());
         let (places, starts) = area.sort(&places);
         let corners = places.iter().map(|_| OnceCell::new()).collect();
         Self {
