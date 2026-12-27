@@ -3,7 +3,7 @@
 
 //! Light a scene carries as a grid of samples, and how quads look it up.
 
-use crate::Error;
+use crate::{Error, QuadCover};
 use std::{
     fmt,
     sync::{Arc, OnceLock},
@@ -296,6 +296,9 @@ pub struct QuadLight {
     /// across the quad as [`crate::Quad::shade`] does; the last is held
     /// within 0–1 at every pixel.
     pub at: [[f32; 3]; 4],
+    /// What can lie on the quad: [`QuadCover::NONE`] for nothing. Only quads
+    /// that show art have any: no water, spots, lines or interface.
+    pub cover: QuadCover,
 }
 
 /// Largest accepted magnitude of [`QuadLight::at`].

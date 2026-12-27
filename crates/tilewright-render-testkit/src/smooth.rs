@@ -35,7 +35,9 @@ impl<'a> SmoothFrame<'a> {
         let relief = art.relief.map(|(relief, ..)| relief);
         let visit =
             |index: usize, covered: tilewright_render_resources::CoveredSamples, u, v, surface| {
-                let Some(source) = art.drawn(u, v, surface) else {
+                let place = u32::try_from(index).unwrap_or(u32::MAX);
+                let pixel = [place % width, place / width];
+                let Some(source) = art.drawn(pixel, u, v, surface) else {
                     return;
                 };
                 let samples = self.samples.iter_mut().enumerate();

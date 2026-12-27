@@ -46,7 +46,8 @@ impl SceneBundle {
             {
                 return Err(Error::InvalidValue);
             }
-            validate_quad(&quad, self.light.as_deref(), limits.maximum_dimension)?;
+            // Nothing lies on the interface.
+            validate_quad(&quad, self.light.as_deref(), None, limits.maximum_dimension)?;
             if !identities.insert((quad.semantic_id, quad.part)) {
                 return Err(Error::DuplicateSemanticId);
             }
@@ -101,8 +102,8 @@ mod tests {
     use super::*;
     use crate::{
         Bloom, Digest256, EdgeLine, LightField, LinePlace, Particle, ParticleRun, ParticleShape,
-        ParticleTexture, QuadLight, QuadRelief, ResourceId, Reveal, Sampling, SceneTables,
-        SemanticId, Sprite, Viewport,
+        ParticleTexture, QuadCover, QuadLight, QuadRelief, ResourceId, Reveal, Sampling,
+        SceneTables, SemanticId, Sprite, Viewport,
     };
 
     fn quad(semantic_id: u32, texture: u64, layer: Layer) -> Quad {
@@ -275,6 +276,7 @@ mod tests {
                 level,
                 tiles: [0, 0, 1, 1],
                 at: [[0.5, 0.5, 0.0]; 4],
+                cover: QuadCover::NONE,
             }),
             ..good
         };

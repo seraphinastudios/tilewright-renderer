@@ -1,8 +1,8 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-// Browser half of the model test: works out many poses, and the pictures of a
-// solid world, in WebAssembly and returns their digests. test/smoke.test.mjs asserts on `window.modelsResult`.
+// Browser half of the model test: works out many poses, the pictures of a
+// solid world and what cover does, in WebAssembly and returns their digests. test/smoke.test.mjs asserts on `window.modelsResult`.
 
 import init, * as bindings from '../wasm/full/tilewright_render_web.js';
 
@@ -15,6 +15,7 @@ async function run() {
     hooks: true,
     probe: bindings.modelProbeForTest(),
     solid: bindings.solidProbeForTest(),
+    cover: bindings.coverProbeForTest(),
   };
 }
 

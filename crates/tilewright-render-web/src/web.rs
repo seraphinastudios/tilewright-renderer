@@ -117,6 +117,13 @@ mod test_hooks {
         hexadecimal(&tilewright_render_testkit::solid_probe_digest().0)
     }
 
+    /// The same for what the rule for cover works out.
+    #[wasm_bindgen(js_name = coverProbeForTest)]
+    #[must_use]
+    pub fn cover_probe_for_test() -> String {
+        hexadecimal(&tilewright_render_testkit::cover_probe_digest().0)
+    }
+
     fn hexadecimal(bytes: &[u8]) -> String {
         bytes
             .iter()

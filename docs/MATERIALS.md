@@ -15,7 +15,7 @@ colour conversion.
 | Red | How far the point leans right: (byte − 128) / 127. |
 | Green | How far it leans up the picture, in the same way. Blender and glTF do it like this too. |
 | Blue | How much it shines, 0 for not at all. Nothing uses it yet. |
-| Alpha | 255. Reserved. |
+| Alpha | How high the point lies: 128 is the art's own level, and 12 steps are one pixel of the art. 255 all over the map means that it has no heights. Nothing uses it yet, and the makers below write 255. |
 
 How far a point faces the viewer is not stored. It follows from the other two:
 √(max(0, 1 − right² − up²)). `(128, 128, 0, 255)` is level.
