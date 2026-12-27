@@ -5,12 +5,12 @@
 
 use crate::differences::GroundChanges;
 use crate::kept::Kept;
-use crate::repair::{Changed, MOST, keeps_charge, keeps_place, repairable};
+use crate::repair::{Moves, keeps_charge};
 use crate::{
     AmbientField, Anchor, Camera, Charges, Cutaway, EffectMove, EffectStyle, Error, FogField,
-    FogStyle, HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projector,
-    RoundFog, Sky, SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away,
-    draw_order, effects_ok, emit_scene, light_ok, object_ok, sight_ok,
+    FogStyle, HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projection,
+    Projector, RoundFog, Sky, SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok,
+    cut_away, draw_order, effects_ok, emit_scene, levels::levels_ok, light_ok, object_ok, sight_ok,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -302,9 +302,7 @@ impl RetainedWorld {
             && update.levels.is_empty()
             && update.surfaces.is_empty();
         let keeps_order = keeps_settings && !update.clear && update.objects.is_empty();
-        let changed = (keeps_settings && !update.clear)
-            .then(|| self.changed(&update.objects))
-            .flatten();
+        let clears = update.clear;
         let (effects, leaving) = self.moved(&mut update, clock_millis);
         // They come back only from a frame that is not refused.
         let mut charges = std::mem::take(&mut self.charges);
@@ -345,11 +343,6 @@ impl RetainedWorld {
             objects: Vec::new(),
         };
         let opens = |view: &WorldView| view.cutaway.map(|cutaway| (cutaway.tile, cutaway.level));
-        // Neither do the looks of an object say what the cutaway opens.
-        let in_place = changed.as_ref().is_some_and(Vec::is_empty);
-        let keeps_cut = in_place && opens(&settings) == opens(&self.settings);
-        // Which floors are drawn decides what they cut, and what that costs.
-        let keeps_cost = keeps_cut && !changes_fog;
         // The kept field is lent to the new settings, not copied, and handed
         // back if the frame fails.
         let replaces_heights = update.heights.is_some();
@@ -391,6 +384,19 @@ impl RetainedWorld {
                 })
             });
         }
+        // Seen from above, ground says where things on other surfaces draw.
+        let above = matches!(camera.projection, Projection::TopDown { .. });
+        let moves = (keeps_charges && !clears && !(above && ground.any())).then(|| {
+            if objects.is_none() && !ground.any() {
+                return Moves::default();
+            }
+            Moves::new(&self.objects, list, &ground)
+        });
+        // Neither the looks of an object nor heights say what the cutaway opens.
+        let in_place = moves.as_ref().is_some_and(Moves::is_empty);
+        let keeps_cut = in_place && opens(&settings) == opens(&self.settings);
+        // Which floors are drawn decides what they cut, and what that costs.
+        let keeps_cost = keeps_cut && !changes_fog;
         let result = {
             let list: Vec<&WorldObject> = objects
                 .as_ref()
@@ -402,8 +408,8 @@ impl RetainedWorld {
                 &settings,
                 &list,
                 &mut order,
-                changed.as_deref(),
-                [keeps_order, keeps_cut, keeps_cost],
+                moves.as_ref(),
+                [keeps_order, keeps_cut, keeps_cost, keeps_settings],
                 &mut charges,
                 &mut light,
                 &mut quads,
@@ -484,29 +490,28 @@ impl RetainedWorld {
     }
 
     /// The scene of `view`, with the cut objects if they were not kept.
-    /// `order` becomes that of the view: kept or repaired if `changed` allows
-    /// it.
+    /// `order` becomes that of the view: kept or repaired if `moves` says how.
     #[allow(clippy::too_many_arguments)]
     fn compiled(
         &self,
         view: &WorldView,
         objects: &[&WorldObject],
         order: &mut Option<Order>,
-        changed: Option<&[Changed]>,
-        [keeps_objects, keeps_cut, keeps_cost]: [bool; 3],
+        moves: Option<&Moves>,
+        [keeps_objects, keeps_cut, keeps_cost, keeps_settings]: [bool; 4],
         charges: &mut Charges,
         light: &mut LightCache,
         quads: &mut Kept,
     ) -> Result<(SceneBundle, Option<Vec<bool>>), Error> {
         let mut kept = false;
-        if let (Some(order), Some(changed)) = (&mut *order, changed) {
+        if let (Some(order), Some(moves)) = (&mut *order, moves) {
             // If one is wrong, a new order names the error.
-            let valid = sight_ok(view).is_ok()
+            let valid = (keeps_settings || levels_ok(view).is_ok())
+                && sight_ok(view).is_ok()
                 && light_ok(view).is_ok()
                 && camera_ok(view)
                 && effects_ok(view, self.limits).is_ok();
-            kept =
-                valid && (changed.is_empty() || order.repair(view, objects, changed, self.limits));
+            kept = valid && (moves.is_empty() || order.repair(view, objects, moves, self.limits));
         }
         if !kept {
             // Each object was checked when it came, in the last projection.
@@ -557,28 +562,9 @@ impl RetainedWorld {
         assert_eq!(kept.strips, new.strips, "{what}");
         assert_eq!(kept.floors, new.floors, "{what}");
         assert_eq!(kept.after, new.after, "{what}");
-        let numbers = |order: &Order| (order.ground_reach, order.quads);
+        let numbers = |order: &Order| (order.ground_reach, order.quads.clone());
         assert_eq!(numbers(kept), numbers(&new), "{what}");
         assert!(kept.textures.is_superset(&new.textures), "{what}");
-    }
-
-    /// Which objects these changes draw elsewhere, with what they were, or
-    /// `None` if the draw order cannot be repaired after them.
-    fn changed(&self, changes: &BTreeMap<SemanticId, Option<WorldObject>>) -> Option<Vec<Changed>> {
-        let mut moved = Vec::new();
-        for (id, next) in changes {
-            let known = |object: &Arc<WorldObject>| object.semantic_id;
-            let at = self.objects.binary_search_by_key(id, known).ok()?;
-            let (before, next) = (&self.objects[at], next.as_ref()?);
-            if keeps_place(before, next) {
-                continue;
-            }
-            if moved.len() == MOST || !repairable(before, next) {
-                return None;
-            }
-            moved.push((u32::try_from(at).ok()?, Arc::clone(before)));
-        }
-        Some(moved)
     }
 
     /// Whether the kept draw order, and the checks made with it, still hold

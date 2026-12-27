@@ -16,7 +16,7 @@ use super::{
     tests::{field, texture},
 };
 use crate::{
-    repair::{MOST, REPAIRED, keeps_place},
+    repair::{MOST_NEAR, REPAIRED, keeps_place},
     storeys::{CHARGED, Charges},
 };
 use std::sync::Arc;
@@ -2431,8 +2431,188 @@ fn steps_are_refused_like_a_new_world() {
     assert!(refused.iter().all(|count| *count > 300), "{refused:?}");
 }
 
+/// What of a town shows around a tile: what lies there, and the heights.
+fn part_of(town: &WorldView, [left, top]: [i64; 2], side: u32) -> WorldView {
+    let inside = |[x, y]: [i64; 2]| {
+        let there = |at: i64, from: i64| (from..from + i64::from(side)).contains(&at);
+        there(x, left) && there(y, top)
+    };
+    let cut = |heights: &HeightField| {
+        let tiles = (0..side).flat_map(|y| (0..side).map(move |x| [x, y].map(i64::from)));
+        let heights: Vec<_> = tiles.map(|[x, y]| heights.get(left + x, top + y)).collect();
+        field([left, top], side, side, &heights)
+    };
+    let mut part = town.clone();
+    // Ground lies only where all of it has heights.
+    part.objects.retain(|object| {
+        let [x, y] = object.tile;
+        let [across, down] = object.footprint.map(i64::from);
+        inside(object.tile) && inside([x + across - 1, y + down - 1])
+    });
+    part.heights = cut(&town.heights);
+    for level in part.levels.values_mut() {
+        let heights = cut(&level.heights);
+        *level = Arc::new(Level { heights, ..**level });
+    }
+    for heights in part.surfaces.values_mut() {
+        *heights = Arc::new(cut(heights));
+    }
+    part
+}
+
+/// What makes a kept world that shows one view show another, with all heights
+/// sent again.
+fn towards(last: &WorldView, next: &WorldView) -> WorldUpdate {
+    let mut update = WorldUpdate {
+        heights: Some(next.heights.clone()),
+        levels: (next.levels.iter())
+            .map(|(level, field)| (*level, Some(field.clone())))
+            .collect(),
+        surfaces: (next.surfaces.iter())
+            .map(|(at, heights)| (*at, Some(heights.clone())))
+            .collect(),
+        ..WorldUpdate::default()
+    };
+    let ids = |view: &WorldView| -> std::collections::BTreeMap<SemanticId, WorldObject> {
+        let objects = view.objects.iter();
+        objects.map(|o| (o.semantic_id, o.clone())).collect()
+    };
+    let (before, after) = (ids(last), ids(next));
+    before
+        .keys()
+        .filter(|id| !after.contains_key(id))
+        .for_each(|id| update.remove(*id));
+    after
+        .iter()
+        .filter(|(id, object)| before.get(id) != Some(object))
+        .for_each(|(_, object)| update.put(object.clone()));
+    update
+}
+
+/// Somebody walks through a town of which only the part around them is there:
+/// land, walls and roofs come at one edge and go at the other, and all heights
+/// are sent again with a new corner.
 #[test]
-fn only_plain_steps_are_repaired() {
+#[allow(clippy::too_many_lines)] // The town, and one step after another.
+fn the_order_follows_land_that_comes_and_goes() {
+    const SIDE: u32 = 28;
+    let mut numbers = Numbers(47);
+    let (mut repaired, mut cut, mut holes) = (0, 0, 0);
+    for walk in 0_u32..10 {
+        let mut town = view(Vec::new());
+        let hills = |numbers: &mut Numbers| {
+            let heights: Vec<_> = (0..SIDE * SIDE)
+                .map(|_| Some(i32::try_from(numbers.below(3)).unwrap() * 6))
+                .collect();
+            field([0, 0], SIDE, SIDE, &heights)
+        };
+        town.heights = hills(&mut numbers);
+        let heights = hills(&mut numbers);
+        let second = Level {
+            elevation: 2 * STOREY,
+            heights: hills(&mut numbers),
+        };
+        town.levels.insert(2, Arc::new(second));
+        let elevation = STOREY;
+        town.levels
+            .insert(1, Arc::new(Level { elevation, heights }));
+        for surface in town.surfaces.values_mut() {
+            *surface = Arc::new(hills(&mut numbers));
+        }
+        // The ground, and all else in no order of its own.
+        let mut ids: Vec<u32> = (1..3_000).collect();
+        for at in (1..ids.len()).rev() {
+            ids.swap(at, numbers.below(at as u32 + 1) as usize);
+        }
+        let mut ids = ids.into_iter();
+        for at in 0..SIDE * SIDE {
+            town.objects.push(WorldObject {
+                level: 0,
+                ..floor(ids.next().unwrap(), [at % SIDE, at / SIDE].map(i64::from))
+            });
+        }
+        for id in ids.take(1_200) {
+            let object = anything(&mut numbers, id);
+            let tile = [0; 2].map(|_| i64::from(numbers.below(SIDE - 2)));
+            town.objects.push(WorldObject { tile, ..object });
+        }
+        let mut camera = town.camera;
+        camera.zoom = [1.0, 2.0][walk as usize % 2];
+        if walk % 5 == 4 {
+            camera.projection = Projection::TopDown { tile_size: 48 };
+        }
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        let mut at = [4, 4];
+        let mut last = part_of(&town, at, 20);
+        world.frame(all_of(&last), camera, 0).unwrap();
+        for frame in 0..40_u32 {
+            at = at.map(|side: i64| (side + i64::from(numbers.below(3)) - 1).clamp(0, 8));
+            for _ in 0..numbers.below(4) {
+                let one = numbers.below(town.objects.len() as u32) as usize;
+                let known = &mut town.objects[one];
+                if known.anchor == Anchor::Standing {
+                    *known = step(&mut numbers, camera.projection, known);
+                }
+            }
+            if numbers.one_in(6) {
+                let one = numbers.below(SIDE * SIDE) as usize;
+                let other = Some(i32::try_from(numbers.below(3)).unwrap() * 6);
+                match numbers.below(3) {
+                    0 => town.heights.heights[one] = other,
+                    1 => {
+                        let level = town.levels.get_mut(&1).unwrap();
+                        Arc::make_mut(level).heights.heights[one] = other;
+                    }
+                    _ => {
+                        let surface = town.surfaces.get_mut(&(0, 1)).unwrap();
+                        Arc::make_mut(surface).heights[one] = other;
+                    }
+                }
+            }
+            let next = part_of(&town, at, 20);
+            camera.center = at.map(|side| side as f64 + 9.0);
+            // A hole may open under something: then nothing of it stays.
+            let mut wrong = next.clone();
+            let hole = numbers.below(400) as usize;
+            match numbers.below(3) {
+                0 => wrong.heights.heights[hole] = None,
+                1 => {
+                    let level = wrong.levels.get_mut(&1).unwrap();
+                    Arc::make_mut(level).heights.heights[hole] = None;
+                }
+                _ => {
+                    let surface = wrong.surfaces.get_mut(&(0, 1)).unwrap();
+                    Arc::make_mut(surface).heights[hole] = None;
+                }
+            }
+            wrong.camera = camera;
+            if numbers.one_in(4)
+                && let Err(error) = compile(&wrong, SceneLimits::default())
+            {
+                let refused = world.frame(towards(&last, &wrong), camera, 0);
+                assert_eq!(refused.unwrap_err(), UpdateError::World(error));
+                holes += 1;
+            }
+            let update = towards(&last, &next);
+            let before = REPAIRED.get();
+            let what = format!("{walk}, {frame}");
+            let scene = world.frame(update, camera, u64::from(frame) * 37).unwrap();
+            repaired += REPAIRED.get() - before;
+            let view = world.view();
+            let fresh = compile(&view, SceneLimits::default()).unwrap();
+            assert!(scene == fresh, "{what}");
+            world.assert_order(&what);
+            assert_charged_afresh(&world, &what);
+            cut += usize::from(scene.quads() != uncut(&view));
+            last = next;
+        }
+    }
+    let numbers = [repaired, cut, holes];
+    assert!(repaired > 120 && cut > 300 && holes > 30, "{numbers:?}");
+}
+
+#[test]
+fn what_is_repaired() {
     let mut numbers = Numbers(31);
     let start = crowd(&mut numbers, false, false);
     let somebody = WorldObject {
@@ -2454,7 +2634,7 @@ fn only_plain_steps_are_repaired() {
         ..somebody.clone()
     });
     let mut many = step(|next| next.tile = [3, 3]);
-    let crowd = (600..600 + MOST as u32).map(|id| WorldObject {
+    let crowd = (600..600 + MOST_NEAR as u32).map(|id| WorldObject {
         semantic_id: SemanticId(id),
         ..somebody.clone()
     });
@@ -2477,14 +2657,14 @@ fn only_plain_steps_are_repaired() {
     };
     let cases = [
         ("a step", step(|next| next.tile = [3, 3]), true),
-        ("a wider place", step(|next| next.footprint = [2, 1]), false),
-        ("another level", step(|next| next.level = 1), false),
-        ("another surface", step(|next| next.surface = 1), false),
-        ("overhead", step(|next| next.overhead = true), false),
-        ("ground", step(|next| next.anchor = Anchor::Ground), false),
-        ("somebody leaves", leaves, false),
-        ("somebody comes", comes, false),
-        ("too many", many, false),
+        ("a wider place", step(|next| next.footprint = [2, 1]), true),
+        ("another level", step(|next| next.level = 1), true),
+        ("another surface", step(|next| next.surface = 1), true),
+        ("overhead", step(|next| next.overhead = true), true),
+        ("ground", step(|next| next.anchor = Anchor::Ground), true),
+        ("somebody leaves", leaves, true),
+        ("somebody comes", comes, true),
+        ("many", many, true),
         ("a step while many others fade", fading, true),
         ("a step while others are put again", same, true),
         ("other heights", raised, false),

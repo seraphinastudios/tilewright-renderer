@@ -153,11 +153,14 @@ cutaway, fog, light, effects and clock change. It is kept too when objects of
 any kind, however many, change only their looks where they are, such as land
 that fades in: their opacity, tint, greyscale, shadow or water, whether they
 hide others or can be picked, or how strongly they show through. An object that
-is put as it was has not changed. When besides only a few standing
-objects change, and each keeps its footprint, level and surface, as people who
-walk do, the kept order is repaired: their draws, and those of ground beside
-their old and new places, are taken out and put in anew (`repair.rs`). Any other
-change works the whole order out again. What an object cut into pieces counts
+is put as it was has not changed. When other objects come, go, move or stand on
+ground whose heights changed, land and roofs included, the kept order is
+repaired (`repair.rs`): their draws are taken out and put in anew, with those of
+what stands under floors that are not what they were, and of ground that now
+draws elsewhere. A new order is made if that would be more than half of all
+objects, if a level or surface comes, goes or is raised, if heights change in a
+view from above, or if the projection, zoom, viewport size or one of the
+settings that the order follows changes. What an object cut into pieces counts
 towards the limits is kept until more than its looks change, or the floors that
 cut it, or the heights within two tiles of it on its own surface, or a level or
 surface comes, goes or is raised, or the stretch, slope light, ground ranks,

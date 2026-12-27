@@ -99,6 +99,18 @@ impl Cut {
         floors.collect()
     }
 
+    /// Follows it and its floors to their new indices, and says whether it is
+    /// still there. A floor that is gone keeps none that any object has.
+    pub fn renumber(&mut self, places: &[Option<u32>]) -> bool {
+        let floors = self.sides.iter_mut().flatten().flatten();
+        for floor in floors {
+            floor.object = places[floor.object as usize].unwrap_or(u32::MAX);
+        }
+        let place = places[self.object as usize];
+        self.object = place.unwrap_or(u32::MAX);
+        place.is_some()
+    }
+
     /// How many draws its last pixels are at most.
     pub fn last_draws(&self) -> usize {
         // Both sides begin with the front tile.
