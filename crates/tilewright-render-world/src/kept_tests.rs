@@ -12,9 +12,9 @@
 
 use crate::{
     Anchor, Animation, AnimationFrame, Camera, CliffArt, ContactShadow, CornerRule, Error,
-    FogField, FogStyle, GlowEffect, HeightField, Level, Light, Lighting, PlacedEffect, Projection,
-    Projector, RetainedWorld, Sky, SlopeLight, Stretch, UpdateError, Visibility, Water,
-    WorldObject, WorldUpdate, compile,
+    FogField, FogStyle, GlowEffect, GroundPicture, HeightField, Level, Light, Lighting,
+    PlacedEffect, Projection, Projector, RetainedWorld, Sky, SlopeLight, Stretch, UpdateError,
+    Visibility, Water, WorldObject, WorldUpdate, compile,
     effects_placed_tests::{Random, scene},
     faces::ObjectFace,
     kept::{MADE, NONE_WHOLE, PLACED},
@@ -24,6 +24,8 @@ use std::sync::Arc;
 use tilewright_scene::{Sampling, SceneLimits, SemanticId};
 
 const SIDE: i64 = 36;
+/// How many ground pictures a land has.
+const PICTURES: u64 = 4;
 /// Where the bridge begins.
 const BRIDGE: i64 = 14;
 const ISOMETRIC: Projection = Projection::Isometric {
@@ -87,6 +89,31 @@ impl Land {
                 rect: None,
             }),
             ..WorldObject::new(id, tile, 0, Anchor::Ground, size)
+        }
+    }
+
+    /// Ground with art of its own, or with its part of a picture.
+    fn any_ground(self, dice: &mut Dice, tile: [i64; 2]) -> WorldObject {
+        let mut ground = self.ground(dice, tile);
+        if dice.one_in(3) {
+            ground.animation.frames.clear();
+            ground.picture = Some(dice.roll(PICTURES) as u16);
+        }
+        ground
+    }
+
+    /// A picture that lies over a few tiles, in single or double detail.
+    fn picture(self, dice: &mut Dice) -> GroundPicture {
+        let tile = match self.projection {
+            Projection::Isometric { .. } => [48, 24],
+            Projection::TopDown { .. } => [32, 32],
+        };
+        let tile = tile.map(|side| side * dice.pick(&[1, 2]));
+        let [across, down] = [0; 2].map(|_| dice.pick(&[1, 2, 3, 8]));
+        GroundPicture {
+            tint: [0; 3].map(|_| dice.pick(&[1.0, 0.5, 1.4])),
+            mirrored: dice.one_in(2),
+            ..GroundPicture::new(texture(tile[0] * across, tile[1] * down), tile)
         }
     }
 
@@ -245,12 +272,15 @@ impl Land {
             ..WorldUpdate::default()
         };
         update.levels.insert(1, Some(Arc::new(storey(48))));
+        update.ground_pictures = (0..PICTURES as u16)
+            .map(|number| (number, Some(self.picture(dice))))
+            .collect();
         for y in 0..SIDE {
             for x in 0..SIDE {
                 let tile = [self.origin[0] + x, self.origin[1] + y];
-                update.put(self.ground(dice, tile));
+                update.put(self.any_ground(dice, tile));
                 if x % 9 < 3 && y % 9 < 3 {
-                    let floor = self.ground(dice, tile);
+                    let floor = self.any_ground(dice, tile);
                     update.put(WorldObject {
                         semantic_id: SemanticId(floor.semantic_id.0 + 5_000),
                         level: 1,
@@ -266,7 +296,7 @@ impl Land {
         for index in 0..64 {
             let tile = [index % 8, index / 8];
             let tile = [0, 1].map(|axis| self.origin[axis] + BRIDGE + tile[axis]);
-            let ground = self.ground(dice, tile);
+            let ground = self.any_ground(dice, tile);
             update.put(WorldObject {
                 semantic_id: SemanticId(20_000 + index as u32),
                 surface: 1,
@@ -327,8 +357,8 @@ fn effect(dice: &mut Dice, camera: Camera, clock: u64) -> PlacedEffect {
 /// Changes one thing of a world at random.
 #[allow(clippy::too_many_lines)]
 fn change(dice: &mut Dice, land: Land, world: &RetainedWorld, update: &mut WorldUpdate) {
-    match dice.roll(20) {
-        16.. => {
+    match dice.roll(21) {
+        17.. => {
             let view = world.view();
             for _ in 0..=dice.roll(8) {
                 let effect = effect(dice, view.camera, view.clock_millis);
@@ -355,7 +385,7 @@ fn change(dice: &mut Dice, land: Land, world: &RetainedWorld, update: &mut World
             // Ground comes and goes, as where a walk leads.
             for _ in 0..dice.roll(80) {
                 let tile = land.tile(dice);
-                let ground = land.ground(dice, tile);
+                let ground = land.any_ground(dice, tile);
                 if dice.one_in(3) {
                     update.remove(ground.semantic_id);
                 } else {
@@ -432,6 +462,12 @@ fn change(dice: &mut Dice, land: Land, world: &RetainedWorld, update: &mut World
                 wall_height: dice.pick(&[48.0, 30.0]),
                 ..Sky::default()
             }));
+        }
+        16 => {
+            // All ground of a kind changes, without being sent again.
+            let number = dice.roll(PICTURES) as u16;
+            let picture = land.picture(dice);
+            update.ground_pictures.insert(number, Some(picture));
         }
         _ => {
             let stretch = world.view().stretch;

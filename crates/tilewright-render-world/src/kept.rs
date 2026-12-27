@@ -10,8 +10,9 @@
 //! same way, so kept ones have the same bits.
 
 use crate::{
-    Camera, Draw, HeightField, Lighting, Projection, Projector, Sight, SlopeLight, Stretch,
-    WorldObject, WorldView, collapsed, large::Part, snap, storeys::Edge, surfaces::SurfaceKey,
+    Camera, Draw, GroundPicture, HeightField, Lighting, Projection, Projector, Sight, SlopeLight,
+    Stretch, WorldObject, WorldView, collapsed, large::Part, snap, storeys::Edge,
+    surfaces::SurfaceKey,
 };
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 use tilewright_scene::{Quad, SemanticId};
@@ -361,6 +362,21 @@ impl Kept {
             // Surfaces never join each other.
             let own = changes.get(&(object.level, object.surface));
             if own.is_some_and(|changes| changes.under(object)) {
+                kept.clear();
+            }
+        }
+    }
+
+    /// Forgets the draws of these objects that show a picture that changed.
+    pub fn follow_pictures<'a>(
+        &mut self,
+        before: &BTreeMap<u16, GroundPicture>,
+        after: &BTreeMap<u16, GroundPicture>,
+        objects: impl Iterator<Item = &'a WorldObject>,
+    ) {
+        for (kept, object) in self.objects.iter_mut().zip(objects) {
+            let number = object.picture;
+            if number.is_some_and(|number| before.get(&number) != after.get(&number)) {
                 kept.clear();
             }
         }

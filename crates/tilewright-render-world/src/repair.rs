@@ -72,7 +72,7 @@ impl Order {
             let object = objects[*index as usize];
             again[*index as usize] = true;
             self.quads = (self.quads - whole(before)).saturating_add(whole(object));
-            self.textures.extend(textures_of(object));
+            self.textures.extend(textures_of(view, object));
         }
         // The limits here are those of a new order. The scene checks that on quads
         // too, but later: here it names the same error as a new world, where

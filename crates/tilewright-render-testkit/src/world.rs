@@ -148,7 +148,7 @@ pub fn world_provider() -> Result<Arc<FakeResourceProvider>, ResourceError> {
 pub(crate) fn compiled(view: &WorldView) -> Result<SceneBundle, tilewright_scene::Error> {
     compile(view, SceneLimits::default()).map_err(|error| match error {
         tilewright_render_world::Error::Scene(error) => error,
-        tilewright_render_world::Error::InvalidValue => tilewright_scene::Error::InvalidValue,
+        _ => tilewright_scene::Error::InvalidValue,
     })
 }
 
@@ -393,6 +393,7 @@ pub(crate) fn iso_world_view(width: u32, height: u32) -> WorldView {
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }
@@ -484,6 +485,7 @@ pub fn top_down_world_scene(
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
@@ -637,6 +639,7 @@ pub(crate) fn levels_world_view(width: u32, height: u32) -> WorldView {
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }
@@ -738,6 +741,7 @@ pub fn terrain_world_scene(
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: SlopeLight {
             strength: 0.75,
             ..SlopeLight::default()
@@ -1325,6 +1329,7 @@ pub(crate) fn lit_world_view(width: u32, height: u32) -> WorldView {
     WorldView {
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         revision: 1,
         clock_millis: 700,
         camera: Camera {
@@ -1591,6 +1596,7 @@ pub fn ground_grid_view(
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })

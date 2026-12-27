@@ -52,7 +52,9 @@ pub fn decode_shapes<'a>(
     let faces =
         shape_faces(&ShapePlace { tile, projection }, &shapes).map_err(|error| match error {
             Error::Scene(_) => too_many("an object's shapes need too many faces"),
-            Error::InvalidValue => malformed("a shape holds a value out of range"),
+            Error::InvalidValue | Error::GroundPicture(..) => {
+                malformed("a shape holds a value out of range")
+            }
         })?;
     Ok((faces, reader.records))
 }

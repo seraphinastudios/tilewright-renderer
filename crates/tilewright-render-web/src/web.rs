@@ -18,8 +18,8 @@ use crate::{
     pick::pick,
     textures::WebTextures,
     world::{
-        decode_ambient, decode_cutaway, decode_fog, decode_heights, decode_objects, decode_sky,
-        decode_walls,
+        decode_ambient, decode_cutaway, decode_fog, decode_ground_picture, decode_heights,
+        decode_objects, decode_sky, decode_walls,
     },
 };
 use std::{
@@ -985,6 +985,43 @@ impl WebWorld {
             .borrow_mut()
             .surfaces
             .insert((level, surface), None);
+    }
+
+    /// Stages a ground picture under a number of its own: its art as a packed
+    /// frame, the size of a tile in it, its tint and whether it is mirrored.
+    ///
+    /// # Errors
+    /// Throws `invalid-world` or `unknown-texture`.
+    #[wasm_bindgen(js_name = setGroundPicture)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_ground_picture(
+        &self,
+        number: u16,
+        frame: &[u8],
+        tile_width: u32,
+        tile_height: u32,
+        red: f32,
+        green: f32,
+        blue: f32,
+        mirrored: bool,
+    ) -> Result<(), JsError> {
+        let (tile, tint) = ([tile_width, tile_height], [red, green, blue]);
+        let picture =
+            decode_ground_picture(frame, tile, tint, mirrored, &self.textures).map_err(js_error)?;
+        self.staged
+            .borrow_mut()
+            .ground_pictures
+            .insert(number, Some(picture));
+        Ok(())
+    }
+
+    /// Stages removing a ground picture.
+    #[wasm_bindgen(js_name = removeGroundPicture)]
+    pub fn remove_ground_picture(&self, number: u16) {
+        self.staged
+            .borrow_mut()
+            .ground_pictures
+            .insert(number, None);
     }
 
     /// Stages a level's fog: row-major tiles, 0 unseen, 1 remembered and 2

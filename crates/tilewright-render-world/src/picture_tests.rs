@@ -1,0 +1,477 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! The quads of ground that shows its part of a large picture. What they look
+//! like is compared pixel by pixel in the testkit.
+
+use crate::{
+    Anchor, CliffArt, Error, FACE_PARTS, GroundPicture, GroundPictureError, HeightField, Level,
+    Projection, RetainedWorld, SlopeLight, TextureRef, UpdateError, Water, WorldObject,
+    WorldUpdate, WorldView, compile,
+    tests::{field, ground, iso_view, quads_of, texture},
+};
+use std::{collections::BTreeMap, sync::Arc};
+use tilewright_scene::{Quad, SceneLimits, SemanticId, TextureRect};
+
+/// A picture over 8 × 8 tiles in double detail.
+fn grass() -> GroundPicture {
+    GroundPicture::new(texture(7, 768, 384), [96, 48])
+}
+
+fn pictured(id: u32, tile: [i64; 2]) -> WorldObject {
+    WorldObject::pictured(SemanticId(id), tile, 1, 3)
+}
+
+/// These tiles, which show `picture`.
+fn world(picture: GroundPicture, tiles: &[[i64; 2]], heights: HeightField) -> WorldView {
+    let objects = (1..)
+        .zip(tiles)
+        .map(|(id, tile)| pictured(id, *tile))
+        .collect();
+    WorldView {
+        ground_pictures: BTreeMap::from([(3, picture)]),
+        ..iso_view(objects, heights)
+    }
+}
+
+/// The quads of one tile, in the middle of the view.
+fn alone(picture: GroundPicture, tile: [i64; 2], heights: HeightField) -> Vec<Quad> {
+    let mut view = world(picture, &[tile], heights);
+    #[allow(clippy::cast_precision_loss)]
+    let center = tile.map(|at| at as f64 + 0.5);
+    view.camera.center = center;
+    quads_of(&view, 1)
+}
+
+/// A hill on the tile at its middle, 3 × 3 tiles from `origin` on.
+fn hill(origin: [i64; 2]) -> HeightField {
+    let heights = [0, 0, 0, 0, 16, 0, 0, 0, 0].map(Some);
+    field(origin, 3, 3, &heights)
+}
+
+fn error(view: &WorldView) -> Error {
+    compile(view, SceneLimits::default()).unwrap_err()
+}
+
+/// Whether two numbers are the same but for the margin at a picture's edge.
+fn near(one: f32, other: f32) -> bool {
+    (one - other).abs() < 1.0 / 16_384.0
+}
+
+#[test]
+fn flat_ground_is_one_quad_cut_to_its_tile() {
+    // The tile's back corner lies in the middle of the view's upper half, and
+    // all ground 1/16 of a pixel further up and to the left.
+    let quads = alone(grass(), [2, 1], HeightField::empty());
+    let [quad] = quads[..] else {
+        panic!("{quads:?}");
+    };
+    let at = |x: f32, y: f32| [x - 0.0625, y - 0.0625];
+    let corners = [
+        at(48.0, 20.0),
+        at(72.0, 32.0),
+        at(48.0, 44.0),
+        at(24.0, 32.0),
+    ];
+    assert_eq!(quad.positions, corners);
+    // It begins one half tile right of the picture's corner and three down.
+    let uv = |x: f32, y: f32| [x / 768.0, y / 384.0];
+    let part = [
+        uv(48.0, 72.0),
+        uv(96.0, 96.0),
+        uv(48.0, 120.0),
+        uv(0.0, 96.0),
+    ];
+    for (made, wanted) in quad.uvs.as_flattened().iter().zip(part.as_flattened()) {
+        assert!(near(*made, *wanted), "{:?} {part:?}", quad.uvs);
+    }
+    assert_eq!((quad.color, quad.shade), ([1.0; 4], [1.0; 4]));
+}
+
+#[test]
+fn the_edge_of_a_picture_cuts_one_tile_in_four_of_a_small_one() {
+    // Over 2 × 2 tiles, its left edge runs through each fourth diagonal of
+    // tiles, and its top edge through each fourth row of them.
+    let small = GroundPicture::new(texture(7, 96, 48), [48, 24]);
+    let mut cut = 0;
+    for x in -4..4 {
+        for y in -4..4 {
+            let quads = alone(small, [x, y], HeightField::empty());
+            let edge = (x - y).rem_euclid(4) == 0 || (x + y).rem_euclid(4) == 3;
+            assert_eq!(quads.len(), if edge { 2 } else { 1 }, "{x}, {y}");
+            cut += i32::from(edge);
+            for quad in &quads {
+                // Nothing lies outside the picture, where it would not show.
+                let mut inside = quad.uvs.as_flattened().iter();
+                assert!(inside.all(|uv| (0.0..=1.0).contains(uv)), "{quad:?}");
+                // Each triangle has its three corners, one of them twice.
+                let [last, other] = [2, 3].map(|corner| quad.positions[corner].map(f32::to_bits));
+                assert_eq!(last == other, edge, "{quad:?}");
+            }
+        }
+    }
+    assert_eq!(cut, 32);
+}
+
+#[test]
+fn a_slope_is_one_quad_and_bent_ground_a_mesh() {
+    let slope = |rows: [i32; 4]| {
+        let heights: Vec<_> = rows.iter().flat_map(|row| [Some(*row); 4]).collect();
+        field([0, 0], 4, 4, &heights)
+    };
+    // Evenly down towards the camera.
+    assert_eq!(alone(grass(), [2, 1], slope([24, 16, 8, 0])).len(), 1);
+    // One side of it lies level.
+    assert_eq!(alone(grass(), [1, 2], slope([24, 16, 8, 8])).len(), 1);
+    // The top of a hill is flat only at its corners, a tile beside it is bent.
+    assert_eq!(alone(grass(), [2, 1], hill([1, 0])).len(), 1);
+    assert_eq!(alone(grass(), [1, 0], hill([1, 0])).len(), 16);
+    // The picture's edge runs through these two.
+    assert_eq!(alone(grass(), [0, 0], hill([0, 0])).len(), 20);
+    assert_eq!(alone(grass(), [8, 7], hill([8, 7])).len(), 20);
+    // Light from the side shades the corners of an even tile differently.
+    let mut view = world(grass(), &[[2, 1]], hill([1, 0]));
+    view.camera.center = [2.5, 1.5];
+    view.slope_light = SlopeLight {
+        strength: 1.0,
+        ..SlopeLight::default()
+    };
+    let quads = quads_of(&view, 1);
+    assert_eq!(quads.len(), 16);
+    let shades = quads.iter().flat_map(|quad| quad.shade);
+    assert!(shades.clone().any(|shade| shade < 0.99), "{quads:?}");
+    assert!(shades.clone().any(|shade| shade > 1.01), "{quads:?}");
+}
+
+#[test]
+fn tiles_of_every_shape_meet_to_the_last_bit() {
+    let tiles: Vec<_> = (0..7).flat_map(|x| (0..7).map(move |y| [x, y])).collect();
+    for zoom in [1.0, 2.0, 0.75, 1.37] {
+        let mut view = world(grass(), &tiles, hill([2, 2]));
+        view.camera.center = [3.3, 3.4];
+        view.camera.zoom = zoom;
+        [view.camera.width, view.camera.height] = [1_200, 800];
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        let points = scene.quads().iter().flat_map(|quad| quad.positions);
+        let points: Vec<_> = points.map(|point| point.map(f64::from)).collect();
+        let mut met = 0;
+        for (index, one) in points.iter().enumerate() {
+            // On 1/1024 of a pixel, where renderers find it exactly.
+            assert!(
+                one.iter()
+                    .all(|at| (at * 1_024.0).fract().abs() < f64::MIN_POSITIVE)
+            );
+            for other in &points[..index] {
+                let apart = (0..2).map(|axis| (one[axis] - other[axis]).abs());
+                let apart = apart.fold(0.0, f64::max);
+                assert!(!(0.0 < apart && apart < 0.1), "{one:?} {other:?}");
+                met += usize::from(apart <= 0.0);
+            }
+        }
+        assert!(met > 500, "{met}");
+    }
+}
+
+#[test]
+fn a_tint_and_a_shade_multiply() {
+    let tint = [2.0, 0.5, 1.0];
+    let bright = GroundPicture { tint, ..grass() };
+    let [quad] = alone(bright, [2, 1], HeightField::empty())[..] else {
+        panic!("one quad");
+    };
+    // The colour of a quad is at most 1.
+    assert_eq!((quad.color, quad.shade), ([1.0, 0.25, 0.5, 1.0], [2.0; 4]));
+    let dark = GroundPicture {
+        tint: [0.0, 0.5, 1.0],
+        ..grass()
+    };
+    let [quad] = alone(dark, [2, 1], HeightField::empty())[..] else {
+        panic!("one quad");
+    };
+    assert_eq!((quad.color, quad.shade), ([0.0, 0.5, 1.0, 1.0], [1.0; 4]));
+    // That of the object, and its alpha, come on top.
+    let mut view = world(bright, &[[0, 0]], HeightField::empty());
+    view.objects[0].tint = [0.5, 1.0, 1.0];
+    view.objects[0].alpha = 0.5;
+    let quad = quads_of(&view, 1)[0];
+    assert_eq!((quad.color, quad.shade), ([0.5, 0.25, 0.5, 0.5], [2.0; 4]));
+}
+
+#[test]
+fn a_mirrored_picture_turns_left_to_right() {
+    let mirrored = GroundPicture {
+        mirrored: true,
+        ..grass()
+    };
+    for tile in [[2, 1], [0, 0], [8, 7], [-5, 900]] {
+        for heights in [HeightField::empty(), hill([tile[0], tile[1]])] {
+            let [quads, turned] =
+                [grass(), mirrored].map(|picture| alone(picture, tile, heights.clone()));
+            assert_eq!(quads.len(), turned.len());
+            for (quad, turned) in quads.iter().zip(&turned) {
+                assert_eq!(quad.positions, turned.positions);
+                for ([u, v], [turned, same]) in quad.uvs.iter().zip(&turned.uvs) {
+                    assert!((1.0 - u - turned).abs() < 1.0e-6, "{u} {turned}");
+                    assert_eq!(v.to_bits(), same.to_bits());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn far_tiles_are_those_near_the_middle() {
+    // A picture of 8 × 8 tiles is the same after 8 tiles along either axis
+    // together, and after 16 along one.
+    let near = alone(grass(), [2, 1], hill([2, 1]));
+    let far = (1_i64 << 40) - 32;
+    for [x, y] in [[far, far], [-far, -far], [far, -far], [16, 0], [-8, 8]] {
+        let tile = [2 + x, 1 + y];
+        assert_eq!(alone(grass(), tile, hill(tile)), near, "{tile:?}");
+    }
+}
+
+#[test]
+fn a_half_of_a_picture_shows_the_same_parts() {
+    let half = GroundPicture::new(texture(8, 384, 192), [48, 24]);
+    for tile in [[2, 1], [0, 0], [8, 7], [-11, 5]] {
+        let [whole, half] =
+            [grass(), half].map(|picture| alone(picture, tile, hill([tile[0], tile[1]])));
+        for (whole, half) in whole.iter().zip(&half) {
+            assert_eq!(whole.uvs, half.uvs);
+            assert_eq!(whole.positions, half.positions);
+        }
+    }
+    // A part of a texture is a picture like any other.
+    let rect = TextureRect {
+        x: 5,
+        y: 9,
+        width: 384,
+        height: 192,
+    };
+    let part = GroundPicture {
+        rect: Some(rect),
+        ..GroundPicture::new(texture(9, 800, 400), [48, 24])
+    };
+    let quads = alone(part, [2, 1], HeightField::empty());
+    assert_eq!(quads[0].frame, Some(rect));
+    assert_eq!(
+        quads[0].uvs,
+        alone(half, [2, 1], HeightField::empty())[0].uvs
+    );
+}
+
+#[test]
+fn water_cliffs_levels_and_surfaces_work_as_on_other_ground() {
+    let mut view = world(grass(), &[[2, 1], [2, 2]], hill([2, 1]));
+    view.camera.center = [2.5, 1.5];
+    view.stretch.cliff_threshold = Some(4);
+    let level = Level {
+        elevation: 40,
+        heights: HeightField::empty(),
+    };
+    view.levels.insert(1, Arc::new(level));
+    view.surfaces.insert((0, 1), Arc::new(hill([2, 1])));
+    view.objects[0].cliff = Some(CliffArt {
+        texture: texture(2, 48, 16),
+        rect: None,
+    });
+    view.objects[0].water = Some(Water::default());
+    for (id, level, surface) in [(3, 1, 0), (4, 0, 1)] {
+        view.objects.push(WorldObject {
+            level,
+            surface,
+            ..pictured(id, [2, 1])
+        });
+    }
+    let mut other = view.clone();
+    for object in &mut other.objects {
+        *object = WorldObject {
+            picture: None,
+            animation: ground(1, [0, 0]).animation,
+            ..object.clone()
+        };
+    }
+    for id in 1..=4 {
+        let [quads, others] = [&view, &other].map(|view| quads_of(view, id));
+        assert!(!quads.is_empty());
+        let part = |quad: &&Quad| quad.part >= FACE_PARTS;
+        let (own, others_own) = (quads.iter().filter(part), others.iter().filter(part));
+        assert_eq!(own.count(), others_own.count(), "{id}");
+        let [first, other] = [&quads, &others].map(|quads| quads.last().unwrap());
+        assert_eq!(first.depth, other.depth);
+        assert_eq!(first.painter_order, other.painter_order);
+        assert_eq!(first.water.is_some(), id == 1);
+        // Water runs through all quads of a tile as through one.
+        let [water, others] = [&quads, &others].map(|quads| {
+            let points = quads.iter().filter_map(|quad| quad.water);
+            points.map(|water| format!("{water:?}")).collect::<Vec<_>>()
+        });
+        assert_eq!(water.len(), others.len());
+    }
+}
+
+#[test]
+fn from_above_a_picture_covers_each_footprint() {
+    let picture = GroundPicture::new(texture(7, 128, 96), [32, 32]);
+    let mut view = world(picture, &[[1, 1], [-3, 2]], HeightField::empty());
+    view.camera.projection = Projection::TopDown { tile_size: 16 };
+    view.camera.center = [1.0, 1.0];
+    let [quad] = quads_of(&view, 1)[..] else {
+        panic!("one quad");
+    };
+    let at = [quad.positions[0], quad.positions[2]];
+    assert_eq!(at, [[48.0, 32.0], [64.0, 48.0]]);
+    // The picture lies 1/16 of a pixel further up and to the left.
+    let uvs = [
+        [32.125 / 128.0, 32.125 / 96.0],
+        [64.125 / 128.0, 64.125 / 96.0],
+    ];
+    for (made, wanted) in [quad.uvs[0], quad.uvs[2]].iter().zip(uvs) {
+        assert!(
+            (0..2).all(|axis| near(made[axis], wanted[axis])),
+            "{quad:?}"
+        );
+    }
+    // Five columns and four rows from (−3, 2): one, four; one, three.
+    view.objects[1].footprint = [5, 4];
+    view.camera.center = [0.0, 3.5];
+    view.camera.width = 200;
+    view.camera.height = 200;
+    let quads = quads_of(&view, 2);
+    assert_eq!(quads.len(), 4);
+    let sides = quads.iter().map(|quad| {
+        let [first, last] = [quad.positions[0], quad.positions[2]];
+        [last[0] - first[0], last[1] - first[1]]
+    });
+    let wide = [[48.0, 16.0], [32.0, 16.0], [48.0, 48.0], [32.0, 48.0]];
+    assert_eq!(sides.collect::<Vec<_>>(), wide);
+    // A footprint that needs more quads than a scene or an object has.
+    let small = GroundPicture::new(texture(7, 32, 32), [32, 32]);
+    view.ground_pictures.insert(3, small);
+    view.objects[1].footprint = [u16::MAX; 2];
+    let refused = Error::Scene(tilewright_scene::Error::LimitExceeded);
+    assert_eq!(error(&view), refused);
+    let limits = SceneLimits {
+        maximum_quads: usize::MAX,
+        ..SceneLimits::default()
+    };
+    assert_eq!(compile(&view, limits).unwrap_err(), refused);
+}
+
+#[test]
+fn bad_pictures_are_refused_with_their_number() {
+    let refused = |picture: GroundPicture| {
+        // Shown or not.
+        let mut view = world(grass(), &[[0, 0]], HeightField::empty());
+        view.ground_pictures.insert(12, picture);
+        match error(&view) {
+            Error::GroundPicture(12, error) => error,
+            other => panic!("{other:?}"),
+        }
+    };
+    let sized = |size: [u32; 2], tile| GroundPicture::new(texture(7, size[0], size[1]), tile);
+    for (size, tile) in [
+        ([760, 384], [96, 48]),
+        ([768, 383], [96, 48]),
+        ([48, 24], [96, 48]),
+        ([768, 384], [0, 48]),
+        ([768, 384], [96, 0]),
+    ] {
+        let error = refused(sized(size, tile));
+        assert_eq!(error, GroundPictureError::Size { size, tile });
+    }
+    let view = WorldView {
+        ground_pictures: BTreeMap::from([(12, sized([760, 384], [96, 48]))]),
+        ..iso_view(Vec::new(), HeightField::empty())
+    };
+    assert_eq!(
+        error(&view).to_string(),
+        "ground picture 12: 760 × 384 texels are no whole number of tiles of 96 × 48"
+    );
+    for tint in [[-0.1, 1.0, 1.0], [1.0, 2.1, 1.0], [1.0, 1.0, f32::NAN]] {
+        let error = refused(GroundPicture { tint, ..grass() });
+        assert_eq!(error, GroundPictureError::Tint);
+    }
+    let rect = |x, width| {
+        let rect = TextureRect {
+            x,
+            y: 0,
+            width,
+            height: 48,
+        };
+        refused(GroundPicture {
+            rect: Some(rect),
+            ..grass()
+        })
+    };
+    assert_eq!(rect(700, 96), GroundPictureError::Texture);
+    assert_eq!(rect(0, 0), GroundPictureError::Texture);
+    let nothing = TextureRef {
+        revision: 0,
+        ..texture(7, 96, 48)
+    };
+    let error = refused(GroundPicture::new(nothing, [96, 48]));
+    assert_eq!(error, GroundPictureError::Texture);
+}
+
+#[test]
+fn objects_that_cannot_show_a_picture_are_refused() {
+    let view = world(grass(), &[[0, 0]], HeightField::empty());
+    let refused = |change: &dyn Fn(&mut WorldObject)| {
+        let mut view = view.clone();
+        change(&mut view.objects[0]);
+        error(&view)
+    };
+    let missing = Error::GroundPicture(4, GroundPictureError::Missing);
+    assert_eq!(refused(&|object| object.picture = Some(4)), missing);
+    // Without one it has no art at all.
+    assert_eq!(
+        refused(&|object| object.picture = None),
+        Error::InvalidValue
+    );
+    let stands = refused(&|object| object.anchor = Anchor::Standing);
+    assert_eq!(stands, Error::InvalidValue);
+    let both = refused(&|object| object.animation = ground(1, [0, 0]).animation);
+    assert_eq!(both, Error::InvalidValue);
+}
+
+#[test]
+fn a_kind_of_ground_changes_without_its_tiles() {
+    let view = world(grass(), &[[0, 0], [2, 1], [5, 5]], HeightField::empty());
+    let mut kept = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut update = WorldUpdate::default();
+    update.ground_pictures.insert(3, Some(grass()));
+    for object in view.objects {
+        update.put(object);
+    }
+    let first = kept.frame(update, view.camera, 0).unwrap();
+    let ids = |quads: &[Quad]| {
+        quads
+            .iter()
+            .map(|quad| quad.resource_id)
+            .collect::<Vec<_>>()
+    };
+    assert!(ids(first.quads()).iter().all(|id| id.0 == 7));
+    // The same in another detail, then one with other edges.
+    for (id, size, tile) in [(8, [384, 192], [48, 24]), (9, [48, 24], [48, 24])] {
+        let picture = GroundPicture::new(texture(id, size[0], size[1]), tile);
+        let mut update = WorldUpdate::default();
+        update.ground_pictures.insert(3, Some(picture));
+        let scene = kept.frame(update, view.camera, 0).unwrap();
+        assert!(ids(scene.quads()).iter().all(|shown| shown.0 == id));
+        assert_eq!(
+            scene,
+            compile(&kept.view(), SceneLimits::default()).unwrap()
+        );
+    }
+    // One that is shown stays, and so does everything else.
+    let mut update = WorldUpdate::default();
+    update.ground_pictures.insert(3, None);
+    update.put(pictured(9, [1, 1]));
+    let before = kept.view();
+    let missing = Error::GroundPicture(3, GroundPictureError::Missing);
+    let refused = kept.frame(update, view.camera, 0).unwrap_err();
+    assert_eq!(refused, UpdateError::World(missing));
+    assert_eq!(kept.view(), before);
+}
