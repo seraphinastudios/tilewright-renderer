@@ -572,6 +572,28 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_point_is_never_taken_for_another() {
+        // A wall above a wall, whose points would lie in the same places.
+        let mut walls = tile(true, false);
+        let below = walls.points.clone();
+        walls.points.resize(super::RECENT, below[0]);
+        walls.points.extend(below.iter().map(|point| {
+            let mut point = *point;
+            point.place[1] += 4_096;
+            point
+        }));
+        let second = u16::try_from(super::RECENT).unwrap();
+        let above: Vec<_> = walls.corners.iter().map(|corner| corner + second).collect();
+        walls.corners.extend(above);
+        walls.levels[0].points = u32::try_from(walls.points.len()).unwrap();
+        walls.levels[0].corners[0] *= 2;
+        let mut world = World::new(FROM_SOUTH);
+        world.add(&walls, None, &[[0; 3]]);
+        let ids = world.render().unwrap().semantic_ids;
+        assert_eq!(ids.iter().filter(|id| **id == 1).count(), 2 * 32 * 32);
+    }
+
+    #[test]
     fn a_world_has_limits() {
         // A few triangles more than a scene may have, all outside the picture.
         let mut many = tile(true, false);
