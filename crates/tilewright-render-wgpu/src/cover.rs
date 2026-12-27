@@ -5,6 +5,7 @@
 
 use crate::{Inputs, Vertex, land::LandTexture, light::LightTexture, relief};
 use std::{
+    cmp::Reverse,
     collections::HashMap,
     sync::{Arc, OnceLock},
 };
@@ -562,7 +563,7 @@ pub struct RowsPlace {
 /// Rows of the frames of one texture, packed on a sheet with a binding that holds
 /// the art as well. Quads on different sheets cannot share a draw call, so a full
 /// sheet grows. Another follows only one that is as high as the device allows, or
-/// that would be mostly empty. Nothing on them ever moves.
+/// where one would be large and mostly empty. Nothing on them ever moves.
 #[derive(Default)]
 pub struct CoveredArt {
     places: HashMap<TextureRect, RowsPlace>,
@@ -585,15 +586,10 @@ struct Shelves {
     /// Where the next goes, and the end of its shelf.
     next: [u32; 2],
     end: u32,
-    /// Texels taken.
-    used: u64,
 }
 
 /// How wide a sheet grows, unless a frame is wider. Every device allows it.
 const SHEET_WIDTH: u32 = 1_024;
-
-/// A sheet of this many texels may be as empty as it likes.
-const SMALL_SHEET: u64 = 256 * 256;
 
 const fn area([width, height]: [u32; 2]) -> u64 {
     width as u64 * height as u64
@@ -606,7 +602,6 @@ impl Shelves {
             size,
             next: [size[0], 0],
             end: size[1],
-            used: area(size),
         }
     }
 
@@ -620,21 +615,18 @@ impl Shelves {
         }
         self.end = self.end.max(at[1] + height);
         self.next = [at[0] + width, at[1]];
-        self.used += area([width, height]);
         Some(at)
     }
 
     /// These with one more, on a sheet that is as much larger as that takes, at
-    /// most `limit` high. `None` too if that would be large and less than an eighth
-    /// full, so that a few long and thin frames do not take much more memory than
-    /// they have.
-    fn with(mut self, size: [u32; 2], limit: u32) -> Option<(Self, [u32; 2])> {
+    /// most `limit` high and of `most` texels.
+    fn with(mut self, size: [u32; 2], limit: u32, most: u64) -> Option<(Self, [u32; 2])> {
         // First to the right, so that a shelf is full before another begins.
         let wide = (self.next[0] + size[0]).next_power_of_two();
         self.size[0] = self.size[0].max(wide.min(SHEET_WIDTH)).max(size[0]);
         loop {
             if let Some(at) = self.put(size) {
-                return (area(self.size) <= SMALL_SHEET.max(8 * self.used)).then_some((self, at));
+                return (area(self.size) <= most).then_some((self, at));
             }
             if self.size[1] >= limit {
                 return None;
@@ -672,39 +664,50 @@ impl CoveredArt {
 
     /// Adds the rows of frames that have none here, in a texture no larger than
     /// `limit`. They all get their places first, so that a sheet grows once at most.
+    ///
+    /// A sheet grows only while all of them together take no more memory than the
+    /// art, or than eight times the rows if that is more. So long and thin frames
+    /// cannot fill the card with nothing.
     pub fn add(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         passes: &CoverPasses,
         art: &wgpu::TextureView,
-        added: &[(TextureRect, Vec<u8>)],
+        mut added: Vec<(TextureRect, Vec<u8>)>,
         limit: u32,
     ) {
+        // A shelf is as high as the highest on it.
+        added.sort_by_key(|(frame, _)| Reverse(frame.height));
+        let image = art.texture();
+        let art_bytes = 4 * area([image.width(), image.height()]);
         // Only the last sheet takes more, so all before it stay as they are.
         let kept = self.sheets.len().saturating_sub(1);
+        let full = self.sheets[..kept].iter();
+        let mut full = full.map(|sheet| area(sheet.shelves.size)).sum::<u64>();
         let mut sheets: Vec<Shelves> = Vec::new();
         sheets.extend(self.sheets.last().map(|sheet| sheet.shelves));
-        for (frame, rows) in added {
+        for (frame, rows) in &added {
+            self.bytes += rows.len() as u64;
+            let most = art_bytes.max(8 * self.bytes).saturating_sub(full);
             let size = [frame.width, frame.height];
-            let more = sheets.last().and_then(|last| last.with(size, limit));
-            let (shelves, origin) = if let Some(more) = more {
-                sheets.pop();
-                more
-            } else {
+            let last = sheets.pop();
+            let more = last.and_then(|last| last.with(size, limit, most));
+            let (shelves, origin) = more.unwrap_or_else(|| {
+                full += last.map_or(0, |last| area(last.size));
+                sheets.extend(last);
                 (Shelves::of(size), [0; 2])
-            };
+            });
             sheets.push(shelves);
             let sheet = kept + sheets.len() - 1;
             self.places.insert(*frame, RowsPlace { sheet, origin });
-            self.bytes += rows.len() as u64;
         }
         let mut last = self.sheets.drain(kept..).next();
         for shelves in sheets {
             let sheet = Sheet::new(device, queue, (passes, art), shelves, last.take());
             self.sheets.push(sheet);
         }
-        for (frame, rows) in added {
+        for (frame, rows) in &added {
             let RowsPlace { sheet, origin } = self.places[frame];
             let size = flat(frame.width, frame.height);
             write_texture(queue, &self.sheets[sheet].texture, origin, size, 1, rows);
@@ -756,7 +759,7 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::{COVER_PATTERN_SIDE, Lies, Shelves, inputs, lying};
+    use super::{COVER_PATTERN_SIDE, Lies, Shelves, area, inputs, lying};
     use crate::WgpuRenderer;
     use std::sync::Arc;
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
@@ -1622,7 +1625,6 @@ mod tests {
             size: [256, 200],
             next: [0; 2],
             end: 0,
-            used: 0,
         };
         let mut taken = vec![false; 256 * 200];
         let mut found = 0;
@@ -1637,7 +1639,6 @@ mod tests {
             size: [256, 200],
             next: [0; 2],
             end: 0,
-            used: 0,
         };
         let mut taken = vec![false; 256 * 200];
         for _ in 0..60 {
@@ -1656,7 +1657,7 @@ mod tests {
         assert_eq!(shelves.put([257, 1]), None);
         // It grows to the right until it is wide enough, and then down to the limit.
         let grown = |shelves: Shelves, size| {
-            let grown = shelves.with(size, 500);
+            let grown = shelves.with(size, 500, 1_024 * 500);
             grown.map(|(shelves, at)| (shelves.size, at))
         };
         let one = Shelves::of([300, 40]);
@@ -1664,11 +1665,10 @@ mod tests {
         let wide = Shelves::of([1_024, 260]);
         assert_eq!(grown(wide, [9, 200]), Some(([1_024, 500], [0, 260])));
         assert_eq!(grown(wide, [9, 241]), None);
-        // But not for what would leave it empty.
-        assert_eq!(grown(Shelves::of([1_000, 1]), [1, 400]), None);
-        // On a small one nobody minds.
-        let thin = grown(Shelves::of([200, 4]), [4, 100]);
-        assert_eq!(thin, Some(([256, 128], [200, 0])));
+        // But not to more than it may have.
+        let thin = |most| Shelves::of([200, 4]).with([4, 100], 500, most);
+        assert_eq!(thin(256 * 128).unwrap().0.size, [256, 128]);
+        assert!(thin(256 * 128 - 1).is_none());
     }
 
     /// Frames of one art, all with rows of their own. They stay on one sheet, on
@@ -1683,7 +1683,8 @@ mod tests {
             if let Some(limit) = limit {
                 card.limits.maximum_dimension = limit;
             }
-            for count in [1, 30, 200, 384] {
+            // Some fit where the last ones left room, for others it grows.
+            for count in [1, 30, 31, 33, 200, 201, 384] {
                 let scene = cover_frames_scene([480, 320], count).unwrap();
                 let mut reference = ReferenceRenderer::new(card.target()).unwrap();
                 let shown = draw(&mut card, &scene, &resources).rgba8;
@@ -1694,6 +1695,85 @@ mod tests {
                 let mut sheets = card.textures.values().map(|entry| &entry.covered.sheets);
                 let sheets = sheets.find(|sheets| !sheets.is_empty()).unwrap();
                 assert_eq!(sheets.len() > 1, limit.is_some() && count > 50, "{count}");
+                let kept = card.textures.values().map(|entry| {
+                    let rows = entry.covered.places.keys();
+                    let rows = rows.map(|frame| area([frame.width, frame.height]));
+                    entry.image.pixels().len() as u64 + rows.sum::<u64>()
+                });
+                assert_eq!(kept.sum::<u64>(), card.texture_bytes, "{count}");
+            }
+        }
+    }
+
+    /// Tiles, ridges and verges from one large texture share a sheet as well, many
+    /// at once or a few more in each scene. Frames of a texel's width cannot, but take little.
+    #[test]
+    fn frames_of_other_shapes_share_a_sheet_and_leave_little_empty() {
+        let mut chance = Chance(5);
+        let noise = (0..512 * 512).map(|_| [chance.byte(), 90, 90, 255]);
+        let (bytes, digest) = texture_envelope(512, 512, &noise.collect::<Vec<_>>());
+        let resources = FakeResourceProvider::default();
+        resources.insert(ResourceId(1), 1, bytes).unwrap();
+        let resources = Arc::new(resources);
+        let base = cover_frames_scene([480, 320], 1).unwrap();
+        // Up to 16 texels of each to a side, as large as they are.
+        let scene = |frames: &[TextureRect]| {
+            let quads = frames.iter().zip(0_u16..).map(|(frame, index)| {
+                let [x, y] = [index % 30, index / 30 % 20].map(|at| f32::from(at) * 16.0);
+                let all =
+                    [frame.width, frame.height].map(|side| f32::from(u16::try_from(side).unwrap()));
+                let corners = [[0.0, 0.0], [16.0, 0.0], [16.0, 16.0], [0.0, 16.0]];
+                let corners =
+                    corners.map(|[right, down]: [f32; 2]| [right.min(all[0]), down.min(all[1])]);
+                Quad {
+                    resource_id: ResourceId(1),
+                    resource_digest: digest,
+                    frame: Some(*frame),
+                    positions: corners.map(|[right, down]| [x + right, y + down]),
+                    uvs: corners.map(|[right, down]| [right / all[0], down / all[1]]),
+                    painter_order: index.into(),
+                    semantic_id: SemanticId(u32::from(index) + 1),
+                    ..base.quads()[0]
+                }
+            });
+            let tables = SceneTables {
+                light: base.light().cloned(),
+                cover: base.cover().cloned(),
+                ..SceneTables::default()
+            };
+            rebuilt(&base, tables, quads)
+        };
+        let mut frames = |count: u32, sizes: &[[u32; 2]]| {
+            let frames = (0..count).map(|index| {
+                let [width, height] = sizes[index as usize % sizes.len()];
+                TextureRect {
+                    x: chance.below(513 - width),
+                    y: chance.below(513 - height),
+                    width,
+                    height,
+                }
+            });
+            frames.collect::<Vec<_>>()
+        };
+        let roof = frames(64, &[[256, 16], [64, 64], [32, 256], [64, 64]]);
+        let few = roof[..24].to_vec();
+        let thin = frames(600, &[[1, 256], [255, 1]]);
+        for (frames, step, alone) in [(roof, 64, true), (few, 3, true), (thin, 60, false)] {
+            let Some(mut card) = renderer(&base) else {
+                return;
+            };
+            for count in (step..=frames.len()).step_by(step) {
+                let scene = scene(&frames[..count]);
+                let mut reference = ReferenceRenderer::new(card.target()).unwrap();
+                let shown = draw(&mut card, &scene, &resources).rgba8;
+                let expected = draw(&mut reference, &scene, &resources).rgba8;
+                assert!(furthest(&shown, &expected) <= 1, "{count}");
+                let covered = &card.textures.values().next().unwrap().covered;
+                let sizes = covered.sheets.iter().map(|sheet| sheet.shelves.size);
+                let taken = sizes.map(area).sum::<u64>();
+                assert!(!alone || covered.sheets.len() == 1, "{count}");
+                let most = (4 * 512 * 512).max(8 * covered.bytes);
+                assert!(taken <= most + covered.bytes, "{count}: {taken}");
             }
         }
     }

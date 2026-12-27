@@ -902,10 +902,12 @@ machines without a graphics card too.
   is another 16 when the corner moves, and the 15 kinds are 240. Nothing is sent at rest.
 - **Rows.** The numbers for roofs are worked out once a frame of a texture, a byte for
   each texel, and lie side by side on a sheet that belongs to the texture. It grows when
-  it is full, so quads of the same art still share a draw call. Only an art with more rows
-  than fit on a sheet as high as the device allows, or with frames so long and thin that most of
-  the sheet would be empty, gets a second one. They count
-  towards the 256 MiB where the CPU reference counts them, even while nothing lies.
+  it is full, so quads of the same art still share a draw call. An art gets more sheets, and
+  its quads more calls, only when one would be higher than the device allows, or when all of
+  them would take more memory than the art itself and than eight times its rows. Many
+  long and thin frames that come into view a few at a time can do that. The rows count
+  towards the 256 MiB where the CPU reference counts them, even while nothing lies; what
+  stays empty on a sheet does not.
 - **Reads.** A covered pixel reads three texels more than one that is lit, which reads
   nine: one of the land and two of the pattern. A roof reads one more for its rows, and
   a pixel that nothing reaches, such as one under a roof, only the land's.
