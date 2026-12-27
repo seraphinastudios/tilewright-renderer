@@ -163,6 +163,7 @@ pub(crate) fn keeps_place(before: &WorldObject, after: &WorldObject) -> bool {
         hidden_line,
         hides: _,
         faces,
+        picture,
     } = before;
     *semantic_id == after.semantic_id
         && *tile == after.tile
@@ -187,6 +188,7 @@ pub(crate) fn keeps_place(before: &WorldObject, after: &WorldObject) -> bool {
         && *cliff == after.cliff
         && *animation == after.animation
         && *faces == after.faces
+        && *picture == after.picture
 }
 
 /// Whether its [`Charges`](crate::storeys::Charges) hold as well.
@@ -209,11 +211,14 @@ fn lies_over(object: &WorldObject) -> bool {
     object.overhead || object.anchor == Anchor::Ground
 }
 
-/// Whether an object lies on a surface that is there, and has ground on all of
-/// its tiles if it is ground itself.
+/// Whether an object lies on a surface that is there, has ground on all of its
+/// tiles if it is ground itself, and shows no picture that the view lacks.
 fn lies_well(view: &WorldView, object: &WorldObject) -> bool {
     let level = object.level == 0 || view.levels.contains_key(&object.level);
     let place = (object.level, object.surface);
+    if object.picture.is_some() && object.picture_in(view).is_none() {
+        return false;
+    }
     if !level || object.surface != 0 && !view.surfaces.contains_key(&place) {
         return false;
     }
@@ -309,7 +314,8 @@ impl Order {
             self.quads[at] = projector.quads_per_draw(view, object) * projector.draws(object);
         }
         for (index, _) in &moves.changed {
-            self.textures.extend(textures_of(objects[*index as usize]));
+            self.textures
+                .extend(textures_of(view, objects[*index as usize]));
         }
         // The limits here are those of a new order. The scene checks that on quads
         // too, but later: here it names the same error as a new world, where
@@ -325,7 +331,7 @@ impl Order {
         let after = if moves.few_stand(objects) {
             self.ground_near(&projector, view, objects, moves)
         } else {
-            self.ground_reach = widest_ground(objects);
+            self.ground_reach = widest_ground(objects, projector.half_width());
             let strips_at = large::places(objects.len(), &self.strips, |(object, _)| *object);
             let strips = |index: usize| large::find(&self.strips, &strips_at, index);
             let strips = |index: usize| strips(index).map(|(_, strips)| *strips);

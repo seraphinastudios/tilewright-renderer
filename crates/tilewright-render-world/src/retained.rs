@@ -9,10 +9,10 @@ use crate::repair::{Moves, keeps_charge};
 use crate::surfaces::lies;
 use crate::{
     AmbientField, Anchor, Camera, Charges, Cover, Cutaway, EffectMove, EffectStyle, Error,
-    FogField, FogStyle, HeightField, LandCache, LandField, LandPart, Level, Light, LightCache,
-    Lighting, Order, PlacedEffect, Projection, Projector, RoundFog, Sky, SlopeLight, Stretch,
-    WallField, WorldObject, WorldView, camera_ok, cut_away, draw_order, effects_ok, emit_scene,
-    land::laid, land_ok, levels::levels_ok, light_ok, object_ok, sight_ok,
+    FogField, FogStyle, GroundPicture, HeightField, LandCache, LandField, LandPart, Level, Light,
+    LightCache, Lighting, Order, PlacedEffect, Projection, Projector, RoundFog, Sky, SlopeLight,
+    Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away, draw_order, effects_ok,
+    emit_scene, land::laid, land_ok, levels::levels_ok, light_ok, object_ok, sight_ok,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -82,6 +82,9 @@ pub struct WorldUpdate {
     /// comes after `effects` and `effect_moves`.
     pub effect_ends: BTreeMap<u32, u64>,
     pub effect_style: Option<EffectStyle>,
+    /// Per number, the new picture, or `None` to remove it. Ground that shows a
+    /// replaced one shows the new one, without being sent again.
+    pub ground_pictures: BTreeMap<u16, Option<GroundPicture>>,
 }
 
 impl WorldUpdate {
@@ -199,6 +202,7 @@ impl RetainedWorld {
                 land: BTreeMap::new(),
                 effects: BTreeMap::new(),
                 effect_style: EffectStyle::default(),
+                ground_pictures: BTreeMap::new(),
                 objects: Vec::new(),
             },
             objects: Vec::new(),
@@ -371,6 +375,7 @@ impl RetainedWorld {
             land,
             effects,
             effect_style: update.effect_style.unwrap_or(self.settings.effect_style),
+            ground_pictures: replaced(&self.settings.ground_pictures, update.ground_pictures),
             objects: Vec::new(),
         };
         let opens = |view: &WorldView| view.cutaway.map(|cutaway| (cutaway.tile, cutaway.level));
@@ -406,6 +411,10 @@ impl RetainedWorld {
         });
         let list = objects.as_ref().unwrap_or(&self.objects);
         quads.follow_ground(&ground, list.iter().map(|object| &**object));
+        let [before, after] = [&self.settings, &settings].map(|view| &view.ground_pictures);
+        if before != after {
+            quads.follow_pictures(before, after, list.iter().map(|object| &**object));
+        }
         if objects.is_some() || ground.any() {
             charges.forget(|id| {
                 let place = list.binary_search_by_key(&id, |object| object.semantic_id);
@@ -626,6 +635,11 @@ impl RetainedWorld {
                 .smooth_edges
                 .is_none_or(|on| on == self.settings.smooth_edges)
             && update.cut_at_floors.is_none()
+            // How many quads ground takes, and its textures.
+            && update
+                .ground_pictures
+                .iter()
+                .all(|(number, new)| self.settings.ground_pictures.get(number) == new.as_ref())
             // Wide art takes two quads in light and one without.
             && update
                 .lighting

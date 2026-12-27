@@ -19,6 +19,7 @@ mod land;
 mod large;
 mod levels;
 mod light;
+mod pictures;
 mod repair;
 mod retained;
 mod round_fog;
@@ -48,6 +49,8 @@ pub use light::{
     AmbientField, Flicker, Light, Lighting, MAXIMUM_LIGHT_HEIGHT, MAXIMUM_LIGHT_RADIUS,
     MAXIMUM_LIGHTS, MAXIMUM_LIT_SAMPLES, Wall, WallField,
 };
+use pictures::pictures_ok;
+pub use pictures::{GroundPicture, GroundPictureError};
 pub use retained::{GroundTile, RetainedWorld, UpdateError, WorldUpdate};
 pub use round_fog::{MAXIMUM_ROUND_FOG_REACH, RoundFog};
 pub use shapes::{
@@ -696,6 +699,14 @@ pub struct WorldObject {
     /// tiles draws strip by strip, as pictures do, so a long wall is best one
     /// object a tile.
     pub faces: Vec<ObjectFace>,
+    /// Shows a part of this one of [`WorldView::ground_pictures`] on each tile,
+    /// for ground, instead of art of its own: the animation then lists no
+    /// frames. In isometric views the ground is cut exactly to its tile, on
+    /// slopes and bent ground too. In top-down views a footprint takes one quad
+    /// for each repeat of the picture under it, at most 28,672: beyond that the
+    /// view exceeds the limits, so use a picture over more tiles or several
+    /// objects.
+    pub picture: Option<u16>,
 }
 
 /// Most art pixels a [`HiddenLine`] can be thick.
@@ -852,7 +863,30 @@ impl WorldObject {
             hidden_line: None,
             hides: true,
             faces: Vec::new(),
+            picture: None,
         }
+    }
+
+    /// Ground on one tile that shows its part of this one of
+    /// [`WorldView::ground_pictures`], with neutral effects.
+    #[must_use]
+    pub fn pictured(
+        semantic_id: SemanticId,
+        tile: [i64; 2],
+        layer_rank: u16,
+        picture: u16,
+    ) -> Self {
+        let nothing = TextureRef {
+            id: ResourceId(0),
+            revision: 0,
+            digest: Digest256([0; 32]),
+            width: 0,
+            height: 0,
+        };
+        let mut object = Self::new(semantic_id, tile, layer_rank, Anchor::Ground, nothing);
+        object.animation.frames.clear();
+        object.picture = Some(picture);
+        object
     }
 
     /// Whether anything of it shows where other art covers it.
@@ -1127,12 +1161,18 @@ pub struct WorldView {
     /// is found under a pixel, and too many particles never make a view fail.
     pub effects: BTreeMap<u32, Arc<PlacedEffect>>,
     pub effect_style: EffectStyle,
+    /// Pictures of ground that lie over many tiles, by the numbers that
+    /// [`WorldObject::picture`] names. One replaced by the same in another
+    /// detail or colour changes all ground that shows it.
+    pub ground_pictures: BTreeMap<u16, GroundPicture>,
     pub objects: Vec<WorldObject>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     InvalidValue,
+    /// What is wrong with this one of [`WorldView::ground_pictures`].
+    GroundPicture(u16, GroundPictureError),
     Scene(tilewright_scene::Error),
 }
 
@@ -1140,6 +1180,9 @@ impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidValue => write!(formatter, "invalid world view"),
+            Self::GroundPicture(number, error) => {
+                write!(formatter, "ground picture {number}: {error}")
+            }
             Self::Scene(error) => error.fmt(formatter),
         }
     }
@@ -1156,18 +1199,21 @@ impl std::error::Error for Error {}
 /// measured from its own geometry before culling.
 ///
 /// # Errors
-/// Returns [`Error::InvalidValue`] for an invalid view and [`Error::Scene`] for
-/// a repeated semantic ID or when the view or the produced scene exceeds its
+/// Returns [`Error::InvalidValue`] for an invalid view,
+/// [`Error::GroundPicture`] for one of its pictures and [`Error::Scene`] for a
+/// repeated semantic ID or when the view or the produced scene exceeds its
 /// limits, or its height field holds more than [`MAXIMUM_HEIGHT_FIELD_CELLS`]
 /// cells. Every quad the view's objects and double-draw repeats would emit,
-/// counted before culling (a bent or unevenly shaded isometric tile emits 16, a
-/// glowing object 2, a contact shadow one more, a cliff face up to 65 and each
-/// of [`WorldObject::faces`] one, all of it once more with
-/// [`WorldObject::show_through`] or [`WorldObject::hidden_line`], and on top of
-/// that the most pieces that isometric standing art over several tiles takes,
-/// about 20 for 2 × 2 tiles, or art under a floor with
-/// [`WorldView::cut_at_floors`]: 12 for a wall picture, 21 for an unevenly
-/// shaded wall face), must fit
+/// counted before culling (a bent or unevenly shaded isometric tile emits 16 and
+/// 4 more where the edge of its [`GroundPicture`] runs through it, a level one 1
+/// and 1 more there, as an evenly sloping one with such a picture does, a top-down
+/// footprint 1 for each repeat of its picture, a glowing object 2, a contact
+/// shadow one more, a cliff face up to 65 and each of [`WorldObject::faces`] one,
+/// all of it once more with [`WorldObject::show_through`] or
+/// [`WorldObject::hidden_line`], and on top of that the most pieces that isometric
+/// standing art over several tiles takes, about 20 for 2 × 2 tiles, or art under a
+/// floor with [`WorldView::cut_at_floors`]: 12 for a wall picture, 21 for an
+/// unevenly shaded wall face), must fit
 /// [`SceneLimits::maximum_quads`]. An animation lists at most
 /// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
 /// [`SceneLimits::maximum_quads`] together, faces included, naming at
@@ -1269,7 +1315,7 @@ fn draw_order(
     let [cuts, short] = projector.cuts(view, objects, &floors, limits.maximum_quads)?;
     let strips = projector.all_strips(view, objects);
     let (quads, textures) = check_emission(view, objects, &projector, limits)?;
-    let ground_reach = widest_ground(objects);
+    let ground_reach = widest_ground(objects, projector.half_width());
     let cut_at = large::places(objects.len(), &cuts, |cut| cut.object);
     let strips_at = large::places(objects.len(), &strips, |(object, _)| *object);
     let strips_of =
@@ -1591,7 +1637,6 @@ impl Making<'_> {
             ..
         } = *self;
         let frames = &object.animation.frames;
-        let shown = frames[self.shown];
         let mut cutter = (self.sides.is_some() || self.strips.is_some())
             .then(|| projector.cutter(view, object, self.sides, self.strips, part))
             .flatten();
@@ -1609,23 +1654,28 @@ impl Making<'_> {
             sight,
             visible.then_some(&mut *quads),
         )?;
-        let mut costliest = projector.emit(
-            view,
-            object,
-            shown,
-            painter_order,
-            repeat,
-            sight,
-            cutter.as_mut(),
-            visible.then_some(&mut *quads),
-        )?;
+        let quads = visible.then_some(&mut *quads);
+        let mut costliest = if let Some(picture) = object.picture_in(view) {
+            projector.emit_picture(view, object, picture, painter_order, repeat, sight, quads)?
+        } else {
+            projector.emit(
+                view,
+                object,
+                frames[self.shown],
+                painter_order,
+                repeat,
+                sight,
+                cutter.as_mut(),
+                quads,
+            )?
+        };
         let animated = frames.len() > 1;
         if self.counts && animated {
             // Those of the frames checked here are no part of the draw.
             let waters = projector.local.as_ref().map(|local| local.waters.take());
             // Frames of other kinds give other quads at another clock, so
             // check those quads too, without drawing them.
-            let mut kinds = HashSet::from([projector.kind(object, shown, false)]);
+            let mut kinds = HashSet::from([projector.kind(object, frames[self.shown], false)]);
             for frame in frames {
                 if kinds.insert(projector.kind(object, *frame, false)) {
                     let samples = projector.emit(
@@ -1728,7 +1778,7 @@ fn check_emission(
     // A sheet is one texture however many of its rectangles are frames.
     let mut textures = HashSet::new();
     let mut last = None;
-    for texture in objects.iter().flat_map(|object| textures_of(object)) {
+    for texture in objects.iter().flat_map(|object| textures_of(view, object)) {
         // Neighbours often share theirs.
         if last.replace(texture) == Some(texture) {
             continue;
@@ -1742,11 +1792,12 @@ fn check_emission(
 }
 
 /// Every texture an object may show.
-fn textures_of(object: &WorldObject) -> impl Iterator<Item = TextureKey> {
+fn textures_of(view: &WorldView, object: &WorldObject) -> impl Iterator<Item = TextureKey> {
+    let picture = object.picture_in(view).map(|picture| picture.texture);
     let frames = object.animation.frames.iter().map(|frame| frame.texture);
     let faces = object.faces.iter().map(|face| face.texture);
     let cliff = object.cliff.map(|cliff| cliff.texture);
-    let all = frames.chain(cliff).chain(faces);
+    let all = frames.chain(picture).chain(cliff).chain(faces);
     all.map(|texture| (texture.id, texture.revision, texture.digest))
 }
 
@@ -1768,10 +1819,13 @@ fn counted(objects: &[&WorldObject], limits: SceneLimits) -> Option<usize> {
     Some(draws)
 }
 
-/// How far the widest of the ground reaches, or `None` without ground.
-fn widest_ground(objects: &[&WorldObject]) -> Option<f64> {
+/// How far the widest of the ground reaches, or `None` without ground. `half` is
+/// half the width of a tile.
+fn widest_ground(objects: &[&WorldObject], half: f64) -> Option<f64> {
     let ground = objects.iter().filter(|o| o.anchor == Anchor::Ground);
-    ground.map(|object| ground_reach(object)).reduce(f64::max)
+    ground
+        .map(|object| ground_reach(object, half))
+        .reduce(f64::max)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -1872,7 +1926,10 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
         && object.tile.iter().all(|value| coordinate(*value))
         && object.footprint[0] >= 1
         && object.footprint[1] >= 1
-        && object.animation.validate(limits).is_ok()
+        && match object.picture {
+            Some(_) => object.anchor == Anchor::Ground && object.animation.frames.is_empty(),
+            None => object.animation.validate(limits).is_ok(),
+        }
         && finite(&object.offset_px)
         && object
             .scale
@@ -1948,6 +2005,7 @@ fn validate(
     sight_ok(view)?;
     light_ok(view)?;
     land_ok(view)?;
+    pictures_ok(view, objects, limits)?;
     // Sorted by level and surface.
     let mut holes = Vec::with_capacity(1 + view.levels.len() + view.surfaces.len());
     for (key, heights) in surfaces::fields(view) {
@@ -2082,6 +2140,14 @@ impl Projector {
         projector
     }
 
+    /// Half the width of a tile, in art pixels.
+    fn half_width(&self) -> f64 {
+        match self.projection {
+            Projection::Isometric { tile_width, .. } => f64::from(tile_width) / 2.0,
+            Projection::TopDown { tile_size } => f64::from(tile_size) / 2.0,
+        }
+    }
+
     /// Unscaled world pixels of a plane point at a height.
     fn world(&self, u: f64, v: f64, height: f64) -> [f64; 2] {
         let lift = height * f64::from(self.stretch.pixels_per_unit);
@@ -2160,11 +2226,24 @@ impl Projector {
         bottom_right: [f64; 2],
         rise: f64,
     ) -> ([[f64; 2]; 4], [[f32; 2]; 4]) {
+        self.ground_art(top_left, bottom_right, rise, 0.0)
+    }
+
+    /// As [`Self::ground_quad`], for art that lies `tie` pixels further up and to
+    /// the left, whatever its detail. With a `tie` the art need not have a texel
+    /// for each art pixel.
+    fn ground_art(
+        &self,
+        top_left: [f64; 2],
+        bottom_right: [f64; 2],
+        rise: f64,
+        tie: f64,
+    ) -> ([[f64; 2]; 4], [[f32; 2]; 4]) {
         let lifted = |point: [f64; 2]| self.screen([point[0], point[1] - rise]);
         let (start, end) = (lifted(top_left), lifted(bottom_right));
         let whole = self.zoom.fract() == 0.0;
         let axis = |index: usize| {
-            let shift = self.ground_shift(index, top_left[index], rise);
+            let shift = self.ground_shift(index, top_left[index], rise) - tie;
             let margin = if whole { 0.0 } else { GROUND_UV_MARGIN };
             let (start, end) = (start[index] + shift, end[index] + shift);
             let edges = [start, end].map(centre_edge);
@@ -2173,7 +2252,7 @@ impl Projector {
             // half a pixel inside its edges. Art under a pixel across covers
             // at most one pixel centre. Use that centre's actual coordinate
             // at both edges to preserve its texel without unbounded UVs.
-            let uvs = if whole {
+            let uvs = if whole && tie == 0.0 {
                 [0.0, 1.0]
             } else if extent < 1.0 {
                 let sample = if edges[0] < edges[1] {
@@ -2603,7 +2682,12 @@ impl Projector {
     /// Which objects are ground that draws first.
     #[cfg(test)]
     fn ground_first(&self, view: &WorldView, objects: &[&WorldObject]) -> Vec<bool> {
-        let after = self.ground_after(view, objects, &|_| None, widest_ground(objects));
+        let after = self.ground_after(
+            view,
+            objects,
+            &|_| None,
+            widest_ground(objects, self.half_width()),
+        );
         let ground = objects.iter().map(|object| object.anchor == Anchor::Ground);
         let pairs = ground.zip(after);
         pairs
@@ -2679,14 +2763,20 @@ impl Projector {
                 + usize::from(object.glow.is_some())
                 + usize::from(object.contact.is_some());
         }
-        let mesh = matches!(self.projection, Projection::Isometric { .. })
-            && (!flat(&self.ground_corners(view, object))
-                || self
-                    .corner_shades(view, object)
-                    .is_some_and(|shades| uneven(&shades)));
-        let ground = if mesh { MESH_STEPS * MESH_STEPS } else { 1 };
+        let mesh = || {
+            matches!(self.projection, Projection::Isometric { .. })
+                && (!flat(&self.ground_corners(view, object))
+                    || self
+                        .corner_shades(view, object)
+                        .is_some_and(|shades| uneven(&shades)))
+        };
+        let ground = match object.picture_in(view) {
+            Some(picture) => self.picture_quads(view, object, picture),
+            None if mesh() => usize::from(MESH_STEPS * MESH_STEPS),
+            None => 1,
+        };
         let faces = self.faces(view, object).into_iter().flatten();
-        usize::from(ground) + faces.map(|face| face.pieces().count()).sum::<usize>()
+        ground + faces.map(|face| face.pieces().count()).sum::<usize>()
     }
 
     /// The height `tile`, which is `own` high, gives a corner of itself.
@@ -3054,11 +3144,21 @@ impl Projector {
         for (index, face) in (0_u16..).zip(self.faces(view, object)) {
             let Some(face) = face else { continue };
             // The sides take the pixel edges of the ground around them, so no
-            // gap opens beside a face.
-            let top = face.top.map(|point| {
+            // gap opens beside a face. Under a picture they reach out to its
+            // edge too, whichever kind of ground is next to it.
+            let exact =
+                matches!(self.projection, Projection::Isometric { .. }) && object.picture.is_some();
+            let side = |point: [f64; 2], outer: fn(f64, f64) -> f64| {
                 let [x, y] = self.screen(point);
-                [centre_edge(x + self.ground_shift(0, point[0], 0.0)), y]
-            });
+                let side = centre_edge(x + self.ground_shift(0, point[0], 0.0));
+                let side = if exact {
+                    outer(side, self.picture_edge(0, x))
+                } else {
+                    side
+                };
+                [side, y]
+            };
+            let top = [side(face.top[0], f64::min), side(face.top[1], f64::max)];
             let across =
                 std::array::from_fn(|axis| (face.top[1][axis] - face.top[0][axis]) * self.zoom);
             // A point from the top left corner, given the way to the right.
@@ -3807,8 +3907,12 @@ fn widest(object: &WorldObject) -> (u32, u32) {
 }
 
 /// How far the art of ground reaches to either side of the middle of its tile,
-/// in art pixels, in any frame.
-fn ground_reach(object: &WorldObject) -> f64 {
+/// in art pixels, in any frame. A picture is cut to its tile, which reaches
+/// `half` its width.
+fn ground_reach(object: &WorldObject, half: f64) -> f64 {
+    if object.picture.is_some() {
+        return half;
+    }
     let frames = object.animation.frames.iter();
     frames.fold(0.0, |reach, frame| {
         let pivot = frame.pivot_point()[0];
@@ -3895,7 +3999,7 @@ fn holds_back(
             diagonal + 2..=diagonal + 2,
             f64::NEG_INFINITY,
             column,
-            ground_reach(object) * bent,
+            ground_reach(object, half) * bent,
         )),
         Anchor::Ground => None,
     }
@@ -4164,6 +4268,8 @@ mod light_tests;
 mod line_tests;
 #[cfg(test)]
 mod linked_tests;
+#[cfg(test)]
+mod picture_tests;
 #[cfg(test)]
 mod pivot_tests;
 #[cfg(test)]

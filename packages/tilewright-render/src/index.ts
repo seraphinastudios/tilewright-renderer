@@ -58,6 +58,7 @@ export {
   type FogStyleInput,
   type RoundFogInput,
   type FrameInput,
+  type GroundPictureInput,
   type FaceInput,
   type Corners,
   type Point3,

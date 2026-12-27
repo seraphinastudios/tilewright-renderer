@@ -766,8 +766,9 @@ mod tests {
     use tilewright_render_testkit::{
         CoverView, FakeResourceProvider, ReferenceRenderer, cover_frames_scene, cover_land_scene,
         cover_provider, cover_relief_scene, cover_world_scene, digest_of, facing_world_scene,
-        lit_show_through_world_scene, lit_water_world_scene, lit_world_scene, offscreen_target,
-        sky_world_scene, storeys_world_scene, texture_envelope, with_cover, world_provider,
+        lit_pictures_world_scene, lit_show_through_world_scene, lit_water_world_scene,
+        lit_world_scene, offscreen_target, sky_world_scene, storeys_world_scene, texture_envelope,
+        with_cover, world_provider,
     };
     use tilewright_scene::{
         Bloom, COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook, CoverSquare,
@@ -1232,6 +1233,30 @@ mod tests {
                     assert!(all.before <= 2, "{name} {bent} {all:?}");
                 }
             }
+        }
+    }
+
+    /// Ground that shows parts of large pictures: flat, bent and under water, and
+    /// a bridge over it.
+    #[test]
+    fn what_lies_on_ground_pictures_matches_the_reference() {
+        let resources = world_provider().unwrap();
+        let scene = lit_pictures_world_scene(256, 192).unwrap();
+        let mut chance = Chance(11);
+        for sampling in [Sampling::Nearest, Sampling::Linear] {
+            let scene = lined(&scene, |quad| Quad { sampling, ..quad });
+            let mut all = Found::default();
+            for step in 0..4 {
+                let scene = chance.covered(&scene);
+                let allowance = 1 + u8::from(sampling == Sampling::Linear);
+                let Some(found) = compare(&scene, &resources, step % 2 == 1, allowance) else {
+                    return;
+                };
+                all.add(&found);
+            }
+            eprintln!("{sampling:?}: {all:?}");
+            assert!(all.lie > 20_000, "{all:?}");
+            assert_eq!((all.other, all.far, all.before), (0, 0, 0), "{all:?}");
         }
     }
 

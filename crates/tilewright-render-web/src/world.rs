@@ -3,15 +3,16 @@
 
 //! The packed object records a page sends to change its tile world: one
 //! fixed-size head per object, then one record per animation frame, then the
-//! frames' pivots if any has one, all little-endian. The TypeScript `World` writes them; `docs/WEB.md`
-//! documents the layout.
+//! frames' pivots if any has one, all little-endian. The TypeScript `World`
+//! writes them; `docs/WEB.md` documents the layout.
 
 use crate::{errors::CodedError, shapes::decode_shapes, textures::WebTextures};
 use tilewright_render_world::{
     AmbientField, Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow,
-    Cutaway, FogField, GlowEffect, HeightField, HiddenLine, MAXIMUM_ANIMATION_FRAMES,
-    MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_OBJECT_FACES, MAXIMUM_TILE_COORDINATE, ObjectFace, Shadow,
-    Sky, SkyLight, TextureRef, Visibility, Wall, WallField, WallTop, Water, WorldObject,
+    Cutaway, FogField, GlowEffect, GroundPicture, HeightField, HiddenLine,
+    MAXIMUM_ANIMATION_FRAMES, MAXIMUM_HEIGHT_FIELD_CELLS, MAXIMUM_OBJECT_FACES,
+    MAXIMUM_TILE_COORDINATE, ObjectFace, Shadow, Sky, SkyLight, TextureRef, Visibility, Wall,
+    WallField, WallTop, Water, WorldObject,
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -57,6 +58,9 @@ pub const FLAG_UNDERFOOT: u32 = 1 << 13;
 pub const FLAG_HIDDEN_LINE: u32 = 1 << 14;
 /// The object does not count as a cover for what is behind it.
 pub const FLAG_HIDES_NOTHING: u32 = 1 << 15;
+/// The object is ground that shows a ground picture: word 26 is the picture's
+/// number instead of a count, and no frame records or pivots follow.
+pub const FLAG_PICTURE: u32 = 1 << 16;
 const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_DOUBLE_DRAW
     | FLAG_GLOW
@@ -71,7 +75,8 @@ const KNOWN_FLAGS: u32 = FLAG_PICKABLE
     | FLAG_PIVOTS
     | FLAG_UNDERFOOT
     | FLAG_HIDDEN_LINE
-    | FLAG_HIDES_NOTHING;
+    | FLAG_HIDES_NOTHING
+    | FLAG_PICTURE;
 
 pub(crate) fn malformed(detail: &str) -> CodedError {
     CodedError::new("invalid-world", detail)
@@ -153,7 +158,11 @@ pub fn decode_objects(
             .split_at_checked(OBJECT_HEAD_BYTES)
             .ok_or_else(|| malformed("buffer ends inside an object"))?;
         let head = Words(head);
-        let count = head.word(26) as usize;
+        let count = if head.word(1) & FLAG_PICTURE == 0 {
+            head.word(26) as usize
+        } else {
+            0
+        };
         let cliff = head.word(1) & FLAG_CLIFF != 0;
         if count > MAXIMUM_ANIMATION_FRAMES {
             return Err(too_many("an animation lists too many frames"));
@@ -292,6 +301,15 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
             light: head.float(51),
         })
     };
+    let picture = (flags & FLAG_PICTURE != 0).then(|| u16::try_from(head.word(26)));
+    let picture = picture
+        .transpose()
+        .map_err(|_| malformed("unknown number of a ground picture"))?;
+    if picture.is_some() && flags & (FLAG_STANDING | FLAG_PIVOTS) != 0 {
+        return Err(malformed(
+            "only ground without pivots shows a ground picture",
+        ));
+    }
     let coordinate = |index| {
         tile_coordinate(f64::from_bits(head.long(index)))
             .ok_or_else(|| malformed("tile coordinates must be whole and in range"))
@@ -342,6 +360,7 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         hidden_line,
         hides: flags & FLAG_HIDES_NOTHING == 0,
         faces: Vec::new(),
+        picture,
     })
 }
 
@@ -411,6 +430,34 @@ pub(crate) fn decode_frame(
         }),
         millis: frame.word(8),
         pivot: None,
+    })
+}
+
+/// A ground picture: its art as a frame, the size of a tile in it, its tint and
+/// whether it is mirrored. The frame checks its values.
+///
+/// # Errors
+/// Returns `invalid-world` for a frame of another length or with a duration, and
+/// `unknown-texture` for a texture that is not uploaded.
+pub fn decode_ground_picture(
+    frame: &[u8],
+    tile: [u32; 2],
+    tint: [f32; 3],
+    mirrored: bool,
+    textures: &WebTextures,
+) -> Result<GroundPicture, CodedError> {
+    if frame.len() != OBJECT_FRAME_BYTES {
+        return Err(malformed("a ground picture has one frame"));
+    }
+    let art = decode_frame(&Words(frame), textures)?;
+    if art.millis != 0 {
+        return Err(malformed("a ground picture has no duration"));
+    }
+    Ok(GroundPicture {
+        rect: art.rect,
+        tint,
+        mirrored,
+        ..GroundPicture::new(art.texture, tile)
     })
 }
 
@@ -655,7 +702,8 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
             | flag(object.water.is_some(), FLAG_WATER)
             | flag(pivots, FLAG_PIVOTS)
             | flag(object.hidden_line.is_some(), FLAG_HIDDEN_LINE)
-            | flag(!object.hides, FLAG_HIDES_NOTHING),
+            | flag(!object.hides, FLAG_HIDES_NOTHING)
+            | flag(object.picture.is_some(), FLAG_PICTURE),
     );
     word(halves(object.layer_rank, object.sub_layer.cast_unsigned()));
     word(halves(object.footprint[0], object.footprint[1]));
@@ -688,7 +736,8 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
         ]
     });
     glow.into_iter().for_each(&mut word);
-    word(u32::try_from(frames.len()).unwrap_or(u32::MAX));
+    let count = u32::try_from(frames.len()).unwrap_or(u32::MAX);
+    word(object.picture.map_or(count, u32::from));
     word(u32::from(object.level.cast_unsigned()) | u32::from(object.surface) << 16);
     let shadow = object.shadow.map_or([0; 3], |shadow| {
         [shadow.height, shadow.radius, shadow.strength].map(f32::to_bits)
@@ -787,14 +836,14 @@ fn encode_frame(bytes: &mut Vec<u8>, frame: AnimationFrame) {
 mod tests {
     use super::{
         OBJECT_FACE_BYTES, OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, OBJECT_PIVOT_BYTES,
-        SKY_LIGHT_NUMBERS, decode_cutaway, decode_fog, decode_heights, decode_objects, decode_sky,
-        encode_object,
+        SKY_LIGHT_NUMBERS, decode_cutaway, decode_fog, decode_ground_picture, decode_heights,
+        decode_objects, decode_sky, encode_frame, encode_object,
     };
     use crate::textures::WebTextures;
     use tilewright_render_world::{
         Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow, GlowEffect,
-        HiddenLine, MAXIMUM_OBJECT_FACES, ObjectFace, Shadow, TextureRef, Visibility, WallTop,
-        Water, WorldObject,
+        GroundPicture, HiddenLine, MAXIMUM_OBJECT_FACES, ObjectFace, Shadow, TextureRef,
+        Visibility, WallTop, Water, WorldObject,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -886,6 +935,7 @@ mod tests {
             }),
             hides: false,
             faces: Vec::new(),
+            picture: None,
             cliff: Some(CliffArt {
                 texture,
                 rect: None,
@@ -948,12 +998,19 @@ mod tests {
             ],
             ..WorldObject::new(SemanticId(11), [0, 0], 1, Anchor::Standing, texture)
         };
-        let objects = vec![object(texture), faced, plain];
+        let pictured = WorldObject {
+            cliff: Some(CliffArt {
+                texture,
+                rect: None,
+            }),
+            ..WorldObject::pictured(SemanticId(12), [-7, 5], 0, u16::MAX)
+        };
+        let objects = vec![object(texture), faced, pictured, plain];
         let bytes: Vec<u8> = objects.iter().flat_map(encode_object).collect();
         assert_eq!(
             bytes.len(),
-            3 * OBJECT_HEAD_BYTES
-                + 6 * OBJECT_FRAME_BYTES
+            4 * OBJECT_HEAD_BYTES
+                + 7 * OBJECT_FRAME_BYTES
                 + 3 * OBJECT_PIVOT_BYTES
                 + 3 * OBJECT_FACE_BYTES
         );
@@ -1037,7 +1094,7 @@ mod tests {
                 .unwrap_err()
                 .contains("ends inside an animation")
         );
-        assert!(with_word(1, 1 << 16).contains("unknown object flag"));
+        assert!(with_word(1, 1 << 17).contains("unknown object flag"));
         assert!(with_word(1, 3 << 4).contains("unknown animation mode"));
         assert!(with_word(1, 8).contains("glow values without"));
         assert!(with_word(1, 4).contains("shadow values without"));
@@ -1052,6 +1109,24 @@ mod tests {
             assert!(refused.contains("line values without"), "{word}: {refused}");
         }
         assert!(with_word(52, 257).contains("unknown kind of cover"));
+        // Only ground shows a picture, by a number of 16 bits, without pivots.
+        let pictured = |index: usize, value: u32| {
+            let ground = WorldObject::pictured(SemanticId(1), [0, 0], 1, 7);
+            let mut bytes = encode_object(&ground);
+            bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            decode(&bytes, &textures)
+        };
+        let flags = super::FLAG_PICKABLE | super::FLAG_PICTURE;
+        assert_eq!(pictured(1, flags).unwrap()[0].picture, Some(7));
+        assert!(
+            pictured(26, 1 << 16)
+                .unwrap_err()
+                .contains("unknown number")
+        );
+        for flag in [super::FLAG_STANDING, super::FLAG_PIVOTS] {
+            let refused = pictured(1, flags | flag).unwrap_err();
+            assert!(refused.contains("only ground without pivots"), "{refused}");
+        }
         // The count is checked before frames are read or allocated.
         assert!(with_word(26, u32::MAX).starts_with("limit-exceeded"));
         let tile = |value: f64| {
@@ -1076,6 +1151,39 @@ mod tests {
             ..SceneLimits::default()
         };
         assert!(decode_objects(&[&record[..], &record].concat(), &textures, limits).is_err());
+    }
+
+    #[test]
+    fn ground_pictures_are_read() {
+        let (textures, texture) = store();
+        let rect = TextureRect {
+            x: 2,
+            y: 0,
+            width: 2,
+            height: 2,
+        };
+        let frame = |millis| {
+            let mut bytes = Vec::new();
+            encode_frame(&mut bytes, AnimationFrame::part(texture, rect, millis));
+            bytes
+        };
+        let read = |frame: &[u8]| {
+            decode_ground_picture(frame, [2, 1], [0.5, 1.0, 2.0], true, &textures)
+                .map_err(|error| error.message())
+        };
+        let picture = GroundPicture {
+            texture,
+            rect: Some(rect),
+            tile: [2, 1],
+            tint: [0.5, 1.0, 2.0],
+            mirrored: true,
+        };
+        assert_eq!(read(&frame(0)), Ok(picture));
+        assert!(read(&frame(5)).unwrap_err().contains("no duration"));
+        assert!(read(&frame(0)[1..]).unwrap_err().contains("one frame"));
+        let mut other = frame(0);
+        other[0] ^= 1;
+        assert!(read(&other).unwrap_err().starts_with("unknown-texture"));
     }
 
     #[test]

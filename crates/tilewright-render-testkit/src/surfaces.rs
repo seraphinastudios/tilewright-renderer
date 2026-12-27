@@ -109,6 +109,7 @@ pub(crate) fn surfaces_world_view(width: u32, height: u32) -> WorldView {
 #[cfg(test)]
 mod tests {
     use super::surfaces_world_view;
+    use crate::ground_picture_tests::with_pictures;
     use crate::world::{GRASS, MEADOW, SAND};
     use crate::{
         FakeResourceProvider, ReferenceRenderer, offscreen_target, texture_envelope,
@@ -178,6 +179,7 @@ mod tests {
     }
 
     /// A road four tiles wide through flat ground or over it, and one person.
+    #[allow(clippy::struct_excessive_bools)] // Cases of a test.
     struct Walk {
         /// The road's height row by row.
         rows: Vec<i32>,
@@ -189,6 +191,8 @@ mod tests {
         from_above: bool,
         /// The point of the picture between the feet, if not the default one.
         pivot: Option<[f32; 2]>,
+        /// Whether all ground shows parts of a picture.
+        pictured: bool,
     }
 
     /// A 26 × 46 person's picture beside the world's.
@@ -310,6 +314,9 @@ mod tests {
             };
             person.animation.frames[0].pivot = self.pivot;
             view.objects.push(person);
+            if self.pictured {
+                view = with_pictures(view);
+            }
             let frame = render_with(&view, resources);
             shown(&frame, |id| id == PERSON)
         }
@@ -322,7 +329,11 @@ mod tests {
     /// The road that rises and falls, and the same one flat, in every way.
     fn walks(from_above: bool, mut check: impl FnMut(&Walk, &Walk)) {
         for (along_x, bridge) in [(false, false), (false, true), (true, false), (true, true)] {
-            for rule in [CornerRule::Max, CornerRule::Mean] {
+            for (rule, pictured) in [
+                (CornerRule::Max, false),
+                (CornerRule::Mean, false),
+                (CornerRule::Mean, true),
+            ] {
                 let walk = |rows: &[i32]| Walk {
                     rows: rows.to_vec(),
                     along_x,
@@ -335,6 +346,7 @@ mod tests {
                     },
                     from_above,
                     pivot: None,
+                    pictured,
                 };
                 check(&walk(&ROAD), &walk(&[0; 18]));
             }
@@ -460,11 +472,13 @@ mod tests {
     #[test]
     fn nobody_makes_ground_show_through_a_bridge() {
         let (picture, resources) = person_picture();
-        for (linked_corners, rule) in [
-            (true, CornerRule::Max),
-            (true, CornerRule::Mean),
-            (false, CornerRule::Max),
-            (false, CornerRule::Mean),
+        for (linked_corners, rule, pictured) in [
+            (true, CornerRule::Max, false),
+            (true, CornerRule::Mean, false),
+            (false, CornerRule::Max, false),
+            (false, CornerRule::Mean, false),
+            (true, CornerRule::Mean, true),
+            (false, CornerRule::Max, true),
         ] {
             let mut view = beside_a_bank(Stretch {
                 rule,
@@ -472,6 +486,9 @@ mod tests {
                 linked_corners,
                 ..Stretch::default()
             });
+            if pictured {
+                view = with_pictures(view);
+            }
             let empty = render_with(&view, resources.clone());
             // On every tile near the bridge, and on each of its own.
             let below = (2..11).flat_map(|y| (3..10).map(move |x| ([x, y], 0)));
@@ -508,6 +525,7 @@ mod tests {
                     },
                     from_above: false,
                     pivot: None,
+                    pictured: false,
                 };
                 walk.seen(3, true, 0.0, 0)
             });

@@ -162,6 +162,7 @@ fn block(texture: TextureRef, height: f32) -> Vec<ObjectFace> {
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 mod tests {
     use super::block;
+    use crate::ground_picture_tests::with_pictures;
     use crate::world::GRASS;
     use crate::{
         FakeResourceProvider, ReferenceRenderer, offscreen_target, texture_envelope,
@@ -263,6 +264,13 @@ mod tests {
         view
     }
 
+    /// The same floors with art of their own, which ends in steps, and with
+    /// parts of a picture, cut exactly to their tiles.
+    fn either(view: WorldView) -> [WorldView; 2] {
+        let pictured = with_pictures(view.clone());
+        [view, pictured]
+    }
+
     /// Asserts that `art` shows under the floors right up to their edge and
     /// nowhere above it, and that it hides no pixel of them.
     fn ends_at_the_floor(
@@ -326,7 +334,7 @@ mod tests {
         for zoom in ZOOMS {
             for center in [[3.0, 3.0], [3.3, 2.9]] {
                 for around in [vec![tile], hall()] {
-                    let view = floors(&around, zoom, center);
+                    let views = either(floors(&around, zoom, center));
                     for (width, height) in [(26, 96), (48, 74), (16, 90), (110, 90)] {
                         if width > 48 && around.len() == 1 {
                             continue;
@@ -335,7 +343,9 @@ mod tests {
                         let art =
                             WorldObject::new(SemanticId(ART), tile, 3, Anchor::Standing, texture);
                         let case = format!("{width}x{height} {zoom} {center:?} {}", around.len());
-                        ends_at_the_floor(&view, &art, &resources, &case);
+                        for view in &views {
+                            ends_at_the_floor(view, &art, &resources, &case);
+                        }
                     }
                 }
             }
@@ -349,14 +359,16 @@ mod tests {
         for zoom in ZOOMS {
             for center in [[3.0, 3.0], [3.3, 2.9]] {
                 for around in [vec![tile], hall()] {
-                    let view = floors(&around, zoom, center);
+                    let views = either(floors(&around, zoom, center));
                     for height in [50.0, 80.0] {
                         let art = WorldObject {
                             faces: block(texture, height),
                             ..WorldObject::new(SemanticId(ART), tile, 3, Anchor::Standing, texture)
                         };
                         let case = format!("{height} {zoom} {center:?} {}", around.len());
-                        ends_at_the_floor(&view, &art, &resources, &case);
+                        for view in &views {
+                            ends_at_the_floor(view, &art, &resources, &case);
+                        }
                     }
                 }
             }
@@ -469,8 +481,9 @@ mod tests {
                 // No floor lies before its rear tiles: it draws after those.
                 let mut tiles = hall();
                 tiles.retain(|[x, y]| *x <= 3 && *y <= 3);
-                let view = floors(&tiles, zoom, [3.0, 3.0]);
-                ends_at_the_floor(&view, &art, &resources, &format!("{footprint:?} {zoom}"));
+                for view in either(floors(&tiles, zoom, [3.0, 3.0])) {
+                    ends_at_the_floor(&view, &art, &resources, &format!("{footprint:?} {zoom}"));
+                }
             }
         }
     }
@@ -497,9 +510,12 @@ mod tests {
                 },
             };
             view.levels.insert(1, Arc::new(level));
+            let views = either(view);
             for tile in [[3, 3], [4, 2], [2, 4]] {
                 let art = WorldObject::new(SemanticId(ART), tile, 3, Anchor::Standing, texture);
-                ends_at_the_floor(&view, &art, &resources, &format!("{tile:?} {zoom}"));
+                for view in &views {
+                    ends_at_the_floor(view, &art, &resources, &format!("{tile:?} {zoom}"));
+                }
             }
         }
     }

@@ -62,6 +62,7 @@ pub(crate) fn dark() -> WorldView {
         }),
         lights: BTreeMap::new(),
         walls: BTreeMap::new(),
+        ground_pictures: BTreeMap::new(),
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: crate::EffectStyle::default(),
