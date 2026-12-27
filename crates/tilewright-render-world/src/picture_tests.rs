@@ -333,6 +333,34 @@ fn water_cliffs_levels_and_surfaces_work_as_on_other_ground() {
     }
 }
 
+/// The limits of a scene are checked against a count from before any quad is
+/// made.
+#[test]
+fn every_tile_takes_as_many_quads_as_counted() {
+    let small = GroundPicture::new(texture(7, 96, 48), [48, 24]);
+    let mut seen = std::collections::BTreeSet::new();
+    for strength in [0.0, 1.0] {
+        for x in -3..4 {
+            for y in -3..4 {
+                for heights in [HeightField::empty(), hill([-1, -1])] {
+                    let mut view = world(small, &[[x, y]], heights);
+                    view.camera.width = 640;
+                    view.camera.height = 640;
+                    view.slope_light = SlopeLight {
+                        strength,
+                        ..SlopeLight::default()
+                    };
+                    let projector = Projector::new(&view, SceneLimits::default());
+                    let counted = projector.quads_per_draw(&view, &view.objects[0]);
+                    assert_eq!(counted, quads_of(&view, 1).len(), "{x}, {y}");
+                    seen.insert(counted);
+                }
+            }
+        }
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [1, 2, 16, 20]);
+}
+
 #[test]
 fn from_above_a_picture_covers_each_footprint() {
     let picture = GroundPicture::new(texture(7, 128, 96), [32, 32]);
