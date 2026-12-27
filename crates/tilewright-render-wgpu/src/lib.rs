@@ -1567,25 +1567,35 @@ impl WgpuRenderer {
         let passes = self
             .cover
             .get_or_insert_with(|| CoverPasses::new(&self.device, &self.queue));
-        let mut uploaded = 0;
+        // Those of one texture in their order.
+        let mut frames = HashMap::<TextureKey, Vec<TextureRect>>::new();
         for (key, frame) in rows {
+            frames.entry(*key).or_default().push(*frame);
+        }
+        let mut uploaded = 0;
+        for (key, frames) in frames {
             let cached = self
                 .textures
-                .get_mut(key)
+                .get_mut(&key)
                 .ok_or_else(|| Error::Internal("texture cache insertion failed".to_owned()))?;
-            if cached.covered.place(*frame).is_some() {
+            let missing = frames
+                .into_iter()
+                .filter(|frame| cached.covered.place(*frame).is_none());
+            let added = missing
+                .map(|frame| (frame, cover_rows(cached.image.as_ref(), frame)))
+                .collect::<Vec<_>>();
+            if added.is_empty() {
                 continue;
             }
-            let rows = cover_rows(cached.image.as_ref(), *frame);
+            uploaded += added.iter().map(|(_, rows)| rows.len() as u64).sum::<u64>();
             cached.covered.add(
                 &self.device,
                 &self.queue,
                 passes,
                 &cached.view,
-                (*frame, &rows),
+                &added,
                 self.limits.maximum_dimension,
             );
-            uploaded += rows.len() as u64;
         }
         self.texture_bytes += uploaded;
         Ok(uploaded)

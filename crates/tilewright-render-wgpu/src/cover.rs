@@ -647,6 +647,9 @@ struct Shelves {
 /// How wide a sheet grows, unless a frame is wider. Every device allows it.
 const SHEET_WIDTH: u32 = 1_024;
 
+/// A sheet of this many texels may be as empty as it likes.
+const SMALL_SHEET: u64 = 256 * 256;
+
 const fn area([width, height]: [u32; 2]) -> u64 {
     width as u64 * height as u64
 }
@@ -677,15 +680,16 @@ impl Shelves {
     }
 
     /// These with one more, on a sheet that is as much larger as that takes, at
-    /// most `limit` high. `None` too if that would be less than an eighth full, so
-    /// that a few long and thin frames do not take much more memory than they have.
+    /// most `limit` high. `None` too if that would be large and less than an eighth
+    /// full, so that a few long and thin frames do not take much more memory than
+    /// they have.
     fn with(mut self, size: [u32; 2], limit: u32) -> Option<(Self, [u32; 2])> {
         // First to the right, so that a shelf is full before another begins.
         let wide = (self.next[0] + size[0]).next_power_of_two();
         self.size[0] = self.size[0].max(wide.min(SHEET_WIDTH)).max(size[0]);
         loop {
             if let Some(at) = self.put(size) {
-                return (area(self.size) <= 8 * self.used).then_some((self, at));
+                return (area(self.size) <= SMALL_SHEET.max(8 * self.used)).then_some((self, at));
             }
             if self.size[1] >= limit {
                 return None;
@@ -721,51 +725,81 @@ impl CoveredArt {
             .clone()
     }
 
-    /// Adds the rows of a frame, which lies in a texture no larger than `limit`.
+    /// Adds the rows of frames that have none here, in a texture no larger than
+    /// `limit`. They all get their places first, so that a sheet grows once at most.
     pub fn add(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         passes: &CoverPasses,
         art: &wgpu::TextureView,
-        (frame, rows): (TextureRect, &[u8]),
+        added: &[(TextureRect, Vec<u8>)],
         limit: u32,
     ) {
-        let size = [frame.width, frame.height];
-        let last = self.sheets.last();
-        let (old, (shelves, origin)) = match last.and_then(|last| last.shelves.with(size, limit)) {
-            Some(more) => (self.sheets.pop(), more),
-            None => (None, (Shelves::of(size), [0; 2])),
+        // Only the last sheet takes more, so all before it stay as they are.
+        let kept = self.sheets.len().saturating_sub(1);
+        let mut sheets: Vec<Shelves> = Vec::new();
+        sheets.extend(self.sheets.last().map(|sheet| sheet.shelves));
+        for (frame, rows) in added {
+            let size = [frame.width, frame.height];
+            let more = sheets.last().and_then(|last| last.with(size, limit));
+            let (shelves, origin) = if let Some(more) = more {
+                sheets.pop();
+                more
+            } else {
+                (Shelves::of(size), [0; 2])
+            };
+            sheets.push(shelves);
+            let sheet = kept + sheets.len() - 1;
+            self.places.insert(*frame, RowsPlace { sheet, origin });
+            self.bytes += rows.len() as u64;
+        }
+        let mut last = self.sheets.drain(kept..).next();
+        for shelves in sheets {
+            let sheet = Sheet::new(device, queue, (passes, art), shelves, last.take());
+            self.sheets.push(sheet);
+        }
+        for (frame, rows) in added {
+            let RowsPlace { sheet, origin } = self.places[frame];
+            let size = flat(frame.width, frame.height);
+            write_texture(queue, &self.sheets[sheet].texture, origin, size, 1, rows);
+        }
+    }
+}
+
+impl Sheet {
+    /// One of the shelves' size, with all that `old` holds.
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        (passes, art): (&CoverPasses, &wgpu::TextureView),
+        shelves: Shelves,
+        old: Option<Self>,
+    ) -> Self {
+        let old = match old {
+            Some(old) if old.shelves.size == shelves.size => return Self { shelves, ..old },
+            old => old,
         };
-        self.sheets.push(match old {
-            Some(old) if old.shelves.size == shelves.size => Sheet { shelves, ..old },
-            old => {
-                let [width, height] = shelves.size;
-                let texture = create_texture(
-                    device,
-                    "Tilewright cover rows",
-                    flat(width, height),
-                    wgpu::TextureFormat::R8Uint,
-                );
-                if let Some(old) = old {
-                    let (from, to) = (old.texture.as_image_copy(), texture.as_image_copy());
-                    let mut encoder = device.create_command_encoder(&<_>::default());
-                    encoder.copy_texture_to_texture(from, to, old.texture.size());
-                    queue.submit([encoder.finish()]);
-                }
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                Sheet {
-                    shelves,
-                    texture,
-                    binding: passes.art_binding(device, art, &view),
-                }
-            }
-        });
-        let sheet = self.sheets.len() - 1;
-        let texture = &self.sheets[sheet].texture;
-        write_texture(queue, texture, origin, flat(size[0], size[1]), 1, rows);
-        self.places.insert(frame, RowsPlace { sheet, origin });
-        self.bytes += rows.len() as u64;
+        let texture = create_texture(
+            device,
+            "Tilewright cover rows",
+            flat(shelves.size[0], shelves.size[1]),
+            wgpu::TextureFormat::R8Uint,
+        );
+        if let Some(old) = old {
+            // What was written before comes before this, and what is written from
+            // now on after it.
+            let mut encoder = device.create_command_encoder(&<_>::default());
+            let (from, to) = (old.texture.as_image_copy(), texture.as_image_copy());
+            encoder.copy_texture_to_texture(from, to, old.texture.size());
+            queue.submit([encoder.finish()]);
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self {
+            shelves,
+            binding: passes.art_binding(device, art, &view),
+            texture,
+        }
     }
 }
 
@@ -1594,6 +1628,9 @@ mod tests {
         assert_eq!(grown(wide, [9, 241]), None);
         // But not for what would leave it empty.
         assert_eq!(grown(Shelves::of([1_000, 1]), [1, 400]), None);
+        // On a small one nobody minds.
+        let thin = grown(Shelves::of([200, 4]), [4, 100]);
+        assert_eq!(thin, Some(([256, 128], [200, 0])));
     }
 
     /// Frames of one art, all with rows of their own. They stay on one sheet, on
