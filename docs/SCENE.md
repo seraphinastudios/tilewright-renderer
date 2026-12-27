@@ -325,8 +325,13 @@ lowest for the solid world, and interface quads write theirs as ever.
 It must choose the size of a picture on a model by the rule of the CPU reference, not by
 the card's own. A crisp pixel takes the smaller of two sizes from 1.45 on, counted in
 texels of the larger one along its spot's longer side. The card's own border is near the
-square root of 2, where the ground of an isometric view lies: its triangles would then
-show different sizes side by side.
+square root of 2, where the ground of an isometric view lies if its tiles are 48 pixels
+wide with 48 texels a side: its triangles would then show different sizes side by side.
+A place on the border of two texels shows the second one, however it was rounded.
+
+It must also hold the camera's middle on a whole pixel and on a whole step of
+`FrameOutput::solid`'s depth. Otherwise surfaces that lie in one plane change their
+pixels while the view scrolls.
 
 ## Overlays
 

@@ -62,7 +62,8 @@ impl SceneBundle {
             .iter()
             .map(|particle| particle.raster_samples(viewport))
             .sum();
-        if self.quads.len() > limits.maximum_quads
+        let lists = self.reliefs.len().max(self.lines.len());
+        if self.quads.len().max(lists) > limits.maximum_quads
             || self.raster_samples.saturating_add(sparks) > limits.maximum_raster_samples
             || self.textures().len() > MAXIMUM_SCENE_TEXTURES
         {
@@ -241,6 +242,15 @@ mod tests {
         let over = scene(&[copy(1)]).with_overlay([sign], limits).unwrap();
         assert_eq!(over, scene(&[copy(1), sign]));
         assert_eq!(over.line_of(&over.quads()[0]), Some(&line));
+        // The lists count as they do for a scene made at once, used or not.
+        let few = |maximum_quads| {
+            let limits = SceneLimits {
+                maximum_quads,
+                ..limits
+            };
+            scene(&[]).with_overlay([sign], limits).map(|_| ())
+        };
+        assert_eq!([few(2), few(1)], [Ok(()), Err(Error::LimitExceeded)]);
         // The interface has no copies, so it has no lines, wherever they point.
         for place in [1, 2] {
             for reveal in [Reveal::None, Reveal::Copy] {

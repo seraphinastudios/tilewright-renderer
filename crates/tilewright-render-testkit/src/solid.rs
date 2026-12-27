@@ -269,7 +269,7 @@ mod tests {
     use std::sync::Arc;
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_resources::{
-        Finish, MIDDLE_DEPTH, Model, ModelKind, ModelParts, level_triangles,
+        Finish, MIDDLE_DEPTH, Model, ModelKind, ModelLevel, ModelParts, level_triangles,
     };
     use tilewright_scene::{
         Grade, Layer, Quad, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidCamera,
@@ -601,8 +601,19 @@ mod tests {
         many.levels[0].corners = vec![3 * 257];
         let mut world = World::new(FROM_SOUTH);
         let places: Vec<_> = (0..16_384).map(|x| [1 << 20, 0, x]).collect();
+        // One triangle is all that it has from far away.
+        many.corners.extend([4, 5, 6]);
+        many.points.extend_from_within(..3);
+        many.levels.push(ModelLevel {
+            points: 3,
+            corners: vec![3],
+        });
         world.add(&many, None, &places);
         assert_eq!(world.render(), Err(Error::LimitExceeded));
+        for thing in &mut world.solid.things {
+            thing.level = 1;
+        }
+        assert!(world.render().is_ok());
 
         // Two triangles that look at 32 x 32 pixels each.
         let mut world = World::new(FROM_SOUTH);

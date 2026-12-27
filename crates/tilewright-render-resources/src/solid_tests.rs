@@ -274,6 +274,7 @@ fn crisp_pixels_show_one_texel_of_the_nearest_size() {
     // rounded, and the last place of a picture its last texel.
     for border in [0.5_f64, 0.5_f64.next_down()] {
         assert_eq!(red(&ends, [border, 0.0], 1.0), 20);
+        assert_eq!(red(&ends, [0.0, border], 1.0), 80);
     }
     assert_eq!(red(&repeats, [65_535.0 / 65_536.0, 0.0], 1.0), 30);
 }
