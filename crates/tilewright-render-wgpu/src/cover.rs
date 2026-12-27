@@ -3,7 +3,7 @@
 
 //! What quads with cover draw with besides others.
 
-use crate::{Inputs, LightVertex, Vertex, light::LightTexture, relief};
+use crate::{Inputs, Vertex, light::LightTexture, relief};
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
@@ -170,7 +170,7 @@ pub fn needs_rows(cover: &SceneCover, quad: &Quad) -> bool {
         .is_some_and(|kind| kind.joints == CoverJoints::Rows)
 }
 
-/// A quad's cover for the high bytes of [`LightVertex::layer`]: the land's layer,
+/// A quad's cover for the high bytes of [`crate::LightVertex::layer`]: the land's layer,
 /// and then its kind and 1 in bits 0 to 3, its way in 4 and 5 and what
 /// [`tilewright_scene::QuadCover::back`] says in 6 and 7. All 0 without a kind.
 pub fn packed(light: &QuadLight) -> [u16; 2] {
@@ -221,8 +221,6 @@ pub fn layouts(relief: bool) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
     let layouts = [quads, light, ways].map(Some);
     layouts[..if relief { 3 } else { 2 }].to_vec()
 }
-
-const _: () = assert!(std::mem::size_of::<LightVertex>() == 24);
 
 /// What of a scene's cover is in the uniform buffer: the amounts, the view and
 /// the kinds, as `Cover` in the shader has them.
@@ -716,13 +714,13 @@ mod tests {
     use std::sync::Arc;
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
-        CoverView, FakeResourceProvider, ReferenceRenderer, cover_provider, cover_world_scene,
-        digest_of, facing_world_scene, lit_show_through_world_scene, lit_water_world_scene,
-        lit_world_scene, offscreen_target, sky_world_scene, storeys_world_scene, texture_envelope,
-        with_cover, world_provider,
+        CoverView, FakeResourceProvider, ReferenceRenderer, cover_land_scene, cover_provider,
+        cover_relief_scene, cover_world_scene, digest_of, facing_world_scene,
+        lit_show_through_world_scene, lit_water_world_scene, lit_world_scene, offscreen_target,
+        sky_world_scene, storeys_world_scene, texture_envelope, with_cover, world_provider,
     };
     use tilewright_scene::{
-        COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook, CoverTile,
+        Bloom, COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook, CoverTile,
         CoverWay, EdgeLine, LightField, LinePlace, MAXIMUM_COVER_LAYERS, Quad, QuadCover,
         QuadLight, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle, SceneCover, SceneLimits,
         SceneTables, SemanticId, TextureRect,
@@ -837,7 +835,7 @@ mod tests {
         }
     }
 
-    fn line_of(quad: Quad) -> Quad {
+    fn line_of(quad: &Quad) -> Quad {
         Quad {
             line: LinePlace::new(0),
             reveal: Reveal::Copy,
@@ -845,7 +843,7 @@ mod tests {
             shade: [1.0; 4],
             grayscale: 0.0,
             pickable: false,
-            ..quad
+            ..*quad
         }
     }
 
@@ -958,8 +956,13 @@ mod tests {
         let truths = scenes
             .each_ref()
             .map(|scene| draw(&mut reference, scene, resources));
-        assert!(cards[0].semantic_ids == truths[0].semantic_ids);
-        assert!(cards[0].depth == truths[0].depth && cards[0].coverage == truths[0].coverage);
+        let planes = |frame: &FrameOutput| {
+            let mut frame = frame.clone();
+            frame.rgba8.clear();
+            (frame.semantic_ids, frame.depth, frame.coverage)
+        };
+        let agree = planes(&cards[0]) == planes(&truths[0]);
+        assert!(agree, "a plane differs");
         let mut bare = None;
         let mut found = Found::default();
         for start in (0..cards[0].rgba8.len()).step_by(4) {
@@ -1011,7 +1014,7 @@ mod tests {
         let view = CoverView {
             center: [f64::midpoint(across, down), f64::midpoint(down, -across)],
             zoom,
-            night: step % 3 == 0,
+            night: step.is_multiple_of(3),
             ..CoverView::new(480, 320, Some(amounts))
         };
         cover_world_scene(&view).unwrap()
@@ -1044,6 +1047,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn relief_and_bloom_match_the_reference_under_what_lies() {
+        let resources = cover_provider().unwrap();
+        for (night, smooth) in [(false, false), (true, false), (true, true)] {
+            let view = CoverView {
+                zoom: 2.0,
+                night,
+                ..CoverView::new(480, 320, Some([CoverView::THIN, HALF]))
+            };
+            let scene = cover_relief_scene(&view).unwrap();
+            for sampling in [Sampling::Nearest, Sampling::Linear] {
+                let scene = lined(&scene, |quad| Quad { sampling, ..quad });
+                let allowance = 1 + u8::from(sampling == Sampling::Linear);
+                let Some(found) = compare(&scene, &resources, smooth, allowance) else {
+                    return;
+                };
+                eprintln!("night {night} smooth {smooth} {sampling:?}: {found:?}");
+                assert_eq!((found.other, found.far), (0, 0), "{found:?}");
+                assert!(found.lie > 30_000 && found.before <= 4, "{found:?}");
+            }
+        }
+        // `compare` builds its scenes anew, without bloom.
+        let scene = village(2.0, 0, [CoverView::THIN; 2]);
+        let scene = scene
+            .with_bloom(Some(Bloom {
+                threshold: 0.6,
+                strength: 0.8,
+                radius: 12.0,
+            }))
+            .unwrap();
+        let Some(mut card) = renderer(&scene) else {
+            return;
+        };
+        let mut reference = ReferenceRenderer::new(card.target()).unwrap();
+        let shown = draw(&mut card, &scene, &resources).rgba8;
+        let expected = draw(&mut reference, &scene, &resources).rgba8;
+        let off = shown
+            .iter()
+            .zip(&expected)
+            .map(|(one, other)| one.abs_diff(*other));
+        assert!(off.max() <= Some(1));
     }
 
     /// Every kind of world with land and kinds of chance: water and spots beside
@@ -1109,7 +1155,7 @@ mod tests {
                                 && quad.water.is_none();
                             let quad = Quad { sampling, ..quad };
                             if plain && chance.below(6) == 0 {
-                                line_of(quad)
+                                line_of(&quad)
                             } else {
                                 quad
                             }
@@ -1212,10 +1258,13 @@ mod tests {
         };
         // Its quads go to the pipelines that they go to without any.
         assert!(lying(&bare).is_none() && lying(&none).is_none());
+        let shows = |card: &mut WgpuRenderer, scene, picture: &[u8]| {
+            draw(card, scene, &resources).rgba8 == picture
+        };
         let without = draw(&mut card, &none, &resources).rgba8;
-        assert!(draw(&mut card, &bare, &resources).rgba8 == without);
-        assert!(draw(&mut card, &thin, &resources).rgba8 != without);
-        assert!(draw(&mut card, &bare, &resources).rgba8 == without);
+        assert!(shows(&mut card, &bare, &without));
+        assert!(!shows(&mut card, &thin, &without));
+        assert!(shows(&mut card, &bare, &without));
     }
 
     #[test]
@@ -1232,13 +1281,14 @@ mod tests {
         let rows = kept - card.texture_bytes;
         assert!(rows > 0);
         let next = draw(&mut card, &scene, &resources);
-        assert!(next.rgba8 == first.rgba8);
+        let same = |next: &FrameOutput| next.rgba8 == first.rgba8;
+        assert!(same(&next));
         assert_eq!(
             (next.metrics.uploaded_bytes, card.texture_bytes),
             (rows, kept)
         );
         card.evict_unused(&std::collections::HashSet::new());
-        assert!(draw(&mut card, &scene, &resources).rgba8 == first.rgba8);
+        assert!(same(&draw(&mut card, &scene, &resources)));
         assert_eq!(card.texture_bytes, kept);
         card.device.destroy();
         let scene = &scene;
@@ -1248,51 +1298,7 @@ mod tests {
         };
         assert_eq!(card.render(request).err(), Some(Error::DeviceLost));
         let mut card = renderer(scene).unwrap();
-        assert!(draw(&mut card, scene, &resources).rgba8 == first.rgba8);
-    }
-
-    /// One tile that fills the target, on a layer of some land.
-    fn lone(size: [u32; 2], layers: u32, layer: u32) -> SceneBundle {
-        let mut chance = Chance(u64::from(size[0] * 1_000 + layers));
-        let [width, height] = size;
-        let light = LightField::new(width, height, 1, 2, {
-            vec![[32_767, 32_767, 32_767, 0]; (width * height * 8) as usize]
-        });
-        let tiles = (0..width * height * layers).map(|_| CoverTile {
-            areas: [0; 2].map(|_| chance.byte() % 8),
-            second: chance.four(),
-            place: chance.four(),
-            open: chance.four().map(|open| open | 128),
-        });
-        let cover = SceneCover {
-            land: Arc::new(CoverLand::new(width, height, layers, tiles.collect()).unwrap()),
-            amounts: [HALF; COVER_AREAS],
-            ..village(1.0, 1, [HALF; 2]).cover().unwrap().as_ref().clone()
-        };
-        let village = village(1.0, 1, [HALF; 2]);
-        let first = village.quads()[0];
-        let side = [width, height].map(|side| f32::from(u16::try_from(side).unwrap()));
-        let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-        let last = [width - 1, height - 1].map(|at| u16::try_from(at).unwrap());
-        let own = QuadCover::new(0, u8::try_from(layer).unwrap(), CoverWay::Round);
-        let quad = Quad {
-            frame: None,
-            positions: corners.map(|[x, y]| [x * 480.0, y * 320.0]),
-            uvs: corners,
-            light: Some(QuadLight {
-                level: 0,
-                tiles: [last[0], last[1], last[0] + 1, last[1] + 1],
-                at: corners.map(|[x, y]| [side[0] - 1.0 + x, side[1] - 1.0 + y, 0.0]),
-                cover: own.unwrap(),
-            }),
-            ..first
-        };
-        let tables = SceneTables {
-            light: Some(Arc::new(light.unwrap())),
-            cover: Some(Arc::new(cover)),
-            ..SceneTables::default()
-        };
-        rebuilt(&village, tables, [quad])
+        assert!(same(&draw(&mut card, scene, &resources)));
     }
 
     #[test]
@@ -1307,12 +1313,14 @@ mod tests {
             ([2, 5], 7),
             ([4, 4], MAXIMUM_COVER_LAYERS),
         ] {
-            let extent = land_size(size, layers);
+            let extent = land_size(size.map(u32::from), layers);
             assert!(extent.depth_or_array_layers <= 256);
             assert!(extent.depth_or_array_layers > 1);
             assert!(size[0] != size[1] || !extent.depth_or_array_layers.is_multiple_of(6));
             for layer in [0, layers - 1] {
-                let Some(found) = compare(&lone(size, layers, layer), &resources, false, 1) else {
+                let at = u8::try_from(layer).unwrap();
+                let scene = cover_land_scene([480, 320], size, layers, at).unwrap();
+                let Some(found) = compare(&scene, &resources, false, 1) else {
                     return;
                 };
                 assert_eq!(
@@ -1404,8 +1412,9 @@ mod tests {
             let mut reference = ReferenceRenderer::new(card.target()).unwrap();
             let expected = reference.render(request()).err();
             match (&expected, refused) {
-                (None, None) | (Some(Error::LimitExceeded), Some("limit")) => {}
-                (Some(Error::Resource(_)), Some("frame")) => {}
+                (None, None)
+                | (Some(Error::LimitExceeded), Some("limit"))
+                | (Some(Error::Resource(_)), Some("frame")) => {}
                 other => panic!("{other:?}"),
             }
             assert_eq!(card.render(request()).err(), expected);

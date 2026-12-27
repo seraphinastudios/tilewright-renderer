@@ -112,9 +112,8 @@ which says how much lies where, what kinds of surface there are and what lies lo
 like. It needs a light field, as `QuadLight::cover` names the kind of each quad's
 surface. A quad without a kind, such as the front of a wall, stays as it is.
 
-**Only the CPU reference draws cover yet.** The GPU renderer refuses a scene that has
-it with `BackendUnavailable`, and the world compiler and the browser package do not
-make it.
+The CPU reference and the GPU renderer draw it, and [ARCHITECTURE.md](ARCHITECTURE.md)
+says how. The world compiler and the browser package do not make it yet.
 
 ### Where it lies
 

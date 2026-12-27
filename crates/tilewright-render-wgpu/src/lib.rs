@@ -101,7 +101,8 @@ pub struct WgpuRenderer {
     light_vertices: Option<VertexCache>,
     relief_vertices: Option<VertexCache>,
     light: Option<LightTexture>,
-    /// What quads with cover draw with, made when a scene first has any.
+    /// What quads with cover draw with, made when a scene first has cover, even if
+    /// nothing lies yet.
     cover: Option<CoverPasses>,
     /// Passes for scenes with bloom, a vignette or a grade, made when first needed.
     finish: Option<FinishPasses>,
