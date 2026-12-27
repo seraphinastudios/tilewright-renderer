@@ -445,6 +445,12 @@ renderer.submitWorld(world, { clockMillis });
   sheet of `hair_braid_low` names `hair_braid` as well. The list is empty if only a
   body uses the sheet. All files that are needed load side by side, and one that
   takes minutes holds up only the looks that need it.
+- **Before somebody buys a piece**, `await library.load('hair_braid')` tells whether
+  all of it can be shown: it loads the part and every sheet of that shape and of
+  its `instead`, for all actions and builds. It gives `false`, and never rejects, if
+  one of them fails or has failed in the last five seconds, if the file has no
+  shape of exactly this name, or if the library ends. It reads the part at once, not
+  in `work`.
 - **Many people.** Walls and floors in the same detail need a part of the store as
   well. Then there is room for about 200 people in sight at double detail. Above
   that, change to a second set of art at half the size, with a library of its own,

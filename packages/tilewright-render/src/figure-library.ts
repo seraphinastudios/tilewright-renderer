@@ -414,6 +414,54 @@ export class FigureLibrary {
     ]);
   }
 
+  /**
+   * Loads the part and every sheet of a shape and of its `instead`, for example
+   * before somebody buys it. Resolves to whether all are there: `false` at the
+   * first that fails or has just failed, for a name that no shape has, which is not
+   * shortened, and when the library ends. It never rejects.
+   */
+  async load(shape: string): Promise<boolean> {
+    const { signal } = this.#ended;
+    let end = (): void => undefined;
+    const ended = new Promise<boolean>((resolve) => {
+      end = () => resolve(false);
+      signal.addEventListener('abort', end);
+    });
+    try {
+      return await Promise.race([ended, this.#loadShape(shape)]);
+    } catch {
+      return false;
+    } finally {
+      signal.removeEventListener('abort', end);
+    }
+  }
+
+  async #loadShape(shape: string): Promise<boolean> {
+    const { parts, shapes } = this.#file;
+    const file = parts.get(shape);
+    const part = file && this.#parts.get(file);
+    if (part && !part.sheets) {
+      await this.#loadPart(part);
+      this.#read(part);
+    }
+    const found = shapes.get(shape);
+    if (found === undefined) {
+      return false;
+    }
+    const other = shapes.get(found.instead ?? '');
+    const arts = [...found.art.values(), ...(other?.art.values() ?? [])];
+    await Promise.all(
+      [...new Set(arts.flatMap((art) => [...sheetsOf(art)]))].map(async (index) => {
+        const sheet = this.#sheets[index];
+        await this.#load(sheet);
+        if (!sheet.handles) {
+          throw new Error('told by onError');
+        }
+      }),
+    );
+    return !this.#ended.signal.aborted;
+  }
+
   /** What the library holds now, and who waits. */
   state(): FigureLibraryState {
     const loaded = this.#sheets.flatMap(({ handles }) => (handles ? [handles] : []));

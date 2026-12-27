@@ -1918,3 +1918,75 @@ test('all parts and sheets can be loaded at once', async (context) => {
   assert.ok(state.frame([figure], 9)[0]);
   assert.equal(state.asked.length, length);
 });
+
+test('a shape can be loaded before anybody wears it', async (context) => {
+  const json = file();
+  json.sheets.push({ size: [16, 16], color: 'waving.png' }, { size: [16, 16], color: 'belt.png' });
+  // One movement and the other form have sheets of their own.
+  json.shapes.torch.art.human.frames.wave = Array(8).fill([[2, 0, 0, 2, 2, 1, 1], null]);
+  json.shapes.torch_belt.art.human.frames.stand = facings([3, 0, 0, 2, 2, 1, 1]);
+  const state = await apart(context, {}, { json });
+  const count = (name) => state.names().filter((one) => one === name).length;
+  assert.deepEqual(await Promise.all([state.library.load('torch'), state.library.load('torch')]), [
+    true,
+    true,
+  ]);
+  assert.deepEqual(state.names().sort(), [
+    'a.guide.png',
+    'a.png',
+    'belt.png',
+    'lights.json',
+    'waving.png',
+  ]);
+  // Of the file itself, and one that is there already.
+  assert.equal(await state.library.load('helmet'), true);
+  assert.equal(await state.library.load('torch'), true);
+  assert.equal(count('lights.json'), 1);
+  for (const name of ['torch_long', 'crown', '', 'constructor']) {
+    assert.equal(await state.library.load(name), false);
+  }
+  assert.deepEqual(state.errors, []);
+});
+
+test('loading a shape tells at once that something of it fails', async (context) => {
+  const json = file();
+  json.sheets.push({ size: [16, 16], color: 'waving.png' });
+  json.shapes.torch.art.human.frames.wave = Array(8).fill([[2, 0, 0, 2, 2, 1, 1], null]);
+  const state = await apart(context, {}, { json });
+  state.slow.set('waving.png').set('a.png');
+  const loading = state.library.load('torch');
+  await settle();
+  state.slow.get('waving.png').reject(new Error('offline'));
+  // The other sheet is still on its way.
+  assert.equal(await loading, false);
+  assert.equal(await state.library.load('torch'), false);
+  state.slow.get('a.png').resolve();
+  state.slow.clear();
+  state.clock += 5_000;
+  assert.equal(await state.library.load('torch'), true);
+  assert.deepEqual(state.errors, ['resource']);
+
+  state.slow.set('weapons.json');
+  const part = state.library.load('sword');
+  await settle();
+  state.slow.get('weapons.json').reject(new Error('offline'));
+  assert.equal(await part, false);
+  state.slow.clear();
+  state.clock += 5_000;
+  state.fetchSheet = () => new Promise(() => undefined);
+  const never = state.library.load('sword');
+  state.library.destroy();
+  assert.equal(await never, false);
+  assert.equal(await state.library.load('helmet'), false);
+});
+
+test('loading a shape takes no picture that somebody shows', async (context) => {
+  const state = await apart(context);
+  const figure = state.library.figure(state.look('helmet'));
+  const [strip] = await state.run([figure]);
+  state.store = [...state.held.values()].reduce((sum, bytes) => sum + bytes, 0);
+  state.sheetBytes = 4;
+  assert.equal(await state.library.load('sword'), false);
+  assert.deepEqual(state.errors, ['limit-exceeded']);
+  assert.deepEqual(state.frame([figure], 9), [strip]);
+});
