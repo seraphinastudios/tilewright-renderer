@@ -637,26 +637,26 @@ fn no_texel_ends_in_the_middle_of_a_pixel() {
     assert!(samples > 40_000, "{samples}");
 }
 
-/// Cliffs hang from the ground above them, reach the one below and meet each
-/// other. So do those of a picture and those of ground with art of its own, which
-/// has a picture under it for the gaps between its steps and the other's edge.
-#[test]
-fn cliffs_leave_no_gap_beside_the_ground() {
-    let provider = world_provider().unwrap();
-    let mut dice = Dice(12);
-    let heights = bumps(&mut dice, &[0, 0, 1, 20, 22, 36]);
-    let mut pictures = with_pictures(land(ISO, [0, 0], &heights, BTreeMap::new(), |_| 0));
-    pictures.stretch.cliff_threshold = Some(12);
-    for object in &mut pictures.objects {
+/// A land of pictures with these heights and a cliff wherever they fall.
+fn with_cliffs(heights: &[i32]) -> WorldView {
+    let mut view = with_pictures(land(ISO, [0, 0], heights, BTreeMap::new(), |_| 0));
+    view.stretch.cliff_threshold = Some(12);
+    for object in &mut view.objects {
         object.cliff = Some(CliffArt {
             texture: world_texture(STONE),
             rect: None,
         });
     }
-    let mut both = pictures.clone();
-    both.ground_layer_ranks = 2;
-    let every_other = both.objects.iter_mut().step_by(2);
-    let over: Vec<_> = every_other
+    view
+}
+
+/// Lays ground with art of its own, which the cliffs then hang from, over the
+/// picture of some tiles. The picture fills the gaps between the steps of that
+/// art and the edge of the next tile's picture.
+fn with_own_art(mut view: WorldView, on: impl Fn([i64; 2]) -> bool) -> WorldView {
+    view.ground_layer_ranks = 2;
+    let under = view.objects.iter_mut().filter(|object| on(object.tile));
+    let over: Vec<_> = under
         .map(|under| {
             let id = SemanticId(under.semantic_id.0 + 1_000);
             let art = world_texture(GRASS);
@@ -666,7 +666,36 @@ fn cliffs_leave_no_gap_beside_the_ground() {
             }
         })
         .collect();
-    both.objects.extend(over);
+    view.objects.extend(over);
+    view
+}
+
+/// Asserts that nothing of the background shows, and counts the quads of cliffs.
+fn covers_the_background(view: &mut WorldView, provider: &Arc<FakeResourceProvider>) -> usize {
+    let mut cliffs = 0;
+    // What shows of the background is in its colour.
+    let [black, white] = [0.0, 1.0].map(|clear| {
+        view.clear_color = [clear, clear, clear, 1.0];
+        let scene = compile(view, SceneLimits::default()).unwrap();
+        let quads = scene.quads().iter();
+        cliffs += quads
+            .filter(|quad| quad.resource_id == ResourceId(STONE))
+            .count();
+        draw(&scene, provider, view.smooth_edges)
+    });
+    let same = black.rgba8 == white.rgba8;
+    assert!(same, "{:?}", view.camera);
+    cliffs
+}
+
+/// Cliffs hang from the ground above them, reach the one below and meet each
+/// other. So do those of a picture and those of ground with art of its own.
+#[test]
+fn cliffs_leave_no_gap_beside_the_ground() {
+    let provider = world_provider().unwrap();
+    let mut dice = Dice(12);
+    let pictures = with_cliffs(&bumps(&mut dice, &[0, 0, 1, 20, 22, 36]));
+    let both = with_own_art(pictures.clone(), |[x, y]| (x + y) % 2 == 0);
     let mut cliffs = 0;
     for mut view in [pictures, both] {
         for zoom in [1.0, 2.0, 0.5, 0.75, 1.1, 1.5, 1.37] {
@@ -676,21 +705,35 @@ fn cliffs_leave_no_gap_beside_the_ground() {
             for step in 0..30 {
                 view.camera.center = [0; 2].map(|_| 3.5 + 1.5 * dice.share());
                 view.smooth_edges = step % 2 == 0;
-                // What shows of the background is in its colour.
-                let [black, white] = [0.0, 1.0].map(|clear| {
-                    view.clear_color = [clear, clear, clear, 1.0];
-                    let scene = compile(&view, SceneLimits::default()).unwrap();
-                    let stone = ResourceId(STONE);
-                    let quads = scene.quads().iter();
-                    cliffs += quads.filter(|quad| quad.resource_id == stone).count();
-                    draw(&scene, &provider, view.smooth_edges)
-                });
-                let same = black.rgba8 == white.rgba8;
-                assert!(same, "zoom {zoom} at {:?}", view.camera.center);
+                cliffs += covers_the_background(&mut view, &provider);
             }
         }
     }
     assert!(cliffs > 4_000, "{cliffs}");
+}
+
+/// Two faces side by side in one wall, one of a picture and one of ground with
+/// art of its own, meet wherever in a pixel their common side lies.
+#[test]
+fn a_wall_of_two_kinds_of_ground_has_no_gap() {
+    let provider = world_provider().unwrap();
+    let row = (SIDE + 2) as usize;
+    let heights: Vec<_> = (0..row * row)
+        .map(|at| if at / row <= 5 { 40 } else { 0 })
+        .collect();
+    for picture_first in [true, false] {
+        let mut view = with_own_art(with_cliffs(&heights), |[x, _]| (x < 4) != picture_first);
+        view.camera.zoom = 1.5;
+        for smooth in [false, true] {
+            view.smooth_edges = smooth;
+            for step in 0..16 {
+                // This many sixteenths of a pixel to the right.
+                let right = f64::from(step) / 16.0 / (48.0 * 1.5);
+                view.camera.center = [3.5 + right, 4.5 - right];
+                assert!(covers_the_background(&mut view, &provider) > 0);
+            }
+        }
+    }
 }
 
 /// At the right edge of a wide picture as well, each pixel shows its texel.

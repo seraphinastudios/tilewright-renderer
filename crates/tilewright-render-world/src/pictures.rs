@@ -250,11 +250,13 @@ impl Place {
         let down = (down + east + south) / self.size[1];
         let at = [if mirrored { 1.0 - across } else { across }, down];
         [0, 1].map(|axis| {
-            // As far within the picture's edges too, as rounding may carry a
-            // point on one outside, where nothing shows.
             let tie = TIE_OFFSET_TILES / self.size[axis];
+            // As far within the picture's edges too, as rounding may carry a
+            // point on one outside, where nothing shows. Over very many tiles
+            // that is less than an `f32` can tell from 1.
+            let margin = tie.max(f32::EPSILON.into());
             // Not `clamp`: see `Projector::raster_estimate`.
-            (at[axis] + tie).max(tie).min(1.0 - tie) as f32
+            (at[axis] + tie).max(margin).min(1.0 - margin) as f32
         })
     }
 }

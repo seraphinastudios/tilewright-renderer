@@ -114,6 +114,20 @@ fn the_edge_of_a_picture_cuts_one_tile_in_four_of_a_small_one() {
 }
 
 #[test]
+fn points_stay_within_the_edges_of_the_widest_pictures() {
+    // Over 2,048 tiles, whose edge runs through this one.
+    let mut wide = GroundPicture::new(texture(7, 8_192, 4), [4, 2]);
+    for mirrored in [false, true] {
+        wide.mirrored = mirrored;
+        let quads = alone(wide, [0, 0], HeightField::empty());
+        let uvs = || quads.iter().flat_map(|quad| quad.uvs.as_flattened());
+        assert_eq!(quads.len(), 2);
+        assert!(uvs().all(|uv| *uv > 0.0 && *uv < 1.0), "{quads:?}");
+        assert!(uvs().any(|uv| *uv > 0.999), "{quads:?}");
+    }
+}
+
+#[test]
 fn a_slope_is_one_quad_and_bent_ground_a_mesh() {
     let slope = |rows: [i32; 4]| {
         let heights: Vec<_> = rows.iter().flat_map(|row| [Some(*row); 4]).collect();
