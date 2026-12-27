@@ -51,7 +51,7 @@ pub use crowd::{
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
 };
 pub use effects::{effects_world_scene, moving_effects_world_scene};
-pub use ground_pictures::pictures_world_scene;
+pub use ground_pictures::{lit_pictures_world_scene, pictures_world_scene};
 pub use hidden_line::{NamedScenes, hidden_line_scenes, hidden_line_world_scene};
 pub use large_art::large_art_world_scene;
 pub use large_seams::{SeamCase, seam_cases};

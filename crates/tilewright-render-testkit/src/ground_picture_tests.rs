@@ -12,7 +12,7 @@
 )]
 
 use crate::{
-    FakeResourceProvider, ReferenceRenderer, offscreen_target, texture_envelope,
+    FakeResourceProvider, ReferenceRenderer, offscreen_target, texture_envelope, with_cover,
     world::{GRASS, PAVING, STONE, TURF},
     world_provider, world_texture,
 };
@@ -20,10 +20,13 @@ use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
 use tilewright_render_resources::for_each_quad_pixel;
 use tilewright_render_world::{
-    Anchor, Camera, CliffArt, CornerRule, GroundPicture, HeightField, Projection, RetainedWorld,
-    Stretch, TextureRef, WorldObject, WorldView, compile,
+    Anchor, Camera, CliffArt, CornerRule, GroundPicture, HeightField, Lighting, Projection,
+    RetainedWorld, Stretch, TextureRef, WorldObject, WorldView, compile,
 };
-use tilewright_scene::{ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId};
+use tilewright_scene::{
+    COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook, CoverTile, CoverWay,
+    QuadCover, ResourceId, Sampling, SceneBundle, SceneCover, SceneLimits, SemanticId,
+};
 
 const ISO: Projection = Projection::Isometric {
     tile_width: 48,
@@ -761,4 +764,109 @@ fn wide_pictures_show_the_right_texels_at_their_edges() {
             assert_eq!(wrong(&view, &frame, 0.0), 0, "zoom {zoom}, {mirrored}");
         }
     }
+}
+
+/// Where something lies in a scene whose ground takes it: what changes with its
+/// colour.
+fn lies(
+    scene: &SceneBundle,
+    provider: &Arc<FakeResourceProvider>,
+    seed: u64,
+    amount: CoverAmount,
+) -> (FrameOutput, Vec<bool>) {
+    let light = scene.light().unwrap();
+    let [width, height] = light.size();
+    let tiles = (0..width * height).map(|at| {
+        // The same for a tile of the world in any light field.
+        let [x, y] = [at % width, at / width].map(i64::from);
+        let [x, y] = [light.place()[0] + x, light.place()[1] + y];
+        let mut dice = Dice(seed ^ (((x + 500) * 1_000 + y + 501) as u64) << 24);
+        CoverTile {
+            areas: [0; 2],
+            second: [0; 4],
+            place: [0; 4].map(|_| dice.roll(256) as u8),
+            open: [255; 4],
+        }
+    });
+    let land = CoverLand::new(width, height, 1, tiles.collect()).unwrap();
+    let land = Arc::new(land);
+    let frames = [[255, 0, 0], [0, 0, 255]].map(|tone| {
+        let cover = SceneCover {
+            land: Arc::clone(&land),
+            amounts: [amount; COVER_AREAS],
+            kinds: vec![CoverKind {
+                holds: 255,
+                joints: CoverJoints::None,
+                patch_share: 100,
+                joint_share: 0,
+                grain_share: 78,
+                soft: 24,
+                trodden: 0,
+            }],
+            look: CoverLook {
+                rim: tone,
+                body: tone,
+                deep: tone,
+                pressed: tone,
+            },
+            corner: [37, -112],
+            cell: 256,
+        };
+        let covered = with_cover(scene, cover, |_| QuadCover::new(0, 0, CoverWay::Round));
+        draw(&covered.unwrap(), provider, false)
+    });
+    let pixels = frames[0].rgba8.chunks(4).zip(frames[1].rgba8.chunks(4));
+    let lies = pixels.map(|(red, blue)| red != blue).collect();
+    let [frame, _] = frames;
+    (frame, lies)
+}
+
+/// What lies on ground takes no notice of its pictures: it closes over them and
+/// their edges, and a thin layer lies as on art of its own.
+#[test]
+fn what_lies_on_pictures_lies_as_on_other_ground() {
+    let provider = world_provider().unwrap();
+    let mut dice = Dice(21);
+    let [mut same, mut thin, mut other] = [0; 3];
+    for round in 0..40 {
+        let heights = bumps(&mut dice, &[0, 0, 0, 3, 8]);
+        let mut pictured = with_pictures(land(ISO, [-3, 4], &heights, BTreeMap::new(), |_| 0));
+        pictured.lighting = Some(Lighting::default());
+        pictured.camera.center = pictured.camera.center.map(|at| at + dice.share());
+        pictured.camera.zoom = [1.0, 2.0, 3.0][round % 3];
+        pictured.camera = pictured.camera.on_whole_pixels();
+        let mut own = pictured.clone();
+        for ground in &mut own.objects {
+            let art = world_texture(GRASS);
+            *ground = WorldObject::new(ground.semantic_id, ground.tile, 0, Anchor::Ground, art);
+        }
+        let scenes = [pictured, own].map(|view| compile(&view, SceneLimits::default()).unwrap());
+        let closed = CoverAmount {
+            least: 179,
+            most: 255,
+        };
+        let (frame, covered) = lies(&scenes[0], &provider, 1, closed);
+        let ground = frame.semantic_ids.iter().map(|id| *id != 0);
+        assert!(ground.eq(covered), "{round}");
+        let amount = CoverAmount {
+            least: 20,
+            most: 160,
+        };
+        let seed = 1 + dice.roll(1 << 20);
+        let [(frame, covered), (own, expected)] = scenes
+            .each_ref()
+            .map(|scene| lies(scene, &provider, seed, amount));
+        for at in 0..covered.len() {
+            // Along its edges, art of its own ends in steps.
+            if frame.semantic_ids[at] == own.semantic_ids[at] {
+                same += 1;
+                thin += usize::from(covered[at]);
+                other += usize::from(covered[at] != expected[at]);
+            }
+        }
+    }
+    assert!(same > 150_000 && thin > 40_000, "{same} {thin}");
+    // The two take the place on a tile from quads of another shape, and round it to
+    // a 64th: a pixel between two of them can go either way.
+    assert!(other * 500 < same, "{other} of {same}");
 }

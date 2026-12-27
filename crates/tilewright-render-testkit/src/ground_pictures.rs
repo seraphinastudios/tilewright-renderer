@@ -6,8 +6,8 @@
 use crate::world::{ORB, PAVING, PILLAR, STONE, TURF, compiled, world_texture};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_world::{
-    Anchor, Camera, CliffArt, ContactShadow, CornerRule, GroundPicture, HeightField, Projection,
-    RetainedWorld, SlopeLight, Stretch, Water, WorldObject, WorldView,
+    Anchor, Camera, CliffArt, ContactShadow, CornerRule, GroundPicture, HeightField, Light,
+    Lighting, Projection, RetainedWorld, SlopeLight, Stretch, Water, WorldObject, WorldView,
 };
 use tilewright_scene::{Sampling, SceneBundle, SceneLimits, SemanticId};
 
@@ -26,6 +26,27 @@ pub fn pictures_world_scene(
     height: u32,
 ) -> Result<SceneBundle, tilewright_scene::Error> {
     compiled(&pictures_world_view(width, height))
+}
+
+/// [`pictures_world_scene`] at dusk, with a warm lamp and a blue one.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn lit_pictures_world_scene(
+    width: u32,
+    height: u32,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    let mut view = pictures_world_view(width, height);
+    view.lighting = Some(Lighting {
+        ambient: [0.5, 0.5, 0.6],
+        ..Lighting::default()
+    });
+    let light = |id, position, color| (id, Light::new(position, 4.0, color));
+    view.lights = BTreeMap::from([
+        light(1, [3.5, 6.0], [1.3, 0.9, 0.5]),
+        light(2, [7.5, 2.5], [0.2, 0.5, 1.2]),
+    ]);
+    compiled(&view)
 }
 
 #[allow(clippy::too_many_lines)] // A scene.
