@@ -7,8 +7,8 @@ use crate::solid::{DEPTH_PARTS, DEPTH_STEPS, ONE, WORLD, in_world, sine_cosine, 
 use crate::{SolidCorner, SolidView};
 use tilewright_scene::{PLACE_STEPS_PER_TILE, SCALE_STEPS, SolidArt, SolidSprite, Stands};
 
-/// How much nearer a rank is: 1/1,024 of a tile side.
-const RANK: i64 = DEPTH_STEPS / 1_024 * DEPTH_PARTS;
+/// How much nearer a rank is: 1/256 of a tile side.
+const RANK: i64 = DEPTH_STEPS / 256 * DEPTH_PARTS;
 
 /// One flat piece of a sprite. Its corners go from the bottom left one to the
 /// bottom right one and on, and its two triangles are 0, 1, 2 and 0, 2, 3.

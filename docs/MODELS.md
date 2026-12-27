@@ -198,7 +198,7 @@ Together they are the poses of the header.
 | 43 | 3 × u8 | Dye level: red, green, blue, each 1 or more |
 | 46 | u8 | Dye area: 0 for none, or 1 to 4 |
 | 47 | u8 | Finish: 0 to 5 |
-| 48 | u8 | 1 for seen from both sides, plus 2 for cut out by the picture |
+| 48 | u8 | 1 for seen from both sides, plus 2 for cut out by the picture, plus 4 for a direction that stays from behind |
 | 49 | u8 | Repeat, 1 or more |
 | 50 | u16 | 0 |
 
@@ -313,11 +313,14 @@ A finish changes the look only. It is not a dye's
 
 - **Both sides.** Without this flag only the front of a triangle shows. With it the
   back shows too, and there the surface faces the other way.
+- **Keeps its direction** from behind. With this flag the back faces the same way as
+  the front. It is for leaves, whose directions are bent to point out of the crown:
+  turned round, half of a crown would be dark in the light. It needs both sides.
 - **Cut out.** Where the picture covers less than half, nothing shows. Elsewhere the
   surface is solid. [SCENE.md](SCENE.md#for-a-renderer-on-the-gpu) has the exact limit.
   This is for leaves, fences and webs. It needs a picture.
 
-Without the second flag the picture's alpha does not count. Nothing in a model is
+A surface that is not cut out shows whole, whatever the picture's alpha. Nothing in a model is
 half clear.
 
 ## Levels of detail
@@ -459,7 +462,7 @@ row the first place in the file:
 | `bad-skeleton` | A body's checksum is not that of its bones |
 | `bad-movement` | A broken name, a name twice, a time or an end that is not allowed, no poses, or together not the poses of the header |
 | `bad-named-point` | A broken name, a name twice, a bone that is not there, a spare number that is not 0 |
-| `bad-surface` | A broken picture name, an unknown area, finish or flag, a dye level or `repeat` of 0, cut out without a picture, a spare number that is not 0 |
+| `bad-surface` | A broken picture name, an unknown area, finish or flag, a dye level or `repeat` of 0, cut out without a picture, a direction that stays without both sides, a spare number that is not 0 |
 | `bad-level` | No points, no triangle, corners that are not a multiple of 3, or together not the points and corners of the header |
 | `bad-pose` | A turn of the wrong length or with a -32,768, a spare number that is not 0 |
 | `bad-point` | A shade above 255, no direction, a surface that is not there |
@@ -560,7 +563,7 @@ A surface has these keys. All but the first can be left out:
 | `color` | Its colour without a dye, usually `#ffffff` |
 | `area`, `level` | [Dye area](#colour-and-dyes) and dye level; both or neither |
 | `finish` | `plain`, `cloth`, `trim`, `metal`, `leather` or `wood` |
-| `both_sides`, `cut_out` | [Sides and holes](#sides-and-holes) |
+| `both_sides`, `keeps_facing`, `cut_out` | [Sides and holes](#sides-and-holes) |
 | `repeat` | How many copies of the picture, edge to edge, each mesh lies on at most, usually 1. A mesh from 0.6 to 1.5 lies on two |
 
 An unknown key is an error, and so is all in the used parts of the `.glb` that would
