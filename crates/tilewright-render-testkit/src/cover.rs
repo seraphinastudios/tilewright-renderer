@@ -84,12 +84,12 @@ impl CoverView {
     }
 }
 
-/// A number below 256 that looks like chance.
-const fn chance(x: i32, y: i32, salt: i32) -> i32 {
+/// A number below 256 for a texel, scattered evenly. Each `set` scatters in its own way.
+const fn chance(x: i32, y: i32, set: i32) -> i32 {
     let value = x
         .wrapping_mul(0x2545_f491)
         .wrapping_add(y.wrapping_mul(0x1b87_3593))
-        .wrapping_add(salt.wrapping_mul(0x3c6e_f372));
+        .wrapping_add(set.wrapping_mul(0x3c6e_f372));
     let value = (value ^ value >> 13).wrapping_mul(0x5bd1_e995);
     (value ^ value >> 15) & 255
 }
@@ -627,7 +627,7 @@ fn probe() -> Option<Vec<u8>> {
     for kind in &kinds() {
         for (step, way) in (0..4_096_i32).zip(ways.into_iter().cycle()) {
             let [joint, here] =
-                [0, 1].map(|salt| u8::try_from(chance(step, 0, salt)).unwrap_or(u8::MAX));
+                [0, 1].map(|set| u8::try_from(chance(step, 0, set)).unwrap_or(u8::MAX));
             let cell = [step * 37 - 70_000, 40_000 - step * 11];
             let up = if step % 8 == 0 { 96 } else { 255 };
             let color = covered(joint, cell, way, up, here, kind, &look);
