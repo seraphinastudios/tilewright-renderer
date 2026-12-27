@@ -107,8 +107,8 @@ impl Default for CoverLook {
 pub struct CoverKind {
     /// How much of what lies stays on it: 255 for all. With less it is covered
     /// later and never as thick. It never closes if this is not above the highest
-    /// threshold of its points: [`COVER_CLOSED`] without joints, and less for art
-    /// without white texels under [`CoverJoints::Dark`].
+    /// threshold of its points: [`COVER_CLOSED`] without joints, and less with them
+    /// if no point of the art fills as late as can be.
     pub holds: u8,
     /// What fills first.
     pub joints: CoverJoints,

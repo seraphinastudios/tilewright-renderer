@@ -187,13 +187,13 @@ covered where lies > threshold
   relief map.
 
 The three shares of a kind add up to 178. So whatever the kind and the art, a surface
-that `holds` all is closed at the latest when 179 of 255 lie there. With
-`CoverJoints::Dark`, art without white texels closes sooner: grey paving at about 134,
-while sand beside it still has bare points. With less than 255, `holds` makes a kind
-close later and stay thinner. A kind never closes if `holds` is not above its highest
-threshold. That is 178 without joints, and with dark ones about `patch_share` +
-`grain_share` + `joint_share` × the art's greatest brightness / 255. With the numbers
-for stone below, art no brighter than 160 has 133, so it closes from 134 on.
+that `holds` all is closed at the latest when 179 of 255 lie there. It closes as soon as
+more lies there than its highest threshold: about `patch_share` + `grain_share` +
+`joint_share` × the greatest `joint` that its art shows / 255. That is 178 without joints
+and often less with them. With the numbers below, stone no brighter than 160 has 133, so
+it closes from 134 on, while sand beside it still has bare points. A roof of one tone has
+a `joint` of 127 everywhere and closes from 116 on. With less than 255, `holds` makes a
+kind close later and stay thinner, and never if it is not above that threshold.
 
 Good first numbers for patches, joints and grain are 40, 122 and 16 for stone, 100, 0
 and 78 for sand and other art without joints, and 24, 126 and 28 for roofs with rows.

@@ -499,6 +499,48 @@ mod tests {
         assert!(half.abs_diff(65_536) < 2_000, "{half}");
     }
 
+    #[test]
+    fn a_surface_closes_once_more_lies_than_its_highest_threshold() {
+        // The greatest `joint` of a roof of one tone, and of one with a dark row
+        // for each 8.
+        let roof = |dark: u8| {
+            let texels: Vec<_> = (0..48 * 32)
+                .map(|index| if index / 48 % 8 == 7 { dark } else { 90 })
+                .map(|value| [value, value, value, 255])
+                .collect();
+            whole_rows(&image(48, &texels)).into_iter().max().unwrap()
+        };
+        let sand = kind(CoverJoints::None, [100, 0, 78]);
+        let stone = kind(CoverJoints::Dark, [40, 122, 16]);
+        let rows = kind(CoverJoints::Rows, [24, 126, 28]);
+        for (kind, joint, closed) in [
+            (sand, 0, 179),
+            (stone, cover_joint([160, 160, 160, 255]), 134),
+            (stone, 255, 179),
+            (rows, roof(90), 116),
+            (rows, roof(40), 124),
+            (rows, 255, 179),
+        ] {
+            for way in WAYS {
+                let closes = |here, holds| {
+                    let kind = CoverKind { holds, ..kind };
+                    let look = CoverLook::default();
+                    (0..512 * 512).all(|index| {
+                        let cell = [index % 512, index / 512];
+                        covered(joint, cell, way, COVER_LEVEL, here, &kind, &look).is_some()
+                    })
+                };
+                // Whether little lies there or the kind holds little.
+                for [here, holds] in [[closed, 255], [255, closed]] {
+                    assert!(closes(here, holds), "{kind:?} {joint} {way:?}");
+                }
+                for [here, holds] in [[closed - 1, 255], [255, closed - 1]] {
+                    assert!(!closes(here, holds), "{kind:?} {joint} {way:?}");
+                }
+            }
+        }
+    }
+
     /// The rule once more, with fractions and spelt out.
     #[allow(clippy::trivially_copy_pass_by_ref)] // As the rule takes it.
     fn expected(
