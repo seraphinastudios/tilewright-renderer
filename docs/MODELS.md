@@ -20,6 +20,7 @@ reader in another language needs.
 - [Levels of detail](#levels-of-detail)
 - [Movements and poses](#movements-and-poses)
 - [Named points and boxes](#named-points-and-boxes)
+- [Children and teens](#children-and-teens)
 - [What a reader checks](#what-a-reader-checks)
 - [Limits](#limits)
 - [On a graphics card](#on-a-graphics-card)
@@ -38,7 +39,8 @@ works, and each loads only when it is seen.
 
 **Which piece fits.** A body carries the checksum of its skeleton, and a piece
 the checksum of the skeleton it was made for. They fit if these 32 bytes are equal
-and both headers have the same number of bones. Otherwise the piece is refused with
+and both headers have the same number of bones and the same
+[age group](#children-and-teens). Otherwise the piece is refused with
 `wrong-skeleton`. Compare both: a piece alone does not show whether its number of
 bones is right, and with a wrong one its points could hang on bones that the body
 does not have.
@@ -121,7 +123,8 @@ block and the length of the file.
 | 27 | u8 | Bytes of the licence |
 | 28 | u8 | Bytes of the author |
 | 29 | u8 | Bytes of the source |
-| 30 | u16 | 0 |
+| 30 | u8 | [Age group](#children-and-teens): 0 for an adult and for what is no person, 1 for a teen, 2 for a child. 0 for a still thing |
+| 31 | u8 | 0 |
 | 32 | 32 bytes | Checksum of the skeleton; all 0 for a still thing |
 
 What the counts may be:
@@ -198,7 +201,7 @@ Together they are the poses of the header.
 | 43 | 3 × u8 | Dye level: red, green, blue, each 1 or more |
 | 46 | u8 | Dye area: 0 for none, or 1 to 4 |
 | 47 | u8 | Finish: 0 to 5 |
-| 48 | u8 | 1 for seen from both sides, plus 2 for cut out by the picture, plus 4 for a direction that stays from behind |
+| 48 | u8 | 1 for seen from both sides, plus 2 for cut out by the picture, plus 4 for a direction that stays from behind, plus 16 for clothes. 8 is not in use |
 | 49 | u8 | Repeat, 1 or more |
 | 50 | u16 | 0 |
 
@@ -320,6 +323,9 @@ A finish changes the look only. It is not a dye's
   surface is solid. [SCENE.md](SCENE.md#for-a-renderer-on-the-gpu) has the exact limit.
   This is for leaves, fences and webs. It needs a picture.
 
+The flag for clothes changes nothing in the look. It is for people who
+[have to be dressed](#children-and-teens).
+
 A surface that is not cut out shows whole, whatever the picture's alpha. Nothing in a model is
 half clear.
 
@@ -440,6 +446,52 @@ all levels. For bodies and pieces it does so for each bone, from the points for
 which that bone counts more than 0. In a pose the model lies inside the box around
 all of these boxes once their corners are moved by the matrices of their bones.
 
+## Children and teens
+
+A body can be a child or a teen, as one of the people of a world. Two rules hold for
+them: **nobody plays them, and they are always dressed.** The clothes are part of the
+body's own shapes. Skin shows only at the head, the neck, the forearms and the hands,
+and there is none below the clothes. So nothing is bare if a piece is missing or has
+not loaded.
+
+The file says two things about it: the header has the age group, and each surface
+that is clothes has a flag. **Whatever has no flag counts as skin**, so one that was
+forgotten is found. A piece has the age group of the body it is made for, and fits no
+other. A program that lets somebody choose a body must offer only those with age group
+0.
+
+A reader checks the two numbers and no more. The tool that [makes a
+file](#making-a-file) tests the shapes, with the model at rest and each level of detail
+by itself. For an age group other than 0:
+
+- **Skin only where it may be.** A triangle without the flag must hang by more than
+  half on bones that may be bare: those whose names begin with the word `head`, `neck`,
+  `lowerarm`, `hand`, `thumb`, `index`, `middle`, `ring` or `pinky`. Every other bone,
+  also one the tool does not know, holds clothes only. This holds for pieces too, so
+  long hair hangs on the head.
+- **Clothes all around.** The tool looks at a body from outside, from 32 directions at
+  each place along the pelvis, the spine, the upper arms, the thighs and the calves.
+  There are 90 places for the height from the ankle to the neck, so about one for each
+  centimetre. A look must first meet clothes from their front, or something that may
+  be bare. What is [cut out](#sides-and-holes) does not count, because it can have holes. At
+  most 2 of 100 looks at a bone may fail, and 5 at the uppermost bone of the spine,
+  where some go into the collar.
+- **The bones for it.** A body needs `pelvis`, `spine_01` and as many more as there are
+  (`spine_02` and so on), `neck_01`, and for each side, `_l` and `_r`, `upperarm`,
+  `lowerarm`, `thigh`, `calf` and `foot`.
+
+`tilewright-render check FILE.twmodel...` tests finished files again. For a piece of
+such an age group, name the file of its body as well. It prints the age group, the
+movements and the result of each file, and fails if one is refused. So a build can test
+what it was sent.
+
+**What no tool finds**, and somebody has to look at in pictures:
+
+- A gap between a cuff and the wrist, or a collar and the neck, and a hole narrower than
+  about 10 centimetres. No skin is behind it, because the file has none there.
+- Skin that is marked as clothes, or painted onto them.
+- Clothes that part in a movement, and movements that do not suit the age.
+
 ## What a reader checks
 
 A file is untrusted. The length is worked out from the counts and compared before
@@ -454,7 +506,7 @@ row the first place in the file:
 | `too-large` | More than 4 MiB |
 | `not-a-model` | Shorter than 64 bytes, or the first four are not `TWMD` |
 | `unknown-version` | The version is not 1 |
-| `bad-header` | An unknown kind, a `grid` or a count that the kind does not allow, a checksum on a still thing or none on another, a spare number that is not 0 |
+| `bad-header` | An unknown kind, a `grid` or a count that the kind does not allow, a checksum on a still thing or none on another, an unknown age group or one other than 0 on a still thing, a spare number that is not 0 |
 | `too-many` | A count above its [limit](#limits) |
 | `wrong-length` | The length that the counts give, the length in the header and the length of the file are not all the same |
 | `bad-text` | An empty or broken credit, or padding after it that is not 0 |
@@ -512,9 +564,11 @@ modelling programs export it, and a recipe that says what glTF cannot:
 
 ```sh
 tilewright-render model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]
+tilewright-render check FILE.twmodel...
 ```
 
-A piece needs `--body`, the model file of the body that wears it. The output must not
+The second command tests finished files again, for [children and
+teens](#children-and-teens). A piece needs `--body`, the model file of the body that wears it. The output must not
 exist yet. The same input gives the same file on every machine.
 
 ```json
@@ -549,7 +603,8 @@ exist yet. The same input gives the same file on every machine.
 | `levels` | For each level, the finest first, the names of the nodes that hold its meshes. A body can do without |
 | `surfaces` | In the order of the file; see below |
 | `named_points` | `name`, `place` in the units and axes of the `.glb`, and `bone` unless it is a still thing |
-| `movements` | Only for a body: `name`, `clip` (the animation in the `.glb`), `stops` if it does not begin again, `stride` in tile sides |
+| `movements` | Only for a body: `name`, `clip` (the animation in the `.glb`), `stops` if it does not begin again, `stride` in tile sides, `age_groups` if it is not for adults only |
+| `age_group` | Not for a still thing: `adult`, `teen` or `child`, usually `adult`; see [below](#an-age-group) |
 | `poses_per_second` | Only for a body: 1 to 60, usually 12 |
 | `rest_from` | Not for a still thing: from where [the bones rest](#where-the-bones-rest), `scene` or the name of a node |
 | `ignore_alpha` | `true` if the alpha of `COLOR_0` means nothing |
@@ -564,6 +619,7 @@ A surface has these keys. All but the first can be left out:
 | `area`, `level` | [Dye area](#colour-and-dyes) and dye level; both or neither |
 | `finish` | `plain`, `cloth`, `trim`, `metal`, `leather` or `wood` |
 | `both_sides`, `keeps_facing`, `cut_out` | [Sides and holes](#sides-and-holes) |
+| `clothes` | `true` if these are clothes; needed for [children and teens](#children-and-teens) |
 | `repeat` | How many copies of the picture, edge to edge, each mesh lies on at most, usually 1. A mesh from 0.6 to 1.5 lies on two |
 
 An unknown key is an error, and so is all in the used parts of the `.glb` that would
@@ -586,6 +642,24 @@ What the tool does by itself:
   first key, whatever its time, so a clip of one moment is one pose.
 - Points that are the same become one, and a triangle that has one of them twice goes.
 - Weights that miss 1 by less than a hundredth are put right.
+
+### An age group
+
+A body for a child, and each piece for it, says so twice. The recipe has
+`"age_group": "child"`, and the `.glb` has this in its `asset`:
+
+```json
+"extras": { "age_group": "child", "playable": false }
+```
+
+The tool refuses the model if only one of them says it, or if they differ. Many programs
+lose `extras` when they save, and a child must not become an adult that way. If both are
+silent, it is an adult; no tool can know better. For a piece, the body of `--body` must
+be of the same age group.
+
+Each movement of such a body names the group too, such as
+`"age_groups": ["adult", "teen", "child"]`. Without that a movement is for adults only.
+The file does not keep this list; it is there so that somebody decides it.
 
 ### Where the bones rest
 

@@ -6,8 +6,8 @@
 
 use crate::digest_of;
 use tilewright_render_resources::{
-    BonePose, Finish, Model, ModelBone, ModelError, ModelKind, ModelLevel, ModelParts, ModelPoint,
-    ModelSurface, Movement, NamedPoint, PointWeights, STRIDE_STEPS,
+    AgeGroup, BonePose, Finish, Model, ModelBone, ModelError, ModelKind, ModelLevel, ModelParts,
+    ModelPoint, ModelSurface, Movement, NamedPoint, PointWeights, STRIDE_STEPS,
 };
 use tilewright_scene::Digest256;
 
@@ -132,6 +132,7 @@ impl Shapes {
         }
         ModelParts {
             kind,
+            age_group: AgeGroup::Adult,
             grid: 12,
             skeleton: [0; 32],
             skeleton_bones: 0,
@@ -161,6 +162,7 @@ pub(crate) fn surface(finish: Finish, color: [u8; 3]) -> ModelSurface {
         both_sides: false,
         keeps_facing: false,
         cut_out: false,
+        clothes: false,
         repeat: 1,
     }
 }

@@ -99,6 +99,9 @@ cargo run --locked --package tilewright-render -- model body.json person.glb bod
 cargo run --locked --package tilewright-render -- model coat.json person.glb coat.twmodel --body body.twmodel
 ```
 
+`check` tests finished files again: a body for a
+[child or a teen](docs/MODELS.md#children-and-teens) must be dressed.
+
 ## Browsers
 
 The same renderer runs in browsers, compiled to WebAssembly and drawing with

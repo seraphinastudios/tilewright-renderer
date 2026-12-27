@@ -5,6 +5,7 @@
 //! `docs/MODELS.md` describes both.
 
 use crate::{
+    dressed,
     glb::{
         BYTE, BYTE_SHARE, FLOAT, Glb, LONG, MAXIMUM_GLB_BYTES, Node, SHORT, SHORT_SHARE,
         SIGNED_BYTE_SHARE, SIGNED_SHORT_SHARE, unit,
@@ -20,7 +21,7 @@ use std::{
     path::Path,
 };
 use tilewright_render_resources::{
-    BonePose, COARSEST_MODEL_GRID, FINEST_MODEL_GRID, Finish, MAXIMUM_MODEL_BONES,
+    AgeGroup, BonePose, COARSEST_MODEL_GRID, FINEST_MODEL_GRID, Finish, MAXIMUM_MODEL_BONES,
     MAXIMUM_MODEL_BYTES, MAXIMUM_MODEL_LEVELS, MAXIMUM_MODEL_MOVEMENTS, MAXIMUM_MODEL_NAME_BYTES,
     MAXIMUM_MODEL_POINTS, MAXIMUM_MODEL_POSES, MAXIMUM_MODEL_SURFACES, MAXIMUM_MODEL_TRIANGLES,
     MAXIMUM_MOVEMENT_MILLIS, MAXIMUM_NAMED_POINTS, Model, ModelBone, ModelKind, ModelLevel,
@@ -56,13 +57,80 @@ pub fn load(recipe: &Path, input: &Path, body: Option<&Path>) -> Result<Model> {
     make(&recipe, &input, body.as_ref())
 }
 
-/// Makes a model of the bytes of a recipe and of a `.glb`.
+/// Makes a model of the bytes of a recipe and of a `.glb`. A person younger than an
+/// adult must be dressed.
 pub fn make(recipe: &[u8], input: &[u8], body: Option<&Model>) -> Result<Model> {
     let recipe = Recipe::read(recipe)?;
     if body.is_some() != (recipe.kind == ModelKind::Piece) {
         return Err("a piece needs --body, and nothing else takes it".to_owned());
     }
-    Maker::new(&recipe, &Glb::parse(input)?, body)?.model()
+    let glb = Glb::parse(input)?;
+    agree(&recipe, &glb, body)?;
+    let model = Maker::new(&recipe, &glb, body)?.model()?;
+    let bones = body.unwrap_or(&model).bones();
+    dressed::check(&model, bones, |surface| {
+        format!("\"{}\"", recipe.surfaces[surface].0)
+    })?;
+    Ok(model)
+}
+
+/// The age group that `word` says, if it is one.
+fn age_group(word: Option<&str>, context: &str) -> Result<AgeGroup> {
+    AgeGroup::ALL
+        .into_iter()
+        .find(|group| Some(group.name()) == word)
+        .ok_or_else(|| format!("{context} must be adult, teen or child"))
+}
+
+/// Refuses art and recipe that do not say the same about the age. A program that saves
+/// a `.glb` can lose the notes in it, and a child must not become an adult that way.
+fn agree(recipe: &Recipe, glb: &Glb, body: Option<&Model>) -> Result<()> {
+    let noted = glb
+        .note("age_group")
+        .map(|noted| {
+            let context = "the .glb: \"age_group\" in \"extras\" of \"asset\"";
+            age_group(noted.as_str(), context)
+        })
+        .transpose()?;
+    let (said, group) = (recipe.age_group, recipe.age_group.unwrap_or_default());
+    let name = group.name();
+    if group != noted.unwrap_or_default() {
+        let art = noted.unwrap_or_default().name();
+        return Err(match (said, noted) {
+            _ if recipe.kind == ModelKind::Still => {
+                format!("the .glb is for a {art}, so it can only be a body or a piece")
+            }
+            (None, _) => format!(
+                "the .glb is for a {art}, but the recipe has no \"age_group\"; \
+                 write \"age_group\": \"{art}\" in the recipe"
+            ),
+            (_, None) => format!(
+                "the recipe is for a {name}, but the .glb does not say so; write \"age_group\": \
+                 \"{name}\" and \"playable\": false into \"extras\" of its \"asset\", \
+                 which some programs lose when they save"
+            ),
+            _ => format!(
+                "the recipe says \"age_group\": \"{name}\" and the .glb \"{art}\"; \
+                 correct the wrong one"
+            ),
+        });
+    }
+    if let Some(body) = body.filter(|body| body.age_group() != group) {
+        return Err(format!(
+            "the piece is for the age group {name} and the body for {}; \
+             a piece needs a body of its own age group",
+            body.age_group().name()
+        ));
+    }
+    if group == AgeGroup::Adult {
+        return Ok(());
+    }
+    if glb.note("playable") != Some(&Value::Bool(false)) {
+        return Err(format!(
+            "nobody plays a {name}: write \"playable\": false beside \"age_group\" in the .glb"
+        ));
+    }
+    Ok(())
 }
 
 struct RecipeMovement {
@@ -70,6 +138,7 @@ struct RecipeMovement {
     clip: String,
     stops: bool,
     stride: u16,
+    ages: Vec<AgeGroup>,
 }
 
 struct RecipePoint {
@@ -80,6 +149,7 @@ struct RecipePoint {
 
 struct Recipe {
     kind: ModelKind,
+    age_group: Option<AgeGroup>,
     credits: [String; 3],
     scale: f64,
     /// 1 if the art looks north like the file, -1 if it is to be turned round.
@@ -221,8 +291,10 @@ impl Recipe {
         ];
         match kind {
             ModelKind::Still => known.push("grid"),
-            ModelKind::Body => known.extend(["rest_from", "movements", "poses_per_second"]),
-            ModelKind::Piece => known.push("rest_from"),
+            ModelKind::Body => {
+                known.extend(["age_group", "rest_from", "movements", "poses_per_second"]);
+            }
+            ModelKind::Piece => known.extend(["age_group", "rest_from"]),
         }
         reject_unknown(recipe, &known, "recipe")?;
         let scale = number(field(recipe, "scale", "recipe")?, "recipe: \"scale\"")?;
@@ -245,6 +317,10 @@ impl Recipe {
         let grids = (COARSEST_MODEL_GRID, FINEST_MODEL_GRID);
         let made = Self {
             kind,
+            age_group: recipe
+                .get("age_group")
+                .map(|group| age_group(group.as_str(), "recipe: \"age_group\""))
+                .transpose()?,
             credits: [
                 credit(recipe, "license")?,
                 credit(recipe, "author")?,
@@ -279,6 +355,14 @@ impl Recipe {
         once(made.surfaces.iter().map(|(name, _)| name), "surfaces")?;
         once(made.points.iter().map(|point| &point.name), "named_points")?;
         once(made.movements.iter().map(|m| &m.name), "movements")?;
+        let group = made.age_group.unwrap_or_default();
+        if let Some(movement) = made.movements.iter().find(|m| !m.ages.contains(&group)) {
+            let (called, group) = (&movement.name, group.name());
+            return Err(format!(
+                "movement \"{called}\" is not for the age group {group}; if it suits a {group}, \
+                 write \"age_groups\": [\"{group}\"] there, and if not, leave it out"
+            ));
+        }
         Ok(made)
     }
 }
@@ -316,6 +400,7 @@ fn read_surfaces(values: &[Value]) -> Result<Vec<(String, ModelSurface)>> {
                 "both_sides",
                 "keeps_facing",
                 "cut_out",
+                "clothes",
                 "repeat",
             ],
             &context,
@@ -352,6 +437,7 @@ fn read_surfaces(values: &[Value]) -> Result<Vec<(String, ModelSurface)>> {
             both_sides: flag(surface, "both_sides", &context)?,
             keeps_facing: flag(surface, "keeps_facing", &context)?,
             cut_out: flag(surface, "cut_out", &context)?,
+            clothes: flag(surface, "clothes", &context)?,
             repeat: small(surface, "repeat", 1, 1, 255, &context)?,
         };
         if made.keeps_facing && !made.both_sides {
@@ -403,7 +489,23 @@ fn read_movement(value: &Value) -> Result<RecipeMovement> {
     let called = text(movement, "name", "recipe: \"movements\"")?;
     let context = format!("movement \"{called}\"");
     name(&called, &context)?;
-    reject_unknown(movement, &["name", "clip", "stops", "stride"], &context)?;
+    reject_unknown(
+        movement,
+        &["name", "clip", "stops", "stride", "age_groups"],
+        &context,
+    )?;
+    let ages = match movement.get("age_groups") {
+        None => vec![AgeGroup::Adult],
+        Some(value) => {
+            let context = format!("{context}: each of \"age_groups\"");
+            value
+                .as_array()
+                .ok_or_else(|| format!("{context} must be in a list"))?
+                .iter()
+                .map(|group| age_group(group.as_str(), &context))
+                .collect::<Result<_>>()?
+        }
+    };
     let stride = match movement.get("stride") {
         None => 0,
         Some(value) => {
@@ -421,6 +523,7 @@ fn read_movement(value: &Value) -> Result<RecipeMovement> {
         clip: text(movement, "clip", &context)?,
         stops: flag(movement, "stops", &context)?,
         stride,
+        ages,
         name: called,
     })
 }
@@ -629,6 +732,7 @@ impl<'a> Maker<'a> {
             base: UNMOVED,
             parts: ModelParts {
                 kind: recipe.kind,
+                age_group: recipe.age_group.unwrap_or_default(),
                 grid: recipe.grid,
                 skeleton: body.map_or([0; 32], Model::skeleton),
                 skeleton_bones: body.map_or(0, Model::skeleton_bones),

@@ -124,6 +124,11 @@ impl Glb {
         }
     }
 
+    /// What the maker of the file noted about all of it.
+    pub fn note(&self, key: &str) -> Option<&Value> {
+        self.json.get("asset")?.get("extras")?.get(key)
+    }
+
     fn item(&self, key: &str, index: usize) -> Result<&Object> {
         let value = self
             .list(key)?
