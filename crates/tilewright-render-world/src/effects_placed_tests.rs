@@ -9,7 +9,7 @@ use super::{
     Error, FogField, HeightField, Landing, Level, Light, Lighting, MAXIMUM_WORLD_EFFECTS,
     PlacedEffect, Projection, RetainedWorld, Stretch, Sway, TextureRef, UpdateError, Visibility,
     WorldObject, WorldUpdate, WorldView, compile,
-    effects_placed::LOOK_AT_ALL,
+    effects_placed::{LOOK_AT_ALL, SEARCHES},
     light_tests::{flat, shown, slanted},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -1348,6 +1348,7 @@ impl Random {
         effect.end_millis = (self.roll(2) == 0).then(|| u64::from(self.roll(4_000)));
         effect.seed = u64::from(self.roll(100));
         effect.importance = u8::try_from(self.roll(3)).unwrap();
+        effect.over = effect.seed < 25;
         effect
     }
 }
@@ -1735,4 +1736,296 @@ fn a_particle_is_behind_wide_art_on_one_tile_far_aside() {
         let view = with(&view, [placed(spot(64.0), [4.5, 4.5], 0.0)]);
         assert!(!over(&view, 900), "{tile:?}");
     }
+}
+
+fn in_front(effect: PlacedEffect) -> PlacedEffect {
+    PlacedEffect {
+        over: true,
+        ..effect
+    }
+}
+
+/// How many quads draw before each run of particles, and how many there are.
+fn runs(view: &WorldView) -> (Vec<usize>, usize) {
+    let scene = scene(view);
+    let before = scene.particle_runs().iter().map(|run| run.quads).collect();
+    (before, scene.quads().len())
+}
+
+/// Every kind of thing that can cover a particle, in the way of one that lies
+/// low on the ground of tile 4, 4 under the lowest rank.
+#[test]
+fn an_effect_over_everything_is_covered_by_nothing() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let mut views = vec![bridge(projection), house(projection)];
+        let mut people = field(projection);
+        for (id, tile) in (900..).zip([[4, 4], [5, 5], [4, 6]]) {
+            people.objects.push(WorldObject {
+                layer_rank: 9,
+                ..person(id, tile)
+            });
+        }
+        // Copies of what shows through draw after the whole world.
+        let mut ghosts = people.clone();
+        for ghost in &mut ghosts.objects {
+            if ghost.anchor == Anchor::Standing {
+                ghost.show_through = 0.4;
+            }
+        }
+        views.extend([people, ghosts]);
+        if projection == ISOMETRIC {
+            let mut hills = field(projection);
+            hills.heights = HeightField {
+                origin: [0, 5],
+                width: 9,
+                height: 4,
+                heights: vec![Some(40); 36],
+            };
+            views.push(hills);
+        }
+        for (index, view) in views.iter().enumerate() {
+            for flat in [false, true] {
+                let emitter = EmitterSpec { flat, ..spot(6.0) };
+                let low = PlacedEffect {
+                    layer_rank: 0,
+                    ..placed(emitter, [4.4, 4.4], 1.0)
+                };
+                let (between, all) = runs(&with(view, [low.clone()]));
+                assert!(between[0] < all, "{projection:?} {index} covers nothing");
+                let (front, all) = runs(&with(view, [in_front(low)]));
+                assert_eq!(front, [all], "{projection:?} {index} {flat}");
+            }
+        }
+    }
+}
+
+/// No deck, floor or bank ends what is over everything.
+#[test]
+fn an_effect_over_everything_goes_through_decks_and_floors() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        for (view, height) in [(bridge(projection), 80.0), (house(projection), 120.0)] {
+            let smoke = EmitterSpec {
+                rise: [height; 2],
+                ..spot(4.0)
+            };
+            let smoke = placed(smoke, [4.5, 4.5], 0.0);
+            let count = |effect| scene(&with(&view, [effect])).particles().len();
+            assert_eq!([count(smoke.clone()), count(in_front(smoke))], [0, 1]);
+        }
+    }
+}
+
+#[test]
+fn effects_over_everything_go_by_rank_and_then_from_the_back() {
+    for projection in [ISOMETRIC, TOP_DOWN] {
+        let mut view = field(projection);
+        view.objects.push(person(900, [4, 4]));
+        let one = |size, (layer_rank, sub_layer), y| {
+            in_front(PlacedEffect {
+                layer_rank,
+                sub_layer,
+                ..placed(spot(size), [4.5, y], 6.0)
+            })
+        };
+        // The rank goes before the place, unlike between things.
+        let effects = [
+            one(1.0, (5, 0), 1.5),
+            one(2.0, (2, 4), 2.5),
+            one(3.0, (2, -4), 6.5),
+            one(4.0, (2, 4), 1.5),
+            one(5.0, (2, 4), 2.4),
+            one(6.0, (2, 4), 2.4),
+        ];
+        assert_eq!(sizes(&with(&view, effects.clone())), [3, 4, 5, 6, 2, 1]);
+        // What lies on the ground is under all that stands, whatever the ranks.
+        let pool = EmitterSpec {
+            flat: true,
+            ..spot(9.0)
+        };
+        let pool = |rank| {
+            in_front(PlacedEffect {
+                layer_rank: rank,
+                ..placed(pool.clone(), [4.5, 6.5], 0.0)
+            })
+        };
+        let all = effects.clone().into_iter().chain([pool(9)]);
+        assert_eq!(sizes(&with(&view, all)), [9, 3, 4, 5, 6, 2, 1]);
+        // Those between things are under both, on any tile and of any rank.
+        let mut plain = one(7.0, (9, 0), 8.5);
+        plain.over = false;
+        let all = effects.into_iter().chain([pool(0), plain]);
+        assert_eq!(sizes(&with(&view, all)), [7, 9, 3, 4, 5, 6, 2, 1]);
+    }
+}
+
+#[test]
+fn effects_over_everything_are_one_run_and_look_for_no_places() {
+    let mut view = field(ISOMETRIC);
+    for (id, x) in (900..).zip(0..9) {
+        view.objects.push(person(id, [x, 4]));
+        view.objects.push(person(id + 20, [x, 6]));
+    }
+    let snow = |tile| {
+        let flakes = EmitterSpec {
+            from: EffectSource::Disc(3.0),
+            ..fountain(80)
+        };
+        placed(flakes, tile, 90.0)
+    };
+    let places = [[2.5, 4.5], [4.5, 4.5], [6.5, 5.5]];
+    let between = with(&view, places.map(snow));
+    let over = with(&view, places.map(|tile| in_front(snow(tile))));
+    let count = |view: &WorldView| {
+        let before = SEARCHES.get();
+        let scene = compile(view, SceneLimits::default()).unwrap();
+        (scene.particle_runs().len(), SEARCHES.get() - before)
+    };
+    let (many, searches) = count(&between);
+    assert!(many > 20, "{many}");
+    assert_eq!((searches, count(&over)), (1, (1, 0)));
+
+    // Pictures cost a run for each change of texture, and shapes join them.
+    let art = |id, rank| {
+        let leaf = EmitterSpec {
+            shape: EmitterShape::Art {
+                name: "leaf".into(),
+                frames: 1,
+                millis: None,
+            },
+            ..fountain(5)
+        };
+        let frames = vec![TextureRect {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
+        }];
+        let texture = texture(id, 8, 8);
+        in_front(PlacedEffect {
+            layer_rank: rank,
+            art: Arc::new(BTreeMap::from([(
+                "leaf".into(),
+                EffectArt { texture, frames },
+            )])),
+            ..placed(leaf, [4.5, 4.5], 9.0)
+        })
+    };
+    let some = [art(8, 1), art(9, 2), in_front(snow([4.5; 2])), art(8, 1)];
+    assert_eq!(count(&with(&view, some)), (2, 0));
+}
+
+/// Fog, light, a cutaway, the limits and the style do not ask where a particle
+/// is drawn, and those between things do not notice the others.
+#[test]
+fn an_effect_over_everything_only_draws_elsewhere() {
+    let key = |one: &Particle| (one.center, one.half, one.turn, one.color, one.shine);
+    let sorted = |scene: &SceneBundle| {
+        let mut all: Vec<_> = scene.particles().iter().map(key).collect();
+        all.sort_unstable();
+        all
+    };
+    let mut particles = 0;
+    for seed in 0..60 {
+        let mut random = Random(seed * 7_777);
+        let projection = [ISOMETRIC, TOP_DOWN][random.roll(2) as usize];
+        let mut view = random_view(&mut random, projection);
+        // Decks and floors end those between things.
+        view.objects
+            .retain(|object| object.level == 0 && object.surface == 0);
+        view.surfaces.clear();
+        view.clock_millis = u64::from(random.roll(4_000));
+        view.effect_style = EffectStyle {
+            amount: 0.3 + random.part() * 0.7,
+            still: random.roll(4) == 0,
+        };
+        view.lighting = Some(Lighting {
+            ambient: [0.5, 0.4, 0.6],
+            ..Lighting::default()
+        });
+        view.lights
+            .insert(1, Light::new([3.5, 4.5], 4.0, [1.0, 0.8, 0.4]));
+        if random.roll(2) == 0 {
+            view.cutaway = Some(Cutaway {
+                tile: [4, 4],
+                level: 0,
+                opacity: 0.5,
+            });
+        }
+        let sight = |random: &mut Random| match random.roll(4) {
+            0 => Visibility::Remembered,
+            _ => Visibility::Visible,
+        };
+        let tiles = (0..81).map(|_| sight(&mut random)).collect();
+        let fog = FogField {
+            origin: [0, 0],
+            width: 9,
+            height: 9,
+            tiles,
+        };
+        view.fog.insert(0, Arc::new(fog));
+        for effect in view.effects.values_mut() {
+            Arc::make_mut(effect).surface = 0;
+        }
+        let every = |over| {
+            let mut view = view.clone();
+            for effect in view.effects.values_mut() {
+                Arc::make_mut(effect).over = over;
+            }
+            scene(&view)
+        };
+        let (between, front) = (every(false), every(true));
+        assert_eq!(sorted(&between), sorted(&front), "seed {seed}");
+        assert_eq!(between.quads(), front.quads());
+        particles += front.particles().len();
+
+        // With some of each, those between things are where they are alone.
+        let mut alone = view.clone();
+        alone.effects.retain(|_, effect| !effect.over);
+        let (alone, both) = (scene(&alone), scene(&view));
+        let front = both.quads().len();
+        let ahead = |scene: &SceneBundle| {
+            let mut at = 0;
+            let mut list = Vec::new();
+            for run in scene.particle_runs().iter().filter(|run| run.quads < front) {
+                let own = &scene.particles()[at..at + run.count];
+                list.push((run.quads, own.iter().map(key).collect::<Vec<_>>()));
+                at += run.count;
+            }
+            list
+        };
+        assert_eq!(ahead(&alone), ahead(&both), "seed {seed}");
+    }
+    assert!(particles > 2_000, "{particles}");
+}
+
+#[test]
+fn an_effect_over_everything_takes_its_part_of_what_there_is_room_for() {
+    let view = field(ISOMETRIC);
+    let one = |importance, size| PlacedEffect {
+        importance,
+        ..placed(spot(size), [4.5, 4.5], 0.0)
+    };
+    let limits = SceneLimits {
+        maximum_raster_samples: 150_000,
+        ..SceneLimits::default()
+    };
+    let shown = |effects: [PlacedEffect; 2]| {
+        let scene = compile(&with(&view, effects), limits).unwrap();
+        scene
+            .particles()
+            .iter()
+            .map(|one| one.half[0] / 4)
+            .collect()
+    };
+    let [front, back]: [Vec<u16>; 2] = [
+        shown([in_front(one(0, 200.0)), one(1, 230.0)]),
+        shown([in_front(one(1, 200.0)), one(0, 230.0)]),
+    ];
+    assert_eq!((front, back), (vec![230], vec![200]));
+
+    let rain = in_front(placed(fountain(4_000), [4.5, 4.5], 0.0));
+    let all = scene(&with(&view, (0..10).map(|_| rain.clone())));
+    let count = all.particles().len();
+    assert!(count <= MAXIMUM_SCENE_PARTICLES && count > MAXIMUM_SCENE_PARTICLES * 9 / 10);
+    assert_eq!(all.particle_runs().len(), 1);
 }

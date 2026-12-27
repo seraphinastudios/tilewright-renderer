@@ -114,6 +114,13 @@ export interface PlacedEffectInput extends EffectPointInput {
   readonly rank?: number;
   readonly subLayer?: number;
   /**
+   * Shows in front of everything in the world, as rain and snow do, false by
+   * default. `rank` and `subLayer` then only order it among other such effects.
+   * It takes much less time than one between things, but nothing covers it, no
+   * roof ends it, and what is `flat` lies over people too.
+   */
+  readonly over?: boolean;
+  /**
    * The clock at which it starts, 0 by default: a lasting effect is then in
    * full swing at once. One that ends by itself needs the clock of now.
    */
@@ -483,13 +490,14 @@ export function placeEffect(
     ...(input.to === undefined ? [] : pointNumbers(input.to, 'to')),
   ]);
   // Only undefined counts as left out; null is a mistake.
-  const { level = 0, surface = 0, overhead = false, rank = 0, subLayer = 0 } = input;
+  const { level = 0, surface = 0, overhead = false, over = false, rank = 0, subLayer = 0 } = input;
   const { startMillis = 0, endMillis, seed = id, importance = 0 } = input;
   const clock = (value: number, name: string) => integer(value, name, 0, Number.MAX_SAFE_INTEGER);
   const rest = [
     integer(level, 'level', -0x8000, 0x7fff),
     integer(surface, 'surface', 0, 0xffff),
     flag(overhead, 'overhead') === 1,
+    flag(over, 'over') === 1,
     integer(rank, 'rank', 0, 0xffff),
     integer(subLayer, 'subLayer', -0x8000, 0x7fff),
     clock(startMillis, 'startMillis'),
