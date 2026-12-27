@@ -427,6 +427,13 @@ part. A part is JSON as well:
   name any.
 - A new shape changes its part and the list in the figure file. A new place needs a
   new figure file.
+- Give a part whose shapes change a new file name, and keep the old file while
+  pages may still have the old figure file: they refuse a part that does not match
+  its list, with all its shapes.
+- Sheets are not shared between files. One that two files name is loaded and stored
+  twice, so keep shapes on the same sheet in the same part.
+- Readers from before parts refuse a figure file with `parts` or `like`, although its
+  `format` is the same. A page needs a newer reader before such files.
 
 **Like another.** Art on the same rectangles as that of another shape, such as
 streaks over hair, may say so instead of repeating them:

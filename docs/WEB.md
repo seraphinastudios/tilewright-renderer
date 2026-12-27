@@ -435,8 +435,8 @@ renderer.submitWorld(world, { clockMillis });
   needed; until then its shapes are left out. `work` reads at most one part in a
   call, however many have arrived. `library.places` has the places of all shapes by
   name, whether their part is loaded or not. Names, and dyes and layers of shapes
-  that are known, are checked by `figure`; if a look turns out wrong once its parts
-  are there, `onError` is told and it is drawn without them.
+  that are known, are checked by `figure`; if a look turns out wrong once a part is
+  read, `onError` is told and this figure keeps to the shapes known before that.
 - **Fetching yourself.** `fetchSheet(address, signal, info)` replaces `fetch`, for
   example to try again on a bad connection. `info`, a `FigureFetchInfo`, says what
   the file is for: `kind` is `part` or `sheet`, and `shapes` names the shapes that
@@ -444,13 +444,14 @@ renderer.submitWorld(world, { clockMillis });
   are those known by then that use it, themselves or through their `instead`: the
   sheet of `hair_braid_low` names `hair_braid` as well. The list is empty if only a
   body uses the sheet. All files that are needed load side by side, and one that
-  takes minutes holds up only the looks that need it.
+  takes minutes holds up only the looks that need it. A sheet counts as failed only
+  once its colour, guide and relief files have all come or failed.
 - **Before somebody buys a piece**, `await library.load('hair_braid')` tells whether
-  all of it can be shown: it loads the part and every sheet of that shape and of
-  its `instead`, for all actions and builds. It gives `false`, and never rejects, if
-  one of them fails or has failed in the last five seconds, if the file has no
-  shape of exactly this name, or if the library ends. It reads the part at once, not
-  in `work`.
+  all its files can be loaded: the part and every sheet of that shape and of its
+  `instead`, for all actions and builds. What a guide marks is checked only when a
+  picture is made. It gives `false`, and never rejects, if one of them fails or has
+  failed in the last five seconds, if the file has no shape of exactly this name, or
+  if the library ends. It reads the part at once, not in `work`.
 - **Many people.** Walls and floors in the same detail need a part of the store as
   well. Then there is room for about 200 people in sight at double detail. Above
   that, change to a second set of art at half the size, with a library of its own,

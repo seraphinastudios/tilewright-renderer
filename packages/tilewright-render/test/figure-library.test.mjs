@@ -1525,7 +1525,8 @@ test('art like that of another shape is that art from other sheets', () => {
   const art = (json) => readFigureFile(json).shapes.get('braid_tips').art.get('human');
   const { frames, points, sheets } = art(alike);
   const braid = readFigureFile(file()).shapes.get('braid').art.get('human');
-  assert.deepEqual({ frames, points }, braid);
+  assert.deepEqual({ frames, points, used: new Set([0]) }, braid);
+  assert.deepEqual(art(alike).used, art(written).used);
   assert.deepEqual([...sheets], [[0, 1]]);
   const [[one]] = frames.get('stand');
   assert.deepEqual(art(written).frames.get('stand')[0][0], { ...one, sheet: 1 });
@@ -1536,16 +1537,17 @@ test('art like that of another shape is that art from other sheets', () => {
     { like: 'braid', sheets: {} },
     { like: 'braid', sheets: { 0: 1, 1: 0 } },
     { like: 'braid', sheets: { 1: 1 } },
-    { like: 'braid', sheets: { 0: 3 } },
+    { like: 'braid', sheets: { 0: 4 } },
     { like: 'braid', sheets: { '00': 1 } },
     { like: 'braid', sheets: { 9: 1 } },
     { like: 'braid', sheets: { 0: 2 } },
+    { like: 'braid', sheets: { 0: 3 } },
     { like: 'braid', sheets: { 0: 1 }, frames: {} },
     { like: 1, sheets: { 0: 1 } },
     { like: 'braid' },
   ]) {
     const json = change(tips)(file());
-    json.sheets.push({ size: [8, 16], color: 'narrow.png' });
+    json.sheets.push({ size: [8, 16], color: 'narrow.png' }, { size: [16, 8], color: 'low.png' });
     assert.throws(() => readFigureFile(json), coded('invalid-figure'), JSON.stringify(tips));
   }
 });
@@ -1560,6 +1562,19 @@ test('a malformed list of parts is refused', () => {
   assert.doesNotThrow(() => readFigureFile(list(() => {})));
   // The label means nothing, and neither does how a file is called.
   assert.doesNotThrow(() => readFigureFile(list((parts) => (parts.hair.file = '0a1b.json'))));
+  // Two limits, of all shapes and of parts.
+  const many = (count) => (parts) => {
+    for (let index = Object.keys(file().shapes).length; index < count; index += 1) {
+      parts.hair.shapes[`braid_${index}`] = 'hair';
+    }
+  };
+  const empty = (count) => (parts) => {
+    for (let index = Object.keys(parts).length; index < count; index += 1) {
+      parts[`none_${index}`] = { file: 'none.json', shapes: {} };
+    }
+  };
+  assert.doesNotThrow(() => readFigureFile(list(many(4_096))));
+  assert.doesNotThrow(() => readFigureFile(list(empty(4_096))));
   for (const change of [
     (parts) => (parts.hair.file = ''),
     (parts) => delete parts.hair.file,
@@ -1576,11 +1591,8 @@ test('a malformed list of parts is refused', () => {
     // What a body wears, and what stands in for it, is in the file.
     (parts, json) => (json.bodies.man.wears = ['braid']),
     (parts, json) => (json.shapes.helmet.instead = 'cap'),
-    (parts) => {
-      for (let index = 0; index < 4_096; index += 1) {
-        parts.hair.shapes[`braid_${index}`] = 'hair';
-      }
-    },
+    many(4_097),
+    empty(4_097),
   ]) {
     assert.throws(() => readFigureFile(list(change)), coded('invalid-figure'), String(change));
   }
@@ -1594,6 +1606,22 @@ test('a part that does not fit its file is refused', () => {
     return () => joined(json, files, [`${label}.json`]);
   };
   assert.doesNotThrow(read(() => {}));
+  const fine = file();
+  const files = split(fine, KINDS);
+  files['lights.json'].shapes.lamp.instead = 'braid';
+  assert.throws(() => joined(fine, files, ['hair.json', 'lights.json']), {
+    message: 'shapes.lamp.instead names braid, which is not in the part or its file',
+  });
+  const double = { ...file(), pixels: 2 };
+  const { 'hair.json': hair } = split(double, KINDS);
+  delete hair.pixels;
+  assert.throws(() => joined(double, { 'hair.json': hair }), {
+    message: 'pixels must be 2, as in the figure file',
+  });
+  let deep = [];
+  for (let depth = 0; depth < 200_000; depth += 1) {
+    deep = [deep];
+  }
   for (const change of [
     (part) => (part.format = 'tilewright.figure/1'),
     (part) => (part.pixels = 2),
@@ -1604,6 +1632,9 @@ test('a part that does not fit its file is refused', () => {
     (part) => (part.shapes.candle = part.shapes.lamp),
     (part) => (part.shapes.lamp.place = 'back'),
     (part) => (part.shapes.lamp.place = 'tail'),
+    (part) => (part.shapes.lamp.place = { toString: 1, valueOf: 1 }),
+    (part) => (part.shapes.lamp.place = deep),
+    (part) => (part.sheets[0].color = ''),
     (part) => (part.shapes.lamp.takes = ['tail']),
     (part) => (part.shapes.lamp.instead = 'candle'),
     // In another part, which may not be there.
@@ -1796,10 +1827,13 @@ test('one part is read in a frame, however many arrive', async (context) => {
 test('who takes a piece off waits for it no longer', async (context) => {
   const state = await apart(context);
   state.slow.set('weapons.json');
-  const look = state.look('sword', 'braid');
+  const look = { ...state.look('sword', 'braid'), dyes: [1] };
+  look.parts[0].dyes = [2];
   const before = state.library.figure(look);
   await state.run([before]);
   // The page may use its look again.
+  look.dyes[0] = 3;
+  look.parts[0].dyes[0] = 4;
   look.parts.pop();
   const after = state.library.figure(state.look('braid'), before);
   const [strip] = await state.run([after]);
@@ -1810,7 +1844,8 @@ test('who takes a piece off waits for it no longer', async (context) => {
   assert.deepEqual(await state.run([after]), [strip]);
   assert.equal(state.made.length, length);
   await state.run([before]);
-  assert.equal(layersOf(state.made.at(-1)), 3);
+  const colors = state.made.at(-1).layers.map(({ dyes }) => dyes[0]?.color);
+  assert.deepEqual(colors, [1, undefined, 2]);
 });
 
 test('a library that ends takes no part that is on its way', async (context) => {
@@ -1863,6 +1898,27 @@ test('a look that is too large once its parts are there goes without them', asyn
   assert.deepEqual(large.errors, ['limit-exceeded']);
   assert.equal(layersOf(large.made.at(-1)), 32);
   assert.equal(large.library.state().waiting, 0);
+});
+
+test('art like that of another shape is drawn from its own sheets', async (context) => {
+  const json = file();
+  json.sheets.push({ size: [16, 16], color: 'tips.png' });
+  json.shapes.club_tips = worn('weapon', { art: { human: { like: 'club', sheets: { 0: 0 } } } });
+  const state = await apart(context, {}, { json, kinds: { clubs: ['club', 'club_tips'] } });
+  const part = state.files['clubs.json'];
+  // Two sheets of its own, which the library counts after those of the file.
+  part.sheets = [{ size: [16, 16], color: 'club.png' }, { size: [16, 16], color: 'tips.png' }];
+  part.shapes.club_tips.art.human.sheets = { 0: 1 };
+  assert.equal(await state.library.load('club_tips'), true);
+  assert.deepEqual(state.names(), ['clubs.json', 'tips.png']);
+  const tips = [...state.held.keys()].at(-1);
+  const [strip] = await state.run([state.library.figure(state.look('club_tips'))]);
+  const [, layer] = state.made.at(-1).layers;
+  assert.equal(layer.texture.id, tips);
+  assert.deepEqual(layer.parts[0].source, [0, 0]);
+  assert.deepEqual(strip.points.get('weapon.tip'), [{ x: 3, y: -2.5, front: false }]);
+  assert.ok(!state.names().includes('club.png'));
+  assert.deepEqual(state.errors, []);
 });
 
 test('the page learns what each fetch is for', async (context) => {
@@ -1977,6 +2033,8 @@ test('loading a shape tells at once that something of it fails', async (context)
   const never = state.library.load('sword');
   state.library.destroy();
   assert.equal(await never, false);
+  // Its part is still on its way for a page that does not heed the signal.
+  assert.equal(await state.library.load('sword'), false);
   assert.equal(await state.library.load('helmet'), false);
 });
 

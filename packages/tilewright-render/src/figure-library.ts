@@ -22,7 +22,6 @@ import {
   readFigureFile,
   readFigurePart,
   resolveLook,
-  sheetsOf,
 } from './figure-file.js';
 import type { FigureLayerInput, OutlineInput } from './figures.js';
 import type { TextureHandle, TilewrightRenderer } from './renderer.js';
@@ -418,7 +417,8 @@ export class FigureLibrary {
    * Loads the part and every sheet of a shape and of its `instead`, for example
    * before somebody buys it. Resolves to whether all are there: `false` at the
    * first that fails or has just failed, for a name that no shape has, which is not
-   * shortened, and when the library ends. It never rejects.
+   * shortened, and when the library ends. It never rejects. A sheet fails once all
+   * its files, the guide and relief too, have come or failed.
    */
   async load(shape: string): Promise<boolean> {
     const { signal } = this.#ended;
@@ -451,7 +451,7 @@ export class FigureLibrary {
     const other = shapes.get(found.instead ?? '');
     const arts = [...found.art.values(), ...(other?.art.values() ?? [])];
     await Promise.all(
-      [...new Set(arts.flatMap((art) => [...sheetsOf(art)]))].map(async (index) => {
+      [...new Set(arts.flatMap(({ used }) => [...used]))].map(async (index) => {
         const sheet = this.#sheets[index];
         await this.#load(sheet);
         if (!sheet.handles) {
@@ -532,7 +532,7 @@ export class FigureLibrary {
     for (const [name, { art, instead = '' }] of shapes) {
       const other = shapes.get(instead) ?? this.#file.shapes.get(instead);
       for (const one of [...art.values(), ...(other?.art.values() ?? [])]) {
-        sheetsOf(one).forEach((sheet) => this.#sheets[sheet].shapes.add(name));
+        one.used.forEach((sheet) => this.#sheets[sheet].shapes.add(name));
       }
     }
     return added;
@@ -590,16 +590,16 @@ export class FigureLibrary {
 
   /** Fetches a part unless it is there, on its way or has just failed. */
   #loadPart(part: Part): Promise<void> {
-    if (part.loading) {
-      return part.loading;
-    }
     if (
       part.sheets ||
       part.bytes ||
       this.#ended.signal.aborted ||
-      performance.now() < part.retryAt
+      (!part.loading && performance.now() < part.retryAt)
     ) {
       return Promise.resolve();
+    }
+    if (part.loading) {
+      return part.loading;
     }
     const { file, shapes } = part.file;
     part.loading = this.#get(file, undefined, { kind: 'part', shapes: [...shapes.keys()] })

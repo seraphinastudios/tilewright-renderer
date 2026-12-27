@@ -76,6 +76,8 @@ export interface FigureArt {
   /** The parts of one action and facing all lie in one sheet. */
   readonly frames: ByFrame<PlacedPart>;
   readonly points: ReadonlyMap<string, ByFrame<FigurePoint>>;
+  /** The sheets it is drawn from. */
+  readonly used: ReadonlySet<number>;
   /**
    * For art that is like another's, whose `frames` and `points` these are: the
    * sheet to take instead of each that they name.
@@ -185,7 +187,8 @@ function table<T>(
 
 function text(value: unknown, path: string): string {
   if (typeof value !== 'string' || !NAME.test(value)) {
-    refuse(path, `holds an invalid name ${JSON.stringify(value)}`);
+    const name = typeof value === 'string' ? JSON.stringify(value) : `of type ${typeof value}`;
+    refuse(path, `holds an invalid name ${name}`);
   }
   return value;
 }
@@ -260,6 +263,17 @@ function readSheets(value: unknown): FigureSheet[] {
   });
 }
 
+type PlaceAt = (value: unknown, path: string) => number;
+
+/** Reads the name of a place as its index. */
+function placeReader(places: readonly FigurePlace[]): PlaceAt {
+  const indices = new Map(places.map(({ name }, index) => [name, index]));
+  return (value, path) => {
+    const name = text(value, path);
+    return indices.get(name) ?? refuse(path, `names an unknown place ${name}`);
+  };
+}
+
 type ReadArt = (value: unknown, path: string) => FigureArt;
 
 /** What art is read for: its figure file, and the sheets its rectangles count. */
@@ -310,15 +324,19 @@ function artReader({ frame, actions, sheets, first = 0 }: ArtOwner): ReadArt {
   return (value, path) => {
     const entry = fields(value, path, ['frames', 'points']);
     const frames = byFrame(entry.frames, `${path}.frames`, part);
+    const used = new Set<number>();
     for (const [action, facings] of frames) {
       facings.forEach((parts, facing) => {
-        if (new Set(parts.flatMap((one) => (one ? [one.sheet] : []))).size > 1) {
+        const own = new Set(parts.flatMap((one) => (one ? [one.sheet] : [])));
+        if (own.size > 1) {
           refuse(`${path}.frames.${action}[${facing}]`, 'lies in more than one sheet');
         }
+        own.forEach((sheet) => used.add(sheet));
       });
     }
     return {
       frames,
+      used,
       points: table(entry.points ?? {}, `${path}.points`, MAXIMUM_POINTS, (named, at) =>
         byFrame(named, at, point),
       ),
@@ -336,7 +354,7 @@ interface Likeness {
 interface ShapesOwner {
   readonly sheets: readonly FigureSheet[];
   readonly first?: number;
-  readonly placeAt: (value: unknown, path: string) => number;
+  readonly placeAt: PlaceAt;
   readonly builds: ReadonlySet<string>;
   readonly art: ReadArt;
 }
@@ -396,11 +414,11 @@ function readShapes(
       const lack = `names ${like}, which has no art of its own for ${build} in this file`;
       refuse(`${path}.like`, lack);
     }
-    const used = sheetsOf(found);
+    const { frames, points, used } = found;
     if (used.size !== other.size || [...used].some((sheet) => !other.has(sheet))) {
       refuse(`${path}.sheets`, `must name a sheet for each that ${like} uses, and no other`);
     }
-    return { frames: found.frames, points: found.points, sheets: other };
+    return { frames, points, used: new Set(other.values()), sheets: other };
   };
   return new Map(
     [...shapes].map(([name, shape]) => {
@@ -410,21 +428,6 @@ function readShapes(
       return [name, { ...shape, art: new Map(drawn) }];
     }),
   );
-}
-
-/** The sheets that art takes its parts from. */
-export function sheetsOf({ frames, sheets }: FigureArt): Set<number> {
-  const used = new Set<number>();
-  for (const facings of frames.values()) {
-    for (const parts of facings) {
-      // All of one facing lie in one sheet.
-      const part = parts.find((one) => one !== null);
-      if (part) {
-        used.add(sheets?.get(part.sheet) ?? part.sheet);
-      }
-    }
-  }
-  return used;
 }
 
 /** Reads and checks a parsed figure file; throws `invalid-figure`. */
@@ -468,12 +471,10 @@ export function readFigureFile(json: unknown): FigureFile {
       ...(place.plain === undefined ? {} : { plain: text(place.plain, `${path}.plain`) }),
     };
   });
-  const placeIndex = new Map(places.map(({ name }, index) => [name, index]));
-  if (placeIndex.size !== places.length) {
+  if (new Set(places.map(({ name }) => name)).size !== places.length) {
     refuse('places', 'name a place twice');
   }
-  const placeAt = (value: unknown, path: string): number =>
-    placeIndex.get(text(value, path)) ?? refuse(path, `names an unknown place ${String(value)}`);
+  const placeAt = placeReader(places);
 
   const art = artReader({ frame, actions, sheets });
   const bodies = table(file.bodies, 'bodies', MAXIMUM_LOOKS, (entry, path) => {
@@ -561,10 +562,7 @@ export function readFigurePart(
   const shapes = readShapes(part.shapes, {
     sheets,
     first,
-    placeAt: (value, path) => {
-      const index = places.findIndex(({ name }) => name === value);
-      return index < 0 ? refuse(path, `names an unknown place ${String(value)}`) : index;
-    },
+    placeAt: placeReader(places),
     builds: new Set([...bodies.values()].map(({ build }) => build)),
     art: artReader({ frame, actions, sheets, first }),
   });
