@@ -8,23 +8,25 @@ set -euo pipefail
 # directory and the browser package's ignored build output, and
 # tools/pack-web.sh rebuilds the bundles it packs.
 #
-#   tools/validate.sh [all|native|web-and-release]
+#   tools/validate.sh [all|native|native-checks|native-tests|web-and-release]
 #
-# native           everything before the browser package, in order: the
-#                  policy, version and dependency checks (cargo-deny too),
-#                  formatting, Clippy, tests, the release build, the corpus,
-#                  the Linux Vulkan and Xvfb proofs, the frame-time harness,
-#                  the offscreen proof and the Windows cross-check
+# native           native-checks, then native-tests
+# native-checks    the policy, version and dependency checks (cargo-deny too),
+#                  formatting, Clippy, the release build, the corpus, the
+#                  Linux Vulkan and Xvfb proofs, the frame-time harness, the
+#                  offscreen proof and the Windows cross-check
+# native-tests     every test and doc test of the workspace
 # web-and-release  the browser package (tools/validate-web.sh) and the
 #                  release dry run (tools/package-release.sh)
-usage="usage: tools/validate.sh [all|native|web-and-release]"
+usage="usage: tools/validate.sh [all|native|native-checks|native-tests|web-and-release]"
 if [[ $# -gt 1 ]]; then
   echo "${usage}" >&2
   exit 2
 fi
 case "${1:-all}" in
-  all) selected=(native web-and-release) ;;
-  native | web-and-release) selected=("$1") ;;
+  all) selected=(native-checks native-tests web-and-release) ;;
+  native) selected=(native-checks native-tests) ;;
+  native-checks | native-tests | web-and-release) selected=("$1") ;;
   *)
     echo "${usage}" >&2
     exit 2
@@ -39,7 +41,7 @@ export TILEWRIGHT_UNICODE_FONT_ROOT="${repository}/assets/unicode"
 
 test "$(rustc --version | cut -d' ' -f2)" = 1.97.1
 
-validate_native() {
+validate_native_checks() {
   python3 -m unittest tools.test_crate_release tools.test_web_package
   python3 tools/web_package.py check-source
   python3 tools/crate_prepare.py check-version --base "${CRATE_RELEASE_BASE:-$(git rev-parse HEAD)}"
@@ -49,8 +51,6 @@ validate_native() {
   cargo deny --locked check advisories bans licenses sources
   cargo fmt --all --check
   cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-  cargo test --locked --workspace --all-targets --all-features
-  cargo test --locked --workspace --doc
   cargo build --locked --release --package tilewright-render --features sdl3
   cargo run --locked --quiet --package tilewright-render -- --version
 
@@ -89,6 +89,22 @@ validate_native() {
 
   cargo check --locked --workspace --target x86_64-pc-windows-gnu \
     --exclude tilewright-render-sdl3
+}
+
+# The whole workspace in one command, so no crate can be forgotten and each is
+# built with the features of the workspace.
+#
+# The tests draw many pictures on the processor. Without optimisation they
+# took over half an hour; this much makes them many times faster, for a longer
+# first build of the dependencies. Debug assertions and overflow checks stay
+# on, written out to keep them so. Set here and not in Cargo.toml, where any
+# change needs a new version of the crates.
+validate_native_tests() {
+  local -x CARGO_PROFILE_TEST_OPT_LEVEL=1
+  local -x CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=true
+  local -x CARGO_PROFILE_TEST_OVERFLOW_CHECKS=true
+  cargo test --locked --workspace --all-targets --all-features
+  cargo test --locked --workspace --doc
 }
 
 validate_web_and_release() {
