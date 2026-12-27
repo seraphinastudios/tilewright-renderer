@@ -363,8 +363,10 @@ impl Particles {
             pictures,
             ..Self::default()
         };
-        let around = Around::new((view, objects), projector, order, cut, &found);
-        particles.place(&around, quads, &active, &found);
+        if !found.is_empty() {
+            let around = Around::new((view, objects), projector, order, cut, &found);
+            particles.place(&around, quads, &active, &found);
+        }
         particles
     }
 
@@ -432,6 +434,9 @@ impl Particles {
             };
             tiles[number].take(one);
             over.push(number);
+        }
+        for tile in &mut tiles {
+            tile.rises = around.rises(tile);
         }
 
         self.drawn.reserve(found.len());
@@ -1054,6 +1059,79 @@ const ROWS: usize = 8;
 /// only the front tile counts.
 const MOST_TILES: i64 = 4_096;
 
+/// How many tiles an [`Area`] numbers at most, and how many more for each
+/// particle and each draw.
+const CELLS: [usize; 2] = [1_024, 4];
+
+#[cfg(test)]
+thread_local! {
+    /// Searches for every tile and looks at all ground in front, which takes
+    /// longer and has to come to the same.
+    pub(crate) static LOOK_AT_ALL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The tiles around the particles, numbered along y and then along x, so that
+/// nobody has to search for the draws on one.
+struct Area {
+    first: [i64; 2],
+    size: [i64; 2],
+}
+
+impl Area {
+    /// The tiles from the first to the last, with this many particles and draws.
+    /// If these are few and far apart, searching takes less time, and it numbers
+    /// none.
+    fn new(first: [i64; 2], last: [i64; 2], count: usize) -> Self {
+        let size = [0, 1].map(|axis| last[axis] - first[axis] + 1);
+        let most = CELLS[0].saturating_add(CELLS[1].saturating_mul(count));
+        let cells = usize::try_from(size[0].saturating_mul(size[1]));
+        let few = cells.is_ok_and(|cells| cells <= most);
+        #[cfg(test)]
+        let few = few && !LOOK_AT_ALL.get();
+        Self {
+            first,
+            size: if few { size } else { [0; 2] },
+        }
+    }
+
+    fn cells(&self) -> usize {
+        usize::try_from(self.size[0] * self.size[1]).unwrap_or(0)
+    }
+
+    fn cell(&self, tile: [i64; 2]) -> Option<usize> {
+        let [x, y] = [0, 1].map(|axis| tile[axis] - self.first[axis]);
+        let inside = (0..self.size[0]).contains(&x) && (0..self.size[1]).contains(&y);
+        inside.then(|| usize::try_from(x * self.size[1] + y).unwrap_or(0))
+    }
+
+    /// Sorts draws, which come in their order, by their tiles: those on each tile
+    /// of the area in turn, and then all others. Also gives where each of these
+    /// begins.
+    fn sort(&self, draws: &[([i64; 2], u32)]) -> (Vec<([i64; 2], u32)>, Vec<u32>) {
+        let others = self.cells();
+        let cell = |tile| self.cell(tile).unwrap_or(others);
+        let mut starts = vec![0; others + 1];
+        for (tile, _) in draws {
+            starts[cell(*tile)] += 1;
+        }
+        let mut end = 0;
+        for start in &mut starts {
+            end += *start;
+            *start = end;
+        }
+        let mut places = vec![([0; 2], 0); draws.len()];
+        for draw in draws.iter().rev() {
+            let start = &mut starts[cell(draw.0)];
+            *start -= 1;
+            places[*start as usize] = *draw;
+        }
+        let (inside, outside) = places.split_at_mut(starts[others] as usize);
+        debug_assert!(inside.is_sorted(), "the draws came in another order");
+        outside.sort_unstable();
+        (places, starts)
+    }
+}
+
 /// More than the coordinates of any two tiles differ by.
 #[allow(clippy::cast_precision_loss)]
 const FAR: f64 = 4.0 * MAXIMUM_TILE_COORDINATE as f64;
@@ -1110,9 +1188,14 @@ struct Around<'view> {
     order: &'view Order,
     /// Which objects the cutaway opens.
     cut: &'view [bool],
-    /// Tiles and the draws on them, sorted. The strips of large art are on the
-    /// tiles below them.
+    area: Area,
+    /// Tiles and the draws on them, as [`Area::sort`] gives them. The strips of
+    /// large art are on the tiles below them.
     places: Vec<([i64; 2], u32)>,
+    /// Where those of each tile of the area begin, and those of all others.
+    starts: Vec<u32>,
+    /// For each tile of the area what [`Self::peak`] gives, once somebody asked.
+    peaks: Vec<OnceCell<f64>>,
     /// For each of the places, the corners of its ground in art pixels, once
     /// somebody asked.
     corners: Vec<OnceCell<[f64; 4]>>,
@@ -1135,8 +1218,11 @@ struct Tile {
     ground: [OnceCell<u32>; ROWS],
     /// The own ground.
     floor: Option<[f64; 4]>,
-    /// The ground near in front that rises above the own ground anywhere.
+    /// What [`Around::rises`] gives.
     rises: Vec<Rise>,
+    /// The height of the lowest particle, as [`Found::height`] but not under the
+    /// own ground.
+    lowest: f64,
     /// How many rows in front the particles reach on flat ground, counted from
     /// the back corner of the tile, and how far to both sides, in pixels.
     rows: f64,
@@ -1267,7 +1353,8 @@ impl<'view> Around<'view> {
                 places.extend(tiles.filter(|tile| *tile != own).map(|tile| (tile, index)));
             }
         }
-        places.sort_unstable();
+        let area = Area::new(first, last, found.len() + places.len());
+        let (places, starts) = area.sort(&places);
         let corners = places.iter().map(|_| OnceCell::new()).collect();
         Self {
             view,
@@ -1275,7 +1362,10 @@ impl<'view> Around<'view> {
             projector,
             order,
             cut,
+            peaks: vec![OnceCell::new(); area.cells()],
+            area,
             places,
+            starts,
             corners,
             ends: all_ends,
             widest,
@@ -1296,14 +1386,21 @@ impl<'view> Around<'view> {
     }
 
     /// The draws on the tiles from `first` to `last` along y, with their tiles,
-    /// their objects and their places in the list.
+    /// their objects and their places in the list. These tiles are all in the
+    /// area, or there is only one.
     fn on(
         &self,
         first: [i64; 2],
         last: i64,
     ) -> impl Iterator<Item = (usize, i64, u32, &'view WorldObject)> {
-        let start = self.places.partition_point(|(tile, _)| *tile < first);
-        let places = self.places[start..].iter().enumerate();
+        let others = self.starts[self.area.cells()] as usize;
+        let (start, end) = if let Some(cell) = self.area.cell(first) {
+            (self.starts[cell] as usize, others)
+        } else {
+            let before = self.places[others..].partition_point(|(tile, _)| *tile < first);
+            (others + before, self.places.len())
+        };
+        let places = self.places[start..end].iter().enumerate();
         places
             .take_while(move |(_, ([x, y], _))| *x == first[0] && *y <= last)
             .map(move |(index, ([_, y], draw))| {
@@ -1387,6 +1484,22 @@ impl<'view> Around<'view> {
         })
     }
 
+    /// How high the ground rises on a tile and the two to both sides of it along
+    /// y, or no limit if they are not all in the area.
+    fn peak(&self, [x, y]: [i64; 2]) -> f64 {
+        let [first, last] = [[x, y - 2], [x, y + 2]];
+        let [Some(_), Some(cell), Some(_)] = [first, [x, y], last].map(|at| self.area.cell(at))
+        else {
+            return f64::INFINITY;
+        };
+        *self.peaks[cell].get_or_init(|| {
+            self.on(first, last[1])
+                .filter(|(.., object)| object.anchor != Anchor::Standing)
+                .flat_map(|(place, _, _, object)| self.ground(place, object))
+                .fold(f64::NEG_INFINITY, f64::max)
+        })
+    }
+
     /// How many draws come before a key.
     fn before(&self, key: &OrderKey) -> u32 {
         let entries = &self.order.entries;
@@ -1433,6 +1546,7 @@ impl<'view> Around<'view> {
             ground: [const { OnceCell::new() }; ROWS],
             floor: None,
             rises: Vec::new(),
+            lowest: f64::INFINITY,
             rows: 0.0,
             sides: [f64::INFINITY, f64::NEG_INFINITY],
             spots: Vec::new(),
@@ -1450,20 +1564,41 @@ impl<'view> Around<'view> {
             .on([x, y], y)
             .find(|(_, _, _, object)| is_ground(object) && is_own(object))
             .map(|(place, _, _, object)| self.ground(place, object));
-        let lowest = tile.floor.map_or(f64::NEG_INFINITY, |floor| {
+        tile
+    }
+
+    /// The ground near in front of a tile that rises above the own ground and the
+    /// lowest particle, once all particles over the tile are taken.
+    fn rises(&self, tile: &Tile) -> Vec<Rise> {
+        let mut rises = Vec::new();
+        if tile.diamond.is_none() {
+            return rises;
+        }
+        let (level, surface, [x, y]) = tile.key;
+        let is_own = |object: &WorldObject| (object.level, object.surface) == (level, surface);
+        let is_ground = |object: &WorldObject| object.anchor == Anchor::Ground;
+        let floor = tile.floor.map_or(f64::NEG_INFINITY, |floor| {
             floor.into_iter().fold(f64::INFINITY, f64::min)
         });
+        // What is no higher than the lowest of them covers none.
+        let lowest = floor.max(tile.lowest);
+        #[cfg(test)]
+        let lowest = if LOOK_AT_ALL.get() { floor } else { lowest };
         for i in 0..=REACH {
             let across = [x + i, y + (i - 2).max(0)];
+            if self.peak([x + i, y + i]) <= if i == 0 { floor } else { lowest } {
+                continue;
+            }
             for (place, at, draw, object) in self.on(across, y + (i + 2).min(REACH)) {
                 if object.anchor == Anchor::Standing {
                     continue;
                 }
                 let corners = self.ground(place, object);
                 let highest = corners.into_iter().fold(f64::NEG_INFINITY, f64::max);
-                if highest > lowest {
-                    let on = [i, at - y];
-                    tile.rises.push(Rise {
+                let on = [i, at - y];
+                // A deck over the tile itself may also end those above it.
+                if highest > if on == [0, 0] { floor } else { lowest } {
+                    rises.push(Rise {
                         on,
                         draw,
                         last_pixels: OnceCell::new(),
@@ -1476,7 +1611,7 @@ impl<'view> Around<'view> {
                 }
             }
         }
-        tile
+        rises
     }
 
     /// Finds the decks and floors over a tile seen from above.
@@ -1665,7 +1800,9 @@ impl Tile {
         self.sides = [from.min(one.sides[0]), to.max(one.sides[1])];
         let [x, y] = one.at.map(|value| value - value.floor());
         let floor = self.floor.map(|floor| blend(&floor, [x, y]));
-        let lift = floor.map_or(0.0, |floor| (one.height - floor).max(0.0));
+        let height = floor.map_or(one.height, |floor| one.height.max(floor));
+        self.lowest = self.lowest.min(height);
+        let lift = floor.map_or(0.0, |floor| height - floor);
         let rows = (x + y + 2.0 * (one.low - lift) / diamond).ceil() - 1.0;
         self.rows = self.rows.max(rows);
     }
