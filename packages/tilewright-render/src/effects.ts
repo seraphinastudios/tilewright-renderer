@@ -114,10 +114,10 @@ export interface PlacedEffectInput extends EffectPointInput {
   readonly rank?: number;
   readonly subLayer?: number;
   /**
-   * Shows in front of everything in the world, as rain and snow do, false by
-   * default. `rank` and `subLayer` then only order it among other such effects.
-   * It takes much less time than one between things, but nothing covers it, no
-   * roof ends it, and what is `flat` lies over people too.
+   * Shows in front of everything in the world, for rain and snow, false by
+   * default. It takes much less time than one between things, but nothing covers
+   * it: no roof, and nobody who stands on what is `flat`. `rank` and `subLayer`
+   * then only order it among other such effects.
    */
   readonly over?: boolean;
   /**

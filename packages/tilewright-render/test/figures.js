@@ -464,6 +464,8 @@ async function withEffects(renderer) {
   result.before = await show();
   world.setEffect(1, { effect: spark, ...place, subLayer: -1 });
   result.behind = await show();
+  world.setEffect(1, { effect: spark, ...place, subLayer: -1, over: true });
+  result.over = await show();
   library.destroy();
   return result;
 }
