@@ -273,7 +273,7 @@ fn cases() -> Result<[Case; 33], tilewright_scene::Error> {
         (
             "world-cover",
             cover_world_scene(&CoverView::corpus())?,
-            900_000,
+            4_000_000,
             Resources::Cover,
         ),
         (
