@@ -765,10 +765,10 @@ mod tests {
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
         CoverView, FakeResourceProvider, ReferenceRenderer, cover_frames_scene, cover_land_scene,
-        cover_provider, cover_relief_scene, cover_world_scene, digest_of, facing_world_scene,
-        lit_pictures_world_scene, lit_show_through_world_scene, lit_water_world_scene,
-        lit_world_scene, offscreen_target, sky_world_scene, storeys_world_scene, texture_envelope,
-        with_cover, world_provider,
+        cover_provider, cover_relief_scene, cover_world_scene, covered_pictures_world_scene,
+        digest_of, facing_world_scene, lit_pictures_world_scene, lit_show_through_world_scene,
+        lit_water_world_scene, lit_world_scene, offscreen_target, sky_world_scene,
+        storeys_world_scene, texture_envelope, with_cover, world_provider,
     };
     use tilewright_scene::{
         Bloom, COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook, CoverSquare,
@@ -1257,6 +1257,29 @@ mod tests {
             eprintln!("{sampling:?}: {all:?}");
             assert!(all.lie > 20_000, "{all:?}");
             assert_eq!((all.other, all.far, all.before), (0, 0, 0), "{all:?}");
+        }
+    }
+
+    /// The same as the world compiler covers it, with pictures brighter than white and
+    /// turned ones.
+    #[test]
+    fn what_a_world_lays_on_ground_pictures_matches_the_reference() {
+        let resources = world_provider().unwrap();
+        for most in [90, 170, 255] {
+            let scene = covered_pictures_world_scene(400, 300, most).unwrap();
+            assert!(scene.quads().iter().any(|quad| quad.color[0] > 1.0));
+            for sampling in [Sampling::Nearest, Sampling::Linear] {
+                let scene = lined(&scene, |quad| Quad { sampling, ..quad });
+                let allowance = 1 + u8::from(sampling == Sampling::Linear);
+                for smooth in [false, true] {
+                    let Some(found) = compare(&scene, &resources, smooth, allowance) else {
+                        return;
+                    };
+                    assert!(found.lie > 5_000, "{most} {found:?}");
+                    let wrong = (found.other, found.far, found.before);
+                    assert_eq!(wrong, (0, 0, 0), "{most} {sampling:?} {smooth}: {found:?}");
+                }
+            }
         }
     }
 

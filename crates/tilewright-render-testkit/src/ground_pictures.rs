@@ -6,10 +6,14 @@
 use crate::world::{ORB, PAVING, PILLAR, STONE, TURF, compiled, world_texture};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_world::{
-    Anchor, Camera, CliffArt, ContactShadow, CornerRule, GroundPicture, HeightField, Light,
-    Lighting, Projection, RetainedWorld, SlopeLight, Stretch, Water, WorldObject, WorldView,
+    Anchor, Camera, CliffArt, ContactShadow, CornerRule, Cover, GroundPicture, HeightField,
+    LandField, LandTile, Light, Lighting, Projection, RetainedWorld, SlopeLight, Stretch, TileRect,
+    Water, WorldObject, WorldView,
 };
-use tilewright_scene::{Sampling, SceneBundle, SceneLimits, SemanticId};
+use tilewright_scene::{
+    COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLook, Sampling, SceneBundle,
+    SceneLimits, SemanticId,
+};
 
 /// The number of a picture in [`pictures_world_view`].
 const GRASS: u16 = 0;
@@ -36,6 +40,10 @@ pub fn lit_pictures_world_scene(
     width: u32,
     height: u32,
 ) -> Result<SceneBundle, tilewright_scene::Error> {
+    compiled(&lit_pictures_view(width, height))
+}
+
+fn lit_pictures_view(width: u32, height: u32) -> WorldView {
     let mut view = pictures_world_view(width, height);
     view.lighting = Some(Lighting {
         ambient: [0.5, 0.5, 0.6],
@@ -46,7 +54,75 @@ pub fn lit_pictures_world_scene(
         light(1, [3.5, 6.0], [1.3, 0.9, 0.5]),
         light(2, [7.5, 2.5], [0.2, 0.5, 1.2]),
     ]);
-    compiled(&view)
+    view
+}
+
+/// [`lit_pictures_world_scene`] with what lies on it, as the world compiler makes it:
+/// on all ground but the water, under the bridge none, and `most` of it at most.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn covered_pictures_world_scene(
+    width: u32,
+    height: u32,
+    most: u8,
+) -> Result<SceneBundle, tilewright_scene::Error> {
+    compiled(&covered_pictures_view(width, height, most))
+}
+
+pub(crate) fn covered_pictures_view(width: u32, height: u32, most: u8) -> WorldView {
+    let mut view = lit_pictures_view(width, height);
+    for ground in &mut view.objects {
+        if ground.picture.is_some() && ground.water.is_none() {
+            ground.cover = Some(0);
+        }
+    }
+    let area = TileRect {
+        origin: [0, 0],
+        width: 10,
+        height: 10,
+    };
+    let tile = |x: u8, y: u8| {
+        let under = (1..3).contains(&x) && y >= 3;
+        // Corners give the same to all tiles around them.
+        let place = |x: u8, y: u8| x.wrapping_mul(53) ^ y.wrapping_mul(29);
+        let places = [
+            place(x, y),
+            place(x + 1, y),
+            place(x + 1, y + 1),
+            place(x, y + 1),
+        ];
+        Some(LandTile {
+            open: if under { 0 } else { 255 },
+            open_above: 255,
+            place: places,
+            place_above: places,
+            ..LandTile::default()
+        })
+    };
+    let tiles: Vec<_> = (0..10)
+        .flat_map(|y| (0..10).map(move |x| tile(x, y)))
+        .collect();
+    let land = LandField::new(area, &tiles).expect("as many tiles as the area has");
+    view.land = BTreeMap::from([(0, Arc::new(land))]);
+    let amount = CoverAmount {
+        least: most / 4,
+        most,
+    };
+    view.cover = Some(Cover {
+        amounts: [amount; COVER_AREAS],
+        kinds: vec![CoverKind {
+            holds: 255,
+            joints: CoverJoints::None,
+            patch_share: 100,
+            joint_share: 0,
+            grain_share: 78,
+            soft: 24,
+            trodden: 0,
+        }],
+        look: CoverLook::default(),
+    });
+    view
 }
 
 #[allow(clippy::too_many_lines)] // A scene.
