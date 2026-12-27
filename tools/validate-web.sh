@@ -43,3 +43,5 @@ fi
     --frames 5 --warmup 1)
 (cd packages/tilewright-render \
   && npm run bench:effects -- --width 320 --height 180 --effects 4 --showers 4 --frames 5)
+(cd packages/tilewright-render \
+  && npm run bench:weather -- --width 320 --height 180 --zoom 1 --frames 5)

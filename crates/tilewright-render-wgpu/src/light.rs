@@ -124,6 +124,7 @@ pub struct LightTexture {
     /// came with. `None` where all is 0, as in a new texture.
     squares: Vec<Option<LightSquare>>,
     texture: wgpu::Texture,
+    view: wgpu::TextureView,
     /// Where the last field begins, for the shader.
     place: wgpu::Buffer,
     binding: wgpu::BindGroup,
@@ -175,6 +176,7 @@ impl LightTexture {
             field: None,
             squares: vec![None; (across * down * room.levels) as usize],
             texture,
+            view,
             place,
             binding,
             samples: Vec::new(),
@@ -187,6 +189,11 @@ impl LightTexture {
 
     pub fn binding(&self) -> &wgpu::BindGroup {
         &self.binding
+    }
+
+    /// What [`Self::binding`] binds: the texture and where the field begins.
+    pub const fn parts(&self) -> (&wgpu::TextureView, &wgpu::Buffer) {
+        (&self.view, &self.place)
     }
 
     /// Writes what of a field that fits is not there yet, and returns how many

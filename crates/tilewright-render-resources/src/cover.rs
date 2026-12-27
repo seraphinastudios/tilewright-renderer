@@ -343,19 +343,28 @@ pub fn covered(
             + u32::from(grain) * u32::from(kind.grain_share),
     );
     let over = lies.checked_sub(threshold).filter(|over| *over > 0)?;
-    let tone = if over <= u32::from(kind.soft) {
-        look.rim
+    let [rim, body, deep] = cover_tones(kind, look);
+    Some(if over <= u32::from(kind.soft) {
+        rim
     } else if over > COVER_DEEP {
-        look.deep
+        deep
     } else {
-        look.body
-    };
-    Some(std::array::from_fn(|channel| {
-        let change = i32::from(look.pressed[channel]) - i32::from(look.body[channel]);
-        // Rounded down, for below 0 as well.
-        let change = (change * i32::from(kind.trodden) + 127).div_euclid(255);
-        u8::try_from((i32::from(tone[channel]) + change).clamp(0, 255)).unwrap_or_default()
-    }))
+        body
+    })
+}
+
+/// The tones of [`CoverLook::rim`], [`CoverLook::body`] and [`CoverLook::deep`] on
+/// a kind of surface, as trodden as it is.
+#[must_use]
+pub fn cover_tones(kind: &CoverKind, look: &CoverLook) -> [[u8; 3]; 3] {
+    [look.rim, look.body, look.deep].map(|tone| {
+        std::array::from_fn(|channel| {
+            let change = i32::from(look.pressed[channel]) - i32::from(look.body[channel]);
+            // Rounded down, for below 0 as well.
+            let change = (change * i32::from(kind.trodden) + 127).div_euclid(255);
+            u8::try_from((i32::from(tone[channel]) + change).clamp(0, 255)).unwrap_or_default()
+        })
+    })
 }
 
 /// How much must lie over a point's threshold for the [`CoverLook::deep`] tone.
