@@ -127,14 +127,13 @@ pub struct LightTexture {
     view: wgpu::TextureView,
     /// Where the last field begins, for the shader.
     place: wgpu::Buffer,
-    binding: wgpu::BindGroup,
     /// Room to put together what is written.
     samples: Vec<[u16; 4]>,
 }
 
 impl LightTexture {
     /// A dark texture with enough room for a field.
-    pub fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, field: &LightField) -> Self {
+    pub fn new(device: &wgpu::Device, field: &LightField) -> Self {
         let room = Room::of(field);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Tilewright light field"),
@@ -156,20 +155,6 @@ impl LightTexture {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Tilewright light field binding"),
-            layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: place.as_entire_binding(),
-                },
-            ],
-        });
         let [across, down] = room.squares;
         Self {
             room,
@@ -178,7 +163,6 @@ impl LightTexture {
             texture,
             view,
             place,
-            binding,
             samples: Vec::new(),
         }
     }
@@ -187,13 +171,12 @@ impl LightTexture {
         self.room.fits(field)
     }
 
-    pub fn binding(&self) -> &wgpu::BindGroup {
-        &self.binding
+    pub const fn view(&self) -> &wgpu::TextureView {
+        &self.view
     }
 
-    /// What [`Self::binding`] binds: the texture and where the field begins.
-    pub const fn parts(&self) -> (&wgpu::TextureView, &wgpu::Buffer) {
-        (&self.view, &self.place)
+    pub const fn place(&self) -> &wgpu::Buffer {
+        &self.place
     }
 
     /// Writes what of a field that fits is not there yet, and returns how many

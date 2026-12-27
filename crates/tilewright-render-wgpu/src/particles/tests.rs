@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{INSTANCE_BYTES, WgpuRenderer};
-use crate::tests::fill_texture_cache;
+use crate::tests::{fill_texture_cache, open_renderer};
 use std::sync::Arc;
 use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
 use tilewright_render_resources::ResourceProvider;
@@ -18,7 +18,7 @@ use tilewright_scene::{
 
 fn renderer(scene: &SceneBundle) -> Option<WgpuRenderer> {
     let viewport = scene.viewport();
-    let made = WgpuRenderer::new(offscreen_target(viewport.width, viewport.height));
+    let made = open_renderer(offscreen_target(viewport.width, viewport.height));
     if made.is_err() {
         eprintln!("skipping GPU particle test: no supported adapter");
     }
