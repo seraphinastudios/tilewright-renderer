@@ -8,7 +8,7 @@ use crate::{
     RetainedWorld, Shadow, Sky, SkyLight, Wall, WallField, WorldObject, WorldView, compile,
     light::Shown,
     light_tests::{OPAQUE, SIDE, add_storey, changes, dark, near, sample, scene, upstairs, walls},
-    sky::{SkyCache, SkyInputs},
+    sky::{FOLLOWED, KEEPS_RAYS, SkyCache, SkyInputs},
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{SceneLimits, SemanticId};
@@ -326,6 +326,111 @@ fn a_kept_sky_is_the_sky_of_a_fresh_view() {
         let kept = world.frame(update, view.camera, 0).unwrap();
         assert!(kept == scene(&view), "step {step}");
     }
+}
+
+/// Walls of all kinds, half of them see-through in part, of which only those near
+/// a place are known, as when somebody walks and land comes into sight.
+#[test]
+fn a_sky_over_walls_that_come_into_sight_is_that_of_a_fresh_view() {
+    for (seed, softness) in [(5_u32, 0.0), (6, 0.2), (7, 0.1)] {
+        let mut state = seed;
+        let mut next = |bound: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % bound
+        };
+        let light = SkyLight {
+            toward: [0.7, -0.4, 0.8],
+            softness,
+            ..sun([1.0; 3])
+        };
+        let mut open = sky(&[light]);
+        open.open = [0.4; 3];
+        let mut view = under(open);
+        add_storey(&mut view, |[x, _]| x > 5);
+        let side = usize::try_from(SIDE).unwrap();
+        let mut town = [0, 1].map(|_| {
+            let mut opacity = || [0, 0, 0, 90, 200, OPAQUE, OPAQUE][next(7) as usize];
+            let tiles = (0..side * side).map(|_| Wall {
+                body: opacity(),
+                sides: [0; 4].map(|_: u8| opacity()),
+                floor: opacity(),
+            });
+            tiles.collect::<Vec<_>>()
+        });
+        let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+        let mut place = [0_i64, 6];
+        for step in 0..60_u64 {
+            // The view gets too large for all that can be kept, and small again.
+            if next(6) == 0 {
+                KEEPS_RAYS.set(!KEEPS_RAYS.get());
+            }
+            // Now and then something else changes, thinner or thicker.
+            if next(3) == 0 {
+                let wall = &mut town[next(2) as usize][next(144) as usize];
+                wall.body = [0, 120, OPAQUE][next(3) as usize];
+                wall.floor = [0, 120, OPAQUE][next(3) as usize];
+            }
+            let axis = next(2) as usize;
+            place[axis] = (place[axis] + i64::from(next(3)) - 1).clamp(0, SIDE - 1);
+            let sight = 3 + i64::from(next(2));
+            let mut update = if step == 0 {
+                let mut first = changes(&view);
+                first.sky = Some(view.sky);
+                first.levels.insert(1, Some(Arc::clone(&view.levels[&1])));
+                first
+            } else {
+                crate::WorldUpdate::default()
+            };
+            for (level, town) in (0_i16..).zip(&town) {
+                let known = (0_i64..).zip(town).map(|(index, wall)| {
+                    let tile = [index % SIDE, index / SIDE];
+                    let seen = (0..2).all(|axis| (tile[axis] - place[axis]).abs() <= sight);
+                    if seen { *wall } else { Wall::default() }
+                });
+                let walls = Arc::new(WallField {
+                    origin: [0, 0],
+                    width: u32::try_from(SIDE).unwrap(),
+                    height: u32::try_from(SIDE).unwrap(),
+                    tiles: known.collect(),
+                });
+                view.walls.insert(level, Arc::clone(&walls));
+                update.walls.insert(level, Some(walls));
+            }
+            view.revision = step + 1;
+            let kept = world.frame(update, view.camera, 0).unwrap();
+            assert!(kept == scene(&view), "seed {seed}, step {step}");
+        }
+    }
+}
+
+#[test]
+fn only_ways_that_pass_a_changed_wall_are_followed_again() {
+    let mut view = under(sky(&[sun([1.0, 0.0, 1.0])]));
+    view.sky.as_mut().unwrap().open = [0.5; 3];
+    let town = |last: i64| {
+        let tiles: Vec<_> = (0..6)
+            .flat_map(|y| (0..6).map(move |x| [x * 2, y * 2]))
+            .chain([[last, 5]])
+            .map(|tile| (tile, solid()))
+            .collect();
+        walls(&tiles)
+    };
+    view.walls = town(0);
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut first = changes(&view);
+    first.sky = Some(view.sky);
+    first.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+    FOLLOWED.set(0);
+    world.frame(first, view.camera, 0).unwrap();
+    let all = FOLLOWED.replace(0);
+    view.walls = town(11);
+    let mut update = crate::WorldUpdate::default();
+    update.walls.insert(0, Some(Arc::clone(&view.walls[&0])));
+    let kept = world.frame(update, view.camera, 0).unwrap();
+    let again = FOLLOWED.get();
+    view.revision = 2;
+    assert!(kept == scene(&view));
+    assert!(again > 0 && again * 8 < all, "{again} of {all}");
 }
 
 #[test]

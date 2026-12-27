@@ -12,7 +12,7 @@ use crate::{
     light::{NUDGE, SOURCE, Shown, beside, edge_samples, lookups},
 };
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -376,7 +376,7 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
-    pub fn new([first, last]: Area, marked: impl Fn([i64; 2]) -> bool) -> Self {
+    pub fn new([first, last]: Area, mut marked: impl FnMut([i64; 2]) -> bool) -> Self {
         let size =
             [0, 1].map(|axis| usize::try_from(last[axis] - first[axis] + 1).unwrap_or_default());
         let size = if size.contains(&0) { [0; 2] } else { size };
@@ -394,6 +394,9 @@ impl Marks {
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn count(&self, [from, to]: Area) -> u32 {
+        if self.size[0] == 0 {
+            return 0;
+        }
         let start = [0, 1].map(|axis| (from[axis] - self.first[axis]).max(0));
         let end = [0, 1].map(|axis| (to[axis] - self.first[axis] + 1).min(self.size[axis] as i64));
         if start[0] >= end[0] || start[1] >= end[1] {
@@ -408,7 +411,54 @@ impl Marks {
     pub fn any(&self, area: Area) -> bool {
         self.count(area) > 0
     }
+
+    /// The marked tiles of a field, all of which `area` lies in.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn of(field: &WallField, area: Area, marked: impl Fn(&Wall) -> bool) -> Self {
+        let [from, to] = area.map(|tile| [0, 1].map(|axis| tile[axis] - field.origin[axis]));
+        let rows = (from[1]..=to[1]).flat_map(|y| {
+            let first = y as usize * field.width as usize;
+            &field.tiles[first + from[0] as usize..=first + to[0] as usize]
+        });
+        let mut walls = rows;
+        Self::new(area, |_| walls.next().is_some_and(&marked))
+    }
+
+    /// The tiles of a chunk for which the area from each of them has any, as bits,
+    /// row by row.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn tiles(&self, [from, to]: Area, chunk: [i64; 2]) -> TileBits {
+        if self.size[0] == 0 {
+            return 0;
+        }
+        let ends = [0, 1].map(|axis| {
+            let first = chunk[axis] - self.first[axis];
+            let side = self.size[axis] as i64;
+            let end = |value: i64| value.clamp(0, side) as usize;
+            std::array::from_fn::<_, CHUNK_SIDE, _>(|step| {
+                let tile = first + step as i64;
+                [end(tile + from[axis]), end(tile + to[axis] + 1)]
+            })
+        });
+        let stride = self.size[0] + 1;
+        let mut found = 0;
+        for (row, [top, bottom]) in ends[1].into_iter().enumerate() {
+            if top >= bottom {
+                continue;
+            }
+            let [above, below] = [top, bottom].map(|y| &self.sums[y * stride..][..stride]);
+            for (column, [left, right]) in ends[0].into_iter().enumerate() {
+                let any = left < right && below[right] - below[left] > above[right] - above[left];
+                found |= TileBits::from(any) << (row * CHUNK_SIDE + column);
+            }
+        }
+        found
+    }
 }
+
+/// Tiles of a chunk, row by row, as bits.
+pub(crate) type TileBits = u16;
+const _: () = assert!(CHUNK_SIDE * CHUNK_SIDE <= TileBits::BITS as usize);
 
 /// The tiles of a field within an area.
 fn part(field: &WallField, [from, to]: Area) -> Area {
@@ -417,6 +467,15 @@ fn part(field: &WallField, [from, to]: Area) -> Area {
         [0, 1].map(|axis| from[axis].max(field.origin[axis])),
         [0, 1].map(|axis| to[axis].min(field.origin[axis] + i64::from(end[axis]) - 1)),
     ]
+}
+
+/// The walls of a row of a field from one tile to another, if it has them all.
+fn row(field: &WallField, y: i64, ends: [i64; 2]) -> Option<&[Wall]> {
+    let y = usize::try_from(y - field.origin[1]).ok()?;
+    let width = field.width as usize;
+    let row = field.tiles.get(y * width..(y + 1) * width)?;
+    let [first, last] = ends.map(|x| usize::try_from(x - field.origin[0]));
+    row.get(first.ok()?..=last.ok()?)
 }
 
 /// Where light on a level may pass one floor on a way to a light: the tiles
@@ -467,14 +526,10 @@ impl<'a> Walls<'a> {
     fn marks(&self, floor: usize) -> Option<&[Marks; 2]> {
         let field = self.fields[floor]?;
         Some(self.marks[floor].get_or_init(|| {
-            let stands = |tile| {
-                let wall = field.get(tile);
-                wall.body > 0 || wall.sides != [0; 4]
-            };
             let tiles = part(field, self.area);
             [
-                Marks::new(tiles, stands),
-                Marks::new(tiles, |tile| field.get(tile) != Wall::default()),
+                Marks::of(field, tiles, |wall| wall.body > 0 || wall.sides != [0; 4]),
+                Marks::of(field, tiles, |wall| *wall != Wall::default()),
             ]
         }))
     }
@@ -486,13 +541,19 @@ impl<'a> Walls<'a> {
             .is_some_and(|marks| marks[usize::from(!starts)].any(area))
     }
 
-    /// The floors that may stop light on its ways to a point of a tile.
-    fn needs(&self, floor: usize, corridors: &[Corridor], tile: [i64; 2], height: usize) -> Needs {
-        let mut needs = [0; MOST_WAYS];
-        for corridor in corridors {
+    /// The floors that may stop light on one of its ways to a point of a tile.
+    fn needs(
+        &self,
+        floor: usize,
+        corridors: &[Corridor],
+        (tile, height): ([i64; 2], usize),
+        way: usize,
+    ) -> Need {
+        let mut needs = 0;
+        for corridor in corridors.iter().filter(|corridor| corridor.way == way) {
             let area = moved(corridor.tiles[height], tile);
             if self.any(corridor.floor, corridor.floor == floor, area) {
-                needs[corridor.way] |= 1 << (corridor.floor - floor);
+                needs |= 1 << (corridor.floor - floor);
             }
         }
         needs
@@ -638,8 +699,10 @@ impl<'a> Walls<'a> {
         }
         let step = |index: usize| index as f32 / (points - 1) as f32;
         let mut changed = false;
+        let rays = Cell::from_mut(kept.rays.as_mut_slice()).as_slice_of_cells();
         for index in 0..kept.stale.len() {
-            if !std::mem::take(&mut kept.stale[index]) {
+            let stale = std::mem::take(&mut kept.stale[index]);
+            if stale == 0 {
                 continue;
             }
             #[cfg(test)]
@@ -653,29 +716,53 @@ impl<'a> Walls<'a> {
             };
             // A solid tile looks at those beside it and at its own top.
             let mut known: Vec<([i64; 2], usize, Needs)> = Vec::new();
-            let mut seen = |tile: [i64; 2], at: [f32; 2], height: usize| {
-                let is = |known: &&([i64; 2], usize, Needs)| (known.0, known.1) == (tile, height);
-                let needs = if let Some(known) = known.iter().find(is) {
-                    known.2
-                } else {
-                    let needs = self.needs(floor, corridors, tile, height);
-                    known.push((tile, height, needs));
-                    needs
-                };
+            // Given which of the tile's points it is, for those of its own.
+            let mut seen = |from: [i64; 2], at: [f32; 2], height: usize, point: usize| {
+                let is = |known: &([i64; 2], usize, Needs)| (known.0, known.1) == (from, height);
+                let place = known.iter().position(is).unwrap_or_else(|| {
+                    known.push((from, height, Needs::default()));
+                    known.len() - 1
+                });
+                let needs = &known[place].2;
+                let first = (height * CHUNK_SIDE * CHUNK_SIDE + index) * ways.len();
+                let own = (from == tile)
+                    .then(|| rays.get(first..first + ways.len()))
+                    .flatten();
                 let at = at.map(|value| value.clamp(NUDGE, 1.0 - NUDGE));
-                light(&|way| self.passes(floor, tile, at, heights[height], ways[way], needs[way]))
+                light(&|way| {
+                    if let Some(light) = own.and_then(|rays| rays[way].get().get(point)) {
+                        return light;
+                    }
+                    #[cfg(test)]
+                    FOLLOWED.set(FOLLOWED.get() + 1);
+                    let need = needs[way].get().unwrap_or_else(|| {
+                        let need = self.needs(floor, corridors, (from, height), way);
+                        needs[way].set(Some(need));
+                        need
+                    });
+                    let light = self.passes(floor, from, at, heights[height], ways[way], need);
+                    if let Some(rays) = own {
+                        rays[way].set(rays[way].get().with(point, light));
+                    }
+                    light
+                })
             };
             for (plane, y, x) in (0..kept.planes).flat_map(|plane| {
                 (0..points).flat_map(move |y| (0..points).map(move |x| (plane, y, x)))
             }) {
+                let point = y * points + x;
+                let is_stale = |plane: usize| stale >> (plane * points * points + point) & 1 == 1;
+                if !is_stale(plane) && !(plane == 2 && covered > 0.0 && is_stale(0)) {
+                    continue;
+                }
                 let at = [step(x), step(y)];
                 let wall = |tile| self.get(floor, tile);
                 let brightest = lookups(wall, self.space.front, tile, at)
                     .filter(|_| plane < 2)
-                    .map(|(tile, at)| seen(tile, at, plane))
+                    .map(|(tile, at)| seen(tile, at, plane, point))
                     .reduce(f32::max);
                 // Walls and rock with rock all around it show their top.
-                let mut value = brightest.unwrap_or_else(|| seen(tile, at, 2));
+                let mut value = brightest.unwrap_or_else(|| seen(tile, at, 2, point));
                 let place = (plane * side + row * points + y) * side + column * points + x;
                 // Right below a floor it is dark, however much light comes in from
                 // the side. A top there gets the light on the ground, or as much
@@ -700,6 +787,10 @@ impl<'a> Walls<'a> {
 thread_local! {
     /// Tiles whose light was worked out of one light, for tests.
     pub(crate) static TRACED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Ways followed from a point of a tile.
+    pub(crate) static FOLLOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether rays are kept, as in a view that is not too large.
+    pub(crate) static KEEPS_RAYS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 /// Tiles along a side of the squares in which shadows are kept.
@@ -712,7 +803,63 @@ pub(crate) type ChunkKey = (i16, i64, i64);
 /// Most ways light takes to a point: those of [`dome`].
 const MOST_WAYS: usize = 13;
 
-type Needs = [Need; MOST_WAYS];
+/// What the ways from a tile at a height need, once asked for.
+type Needs = [Cell<Option<Need>>; MOST_WAYS];
+
+/// What gets down a way to the points of a tile at a height, a bit for each
+/// point in both. One with neither has not been followed yet, and one with both
+/// gets a part, for which it is followed again to say how much.
+#[derive(Clone, Copy, Debug, Default)]
+struct Rays {
+    /// Not everything does.
+    dark: u16,
+    /// Not nothing does.
+    bright: u16,
+}
+const _: () = assert!(MOST_SAMPLES <= u16::BITS as usize);
+
+impl Rays {
+    /// What is kept for a point, if that says it all.
+    fn get(self, point: usize) -> Option<f32> {
+        match [self.dark, self.bright].map(|bits| bits >> point & 1 == 1) {
+            [true, false] => Some(0.0),
+            [false, true] => Some(1.0),
+            _ => None,
+        }
+    }
+
+    fn with(mut self, point: usize, light: f32) -> Self {
+        self.dark |= u16::from(light < 1.0) << point;
+        self.bright |= u16::from(light > 0.0) << point;
+        self
+    }
+
+    /// Forgets the points where changed walls may make it other than it was:
+    /// `less` if some stop more light, `more` if some stop less. Gives them.
+    fn forget(&mut self, [less, more]: [bool; 2]) -> u16 {
+        let mut lost = self.dark & self.bright;
+        if less {
+            lost |= self.bright;
+        }
+        if more {
+            lost |= self.dark;
+        }
+        self.dark &= !lost;
+        self.bright &= !lost;
+        lost
+    }
+}
+
+/// Points of a tile at each of [`Space::heights`], as bits.
+type Points = u64;
+const _: () = assert!(3 * MOST_SAMPLES <= Points::BITS as usize);
+
+/// Most chunks around a view, over all of its levels, for which [`Kept::rays`]
+/// are kept: 65,536 tiles. Those of the open sky take 2.5 kB a chunk and those of
+/// a sun 1.7 kB, so without a bound a view as large as can be would take a few
+/// hundred megabytes for them. Past it changed walls have all light worked out
+/// again on tiles whose ways they may stand on.
+const MOST_RAYS: usize = 4_096;
 
 /// The light on a chunk. One value stands for all of its values.
 #[derive(Clone, Debug)]
@@ -723,8 +870,12 @@ struct Kept {
     planes: usize,
     /// Whether any walls are around it; without them it is not worked out.
     walled: bool,
-    /// Its tiles whose light has to be worked out, row by row.
-    stale: [bool; CHUNK_SIDE * CHUNK_SIDE],
+    /// Per tile, row by row, the points whose light has to be worked out: a bit
+    /// for each, by height and place on the tile.
+    stale: [Points; CHUNK_SIDE * CHUNK_SIDE],
+    /// What gets down each way, by height and tile, or nothing if that is not
+    /// kept. It does not depend on the body of the tile itself.
+    rays: Vec<Rays>,
     /// Whether its values are others than when they were last looked at.
     changed: bool,
 }
@@ -735,7 +886,8 @@ impl Kept {
             values: vec![1.0],
             planes: 2,
             walled,
-            stale: [walled; CHUNK_SIDE * CHUNK_SIDE],
+            stale: [if walled { Points::MAX } else { 0 }; CHUNK_SIDE * CHUNK_SIDE],
+            rays: Vec::new(),
             changed: true,
         }
     }
@@ -750,8 +902,36 @@ impl Kept {
         }
     }
 
+    /// Forgets what gets down some ways to a tile where changed walls make it other
+    /// than it was, as [`Rays::forget`] does, and notes the points that lose any.
+    fn forget(
+        &mut self,
+        tile: usize,
+        mut forgotten: HeightWays,
+        (ways, points): (usize, usize),
+        changes: [bool; 2],
+    ) {
+        if self.rays.is_empty() {
+            self.stale[tile] = Points::MAX;
+            return;
+        }
+        while forgotten != 0 {
+            let place = forgotten.trailing_zeros() as usize;
+            forgotten &= forgotten - 1;
+            let (height, way) = (place / MOST_WAYS, place % MOST_WAYS);
+            let rays = self
+                .rays
+                .get_mut((height * self.stale.len() + tile) * ways + way);
+            // The top of walls may not be wanted here.
+            let Some(rays) = rays else {
+                return;
+            };
+            self.stale[tile] |= Points::from(rays.forget(changes)) << (height * points);
+        }
+    }
+
     fn done(&self) -> bool {
-        self.stale == [false; CHUNK_SIDE * CHUNK_SIDE]
+        self.stale == [0; CHUNK_SIDE * CHUNK_SIDE]
     }
 }
 
@@ -761,6 +941,8 @@ struct Chunks {
     /// None for the open sky.
     way: Option<Way>,
     kept: BTreeMap<ChunkKey, Kept>,
+    /// Whether they keep their rays; see [`MOST_RAYS`].
+    rays: bool,
 }
 
 /// What a light needs to work out chunks of one floor.
@@ -771,6 +953,7 @@ struct Tracing<'a> {
     ways: Vec<[f32; 3]>,
     around: Area,
     corridors: OnceCell<Vec<Corridor>>,
+    rays: bool,
 }
 
 impl<'a> Tracing<'a> {
@@ -787,7 +970,13 @@ impl<'a> Tracing<'a> {
             around: walls.around(floor, &ways),
             ways,
             corridors: OnceCell::new(),
+            rays: chunks.rays,
         })
+    }
+
+    /// Points along a tile's side at which its light is looked up.
+    fn points(&self) -> usize {
+        self.way.map_or(2, |_| self.walls.space.points)
     }
 
     fn walled(&self, (_, x, y): ChunkKey) -> bool {
@@ -804,22 +993,31 @@ impl<'a> Tracing<'a> {
     }
 
     /// Works out what of a chunk is stale.
+    /// Makes room for a chunk's rays, if they are kept and it has none yet.
+    fn keep_rays(&self, kept: &mut Kept, rays: Rays) {
+        let size = kept.planes * kept.stale.len() * self.ways.len();
+        if self.rays && kept.rays.len() != size {
+            kept.rays = vec![rays; size];
+        }
+    }
+
     fn trace(&self, key: ChunkKey, kept: &mut Kept) {
         if kept.done() {
             return;
         }
+        self.keep_rays(kept, Rays::default());
         let tracing = (self.floor, self.ways.as_slice(), self.corridors());
         let mut trace = |points, light: &dyn Fn(&Passes<'_>) -> f32| {
             self.walls.trace(key, points, tracing, light, kept);
         };
         let Some(way) = self.way else {
             let shares = dome().map(|(_, share)| share);
-            return trace(2, &|passes| {
+            return trace(self.points(), &|passes| {
                 let ways = shares.iter().enumerate();
                 ways.map(|(way, share)| passes(way) * share).sum()
             });
         };
-        let points = self.walls.space.points;
+        let points = self.points();
         if way.softness <= 0.0 {
             return trace(points, &|passes| passes(8));
         }
@@ -837,9 +1035,20 @@ impl<'a> Tracing<'a> {
 /// What to know of a level to find its tiles that changed walls may shade.
 struct Passed<'a> {
     tracing: Tracing<'a>,
-    /// The tiles its light passes on levels with changes, as in [`Corridor`],
-    /// and which changed there.
-    corridors: Vec<(&'a Marks, [Area; 3])>,
+    corridors: Vec<Corridors<'a>>,
+}
+
+/// Ways from each of [`Space::heights`], as bits.
+type HeightWays = u64;
+const _: () = assert!(3 * MOST_WAYS <= HeightWays::BITS as usize);
+
+/// Where light on a level passes another one with changed walls.
+struct Corridors<'a> {
+    changed: &'a Changed,
+    /// The tiles it may pass there, as in [`Corridor`], and on which ways.
+    areas: Vec<(Area, HeightWays)>,
+    /// All of them.
+    around: Area,
 }
 
 /// Those of a light's ways it takes to a point, by their places: the middle
@@ -926,11 +1135,12 @@ impl Chunks {
     }
 
     /// Notes which tiles changed walls may shade, or did in the space before.
-    fn mark(&mut self, before: &Space, walls: &Walls<'_>, changed: &BTreeMap<i16, Marks>) {
+    fn mark(&mut self, before: &Space, walls: &Walls<'_>, changed: &BTreeMap<i16, Changed>) {
         let looked = looked(self.way, &self.ways());
-        // Without the same twice, which most are if both spaces have the level.
         let corridors = |level: i16| {
-            let mut corridors = Vec::new();
+            // By the level passed and the tiles passed there, as many ways pass the
+            // same ones, and most do so in both spaces.
+            let mut corridors: BTreeMap<i16, BTreeMap<Area, HeightWays>> = BTreeMap::new();
             for space in [before, walls.space] {
                 let floors = &space.floors;
                 let Ok(floor) = floors.binary_search_by_key(&level, |floor| floor.level) else {
@@ -938,15 +1148,31 @@ impl Chunks {
                 };
                 for corridor in space.corridors(floor, &looked) {
                     let passed = floors[corridor.floor].level;
-                    if changed.contains_key(&passed) {
-                        corridors.push((passed, corridor.tiles));
+                    if !changed.contains_key(&passed) {
+                        continue;
+                    }
+                    let corridors = corridors.entry(passed).or_default();
+                    for (height, area) in corridor.tiles.into_iter().enumerate() {
+                        *corridors.entry(area).or_default() |=
+                            1 << (height * MOST_WAYS + corridor.way);
                     }
                 }
             }
-            corridors.sort_unstable();
-            corridors.dedup();
-            let marks = |(level, tiles)| (&changed[&level], tiles);
-            corridors.into_iter().map(marks).collect()
+            let corridors = corridors.into_iter().map(|(level, areas)| Corridors {
+                changed: &changed[&level],
+                around: areas
+                    .keys()
+                    .copied()
+                    .reduce(|[from, to], other| {
+                        [
+                            [0, 1].map(|axis| from[axis].min(other[0][axis])),
+                            [0, 1].map(|axis| to[axis].max(other[1][axis])),
+                        ]
+                    })
+                    .unwrap_or_default(),
+                areas: areas.into_iter().collect(),
+            });
+            corridors.collect()
         };
         let mut kept = std::mem::take(&mut self.kept);
         let levels: BTreeSet<i16> = kept.keys().map(|(level, ..)| *level).collect();
@@ -969,7 +1195,18 @@ impl Chunks {
                 return false;
             };
             let walled = tracing.walled(*key);
-            if walled != kept.walled {
+            if walled && !kept.walled {
+                // All light came down to it so far.
+                let points = tracing.points() * tracing.points();
+                let bright = u16::MAX >> (MOST_SAMPLES - points);
+                let all = Rays {
+                    bright,
+                    ..Rays::default()
+                };
+                kept.rays.clear();
+                tracing.keep_rays(kept, all);
+                kept.walled = true;
+            } else if walled != kept.walled {
                 *kept = Kept {
                     planes: kept.planes,
                     ..Kept::new(walled)
@@ -980,28 +1217,57 @@ impl Chunks {
             }
             let first = [key.1 * CHUNK, key.2 * CHUNK];
             // With the tiles beside the chunk, for solid ones look there.
-            let near: Vec<_> = corridors
+            let beside = |[from, to]: Area| {
+                let area = [from.map(|value| value - 1), to.map(|value| value + CHUNK)];
+                moved(area, first)
+            };
+            let near: Vec<(&Changed, Area, HeightWays)> = corridors
                 .iter()
-                .flat_map(|(marks, tiles)| tiles.iter().map(move |area| (marks, *area)))
-                .filter(|(marks, [from, to])| {
-                    let area = [from.map(|value| value - 1), to.map(|value| value + CHUNK)];
-                    marks.any(moved(area, first))
+                .filter(|corridors| corridors.changed.any(beside(corridors.around)) != [false; 2])
+                .flat_map(|corridors| {
+                    let areas = corridors.areas.iter();
+                    areas.map(|(area, ways)| (corridors.changed, *area, *ways))
                 })
+                .filter(|(changed, area, _)| changed.any(beside(*area)) != [false; 2])
                 .collect();
             let own = changed.get(&level);
             if near.is_empty() && own.is_none() {
                 return true;
             }
-            for (index, stale) in kept.stale.iter_mut().enumerate() {
+            let ways = (tracing.ways.len(), tracing.points() * tracing.points());
+            for (changed, area, passed) in &near {
+                let [less, more] = changed.tiles(*area, first);
+                for index in 0..kept.stale.len() {
+                    let changes = [less, more].map(|tiles| tiles >> index & 1 == 1);
+                    if changes != [false; 2] {
+                        kept.forget(index, *passed, ways, changes);
+                    }
+                }
+            }
+            // A solid tile shows the light beside it, which is not kept here.
+            let mut solid: TileBits = 0;
+            for index in 0..kept.stale.len() {
                 let place = [index as i64 % CHUNK, index as i64 / CHUNK];
                 let tile = [first[0] + place[0], first[1] + place[1]];
-                let solid = walls.get(tracing.floor, tile).body == u8::MAX;
-                let wide = i64::from(solid);
-                *stale |= own.is_some_and(|marks| marks.any(moved([[-1; 2], [1; 2]], tile)))
-                    || near.iter().any(|(marks, [from, to])| {
-                        let area = [from.map(|value| value - wide), to.map(|value| value + wide)];
-                        marks.any(moved(area, tile))
-                    });
+                let is_solid = walls.get(tracing.floor, tile).body == u8::MAX;
+                solid |= TileBits::from(is_solid) << index;
+            }
+            let any = |changed: &Changed, [from, to]: Area, by: i64| {
+                let area = [from.map(|value| value - by), to.map(|value| value + by)];
+                let [less, more] = changed.tiles(area, first);
+                less | more
+            };
+            let mut all = 0;
+            if let Some(own) = own {
+                all |= any(own, [[0; 2]; 2], 0) | any(own, [[0; 2]; 2], 1) & solid;
+            }
+            if solid != 0 {
+                for (changed, area, _) in &near {
+                    all |= any(changed, *area, 1) & solid;
+                }
+            }
+            for index in (0..kept.stale.len()).filter(|index| all >> index & 1 == 1) {
+                kept.stale[index] = Points::MAX;
             }
             true
         });
@@ -1195,13 +1461,28 @@ const FRAMES_AHEAD: usize = 120;
 /// Fewest chunks worked out ahead in one frame.
 const LEAST_AHEAD: usize = 12;
 
+/// Tiles at which walls differ: those where one stops more light than before, and
+/// those where one stops less. A tile may be both.
+struct Changed([Marks; 2]);
+
+impl Changed {
+    fn any(&self, area: Area) -> [bool; 2] {
+        [0, 1].map(|index| self.0[index].any(area))
+    }
+
+    /// As [`Marks::tiles`].
+    fn tiles(&self, area: Area, chunk: [i64; 2]) -> [TileBits; 2] {
+        [0, 1].map(|index| self.0[index].tiles(area, chunk))
+    }
+}
+
 /// The tiles of an area, by level, at which walls differ or stand at another
 /// height, for the levels that have any.
 fn changes(
     [before, after]: [&Space; 2],
     [old, new]: [&BTreeMap<i16, Arc<WallField>>; 2],
     area: Area,
-) -> BTreeMap<i16, Marks> {
+) -> BTreeMap<i16, Changed> {
     let mut changed = BTreeMap::new();
     let find = |space: &Space, level: i16| {
         let floors = &space.floors;
@@ -1226,13 +1507,58 @@ fn changes(
         }) else {
             continue;
         };
-        let marks = Marks::new(tiles, |tile| {
-            let walls =
+        // Most often few tiles are others, near each other.
+        let mut found: [Vec<[i64; 2]>; 2] = Default::default();
+        let mut around = [[i64::MAX; 2], [i64::MIN; 2]];
+        let same = |y: i64| {
+            let [old, new] = fields.map(|field| row(field?, y, [tiles[0][0], tiles[1][0]]));
+            stays && old.is_some() && old == new
+        };
+        for tile in (tiles[0][1]..=tiles[1][1])
+            .filter(|y| !same(*y))
+            .flat_map(|y| (tiles[0][0]..=tiles[1][0]).map(move |x| [x, y]))
+        {
+            let [old, new] =
                 fields.map(|field| field.map_or_else(Wall::default, |field| field.get(tile)));
-            walls[0] != walls[1] || !stays && walls[0] != Wall::default()
-        });
-        if marks.sums.last().is_some_and(|count| *count > 0) {
-            changed.insert(level, marks);
+            let ways = if stays {
+                if old == new {
+                    continue;
+                }
+                let parts = |wall: Wall| {
+                    let [a, b, c, d] = wall.sides;
+                    [wall.body, wall.floor, a, b, c, d]
+                };
+                let parts = || parts(old).into_iter().zip(parts(new));
+                [
+                    parts().any(|(old, new)| new > old),
+                    parts().any(|(old, new)| new < old),
+                ]
+            } else {
+                // It stands elsewhere.
+                [[old, new] != [Wall::default(); 2]; 2]
+            };
+            for (found, there) in found.iter_mut().zip(ways) {
+                if there {
+                    found.push(tile);
+                    for axis in 0..2 {
+                        around[0][axis] = around[0][axis].min(tile[axis]);
+                        around[1][axis] = around[1][axis].max(tile[axis]);
+                    }
+                }
+            }
+        }
+        if around[0][0] <= around[1][0] {
+            let marks = found.map(|tiles| {
+                let area = if tiles.is_empty() {
+                    [[0; 2], [-1; 2]]
+                } else {
+                    around
+                };
+                // They come row by row.
+                let mut tiles = tiles.into_iter().peekable();
+                Marks::new(area, move |tile| tiles.next_if_eq(&tile).is_some())
+            });
+            changed.insert(level, Changed(marks));
         }
     }
     changed
@@ -1302,7 +1628,20 @@ impl SkyCache {
         let before = self.space.take().filter(|before| before.alike(&space));
         self.chunks
             .retain(|chunks| before.is_some() && ways.contains(&chunks.way));
+        let around: usize = [0, 1]
+            .map(|axis| usize::try_from(last[axis] - first[axis] + 1).unwrap_or(0))
+            .iter()
+            .product();
+        let rays = around * inputs.levels.len() <= MOST_RAYS;
+        #[cfg(test)]
+        let rays = rays && KEEPS_RAYS.get();
         for chunks in &mut self.chunks {
+            if chunks.rays && !rays {
+                for kept in chunks.kept.values_mut() {
+                    kept.rays = Vec::new();
+                }
+            }
+            chunks.rays = rays;
             chunks.kept.retain(|(level, x, y), _| {
                 inputs.levels.binary_search(level).is_ok()
                     && (first[0]..=last[0]).contains(x)
@@ -1326,6 +1665,7 @@ impl SkyCache {
                 self.chunks.push(Chunks {
                     way,
                     kept: BTreeMap::new(),
+                    rays,
                 });
             }
         }

@@ -206,10 +206,12 @@ fn town(without: &BTreeSet<String>) -> WorldUpdate {
             let lamp = Light {
                 height: 40.0,
                 softness: 0.2,
-                flicker: (with("flicker") && index % 10 == 4 && index / 10 == 3).then_some(Flicker {
-                    depth: 0.2,
-                    millis: 700,
-                }),
+                flicker: (with("flicker") && index % 10 == 4 && index / 10 == 3).then_some(
+                    Flicker {
+                        depth: 0.2,
+                        millis: 700,
+                    },
+                ),
                 ..Light::new(at, 6.0, [1.0, 0.7, 0.4])
             };
             update.lights.insert(10 + index, Some(lamp));
@@ -279,7 +281,11 @@ fn walk(without: &BTreeSet<String>, check: bool) -> [f64; 3] {
         let scene = world.frame(update, camera(frame), u64::from(frame) * 16);
         let took = started.elapsed().as_secs_f64() * 1_000.0;
         let scene = scene.unwrap();
-        let kind = if steps { 0 } else { 1 + usize::from(frame > walking) };
+        let kind = if steps {
+            0
+        } else {
+            1 + usize::from(frame > walking)
+        };
         times[kind].push(took);
         if check {
             let fresh = compile(&world.view(), limits).unwrap();
@@ -311,7 +317,11 @@ fn main() -> Result<(), String> {
     let dark = walk(&without, false);
     println!("milliseconds   all  light");
     for (name, index) in [("step", 0), ("between", 1), ("standing", 2)] {
-        println!("{name:10} {:7.3} {:6.3}", lit[index], lit[index] - dark[index]);
+        println!(
+            "{name:10} {:7.3} {:6.3}",
+            lit[index],
+            lit[index] - dark[index]
+        );
     }
     Ok(())
 }
