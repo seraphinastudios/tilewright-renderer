@@ -3,13 +3,15 @@
 
 //! A world kept between frames, so a frame costs only what changed.
 
+use crate::differences::GroundChanges;
 use crate::kept::Kept;
-use crate::repair::{Changed, MOST, repairable};
+use crate::repair::{Moves, keeps_charge};
+use crate::surfaces::lies;
 use crate::{
     AmbientField, Anchor, Camera, Charges, Cutaway, EffectMove, EffectStyle, Error, FogField,
-    FogStyle, HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projector,
-    RoundFog, Sky, SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away,
-    draw_order, effects_ok, emit_scene, light_ok, object_ok, sight_ok,
+    FogStyle, HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projection,
+    Projector, RoundFog, Sky, SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok,
+    cut_away, draw_order, effects_ok, emit_scene, levels::levels_ok, light_ok, object_ok, sight_ok,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -121,9 +123,10 @@ impl std::error::Error for UpdateError {}
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
 /// nothing but the camera centre, the clock, the cutaway, the fog, the
 /// round fog, the light, the bloom, the grade or the effects changed, the kept
-/// draw order is reused and objects are only projected again. When besides a
-/// few standing objects changed, but not their footprint, level or surface, it
-/// is repaired.
+/// draw order is reused and objects are only projected again. So it is however
+/// many objects change only their looks, such as those that fade in, or are put
+/// as they were. When objects come, go or move, or heights under them change,
+/// it is repaired, unless that is more than half of them.
 ///
 /// For a camera on whole pixels, see [`Camera::on_whole_pixels`], the quads of
 /// what did not change are kept too and only placed again, which takes much
@@ -287,18 +290,25 @@ impl RetainedWorld {
                 return Err(UpdateError::Object(*id));
             }
         }
-        let keeps_settings = self.keeps_settings(&update, camera);
+        if !update.clear {
+            // Those put as they are, and those removed that are not here.
+            update
+                .objects
+                .retain(|id, object| self.object(*id) != object.as_ref());
+        }
+        let keeps_way = self.keeps_way(&update, camera);
+        let keeps_charges = keeps_way && self.keeps_storeys(&update);
+        let keeps_settings = keeps_way
+            && update.heights.is_none()
+            && update.levels.is_empty()
+            && update.surfaces.is_empty();
         let keeps_order = keeps_settings && !update.clear && update.objects.is_empty();
-        let changed = (keeps_settings && !update.clear)
-            .then(|| self.changed(&update.objects))
-            .flatten();
+        let clears = update.clear;
         let (effects, leaving) = self.moved(&mut update, clock_millis);
         // They come back only from a frame that is not refused.
         let mut charges = std::mem::take(&mut self.charges);
-        if !keeps_settings {
+        if !keeps_charges {
             charges = Charges::default();
-        } else if !update.objects.is_empty() {
-            charges.forget(|id| update.objects.contains_key(&id));
         }
         let changes_fog = !update.fog.is_empty();
         let objects = (update.clear || !update.objects.is_empty())
@@ -334,9 +344,6 @@ impl RetainedWorld {
             objects: Vec::new(),
         };
         let opens = |view: &WorldView| view.cutaway.map(|cutaway| (cutaway.tile, cutaway.level));
-        let keeps_cut = keeps_order && opens(&settings) == opens(&self.settings);
-        // Which floors are drawn decides what they cut, and what that costs.
-        let keeps_cost = keeps_cut && !changes_fog;
         // The kept field is lent to the new settings, not copied, and handed
         // back if the frame fails.
         let replaces_heights = update.heights.is_some();
@@ -353,7 +360,7 @@ impl RetainedWorld {
         if let Some(objects) = &objects {
             quads.follow(&self.objects, objects);
         }
-        let ground = {
+        let ground = GroundChanges::new({
             let base = replaces_heights.then_some(((0, 0), &spare, &settings.heights));
             let levels = settings.levels.iter().filter_map(|(number, level)| {
                 let last = self.settings.levels.get(number)?;
@@ -365,9 +372,32 @@ impl RetainedWorld {
                 (!Arc::ptr_eq(last, heights)).then_some((*key, &**last, &**heights))
             });
             base.into_iter().chain(levels).chain(surfaces)
-        };
+        });
         let list = objects.as_ref().unwrap_or(&self.objects);
-        quads.follow_ground(ground, list.iter().map(|object| &**object));
+        quads.follow_ground(&ground, list.iter().map(|object| &**object));
+        if objects.is_some() || ground.any() {
+            charges.forget(|id| {
+                let place = list.binary_search_by_key(&id, |object| object.semantic_id);
+                let pair = self.object(id).zip(place.ok().map(|place| &*list[place]));
+                !pair.is_some_and(|(before, after)| {
+                    (std::ptr::eq(before, after) || keeps_charge(before, after))
+                        && !ground.under(after)
+                })
+            });
+        }
+        // Seen from above, ground says where things on other surfaces draw.
+        let above = matches!(camera.projection, Projection::TopDown { .. });
+        let moves = (keeps_charges && !clears && !(above && ground.any())).then(|| {
+            if objects.is_none() && !ground.any() {
+                return Moves::default();
+            }
+            Moves::new(&self.objects, list, &ground)
+        });
+        // Neither the looks of an object nor heights say what the cutaway opens.
+        let in_place = moves.as_ref().is_some_and(Moves::is_empty);
+        let keeps_cut = in_place && opens(&settings) == opens(&self.settings);
+        // Which floors are drawn decides what they cut, and what that costs.
+        let keeps_cost = keeps_cut && !changes_fog;
         let result = {
             let list: Vec<&WorldObject> = objects
                 .as_ref()
@@ -379,8 +409,8 @@ impl RetainedWorld {
                 &settings,
                 &list,
                 &mut order,
-                changed.as_deref(),
-                [keeps_cut, keeps_cost],
+                moves.as_ref(),
+                [keeps_order, keeps_cut, keeps_cost, keeps_settings],
                 &mut charges,
                 &mut light,
                 &mut quads,
@@ -461,29 +491,28 @@ impl RetainedWorld {
     }
 
     /// The scene of `view`, with the cut objects if they were not kept.
-    /// `order` becomes that of the view: kept or repaired if `changed` allows
-    /// it.
+    /// `order` becomes that of the view: kept or repaired if `moves` says how.
     #[allow(clippy::too_many_arguments)]
     fn compiled(
         &self,
         view: &WorldView,
         objects: &[&WorldObject],
         order: &mut Option<Order>,
-        changed: Option<&[Changed]>,
-        [keeps_cut, keeps_cost]: [bool; 2],
+        moves: Option<&Moves>,
+        [keeps_objects, keeps_cut, keeps_cost, keeps_settings]: [bool; 4],
         charges: &mut Charges,
         light: &mut LightCache,
         quads: &mut Kept,
     ) -> Result<(SceneBundle, Option<Vec<bool>>), Error> {
         let mut kept = false;
-        if let (Some(order), Some(changed)) = (&mut *order, changed) {
+        if let (Some(order), Some(moves)) = (&mut *order, moves) {
             // If one is wrong, a new order names the error.
-            let valid = sight_ok(view).is_ok()
+            let valid = (keeps_settings || levels_ok(view).is_ok())
+                && sight_ok(view).is_ok()
                 && light_ok(view).is_ok()
                 && camera_ok(view)
                 && effects_ok(view, self.limits).is_ok();
-            kept =
-                valid && (changed.is_empty() || order.repair(view, objects, changed, self.limits));
+            kept = valid && (moves.is_empty() || order.repair(view, objects, moves, self.limits));
         }
         if !kept {
             // Each object was checked when it came, in the last projection.
@@ -497,7 +526,7 @@ impl RetainedWorld {
         };
         let empty = Order::default();
         let order = order.as_ref().unwrap_or(&empty);
-        let same = kept && changed.is_some_and(<[_]>::is_empty);
+        let same = kept && keeps_objects;
         let check = !(same && (keeps_cost || order.cuts.is_empty()));
         let scene = emit_scene(
             view,
@@ -519,6 +548,13 @@ impl RetainedWorld {
         self.order.as_ref().map(|order| order.entries.as_ptr())
     }
 
+    /// What the kept order says that ground draws after.
+    #[cfg(test)]
+    pub(crate) fn ground_places(&self) -> Vec<Option<u16>> {
+        let order = self.order.as_ref();
+        order.map(|order| order.after.clone()).unwrap_or_default()
+    }
+
     /// Checks that the kept draw order is what a new one would be.
     #[cfg(test)]
     pub(crate) fn assert_order(&self, what: &str) {
@@ -534,41 +570,22 @@ impl RetainedWorld {
         assert_eq!(kept.strips, new.strips, "{what}");
         assert_eq!(kept.floors, new.floors, "{what}");
         assert_eq!(kept.after, new.after, "{what}");
-        let numbers = |order: &Order| (order.ground_reach, order.quads);
+        let numbers = |order: &Order| (order.ground_reach, order.quads.clone());
         assert_eq!(numbers(kept), numbers(&new), "{what}");
         assert!(kept.textures.is_superset(&new.textures), "{what}");
     }
 
-    /// Which objects these changes put in the place of others, with those, or
-    /// `None` if the draw order cannot be repaired after them.
-    fn changed(&self, changes: &BTreeMap<SemanticId, Option<WorldObject>>) -> Option<Vec<Changed>> {
-        if changes.len() > MOST {
-            return None;
-        }
-        let place = |(id, next): (&SemanticId, &Option<WorldObject>)| {
-            let known = |object: &Arc<WorldObject>| object.semantic_id;
-            let at = self.objects.binary_search_by_key(id, known).ok()?;
-            let before = &self.objects[at];
-            let same = repairable(before, next.as_ref()?);
-            same.then_some((u32::try_from(at).ok()?, Arc::clone(before)))
-        };
-        changes.iter().map(place).collect()
-    }
-
     /// Whether the kept draw order, and the checks made with it, still hold
-    /// after `update` as `camera` sees it, but for the objects that change: only
-    /// the camera centre, the sampling, the clear colour, the clock, the
-    /// cutaway, the fog, the effects and the light may differ, but light may not
-    /// begin or end.
+    /// after `update` as `camera` sees it, but for the objects and the ground
+    /// that change: only the camera centre, the sampling, the clear colour, the
+    /// clock, the cutaway, the fog, the effects and the light may differ, but
+    /// light may not begin or end.
     ///
     /// [`Charges`] follow the same comparison. They need less: the slope light,
     /// the ground ranks and `cut_at_floors` itself are here only for the order.
-    fn keeps_settings(&self, update: &WorldUpdate, camera: Camera) -> bool {
+    fn keeps_way(&self, update: &WorldUpdate, camera: Camera) -> bool {
         let last = self.settings.camera;
-        update.heights.is_none()
-            && update.levels.is_empty()
-            && update.surfaces.is_empty()
-            && update.stretch.is_none()
+        update.stretch.is_none()
             && update.slope_light.is_none()
             && update.ground_layer_ranks.is_none()
             // Bent ground reaches further with smooth edges.
@@ -583,6 +600,25 @@ impl RetainedWorld {
             && camera.projection == last.projection
             && camera.zoom.to_bits() == last.zoom.to_bits()
             && (camera.width, camera.height) == (last.width, last.height)
+    }
+
+    /// Whether the same levels are there after `update`, at the same elevation,
+    /// and the same further surfaces, and the same of these lie anywhere, so that
+    /// only the ground on them may be other than before.
+    fn keeps_storeys(&self, update: &WorldUpdate) -> bool {
+        let levels = update.levels.iter().all(|(number, level)| {
+            let last = self.settings.levels.get(number);
+            let pair = last.zip(level.as_ref());
+            pair.is_some_and(|(last, level)| last.elevation == level.elevation)
+        });
+        // One of holes only counts as none for what art costs and how often it
+        // draws, but something may stand on it.
+        let there = |heights: Option<&Arc<HeightField>>| heights.map(|it| lies(it));
+        let mut surfaces = update.surfaces.iter();
+        levels
+            && surfaces.all(|(key, heights)| {
+                there(self.settings.surfaces.get(key)) == there(heights.as_ref())
+            })
     }
 }
 
@@ -634,6 +670,7 @@ mod tests {
     use crate::{
         Anchor, Animation, Camera, Error, HeightField, Projection, TextureRef, WorldObject, compile,
     };
+    use std::sync::Arc;
     use tilewright_scene::{Digest256, ResourceId, Sampling, SceneLimits, SemanticId};
 
     fn texture(id: u64, width: u32, height: u32) -> TextureRef {
@@ -754,6 +791,41 @@ mod tests {
         let scene = world.frame(update, camera([0.0, 0.0]), 0).unwrap();
         assert_eq!(world.len(), 1);
         assert_matches_compile(&world, &scene);
+    }
+
+    /// A field that claims more tiles than it has costs nothing, and what was
+    /// there stays.
+    #[test]
+    fn heights_of_another_size_or_far_out_are_refused() {
+        let camera = camera([4.0, 4.0]);
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        world.frame(filled(), camera, 0).unwrap();
+        let field = |origin, [width, height]: [u32; 2], count| HeightField {
+            origin,
+            width,
+            height,
+            heights: vec![Some(1); count],
+        };
+        for heights in [
+            field([0; 2], [u32::MAX; 2], 0),
+            field([0; 2], [3_000_000; 2], 1),
+            field([0; 2], [1, 1], 2),
+            field([i64::MIN; 2], [1, 1], 1),
+            field([i64::MAX; 2], [1, 1], 1),
+        ] {
+            let update = |own: bool| WorldUpdate {
+                heights: own.then(|| heights.clone()),
+                surfaces: [((0, 1), (!own).then(|| Arc::new(heights.clone())))].into(),
+                ..WorldUpdate::default()
+            };
+            for own in [true, false] {
+                let refused = world.frame(update(own), camera, 0);
+                assert_eq!(refused, Err(UpdateError::World(Error::InvalidValue)));
+                let scene = world.frame(WorldUpdate::default(), camera, 0).unwrap();
+                assert_eq!(world.view().heights, filled().heights.unwrap());
+                assert_matches_compile(&world, &scene);
+            }
+        }
     }
 
     /// Settings that change the order or its checks are never passed over.
