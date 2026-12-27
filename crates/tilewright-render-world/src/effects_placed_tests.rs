@@ -9,6 +9,7 @@ use super::{
     Error, FogField, HeightField, Landing, Level, Light, Lighting, MAXIMUM_WORLD_EFFECTS,
     PlacedEffect, Projection, RetainedWorld, Stretch, Sway, TextureRef, UpdateError, Visibility,
     WorldObject, WorldUpdate, WorldView, compile,
+    effects_placed::LOOK_AT_ALL,
     light_tests::{flat, shown, slanted},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -99,8 +100,17 @@ pub(super) fn with(view: &WorldView, effects: impl IntoIterator<Item = PlacedEff
     }
 }
 
+/// The scene of a view, which is the same if nothing is passed over to save time.
 pub(super) fn scene(view: &WorldView) -> SceneBundle {
-    compile(view, SceneLimits::default()).unwrap()
+    let scene = compile(view, SceneLimits::default()).unwrap();
+    if view.effects.is_empty() {
+        return scene;
+    }
+    LOOK_AT_ALL.set(true);
+    let all = compile(view, SceneLimits::default()).unwrap();
+    LOOK_AT_ALL.set(false);
+    assert!(scene == all, "something else was found by looking at all");
+    scene
 }
 
 /// Whether the only run of particles is drawn after an object.

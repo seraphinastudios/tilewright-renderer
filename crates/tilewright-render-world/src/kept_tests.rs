@@ -12,9 +12,10 @@
 
 use crate::{
     Anchor, Animation, AnimationFrame, Camera, CliffArt, ContactShadow, CornerRule, Error,
-    FogField, FogStyle, GlowEffect, HeightField, Level, Light, Lighting, Projection, Projector,
-    RetainedWorld, Sky, SlopeLight, Stretch, UpdateError, Visibility, Water, WorldObject,
-    WorldUpdate, compile,
+    FogField, FogStyle, GlowEffect, HeightField, Level, Light, Lighting, PlacedEffect, Projection,
+    Projector, RetainedWorld, Sky, SlopeLight, Stretch, UpdateError, Visibility, Water,
+    WorldObject, WorldUpdate, compile,
+    effects_placed_tests::{Random, scene},
     faces::ObjectFace,
     kept::{MADE, NONE_WHOLE, PLACED},
     light_tests::texture,
@@ -302,10 +303,32 @@ fn face(dice: &mut Dice) -> ObjectFace {
     }
 }
 
+/// Fire, snow or the like near a camera.
+fn effect(dice: &mut Dice, camera: Camera, clock: u64) -> PlacedEffect {
+    let mut effect = Random(dice.roll(1 << 20)).effect();
+    let points = [Some(&mut effect.place.at), effect.place.to.as_mut()];
+    for point in points.into_iter().flatten() {
+        for axis in 0..2 {
+            point.tile[axis] += camera.center[axis] - 4.5;
+        }
+    }
+    effect.start_millis = clock.saturating_sub(dice.roll(600));
+    effect.end_millis = effect.end_millis.map(|end| clock + end);
+    effect
+}
+
 /// Changes one thing of a world at random.
 #[allow(clippy::too_many_lines)]
 fn change(dice: &mut Dice, land: Land, world: &RetainedWorld, update: &mut WorldUpdate) {
-    match dice.roll(16) {
+    match dice.roll(20) {
+        16.. => {
+            let view = world.view();
+            for _ in 0..=dice.roll(8) {
+                let effect = effect(dice, view.camera, view.clock_millis);
+                let effect = (!dice.one_in(6)).then(|| Arc::new(effect));
+                update.effects.insert(dice.roll(16) as u32, effect);
+            }
+        }
         0..=2 => {
             for _ in 0..dice.roll(5) {
                 let id = dice.roll(60) as u32;
@@ -421,7 +444,7 @@ fn change(dice: &mut Dice, land: Land, world: &RetainedWorld, update: &mut World
 fn at_random(seed: u64, land: Land) {
     let mut dice = Dice(seed * 0x9e37_79b9);
     let (mut world, _, mut camera) = land.world(&mut dice, 60);
-    let mut clock = 0;
+    let (mut clock, mut particles) = (0, 0);
     for step in 0..140 {
         let mut update = WorldUpdate::default();
         for _ in 0..dice.roll(3) {
@@ -450,12 +473,14 @@ fn at_random(seed: u64, land: Land) {
         }
         clock += dice.roll(200);
         let kept = world.frame(update, camera, clock).unwrap();
-        let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+        let fresh = scene(&world.view());
         for (index, (kept, fresh)) in kept.quads().iter().zip(fresh.quads()).enumerate() {
             assert_eq!(kept, fresh, "seed {seed}, step {step}, quad {index}");
         }
         assert!(kept == fresh, "seed {seed}, step {step}");
+        particles += kept.particles().len();
     }
+    assert!(particles > 500, "seed {seed}: {particles}");
 }
 
 #[test]
