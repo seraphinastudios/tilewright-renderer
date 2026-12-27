@@ -254,7 +254,7 @@ pub struct ModelSurface {
     pub area: u8,
     pub finish: Finish,
     pub both_sides: bool,
-    /// Nothing shows where the picture's alpha is below 128.
+    /// Nothing shows where the picture covers less than half.
     pub cut_out: bool,
     /// How many times the picture fits into the reach of
     /// [`ModelPoint::texture`]. Not 0.

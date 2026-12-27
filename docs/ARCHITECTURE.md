@@ -826,10 +826,11 @@ one bounded working set. Scene validation and every renderer, the CPU reference
 included, reject a scene naming more than 4,096 distinct textures before loading
 any. Retained texture pixels and each scene's distinct texture working set are
 also capped at 256 MiB, and prepared quads share decoded immutable pixels
-instead of cloning them. For the models of a solid world the CPU reference makes
-copies of their pictures with all smaller sizes, at most four of a texture, which
-do not count towards that. The shared vertex buffer grows geometrically to the
-next power of two, capped at the device's largest buffer (larger streams are
+instead of cloning them. For a solid world the CPU reference makes copies of
+pictures with all smaller sizes, which do not count towards that: at most four of a
+texture for its models, and one of each different frame of its sprites. The scene
+allows those frames 256 MiB together, before their smaller sizes. The shared vertex
+buffer grows geometrically to the next power of two, capped at the device's largest buffer (larger streams are
 rejected before they are generated), and is reused by offscreen and surface
 presentation until a larger scene is submitted; per-texture nearest/linear bind
 groups are created only on cache misses, and consecutive quads of one texture
@@ -895,7 +896,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 14; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 15; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change
