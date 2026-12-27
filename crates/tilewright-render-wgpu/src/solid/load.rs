@@ -235,6 +235,8 @@ impl<'a> Loader<'a> {
         self.charged.requests += 1;
         self.charged.uploaded += sent;
         self.kept.numbers += 1;
+        // Only a browser's buffers stay on one thread, and there is only one there.
+        #[allow(clippy::arc_with_non_send_sync)]
         let what = Arc::new(CardModel {
             number: self.kept.numbers,
             model,

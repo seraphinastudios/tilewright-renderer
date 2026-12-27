@@ -221,6 +221,7 @@ fn texture_entry(
 }
 
 impl SolidPasses {
+    #[allow(clippy::too_many_lines)] // One descriptor after the other.
     fn new(device: &wgpu::Device) -> Self {
         let layout = |label, entries: &[_]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -584,7 +585,7 @@ fn board_of(board: &SolidBoard, id: u32, sizes: u32, size: [u32; 2]) -> Option<B
         return None;
     }
     let shows = |picked: [usize; 3]| SolidTriangle::new(picked.map(|at| corners[at])).is_some();
-    let shown = u32::from(shows([0, 1, 2])) | u32::from(shows([0, 2, 3])) << 1;
+    let halves = u32::from(shows([0, 1, 2])) | u32::from(shows([0, 2, 3])) << 1;
     // What shows fits in 32 bits; the depth of what reaches further than any world is
     // held there.
     let near = |value: i64| i32::try_from(value.clamp(-(1 << 30), 1 << 30)).unwrap_or(0);
@@ -598,7 +599,7 @@ fn board_of(board: &SolidBoard, id: u32, sizes: u32, size: [u32; 2]) -> Option<B
     };
     #[allow(clippy::cast_possible_truncation)]
     let rows = [board.texture[2], board.texture[0]].map(|[_, row]| row as f32);
-    (shown != 0).then(|| Board {
+    (halves != 0).then(|| Board {
         x: corners.map(|corner| near(corner.x)),
         y: corners.map(|corner| near(corner.y)),
         depth: corners.map(|corner| near(corner.depth.div_euclid(steps) - MIDDLE_DEPTH)),
@@ -607,7 +608,7 @@ fn board_of(board: &SolidBoard, id: u32, sizes: u32, size: [u32; 2]) -> Option<B
         facing,
         id,
         flags: HAS_PICTURE | sizes << 8,
-        shown,
+        shown: halves,
     })
 }
 
@@ -730,7 +731,7 @@ impl WgpuRenderer {
         let size = [self.target.width, self.target.height];
         let view = SolidView::new(&solid.camera, size[0], size[1]);
         let stands = stands_of(solid, &models, &poses, &view);
-        let (posed, sent) = passes.pose(&self.queue, solid, &models, &poses, &stands)?;
+        let (made, sent) = passes.pose(&self.queue, solid, &models, &poses, &stands)?;
         charged.uploaded += sent;
         passes.kept.tidy();
         let mut frame = SolidFrame {
@@ -738,7 +739,7 @@ impl WgpuRenderer {
             instances: Vec::new(),
             boards: Vec::new(),
             calls: Vec::new(),
-            posed,
+            posed: made,
             vertices: 0,
         };
         list_things(

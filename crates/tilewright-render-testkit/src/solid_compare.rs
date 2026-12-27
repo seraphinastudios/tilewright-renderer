@@ -19,7 +19,8 @@ pub struct SolidDifference {
     /// Of those, the ones that show a thing that the reference shows nowhere beside
     /// them.
     pub foreign: u64,
-    /// `other` of a thousand, in the worst picture.
+    /// `other` of a thousand, in the worst picture. One that shows something at fewer
+    /// than 1,000 pixels counts as if it were 1,000.
     pub worst: f64,
     /// Pixels that show another thing at the same depth, but for one step. Two surfaces
     /// that lie in one plane by chance have no true order.
@@ -90,7 +91,7 @@ impl SolidDifference {
         self.pictures += 1;
         self.pixels += pixels;
         self.other += other;
-        self.worst = self.worst.max(per_thousand(other, pixels));
+        self.worst = self.worst.max(per_thousand(other, pixels.max(1_000)));
     }
 
     /// Adds what another one counted.
@@ -118,10 +119,13 @@ impl SolidDifference {
     }
 
     /// As [`Self::is_near`] for cards that keep 4 bits, which is the least that they
-    /// must. Their corners are up to 1/32 pixel off.
+    /// must. Their corners are up to 1/32 pixel off, and with them depths and colours
+    /// everywhere. Of all pictures together, 1 of 1,000 pixels shows another thing and 1
+    /// of 10,000 a foreign one. `worst` is for the caller: it stays below 6 but where a
+    /// surface is seen from its edge, or two lie almost in one plane.
     #[must_use]
     pub fn is_near_with_4_bits(&self) -> bool {
-        self.worst <= 6.0 && self.share(self.foreign) <= 1.0
+        self.share(self.other) <= 1.0 && self.share(self.foreign) <= 0.1
     }
 
     fn values_are_near(&self, most: f64) -> bool {
@@ -213,7 +217,7 @@ mod tests {
         };
         let foreign = found(|shown| another(shown, 0));
         assert_eq!((foreign.other, foreign.foreign), (1, 1));
-        assert!((foreign.worst - 125.0).abs() < 1e-9);
+        assert!((foreign.worst - 1.0).abs() < 1e-9);
         let beside = found(|shown| another(shown, 1));
         assert_eq!((beside.other, beside.foreign), (1, 0));
         let tied = found(|shown| shown.semantic_ids[0] = 2);

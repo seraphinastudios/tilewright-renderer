@@ -1,6 +1,9 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
+// Whole pictures are compared, and nobody wants to read one.
+#![allow(clippy::manual_assert_eq)]
+
 use super::{Frame, Instance, POINT_BYTES, SolidPasses, new_frame, shelf::Shelf};
 use crate::WgpuRenderer;
 use bytemuck::bytes_of;
@@ -406,23 +409,25 @@ fn things_far_away_are_left_out() {
 
 type Change<'a> = &'a dyn Fn(&mut SolidScene);
 
+/// What both say, which is the same.
+fn refused(
+    beside: &mut Beside,
+    solid: SolidScene,
+    resources: Arc<impl ResourceProvider + 'static>,
+) -> String {
+    let [truth, shown] = beside.draw(&alone(solid), resources);
+    let (Err(truth), Err(shown)) = (truth, shown) else {
+        panic!("drawn");
+    };
+    assert_eq!(truth, shown);
+    truth.to_string()
+}
+
 #[test]
 fn what_the_reference_refuses_the_card_refuses_too() {
     let Some(mut beside) = Beside::new() else {
         return;
     };
-    fn refused(
-        beside: &mut Beside,
-        solid: SolidScene,
-        resources: Arc<impl ResourceProvider + 'static>,
-    ) -> String {
-        let [truth, shown] = beside.draw(&alone(solid), resources);
-        let (Err(truth), Err(shown)) = (truth, shown) else {
-            panic!("drawn");
-        };
-        assert_eq!(truth, shown);
-        truth.to_string()
-    }
     let cases: [(Change<'_>, &str); 10] = [
         (&|solid| solid.things[0].pose = 1, "no poses"),
         (&|solid| solid.things[0].body = Some(3), "only a piece"),

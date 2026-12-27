@@ -59,7 +59,7 @@ fn times(a: i32, b: i32) -> vec2<u32> {
   var high = x_high * y_high + (second >> 16u) + (third >> 16u);
   if a < 0 { high -= y; }
   if b < 0 { high -= x; }
-  return vec2(third << 16u | (first & 0xffffu), high);
+  return vec2((third << 16u) | (first & 0xffffu), high);
 }
 
 fn plus(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
@@ -78,7 +78,7 @@ fn along(way: vec3<i32>, place: vec3<i32>) -> vec2<u32> {
 // One way of a turned thing: `way` across the ground, held against its sine and cosine.
 fn turned(one: i32, cosine: i32, other: i32, sine: i32) -> i32 {
   let sum = plus(plus(times(one, cosine), times(other, sine)), vec2(1u << 29u, 0u));
-  return i32(sum.y << 2u | sum.x >> 30u);
+  return i32((sum.y << 2u) | (sum.x >> 30u));
 }
 
 struct Thing {
@@ -92,7 +92,7 @@ struct Thing {
 fn reached(way: vec3<i32>, middle: vec2<u32>, thing: Thing, own: vec3<i32>) -> vec2<u32> {
   let stands = along(way, thing.stands);
   // 16 steps of the world for each.
-  let place = minus(vec2(stands.x << 4u, stands.y << 4u | stands.x >> 28u), middle);
+  let place = minus(vec2(stands.x << 4u, (stands.y << 4u) | (stands.x >> 28u)), middle);
   let ways = vec3(
     turned(way.x, thing.turn.y, way.z, thing.turn.x),
     way.y,
@@ -108,8 +108,8 @@ fn corner(thing: Thing, own: vec3<i32>) -> vec4<i32> {
   let y = reached(frame.down.xyz, vec2(frame.middle_low.y, frame.middle_high.y), thing, own);
   let z = reached(frame.nearer.xyz, vec2(frame.middle_low.z, frame.middle_high.z), thing, own);
   return vec4(
-    i32(x.y << 4u | x.x >> 28u),
-    i32(y.y << 4u | y.x >> 28u),
+    i32((x.y << 4u) | (x.x >> 28u)),
+    i32((y.y << 4u) | (y.x >> 28u)),
     i32(z.y),
     i32(z.x >> 24u),
   );
@@ -150,7 +150,7 @@ fn vertex_model(in: ModelIn, @builtin(vertex_index) number: u32) -> Out {
   let turn = vec2<f32>(in.turn) / 1073741824.0;
   var out: Out;
   out.at = in_picture(corner(Thing(in.stands, in.turn), vec3<i32>(point.xyz)));
-  out.place = vec2<f32>(in.texture * (flags >> 16u & 255u)) / 65536.0;
+  out.place = vec2<f32>(in.texture * ((flags >> 16u) & 255u)) / 65536.0;
   out.shade = in.shade.z;
   out.facing = vec3(
     facing.x * turn.y - facing.z * turn.x,
@@ -255,7 +255,7 @@ fn soft(at: vec2<f32>, size: i32, repeats: bool) -> vec4<f32> {
 // `right` and `down` are how many texels further the next pixel and the next row are.
 fn read(at: vec2<f32>, right: vec2<f32>, down: vec2<f32>, flags: u32) -> vec4<f32> {
   let repeats = (flags & REPEATS) != 0u;
-  let sizes = i32(flags >> 8u & 255u);
+  let sizes = i32((flags >> 8u) & 255u);
   let across = right.x * right.x + down.x * down.x;
   let along = right.y * right.y + down.y * down.y;
   let both = right.x * right.y + down.x * down.y;
@@ -324,5 +324,5 @@ fn fragment_planes(in: Out, @builtin(front_facing) front: bool) -> @location(0) 
   let facing = in.facing / max(size, 1e-20) * select(127.0, -127.0, behind);
   let bytes = vec3<u32>(vec3<i32>(round(select(vec3(0.0), facing, size > 0.0))) & vec3(255));
   let depth = u32(round(in.at.z * 16777216.0));
-  return vec4(in.id_flags.x, depth, bytes.x | bytes.y << 8u | bytes.z << 16u, 0u);
+  return vec4(in.id_flags.x, depth, bytes.x | (bytes.y << 8u) | (bytes.z << 16u), 0u);
 }

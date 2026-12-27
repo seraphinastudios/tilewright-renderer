@@ -194,6 +194,7 @@ impl SolidPicture {
 
     /// Its sizes, the whole picture first: width, height and texels, row by row. They
     /// are the levels of a texture on a graphics card.
+    #[must_use]
     pub fn sizes(&self) -> impl ExactSizeIterator<Item = (u32, u32, &[[u8; 4]])> {
         self.sizes
             .iter()

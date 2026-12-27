@@ -216,8 +216,7 @@ mod tests {
             dice % below
         };
         for _ in 0..2_000 {
-            let models: std::collections::BTreeSet<_> =
-                (0..1 + next(12)).map(|_| next(60)).collect();
+            let models: std::collections::BTreeSet<_> = (0..=next(12)).map(|_| next(60)).collect();
             // Each model always has the same number of points, of up to 8 blocks.
             let points = |model: u64| u32::try_from(1 + model * 53 % 512).unwrap();
             let needed: Vec<_> = models.iter().map(|at| (key(*at), points(*at))).collect();

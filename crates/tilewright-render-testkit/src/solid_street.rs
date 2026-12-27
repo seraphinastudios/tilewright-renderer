@@ -443,7 +443,9 @@ mod tests {
             solid.camera.middle = person;
             render(&street, solid)
         };
-        assert!(near(0).semantic_ids.contains(&280));
-        assert!(near(0) != near(9));
+        let (now, later) = (near(0).semantic_ids, near(9).semantic_ids);
+        assert!(now.contains(&280));
+        let changed = now.iter().zip(&later);
+        assert!(changed.filter(|(one, other)| one != other).count() > 20);
     }
 }
