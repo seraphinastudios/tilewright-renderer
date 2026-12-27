@@ -100,8 +100,9 @@ impl SceneBundle {
 mod tests {
     use super::*;
     use crate::{
-        Bloom, Digest256, LightField, Particle, ParticleRun, ParticleShape, ParticleTexture,
-        QuadLight, QuadRelief, ResourceId, Sampling, SceneTables, SemanticId, Sprite, Viewport,
+        Bloom, Digest256, EdgeLine, LightField, LinePlace, Particle, ParticleRun, ParticleShape,
+        ParticleTexture, QuadLight, QuadRelief, ResourceId, Reveal, Sampling, SceneTables,
+        SemanticId, Sprite, Viewport,
     };
 
     fn quad(semantic_id: u32, texture: u64, layer: Layer) -> Quad {
@@ -210,6 +211,49 @@ mod tests {
         };
         assert_eq!(bare, before);
         assert_eq!(before.clone().with_overlay([], limits), Ok(before));
+    }
+
+    #[test]
+    fn an_overlay_keeps_the_lines_of_the_world() {
+        let line = EdgeLine {
+            color: [1.0; 4],
+            inner: [0.0, 0.0, 0.0, 1.0],
+            step_uv: [0.125; 2],
+            light: 0.5,
+        };
+        let copy = |line| Quad {
+            reveal: Reveal::Copy,
+            pickable: false,
+            line: LinePlace::new(line),
+            ..quad(2, 1, Layer::World)
+        };
+        let limits = SceneLimits::default();
+        let scene = |quads: &[Quad]| {
+            let tables = SceneTables {
+                lines: vec![EdgeLine { light: 0.0, ..line }, line],
+                ..SceneTables::default()
+            };
+            let viewport = full().viewport();
+            let quads = quads.iter().copied();
+            SceneBundle::from_tables(1, 0, viewport, [0.0; 4], tables, quads, limits).unwrap()
+        };
+        let sign = quad(7, 2, Layer::Interface);
+        let over = scene(&[copy(1)]).with_overlay([sign], limits).unwrap();
+        assert_eq!(over, scene(&[copy(1), sign]));
+        assert_eq!(over.line_of(&over.quads()[0]), Some(&line));
+        // The interface has no copies, so it has no lines, wherever they point.
+        for place in [1, 2] {
+            for reveal in [Reveal::None, Reveal::Copy] {
+                let lined = Quad {
+                    reveal,
+                    pickable: false,
+                    line: LinePlace::new(place),
+                    ..sign
+                };
+                let refused = scene(&[copy(1)]).with_overlay([lined], limits);
+                assert_eq!(refused, Err(Error::InvalidValue), "{place} {reveal:?}");
+            }
+        }
     }
 
     #[test]
