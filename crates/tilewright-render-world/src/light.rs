@@ -2357,23 +2357,14 @@ struct Changes {
     squares: Vec<Vec<TileBits>>,
 }
 
-/// Whether anything of a field can be in one made from others of these: not on squares
-/// that are not whole, on the edge of a field that does not begin with one, nor if it
-/// was made in other ways.
+/// Whether a field is made from these in the same ways as one from others, so that a
+/// tile has the same light in both if nothing changed there.
 #[allow(clippy::float_cmp)]
 fn alike(inputs: &Inputs, last: &Inputs) -> bool {
-    let whole = |inputs: &Inputs| {
-        let sides = [0, 1].map(|axis| {
-            inputs.origin[axis].rem_euclid(FIELD_STEP) == 0
-                && i64::from(inputs.size[axis]) % FIELD_STEP == 0
-        });
-        sides == [true; 2]
-    };
-    whole(inputs)
-        && whole(last)
-        && last.lighting == inputs.lighting
+    last.lighting == inputs.lighting
         && last.front == inputs.front
         && last.fog_style == inputs.fog_style
+        && last.sky.is_some() == inputs.sky.is_some()
 }
 
 impl Changes {
@@ -2484,11 +2475,9 @@ fn field(
     (sky, sky_changes): (&[SkyLevel], &SkyChanges),
 ) -> Result<LightField, tilewright_scene::Error> {
     let earlier = last.map(|(last, _)| last);
-    let last = last.filter(|(last, _)| {
-        last.sky.is_some() == inputs.sky.is_some() && !sky_changes.all && alike(inputs, last)
-    });
+    let like = earlier.filter(|last| !sky_changes.all && alike(inputs, last));
     let mut changes = Changes::new(&inputs.shown);
-    if let Some((last, _)) = last {
+    if let Some(last) = like {
         changes.fields(inputs, last);
         for ((level, x, y), tiles) in &sky_changes.tiles {
             changes.square(*level, [*x, *y], *tiles);
@@ -2522,6 +2511,7 @@ fn field(
                 }
                 let before = last.and_then(|last| shown_before(inputs, last, *level, part, square));
                 let (showed, before) = before.map_or((0, None), |(tiles, light)| (tiles, light));
+                let showed = if like.is_some() { showed } else { 0 };
                 let stale = shows & (changed | !showed);
                 let into = &mut squares[layer * across * down + place];
                 if stale == 0 && showed == shows {

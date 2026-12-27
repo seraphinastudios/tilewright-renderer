@@ -1056,6 +1056,7 @@ fn a_field_that_begins_within_a_square_is_that_of_a_fresh_view() {
     let mut world = world(&mut view, first);
     let mut camera = view.camera;
     let mut within = 0;
+    let mut last: Option<Arc<LightField>> = None;
     for step in 0..24_i64 {
         let mut update = WorldUpdate::default();
         // At the edge, where a step hides a part of its shadow or shows it.
@@ -1065,8 +1066,14 @@ fn a_field_that_begins_within_a_square_is_that_of_a_fresh_view() {
         let kept = world.frame(update, camera, 0).unwrap();
         let fresh = scene(&world.view());
         assert!(kept.light() == fresh.light(), "step {step}");
-        let place = kept.light().unwrap().place();
-        within += u32::from(place.iter().any(|side| side.rem_euclid(4) != 0));
+        let light = kept.light().unwrap();
+        within += u32::from(light.place().iter().any(|side| side.rem_euclid(4) != 0));
+        // Such a field shares its squares with the last one as any other does.
+        if let Some(last) = &last {
+            let [all, same] = shared(light, last);
+            assert!(same * 4 > all * 3, "step {step}: {same} of {all}");
+        }
+        last = Some(Arc::clone(light));
     }
     assert!(within > 12, "{within}");
     // The first tile of a square goes out of sight while the field begins with
@@ -1093,6 +1100,47 @@ fn a_field_that_begins_within_a_square_is_that_of_a_fresh_view() {
         let kept = world.frame(update, camera, 0).unwrap();
         assert_eq!(kept.light().unwrap().place()[0], first);
         assert!(kept.light() == scene(&world.view()).light(), "at {x}");
+    }
+}
+
+/// The sun leaves nothing behind, nor does other light everywhere.
+#[test]
+fn light_without_a_sky_or_with_other_lighting_is_that_of_a_fresh_view() {
+    changed(town(2), |_| {}, |update| update.sky = Some(None));
+    let view = town(2);
+    let mut lighting = view.lighting.unwrap();
+    lighting.ambient = [0.5, 0.2, 0.3];
+    changed(
+        view,
+        |_| {},
+        |update| update.lighting = Some(Some(lighting)),
+    );
+}
+
+/// A chimney takes the light of its sides towards the viewer, which are others in
+/// another projection: here more ambient light reaches its east than its south.
+#[test]
+fn solid_tiles_in_another_projection_are_those_of_a_fresh_view() {
+    let mut view = town(2);
+    // All of the sky's light is made anew then.
+    view.sky = None;
+    view.lighting.as_mut().unwrap().ambient = [1.0; 3];
+    let mut first = look(&mut view, Town::default(), [48.5, 46.5], true);
+    let mut ambient = AmbientField::clone(&view.ambient[&0]);
+    ambient.tiles = tiles(ambient.origin, |[x, _]| {
+        [[250, 170, 90][x.rem_euclid(3) as usize]; 3]
+    });
+    first.ambient.insert(0, Some(Arc::new(ambient)));
+    let mut world = world(&mut view, first);
+    let mut camera = view.camera;
+    let isometric = Projection::Isometric {
+        tile_width: 32,
+        tile_height: 16,
+    };
+    for projection in [isometric, camera.projection] {
+        camera.projection = projection;
+        let kept = world.frame(WorldUpdate::default(), camera, 0).unwrap();
+        assert_eq!(kept.light(), scene(&world.view()).light());
     }
 }
 
@@ -1131,6 +1179,32 @@ fn a_step_shares_nearly_all_light_with_the_last_field() {
     let mut update = WorldUpdate::default();
     let black = Light::new(camera.center, 4.0, [0.0; 3]);
     update.lights.insert(500, Some(black));
+    WRITTEN.set(0);
+    let scene = world.frame(update, camera, 0).unwrap();
+    assert!(WRITTEN.get() > 0);
+    let last = {
+        let light = scene.light().unwrap();
+        let [all, same] = shared(light, &last);
+        assert_eq!(all, same);
+        Arc::clone(light)
+    };
+
+    // So are they if all light is made in another way that shows nowhere: here fog gets
+    // another style, but all tiles are visible.
+    let mut fog = FogField::clone(&world.view().fog[&0]);
+    fog.tiles.fill(Visibility::Visible);
+    let mut update = WorldUpdate::default();
+    update.fog.insert(0, Some(Arc::new(fog)));
+    let scene = world.frame(update, camera, 0).unwrap();
+    assert_ne!(scene.light().unwrap(), &last);
+    let last = Arc::clone(scene.light().unwrap());
+    let update = WorldUpdate {
+        fog_style: Some(FogStyle {
+            tint: [0.2; 3],
+            grayscale: 0.9,
+        }),
+        ..WorldUpdate::default()
+    };
     WRITTEN.set(0);
     let scene = world.frame(update, camera, 0).unwrap();
     assert!(WRITTEN.get() > 0);
