@@ -186,6 +186,123 @@
       "notice": "Original procedural fixture generated from constants; no game or third-party art."
     },
     {
+      "name": "cover-roof-red-tiles",
+      "resource_id": 501,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "e893e1a853706c6428319370c1b843e5e40b65ccd12b77b976c5b23d63c3f518",
+      "source": "tilewright-render-testkit src/cover.rs tiled",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Red roof tiles in rows of 8 texels, each row half a tile on, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-roof-grey-tiles",
+      "resource_id": 502,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "f30dbf122bc2c2df98c6af1c478ad7ece1a83fef19861d681bbb02e9337e9a4e",
+      "source": "tilewright-render-testkit src/cover.rs tiled",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "The same rows of tiles in grey.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-roof-brown-tiles",
+      "resource_id": 503,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "c0aa3fba6b189788f8b11a56cb92dd0813590eb322af4028d3bffd76c19a222f",
+      "source": "tilewright-render-testkit src/cover.rs tiled",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "The same rows of tiles in brown.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-roof-shingles",
+      "resource_id": 504,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "77da547d2dfbf0bdae8aa18afcd9afa082ea19c5d50c45ae1e24b82c4ee84939",
+      "source": "tilewright-render-testkit src/cover.rs shingled",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Rows of wooden shingles of uneven width and length, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-roof-straw",
+      "resource_id": 505,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "f81f54fce4623d3eda70df79e534b1b92644dcf46a3b903a4cd37d85b8300244",
+      "source": "tilewright-render-testkit src/cover.rs thatched",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Straw in soft rows of 16 texels with ragged ends, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-blocks",
+      "resource_id": 506,
+      "revision": 1,
+      "width": 48,
+      "height": 32,
+      "sha256": "46acbb86f64624e79fbccfdf3a56ef68962cd91dffd6ad25b49d89beec3d6af4",
+      "source": "tilewright-render-testkit src/cover.rs blocks",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "Stone blocks of 12 x 8 texels in a running bond with dark joints, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-paving",
+      "resource_id": 507,
+      "revision": 1,
+      "width": 48,
+      "height": 23,
+      "sha256": "e88b3e9a704c8fb53d3d3a1bd1b951a6ba117bdf68a37454c61c0c2503db613e",
+      "source": "tilewright-render-testkit src/cover.rs ground",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "A tile of ground of rows of slabs with dark joints, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-sand",
+      "resource_id": 508,
+      "revision": 1,
+      "width": 48,
+      "height": 23,
+      "sha256": "32bba14cd5820a0cbc5664c6e2aa6eff84d9caab4be8b1f15e708ec7134517e0",
+      "source": "tilewright-render-testkit src/cover.rs ground",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "A tile of sandy ground, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
+      "name": "cover-grass",
+      "resource_id": 509,
+      "revision": 1,
+      "width": 48,
+      "height": 23,
+      "sha256": "be1ddebdc16d4f9e1cb25a1c1fb37ea02991fb27bd5209e23d7b1b3df613fdf7",
+      "source": "tilewright-render-testkit src/cover.rs ground",
+      "author": "Seraphina Studios",
+      "license": "MIT",
+      "transformation": "A tile of grass with darker blades, computed per texel.",
+      "notice": "Original procedural fixture generated from constants; no game or third-party art."
+    },
+    {
       "name": "ui-roboto-mono-atlas",
       "resource_id": 301,
       "revision": 1,
@@ -893,6 +1010,28 @@
         "semantic_u32le": "95dab34cc9daa914b4ea415bbcf094538e61c87bfdcc5b57df367b2b4b6de443",
         "depth_i16le": "08ed66ce9a7364cd03c5f564232ef5266676aea9d7476c9c01cf8f62bd88c4e7",
         "coverage_u8": "05a86ed90437ff7f13cbcc6020cc65aa220d944d0a01c92bb94d987b931f6041"
+      }
+    },
+    {
+      "name": "world-cover",
+      "width": 400,
+      "height": 288,
+      "clock_millis": 700,
+      "maximum_rgba_channel_difference": 1,
+      "performance": {
+        "maximum_cpu_micros": 4000000,
+        "quad_count": 174,
+        "resource_requests": 7,
+        "uploaded_bytes": 42432,
+        "vertex_count": 1044,
+        "vertex_allocation_bytes": 141984,
+        "target_allocation_bytes": 1267200
+      },
+      "digests": {
+        "rgba8": "ed665688451647949296e725be2730964a515f4aa1c8d3a1895c26874c3650d0",
+        "semantic_u32le": "5cb87063b02c9df1e413241cc03cd69f4d628ac11cac42bed5f9f897169d1bbc",
+        "depth_i16le": "2a589ae1f2fa2a6328223ff195a29c9244bec633dca49139f6f231e1d79c0eb2",
+        "coverage_u8": "232b3c7c123b8981abf423a8b3b87bf44264694b88002b5402f18d29601dba47"
       }
     },
     {

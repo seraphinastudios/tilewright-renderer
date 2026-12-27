@@ -5,8 +5,9 @@ use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, time::Instant};
 use tilewright_render_api::{RenderRequest, Renderer};
 use tilewright_render_testkit::{
-    ATLAS_ID, RELIEF_ART_ID, RELIEF_MAP_ID, ReferenceRenderer, atlas_digest, atlas_provider,
-    atlas_scene, bloom_world_scene, contact_world_scene, corpus_maximum_rgba_channel_difference,
+    ATLAS_ID, CoverView, RELIEF_ART_ID, RELIEF_MAP_ID, ReferenceRenderer, atlas_digest,
+    atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
+    corpus_maximum_rgba_channel_difference, cover_provider, cover_textures, cover_world_scene,
     dense_scene, effects_world_scene, faces_world_scene, facing_world_scene, fog_world_scene,
     grade_world_scene, hidden_line_world_scene, iso_world_scene, large_art_world_scene,
     levels_world_scene, lit_world_scene, moving_effects_world_scene, offscreen_target,
@@ -30,6 +31,7 @@ enum Resources {
     World,
     Atlas,
     Relief,
+    Cover,
     Ui,
 }
 
@@ -55,6 +57,9 @@ fn resources() -> Vec<(&'static str, u64, u32, u32, Digest256)> {
     resources.push(("relief-art", RELIEF_ART_ID.0, 32, 16, digest(relief_art())));
     let map = relief_map().unwrap_or_default();
     resources.push(("relief-map", RELIEF_MAP_ID.0, 48, 24, digest(map)));
+    for (name, id, [width, height], digest) in cover_textures() {
+        resources.push((name, id.0, width, height, digest));
+    }
     resources.push((
         "ui-roboto-mono-atlas",
         301,
@@ -85,7 +90,7 @@ fn print_resources() {
 type Case = (&'static str, SceneBundle, u64, Resources);
 
 #[allow(clippy::too_many_lines)] // A list.
-fn cases() -> Result<[Case; 33], tilewright_scene::Error> {
+fn cases() -> Result<[Case; 34], tilewright_scene::Error> {
     Ok([
         (
             "overlap-square",
@@ -274,6 +279,12 @@ fn cases() -> Result<[Case; 33], tilewright_scene::Error> {
             Resources::Relief,
         ),
         (
+            "world-cover",
+            cover_world_scene(&CoverView::corpus())?,
+            4_000_000,
+            Resources::Cover,
+        ),
+        (
             "shared-ui-dpi-125",
             shared_ui_scene(400, 240)?,
             400_000,
@@ -306,6 +317,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Resources::World => world_provider()?,
                         Resources::Atlas => atlas_provider()?,
                         Resources::Relief => relief_provider()?,
+                        Resources::Cover => cover_provider()?,
                         Resources::Ui => shared_ui_provider()?,
                     },
                 })?;

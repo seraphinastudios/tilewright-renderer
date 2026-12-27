@@ -67,12 +67,9 @@ EXPORTS = {
     './wasm/*': './wasm/*',
 }
 SOURCE_MAPPING_URL = re.compile(rb'^//# sourceMappingURL=(\S+)\s*$', re.MULTILINE)
-# Exports of the browser tests' hooks (crates/tilewright-render-web,
-# feature `test-hooks`). A shipped bundle never carries them.
-TEST_HOOK_MARKERS = (b'panicForTest', b'panic_for_test', b'test panic at',
-                     b'modelProbeForTest', b'model_probe_for_test',
-                     b'solidProbeForTest', b'solid_probe_for_test',
-                     b'coverProbeForTest', b'cover_probe_for_test')
+# The browser tests' hooks (crates/tilewright-render-web, feature `test-hooks`):
+# all their exports end this way. A shipped bundle never carries them.
+TEST_HOOK_MARKERS = (b'ForTest', b'_for_test', b'test panic at')
 LIFECYCLE_SCRIPTS = ('preinstall', 'install', 'postinstall', 'prepare', 'prepack', 'postpack',
                      'preuninstall', 'uninstall', 'postuninstall', 'dependencies')
 MAX_TARBALL_BYTES = 64 * 1024 * 1024
