@@ -877,13 +877,13 @@ Lighting and weather are not part of this version.
 
 ## Cost and memory
 
-CPU work is O(pixels + quads), GPU vertex generation is O(quads), and GPU
+CPU work is O(pixels + quads), making the quads' records is O(quads), and GPU
 readback is O(pixels). A completed frame owns 11 bytes per pixel across RGBA,
 semantic, depth, and coverage planes. The GPU path additionally owns a color
 target, private depth/stencil target, at most 255 bytes of readback row padding
-per row, and 672 bytes of transient vertices per quad (six 112-byte vertices). In a
-scene with a light field or a quad with relief, every quad takes 144 more for
-light, and each quad with relief another 168: 984 in all.
+per row, and three textures for quads' records. A frame sends 256 bytes per quad, with
+128 more for a quad with relief, in whole rows of 32 KiB; each of the three has room
+for that, rounded up to a power of two of rows.
 Checked arithmetic precedes every size-derived allocation. Offscreen
 targets/readback buffers are reused until resize; immutable textures are reused
 by ID/revision/digest with a hard 4,096-entry cache. A scene's missing textures
@@ -898,14 +898,25 @@ also capped at 256 MiB, and prepared quads share decoded immutable pixels
 instead of cloning them. For a solid world the CPU reference makes copies of
 pictures with all smaller sizes, which do not count towards that: at most four of a
 texture for its models, and one of each different frame of its sprites. The scene
-allows those frames 256 MiB together, before their smaller sizes. The shared vertex
-buffer grows geometrically to the next power of two, capped at the device's largest buffer (larger streams are
-rejected before they are generated), and is reused by offscreen and surface
-presentation until a larger scene is submitted; per-texture nearest/linear bind
+allows those frames 256 MiB together, before their smaller sizes. Per-texture nearest/linear bind
 groups are created only on cache misses, and consecutive quads of one texture
 with the same sampling, the same relief map, or none, and, in a scene with copies,
 the same effect on the marks, such as layered characters drawn from one atlas, share
 a draw call whether they draw the whole texture or different frames.
+
+The records of a scene's quads are in a texture, which the vertex shaders read by
+the number of the vertex (`records.rs`). There are no vertex buffers for quads: on
+WebGL2, wgpu sets every vertex attribute anew whenever the pipeline changes, with
+five calls for each, and Firefox pays for a call twice, in the page and in the
+process that draws. The texture is 2,048 texels wide, holds 128 quads a row, and
+grows to the next power of two of rows, up to the device's largest texture; scenes
+with more are rejected before anything is loaded. Three such textures take turns, so
+that none is written while the graphics card may still read it. They are reused
+until a scene needs a larger one. Bind groups go from what stays longest to what
+changes most, as wgpu binds a group again after any before it changes: first the
+records, the light and what lies on surfaces for the whole frame, then the picture,
+then its relief map. All pipelines for quads share the first group, though most read
+only a part of it, so that none binds it again.
 
 A light field goes into one texture that stays from scene to scene. It has room
 for two more squares of 4 × 4 tiles along each side than the field that it was
@@ -931,12 +942,15 @@ machines without a graphics card too.
 - **Draw calls.** Neighbours of the same art share one as ever. If something can lie on
   any of them, the whole call uses the pipelines for cover, so that a wall and its top
   need no two. A quad without a kind leaves the added work out there. A call without
-  any that stands between two such calls uses them as well: to change the pipeline and
-  the light's binding there and back costs a processor more than the longer shader costs
-  the card. Quads that these pipelines cannot draw, which are glows, spots, water and
-  lines, end the call.
-- **What is sent.** The quads carry their cover in bytes of the light's vertices that
-  were 0. The land is a whole-number texture of 16 bytes a tile with a layer for each
+  any that stands between two such calls uses them as well: to change the pipeline
+  there and back costs a processor more than the longer shader costs the card. Quads
+  that these pipelines cannot draw, which are glows, spots, water and lines, end the
+  call.
+- **What is bound.** The land, the pattern and the numbers are in the frame's group. A
+  frame in which nothing lies binds the smallest there are in their place. The rows are
+  beside the picture.
+- **What is sent.** The quads carry their cover in bytes of their records that are 0
+  without. The land is a whole-number texture of 16 bytes a tile with a layer for each
   of its own, sent when a scene has another `Arc`. The pattern, 128 KiB, is sent once. The
   amounts are 16 bytes, and all that is sent while more falls; the view of the pattern
   is another 16 when the corner moves, and the 15 kinds are 240. Nothing is sent at rest.

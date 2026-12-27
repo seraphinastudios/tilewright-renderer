@@ -106,18 +106,13 @@ use tilewright_scene::{
     TextureRect, Viewport,
 };
 
-/// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
-/// glow colour (4) and glow radius (2) as `f32`, a `u32` of flags, the
-/// texture frame as four `u16`, and physical/UV rectangles as eight `f32`.
-pub const VERTEX_BYTES: u64 = 112;
+/// Bytes the shared WGPU renderer keeps of each quad for a frame: 16 texels of
+/// four numbers of 32 bits.
+pub const QUAD_BYTES: u64 = 256;
 
-/// Bytes of light the shared WGPU vertex layout adds in scenes with light.
-pub const LIGHT_VERTEX_BYTES: u64 = 24;
-
-/// Bytes the shared WGPU vertex layout adds for each corner of a quad with a
-/// relief map: three ways of four `i16` and the map's origin as two `u16`. In
-/// a scene with such a quad, all quads take light bytes too.
-pub const RELIEF_VERTEX_BYTES: u64 = 28;
+/// Bytes it keeps besides of each quad with a relief map: three ways of four
+/// `i16` for each corner, and the map's origin.
+pub const RELIEF_BYTES: u64 = 128;
 /// The decoded textures of one scene, loaded when first asked for.
 pub(crate) struct Images<'a> {
     resources: &'a dyn ResourceProvider,
@@ -450,14 +445,8 @@ impl Renderer for ReferenceRenderer {
         output.metrics.vertex_count = (request.scene.quads().len() as u64) * 6;
         let quads = request.scene.quads();
         let bent = quads.iter().filter(|quad| quad.relief.is_some()).count() as u64;
-        let light_bytes = if request.scene.light().is_some() || bent > 0 {
-            LIGHT_VERTEX_BYTES
-        } else {
-            0
-        };
-        output.metrics.vertex_allocation_bytes = output.metrics.vertex_count
-            * (VERTEX_BYTES + light_bytes)
-            + bent * 6 * RELIEF_VERTEX_BYTES
+        output.metrics.vertex_allocation_bytes = quads.len() as u64 * QUAD_BYTES
+            + bent * RELIEF_BYTES
             + request.scene.particles().len() as u64 * PARTICLE_BYTES;
         output.metrics.target_allocation_bytes = (pixel_count as u64) * 11 + smooth.allocated();
         output.validate()?;

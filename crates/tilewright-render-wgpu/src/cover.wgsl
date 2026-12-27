@@ -7,13 +7,13 @@
 // that no other quad pays for it. Everything but the place on the tile is worked
 // out in whole numbers.
 
-// The rows of the art's frames, packed. A quad's vertices say where its own are.
-@group(0) @binding(2) var cover_rows: texture_2d<u32>;
+// The rows of the art's frames, packed. A quad's record says where its own are.
+@group(1) @binding(2) var cover_rows: texture_2d<u32>;
 // For each tile four numbers: `second`, `place` and `open`, a byte for each corner,
 // and the two areas.
-@group(1) @binding(2) var cover_land: texture_2d_array<u32>;
+@group(0) @binding(3) var cover_land: texture_2d_array<u32>;
 // The patches and the grain.
-@group(1) @binding(3) var cover_pattern: texture_2d<u32>;
+@group(0) @binding(4) var cover_pattern: texture_2d<u32>;
 struct Cover {
     // Two bytes for each area: the least and the most.
     amounts: vec4<u32>,
@@ -24,7 +24,7 @@ struct Cover {
     // `soft` and the way of its joints in the high bytes of the first two.
     kinds: array<vec4<u32>, 15>,
 }
-@group(1) @binding(4) var<uniform> cover: Cover;
+@group(0) @binding(5) var<uniform> cover: Cover;
 
 // Must match tilewright_render_resources::COVER_TILE_STEPS and COVER_DEEP.
 const COVER_TILE_STEPS: u32 = 64u;
@@ -49,33 +49,28 @@ struct CoverVertexOutput {
     @location(9) @interpolate(flat) layer: vec2<u32>,
 };
 
+// The effect amount and greyscale, and where the frame's rows lie: such a quad
+// has no glow, whose radius they take the place of.
+fn cover_tone(loaded: Loaded) -> vec4<f32> {
+    return vec4<f32>(bitcast<vec2<f32>>(loaded.tone.yz), loaded.ways.xy);
+}
+
 @vertex
-fn vertex_cover(
-    @location(0) position: vec3<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) tone: vec2<f32>,
-    @location(4) flags: u32,
-    @location(5) frame: vec4<u32>,
-    @location(6) screen_rect: vec4<f32>,
-    @location(7) uv_rect: vec4<f32>,
-    @location(8) light_at: vec3<f32>,
-    @location(9) light_tiles: vec4<u32>,
-    @location(10) light_layer: vec2<u32>,
-    @location(11) rows: vec2<f32>,
-) -> CoverVertexOutput {
+fn vertex_cover(@builtin(vertex_index) vertex: u32) -> CoverVertexOutput {
+    let loaded = load(vertex);
+    let quad = loaded.quad;
     var output: CoverVertexOutput;
-    output.position = vec4<f32>(position, 1.0);
-    output.color = color;
-    output.uv = vec3<f32>(uv, f32(flags >> 16u) / SHADE_STEPS);
-    output.tone = vec4<f32>(tone, rows);
-    output.flags = flags;
-    output.frame = vec4<f32>(frame);
-    output.screen_rect = screen_rect;
-    output.uv_rect = uv_rect;
-    output.light_at = light_at;
-    output.light_tiles = vec4<f32>(light_tiles);
-    output.layer = light_layer;
+    output.position = position_of(loaded);
+    output.color = numbers(quad);
+    output.uv = vec3<f32>(loaded.place.zw, f32(shade_of(loaded)) / SHADE_STEPS);
+    output.tone = cover_tone(loaded);
+    output.flags = loaded.tone.w;
+    output.frame = vec4<f32>(halves(loaded.areas.xy));
+    output.screen_rect = numbers(quad + 2u);
+    output.uv_rect = numbers(quad + 3u);
+    output.light_at = light_place(loaded);
+    output.light_tiles = vec4<f32>(halves(loaded.areas.zw));
+    output.layer = light_layer(loaded);
     return output;
 }
 
@@ -98,39 +93,24 @@ struct CoverReliefVertexOutput {
 };
 
 @vertex
-fn vertex_cover_relief(
-    @location(0) position: vec3<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) tone: vec2<f32>,
-    @location(4) flags: u32,
-    @location(5) frame: vec4<u32>,
-    @location(6) screen_rect: vec4<f32>,
-    @location(7) uv_rect: vec4<f32>,
-    @location(8) light_at: vec3<f32>,
-    @location(9) light_tiles: vec4<u32>,
-    @location(10) light_layer: vec2<u32>,
-    @location(11) red: vec4<i32>,
-    @location(12) green: vec4<i32>,
-    @location(13) blue: vec4<i32>,
-    @location(14) origin: vec2<u32>,
-    @location(15) rows: vec2<f32>,
-) -> CoverReliefVertexOutput {
+fn vertex_cover_relief(@builtin(vertex_index) vertex: u32) -> CoverReliefVertexOutput {
+    let loaded = load(vertex);
+    let bent = relief_vertex(loaded);
     var output: CoverReliefVertexOutput;
-    output.position = vec4<f32>(position, 1.0);
-    output.color = color;
-    output.uv = vec3<f32>(uv, f32(flags >> 16u) / SHADE_STEPS);
-    output.tone = vec4<f32>(tone, rows);
-    output.flags = flags;
-    output.frame = vec4<f32>(frame);
-    output.screen_rect = screen_rect;
-    output.uv_rect = uv_rect;
-    output.light_at = light_at;
-    output.light_tiles = vec4<f32>(light_tiles);
-    output.layer = vec4<u32>(light_layer, origin);
-    output.red = vec4<f32>(red) / WAY_STEPS;
-    output.green = vec4<f32>(green) / WAY_STEPS;
-    output.blue = vec4<f32>(blue) / WAY_STEPS;
+    output.position = bent.position;
+    output.color = bent.color;
+    output.uv = bent.uv;
+    output.tone = cover_tone(loaded);
+    output.flags = bent.flags;
+    output.frame = bent.frame;
+    output.screen_rect = bent.screen_rect;
+    output.uv_rect = bent.uv_rect;
+    output.light_at = bent.light_at;
+    output.light_tiles = bent.light_tiles;
+    output.layer = bent.layer;
+    output.red = bent.red;
+    output.green = bent.green;
+    output.blue = bent.blue;
     return output;
 }
 

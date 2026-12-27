@@ -342,7 +342,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16,
         "vertex_count": 18,
-        "vertex_allocation_bytes": 2016,
+        "vertex_allocation_bytes": 768,
         "target_allocation_bytes": 2816
       },
       "digests": {
@@ -364,7 +364,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16,
         "vertex_count": 18,
-        "vertex_allocation_bytes": 2016,
+        "vertex_allocation_bytes": 768,
         "target_allocation_bytes": 5797
       },
       "digests": {
@@ -386,7 +386,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16,
         "vertex_count": 66,
-        "vertex_allocation_bytes": 7392,
+        "vertex_allocation_bytes": 2816,
         "target_allocation_bytes": 25344
       },
       "digests": {
@@ -408,7 +408,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16,
         "vertex_count": 6144,
-        "vertex_allocation_bytes": 688128,
+        "vertex_allocation_bytes": 262144,
         "target_allocation_bytes": 180224
       },
       "digests": {
@@ -430,7 +430,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 3030,
-        "vertex_allocation_bytes": 339360,
+        "vertex_allocation_bytes": 129280,
         "target_allocation_bytes": 270336
       },
       "digests": {
@@ -452,7 +452,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 5008,
         "vertex_count": 168,
-        "vertex_allocation_bytes": 18816,
+        "vertex_allocation_bytes": 7168,
         "target_allocation_bytes": 67584
       },
       "digests": {
@@ -474,7 +474,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 11392,
         "vertex_count": 366,
-        "vertex_allocation_bytes": 40992,
+        "vertex_allocation_bytes": 15616,
         "target_allocation_bytes": 394240
       },
       "digests": {
@@ -496,7 +496,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 8000,
         "vertex_count": 3468,
-        "vertex_allocation_bytes": 388416,
+        "vertex_allocation_bytes": 147968,
         "target_allocation_bytes": 473088
       },
       "digests": {
@@ -518,7 +518,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 2112,
-        "vertex_allocation_bytes": 236544,
+        "vertex_allocation_bytes": 90112,
         "target_allocation_bytes": 709632
       },
       "digests": {
@@ -540,7 +540,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 2112,
-        "vertex_allocation_bytes": 245760,
+        "vertex_allocation_bytes": 99328,
         "target_allocation_bytes": 709632
       },
       "digests": {
@@ -562,7 +562,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 2112,
-        "vertex_allocation_bytes": 239872,
+        "vertex_allocation_bytes": 93440,
         "target_allocation_bytes": 709632
       },
       "digests": {
@@ -584,7 +584,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 8000,
         "vertex_count": 612,
-        "vertex_allocation_bytes": 68544,
+        "vertex_allocation_bytes": 26112,
         "target_allocation_bytes": 788480
       },
       "digests": {
@@ -606,7 +606,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 606,
-        "vertex_allocation_bytes": 67872,
+        "vertex_allocation_bytes": 25856,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -628,7 +628,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -650,7 +650,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -672,7 +672,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -694,7 +694,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 3054,
-        "vertex_allocation_bytes": 342048,
+        "vertex_allocation_bytes": 130304,
         "target_allocation_bytes": 270336
       },
       "digests": {
@@ -716,7 +716,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 532950
       },
       "digests": {
@@ -738,7 +738,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 3030,
-        "vertex_allocation_bytes": 339360,
+        "vertex_allocation_bytes": 129280,
         "target_allocation_bytes": 270336
       },
       "digests": {
@@ -760,7 +760,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -782,7 +782,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 12416,
         "vertex_count": 474,
-        "vertex_allocation_bytes": 64464,
+        "vertex_allocation_bytes": 20224,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -804,7 +804,7 @@
         "resource_requests": 4,
         "uploaded_bytes": 11792,
         "vertex_count": 3582,
-        "vertex_allocation_bytes": 401184,
+        "vertex_allocation_bytes": 152832,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -826,7 +826,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 11392,
         "vertex_count": 426,
-        "vertex_allocation_bytes": 47712,
+        "vertex_allocation_bytes": 18176,
         "target_allocation_bytes": 394240
       },
       "digests": {
@@ -848,7 +848,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 11392,
         "vertex_count": 414,
-        "vertex_allocation_bytes": 46368,
+        "vertex_allocation_bytes": 17664,
         "target_allocation_bytes": 394240
       },
       "digests": {
@@ -870,7 +870,7 @@
         "resource_requests": 5,
         "uploaded_bytes": 13440,
         "vertex_count": 564,
-        "vertex_allocation_bytes": 76704,
+        "vertex_allocation_bytes": 24064,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -892,7 +892,7 @@
         "resource_requests": 5,
         "uploaded_bytes": 13440,
         "vertex_count": 1560,
-        "vertex_allocation_bytes": 212160,
+        "vertex_allocation_bytes": 66560,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -914,7 +914,7 @@
         "resource_requests": 5,
         "uploaded_bytes": 13440,
         "vertex_count": 1560,
-        "vertex_allocation_bytes": 212160,
+        "vertex_allocation_bytes": 66560,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -936,7 +936,7 @@
         "resource_requests": 5,
         "uploaded_bytes": 317328,
         "vertex_count": 4530,
-        "vertex_allocation_bytes": 507360,
+        "vertex_allocation_bytes": 193280,
         "target_allocation_bytes": 540672
       },
       "digests": {
@@ -958,7 +958,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16384,
         "vertex_count": 204,
-        "vertex_allocation_bytes": 22848,
+        "vertex_allocation_bytes": 8704,
         "target_allocation_bytes": 78848
       },
       "digests": {
@@ -980,7 +980,7 @@
         "resource_requests": 1,
         "uploaded_bytes": 16384,
         "vertex_count": 186,
-        "vertex_allocation_bytes": 29440,
+        "vertex_allocation_bytes": 16544,
         "target_allocation_bytes": 264000
       },
       "digests": {
@@ -1002,7 +1002,7 @@
         "resource_requests": 2,
         "uploaded_bytes": 6656,
         "vertex_count": 60,
-        "vertex_allocation_bytes": 9672,
+        "vertex_allocation_bytes": 3712,
         "target_allocation_bytes": 270336
       },
       "digests": {
@@ -1024,7 +1024,7 @@
         "resource_requests": 7,
         "uploaded_bytes": 42432,
         "vertex_count": 1044,
-        "vertex_allocation_bytes": 141984,
+        "vertex_allocation_bytes": 44544,
         "target_allocation_bytes": 1267200
       },
       "digests": {
@@ -1046,7 +1046,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 525316,
         "vertex_count": 546,
-        "vertex_allocation_bytes": 61152,
+        "vertex_allocation_bytes": 23296,
         "target_allocation_bytes": 1056000
       },
       "digests": {
@@ -1068,7 +1068,7 @@
         "resource_requests": 3,
         "uploaded_bytes": 525316,
         "vertex_count": 546,
-        "vertex_allocation_bytes": 61152,
+        "vertex_allocation_bytes": 23296,
         "target_allocation_bytes": 1520640
       },
       "digests": {
