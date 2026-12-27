@@ -1526,18 +1526,20 @@ fn faced_light_is_that_of_a_fresh_view_on_any_level() {
     }
 }
 
-/// All of it: on the ground, high above it and in front of faces.
+/// All of it that shows: in front of faces, or on the ground and high above it if they
+/// take all light. Nothing else on such a tile is drawn.
 #[test]
 fn a_tile_that_was_never_seen_is_dark_and_as_grey_as_its_fog() {
-    let mut view = with_light(Light::new([5.5, 4.5], 4.0, [1.0; 3]));
+    let mut view = with_light(Light::new([5.5, 6.5], 4.0, [1.0; 3]));
     view.lighting.as_mut().unwrap().steps = 4;
     view.fog_style = crate::FogStyle {
         tint: [0.5; 3],
         grayscale: 0.25,
     };
-    stand(&mut view, [6, 6], vec![side(SOUTH), side(EAST)]);
-    let all = |view: &WorldView| -> Vec<Vec<[u16; 4]>> {
-        let scene = faced(view);
+    // The one in front of it.
+    stand(&mut view, [5, 4], vec![side(SOUTH)]);
+    let all = |view: &WorldView, facing: bool| -> Vec<Vec<[u16; 4]>> {
+        let scene = if facing { faced(view) } else { scene(view) };
         let field = scene.light().unwrap();
         let [width, height] = field.size().map(|side| (side * 4) as usize);
         let origin = field.place();
@@ -1549,8 +1551,8 @@ fn a_tile_that_was_never_seen_is_dark_and_as_grey_as_its_fog() {
         });
         planes.collect()
     };
-    let lit = all(&view);
-    assert_eq!(lit.len(), 4);
+    let lit = [false, true].map(|facing| all(&view, facing));
+    assert_eq!(lit.each_ref().map(Vec::len), [2, 4]);
     view.fog.insert(
         0,
         Arc::new(FogField {
@@ -1561,15 +1563,17 @@ fn a_tile_that_was_never_seen_is_dark_and_as_grey_as_its_fog() {
         }),
     );
     let grey = [0, 0, 0, (0.25 * LIGHT_STEPS).round() as u16];
-    for (plane, (lit, unseen)) in lit.into_iter().zip(all(&view)).enumerate() {
-        assert!(lit.iter().any(|sample| sample[0] > 0), "plane {plane}");
-        let there = |index: usize| {
-            let in_front = |[x, y]: [usize; 2]| y * 4 + x == index;
-            plane < 2 || edge_samples(4).any(|(_, _, into)| in_front(into))
-        };
-        for (index, sample) in unseen.into_iter().enumerate() {
-            let expected = if there(index) { grey } else { [0; 4] };
-            assert_eq!(sample, expected, "plane {plane}, sample {index}");
+    for (facing, lit) in [false, true].into_iter().zip(lit) {
+        for (plane, (lit, unseen)) in lit.into_iter().zip(all(&view, facing)).enumerate() {
+            assert!(lit.iter().any(|sample| sample[0] > 0), "plane {plane}");
+            let there = |index: usize| {
+                let in_front = |[x, y]: [usize; 2]| y * 4 + x == index;
+                !facing || plane > 1 && edge_samples(4).any(|(_, _, into)| in_front(into))
+            };
+            for (index, sample) in unseen.into_iter().enumerate() {
+                let expected = if there(index) { grey } else { [0; 4] };
+                assert_eq!(sample, expected, "plane {plane}, sample {index}");
+            }
         }
     }
 }

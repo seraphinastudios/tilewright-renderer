@@ -12,15 +12,16 @@
 )]
 
 use crate::{
-    AmbientField, Anchor, Cutaway, Flicker, FogField, FogStyle, HeightField, Level, Light,
-    Projection, RetainedWorld, Shadow, Sky, SkyLight, UpdateError, Visibility, Wall, WallField,
-    WorldObject, WorldUpdate, WorldView, compile,
-    light::WRITTEN,
+    AmbientField, Anchor, Cutaway, EmitterSpec, Flicker, FogField, FogStyle, HeightField, Level,
+    Light, PlacedEffect, Projection, RetainedWorld, Shadow, Sky, SkyLight, UpdateError, Visibility,
+    Wall, WallField, WorldObject, WorldUpdate, WorldView, compile,
+    effects_placed_tests::{placed, spot},
+    light::{WHOLE_SQUARES, WRITTEN},
     light_tests::{OPAQUE, changes, dark, flat, scene, side, texture},
     sky::{Area, Marks, TRACED},
 };
-use std::sync::Arc;
-use tilewright_scene::{LightField, SceneLimits, SemanticId};
+use std::{collections::BTreeMap, sync::Arc};
+use tilewright_scene::{LightField, SceneBundle, SceneLimits, SemanticId};
 
 /// Tiles along a side of what the fields show, and by how many they move on.
 const SHOWN: i64 = 48;
@@ -668,6 +669,219 @@ fn land_that_comes_to_be_known_is_that_of_a_fresh_view() {
     for seed in 1..=3 {
         known_at_random(seed, 16);
     }
+}
+
+/// The light of the tiles of a scene's field that any quad shows, by layer and place
+/// in the world: the samples of both planes.
+type Seen = BTreeMap<(u16, [i64; 2]), Vec<[u16; 4]>>;
+
+fn seen(scene: &SceneBundle) -> Seen {
+    let field = scene.light().unwrap();
+    let (steps, first) = (field.steps(), field.place());
+    let mut seen = Seen::new();
+    for light in scene.quads().iter().filter_map(|quad| quad.light) {
+        let [left, top, right, bottom] = light.tiles.map(u32::from);
+        for [x, y] in (top..bottom).flat_map(|y| (left..right).map(move |x| [x, y])) {
+            let place = [i64::from(x) + first[0], i64::from(y) + first[1]];
+            seen.entry((light.level, place)).or_insert_with(|| {
+                let at = (0..2 * steps * steps).map(|index| {
+                    let (raised, index) = (index / (steps * steps), index % (steps * steps));
+                    let at = [x * steps + index % steps, y * steps + index / steps];
+                    field.sample(u32::from(light.level) * 2 + raised, at)
+                });
+                at.collect()
+            });
+        }
+    }
+    seen
+}
+
+/// A town with holes in its ground at all heights, so that tiles come to show and go
+/// within squares that stay: people, things over several tiles, walls with tops and
+/// smoke that move over them, near and far from their own ground.
+fn holes(dice: &mut Dice, seed: u32) -> WorldView {
+    let mut view = town(2 + seed % 3);
+    view.camera.projection = if seed % 4 == 1 {
+        Projection::TopDown { tile_size: 16 }
+    } else {
+        Projection::Isometric {
+            tile_width: 32,
+            tile_height: 16,
+        }
+    };
+    (view.camera.width, view.camera.height) = (300, 220);
+    let lighting = view.lighting.as_mut().unwrap();
+    // Faces with light of their own, or with all of it.
+    (lighting.facing, lighting.fade_height) = (seed.is_multiple_of(2), 32.0);
+    for (id, lamp) in &mut view.lights {
+        lamp.flicker = (id % 3 > 0).then_some(Flicker {
+            depth: 0.5,
+            millis: 90,
+        });
+    }
+    view.objects.retain(|_| dice.roll(3) == 0);
+    view
+}
+
+/// Something that moves about: it shows light on tiles that nothing else may show.
+fn guest(dice: &mut Dice, number: u32, center: [f64; 2]) -> WorldObject {
+    // Often where one was before.
+    let tile = center.map(|side| (side as i64).div_euclid(6) * 6 + dice.roll(8) as i64 - 1);
+    let pixels = if number % 4 == 1 { 64 } else { 16 };
+    let object = WorldObject::new(
+        SemanticId(80_000 + number),
+        tile,
+        3,
+        Anchor::Standing,
+        texture(pixels, pixels),
+    );
+    let level = dice.roll(3) as i16;
+    match number % 4 {
+        // Between two tiles.
+        0 => WorldObject {
+            offset_px: [dice.share() * 16.0, dice.share() * -8.0],
+            ..object
+        },
+        1 => WorldObject {
+            footprint: [0; 2].map(|_: i32| 1 + dice.roll(5) as u16),
+            level,
+            ..object
+        },
+        2 => WorldObject {
+            faces: vec![flat(32.0, true), side(0), side(1)],
+            level,
+            ..object
+        },
+        _ => WorldObject {
+            anchor: Anchor::Ground,
+            level,
+            ..object
+        },
+    }
+}
+
+/// Only tiles that something shows are worked out. Compares their samples with those of
+/// a field that has all tiles of its squares, and each kept frame with a fresh view,
+/// while anything changes, with the camera at rest, on its way and far off at once.
+#[allow(clippy::too_many_lines)] // One thing that may happen after another.
+fn only_what_shows(seed: u32) -> [usize; 3] {
+    let mut dice = Dice(u64::from(seed) * 0x2545_f491);
+    let mut view = holes(&mut dice, seed);
+    let mut center = [48.5, 46.5];
+    let first = look(&mut view, Town::default(), center, true);
+    let mut world = world(&mut view, first);
+    let mut camera = view.camera;
+    let mut last = Seen::new();
+    // Tiles that came to show while the camera was at rest, all that did and had
+    // shown before with other light, and lit ones that were left out.
+    let mut counts = [0; 3];
+    let mut past = Seen::new();
+    for step in 0..40_u64 {
+        let mut update = WorldUpdate::default();
+        for _ in 0..dice.roll(3) {
+            chance(&mut dice, &mut world.view(), &mut update);
+        }
+        for _ in 0..=dice.roll(6) {
+            let number = dice.roll(24) as u32;
+            let guest = guest(&mut dice, number, center);
+            if dice.roll(4) == 0 {
+                update.remove(guest.semantic_id);
+            } else {
+                update.put(guest);
+            }
+        }
+        if dice.roll(3) == 0 {
+            let smoke = EmitterSpec {
+                lit: true,
+                ..spot(6.0)
+            };
+            let tile = center.map(|side| side + f64::from(dice.share()) * 12.0 - 6.0);
+            let smoke = PlacedEffect {
+                level: dice.roll(3) as i16,
+                ..placed(smoke, tile, f64::from(dice.share()) * 40.0)
+            };
+            let there = dice.roll(4) > 0;
+            let id = dice.roll(4) as u32;
+            update.effects.insert(id, there.then(|| Arc::new(smoke)));
+        }
+        let rests = dice.roll(3) > 0;
+        if !rests {
+            let far = [0.3, 1.0, 1.0, 12.0][dice.roll(4) as usize];
+            for side in &mut center {
+                *side = (*side + (dice.roll(3) as f64 - 1.0) * far).clamp(36.5, 60.5);
+            }
+            camera.center = center;
+        }
+        if dice.roll(2) == 0 {
+            let own = Light {
+                height: 12.0,
+                softness: 0.3,
+                ..Light::new(
+                    center.map(|side| side + f64::from(dice.share())),
+                    4.0,
+                    [0.9, 0.8, 0.6],
+                )
+            };
+            update.lights.insert(1, Some(own));
+        }
+        let at = format!("seed {seed}, step {step}");
+        let kept = world.frame(update, camera, step * 40).unwrap();
+        let fresh = scene(&world.view());
+        assert!(kept.light() == fresh.light(), "{at}");
+        assert!(kept.quads() == fresh.quads(), "{at}");
+        WHOLE_SQUARES.set(true);
+        let whole = scene(&world.view());
+        WHOLE_SQUARES.set(false);
+        assert!(kept.quads() == whole.quads(), "{at}");
+        assert!(kept.particles() == whole.particles(), "{at}");
+        let now = seen(&kept);
+        assert!(now == seen(&whole), "{at}");
+        // All others are dark, but for those of particles, which are no quads.
+        let [some, all] = [&kept, &whole].map(|scene| {
+            let samples = scene.light().unwrap().samples();
+            samples.iter().filter(|sample| **sample != [0; 4]).count()
+        });
+        let shown = now.values().flatten();
+        let expected = shown.filter(|sample| **sample != [0; 4]).count();
+        let steps = kept.light().unwrap().steps() as usize;
+        let most = expected + kept.particles().len() * 2 * steps * steps;
+        assert!((expected..=most).contains(&some), "{at}");
+        counts[2] += all - some;
+        for (tile, light) in &now {
+            if !last.contains_key(tile) {
+                counts[0] += usize::from(rests);
+                counts[1] += usize::from(past.get(tile).is_some_and(|past| past != light));
+            }
+            past.insert(*tile, light.clone());
+        }
+        last = now;
+    }
+    counts
+}
+
+/// The same for some seeds, and enough of all that matters.
+fn only_what_shows_at_random(seeds: std::ops::Range<u32>) {
+    let mut counts = [0; 3];
+    for seed in seeds {
+        for (sum, count) in counts.iter_mut().zip(only_what_shows(seed)) {
+            *sum += count;
+        }
+    }
+    assert!(
+        counts[0] > 500 && counts[1] > 200 && counts[2] > 100_000,
+        "{counts:?}"
+    );
+}
+
+// Two tests, so they can run side by side.
+#[test]
+fn only_tiles_that_show_have_light_and_it_is_as_if_all_had() {
+    only_what_shows_at_random(1..4);
+}
+
+#[test]
+fn only_tiles_that_show_have_light_in_other_towns_too() {
+    only_what_shows_at_random(4..7);
 }
 
 /// How many squares with light a field has, and how many of them it shares with

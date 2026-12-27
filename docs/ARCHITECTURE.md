@@ -445,9 +445,13 @@ between pixels has its quads made for that frame alone.
     any with its last field, bit for bit what a fresh view gives. Tiles that
     fog shows as never seen are dark whatever light they get, so lamps do not
     look for ways there until they are seen. Light is only worked out
-    for the squares of 4 × 4 tiles that a quad takes light from: an isometric
+    for the tiles that a quad takes light from, and that of the ground, of
+    faces and of wall tops each only where one takes it: an isometric
     view shows about half the tiles of its rectangle, and upper levels mostly
-    a few roofs. The field has no other squares: light there is 0. A view
+    a few roofs. Light is 0 on all other tiles, and the field has no squares
+    without any that show. A tile that comes to show, with the camera or under
+    somebody who steps on it, is written in that same frame, and is dark
+    again once nothing shows it. The sky's light goes by whole squares. A view
     too wide for its samples uses fewer a tile, and past that lights only the
     tiles around the camera, giving the rest the light of the nearest edge. It
     holds at most 1,024 lights, of radius 32 or less, that reach 2,097,152
