@@ -40,6 +40,16 @@ export TILEWRIGHT_UNICODE_FONT_ROOT="${repository}/assets/unicode"
 test "$(rustc --version | cut -d' ' -f2)" = 1.97.1
 
 validate_native() {
+  # The tests draw many pictures on the processor. Without optimisation they
+  # took over half an hour; this much makes them many times faster for a
+  # slightly slower build. `test` inherits it from `dev`, so the tests and
+  # `cargo run` share one build. Debug assertions and overflow checks stay on,
+  # written out to keep them so. Set here and not in Cargo.toml, where any
+  # change needs a new version of the crates.
+  local -x CARGO_PROFILE_DEV_OPT_LEVEL=1
+  local -x CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=true
+  local -x CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true
+
   python3 -m unittest tools.test_crate_release tools.test_web_package
   python3 tools/web_package.py check-source
   python3 tools/crate_prepare.py check-version --base "${CRATE_RELEASE_BASE:-$(git rev-parse HEAD)}"
