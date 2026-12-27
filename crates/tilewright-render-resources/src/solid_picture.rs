@@ -4,8 +4,8 @@
 //! Reads pictures that lie on surfaces in space. A pixel covers a slanted spot
 //! of a picture, which this works out from the surface and the camera.
 
-use crate::Texels;
-use tilewright_scene::{READING_STEPS, SolidReading};
+use crate::{Error, Texels};
+use tilewright_scene::{READING_STEPS, SolidReading, TextureRect};
 
 /// From where between two sizes on a crisp pixel takes the smaller one. The even
 /// middle is the square root of 2, but tiles that are 48 pixels wide with 48 texels
@@ -135,11 +135,40 @@ impl SolidPicture {
             let alpha = if cut_out { texel[3] } else { u8::MAX };
             [texel[0], texel[1], texel[2], alpha]
         });
-        let mut sizes = vec![Size {
+        let whole = Size {
             width: image.width(),
             height: image.height(),
             texels: texels.collect(),
-        }];
+        };
+        Self::with_sizes(whole, repeats)
+    }
+
+    /// One frame of a texture, as if it were a picture of its own: its alpha
+    /// counts and it does not repeat.
+    ///
+    /// # Errors
+    /// Returns [`Error::FrameOutOfBounds`] when the frame does not lie inside it.
+    pub fn of_frame(image: &impl Texels, frame: TextureRect) -> Result<Self, Error> {
+        if !frame.fits(image.width(), image.height()) {
+            return Err(Error::FrameOutOfBounds);
+        }
+        let row = image.width() as usize * 4;
+        let [first, end] = [frame.x, frame.x + frame.width].map(|x| x as usize * 4);
+        let texels = (image.pixels().chunks_exact(row))
+            .skip(frame.y as usize)
+            .take(frame.height as usize)
+            .flat_map(|row| row[first..end].chunks_exact(4))
+            .map(|texel| [texel[0], texel[1], texel[2], texel[3]]);
+        let whole = Size {
+            width: frame.width,
+            height: frame.height,
+            texels: texels.collect(),
+        };
+        Ok(Self::with_sizes(whole, false))
+    }
+
+    fn with_sizes(whole: Size, repeats: bool) -> Self {
+        let mut sizes = vec![whole];
         while let Some(last) = sizes.last()
             && (last.width > 1 || last.height > 1)
         {
