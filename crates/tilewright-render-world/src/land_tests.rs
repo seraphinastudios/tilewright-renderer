@@ -511,8 +511,8 @@ fn check(view: &WorldView, scene: &SceneBundle) -> [usize; 2] {
         let tiles = [0, 1].map(|axis| u32::from(light.tiles[axis] - light.cover.back()[axis]));
         let at = [0, 1].map(|axis| i64::from(tiles[axis]) + field.place()[axis]);
         assert_eq!(at, object.tile);
-        if seen.insert((object.level, own as u8, object.tile)) {
-            let layer = u32::from(light.cover.layer());
+        let layer = u32::from(light.cover.layer());
+        if seen.insert((object.level, own as u8, layer, object.tile)) {
             let mut wanted = plain(view, object.level, own, object.tile);
             let found = cover.land.tile(layer, tiles);
             // Nothing says anything of a square on which nothing can lie.
@@ -1130,6 +1130,74 @@ fn ground_past_the_light_is_bare() {
         count[usize::from(within)] += 1;
     }
     assert!(count.iter().all(|count| *count > 3), "{count:?}");
+}
+
+/// There a sill is bare too if its own tile is past the edge, though the one in
+/// front of it is not.
+#[test]
+fn sills_past_the_light_are_bare() {
+    let mut view = snowed(false).0.view();
+    view.camera = camera(ISOMETRIC, [0, 0]);
+    view.camera.zoom = 0.125;
+    (view.camera.width, view.camera.height) = (3_000, 1_500);
+    let sill = |x| {
+        let wall = wall_of(WallSide::Joined, window());
+        let mut object = built(ISOMETRIC, [x, 0], wall, Some(0));
+        object
+            .faces
+            .retain(|face| face.normals[0][2] > 0.0 && !face.wall_top);
+        object
+    };
+    view.objects = (-600..600)
+        .map(sill)
+        .zip(1..)
+        .map(|(object, id)| WorldObject {
+            semantic_id: SemanticId(id),
+            ..object
+        })
+        .collect();
+    let area = rect([-600, -1], 1_200, 3);
+    let land = field(area, |_| Some(LandTile::default()));
+    view.fog.clear();
+    view.land = BTreeMap::from([(0, Arc::new(land))]);
+    let scene = compile(&view, SceneLimits::default()).unwrap();
+    let field = scene.light().unwrap();
+    let first = field.place()[0];
+    let end = first + i64::from(field.size()[0]);
+    let mut count = [0; 2];
+    for quad in scene.quads() {
+        let x = view.objects[quad.semantic_id.0 as usize - 1].tile[0];
+        let within = (first..end - 1).contains(&x);
+        let kind = quad.light.unwrap().cover.kind();
+        assert_eq!(kind.is_some(), within, "{x} of {first} to {end}");
+        count[usize::from(within)] += 1;
+    }
+    assert!(count.iter().all(|count| *count > 20), "{count:?}");
+}
+
+/// Layers for tops come and go with the walls, though the land stays.
+#[test]
+fn land_follows_the_tops_that_show() {
+    let (mut world, camera) = snowed(true);
+    let layers = |world: &mut RetainedWorld, kind: Option<u8>| {
+        let mut update = WorldUpdate::default();
+        for object in world.view().objects {
+            if object.faces.iter().any(|face| face.wall_top) {
+                update.put(WorldObject {
+                    cover: kind,
+                    ..object
+                });
+            }
+        }
+        let scene = world.frame(update, camera, 0).unwrap();
+        let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+        assert!(scene == fresh, "{kind:?}");
+        scene.cover().unwrap().land.layers()
+    };
+    for _ in 0..2 {
+        assert_eq!(layers(&mut world, Some(1)), 8);
+        assert_eq!(layers(&mut world, None), 6);
+    }
 }
 
 /// The pattern moves with the ground, pixel by pixel.
