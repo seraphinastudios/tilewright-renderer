@@ -1593,7 +1593,7 @@ impl WgpuRenderer {
                 &self.queue,
                 passes,
                 &cached.view,
-                &added,
+                added,
                 self.limits.maximum_dimension,
             );
         }
