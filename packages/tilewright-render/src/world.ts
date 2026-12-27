@@ -705,8 +705,12 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
       'only a texture takes a pivot here; the frames of an animation have their own',
     );
   }
-  const own = texture && { texture, ...(object.frame && { frame: object.frame }), pivot: object.pivot };
-  const frames: readonly FrameInput[] = animation?.frames ?? (own ? [own] : []);
+  const own = {
+    texture: texture as TextureIdentity,
+    ...(object.frame && { frame: object.frame }),
+    pivot: object.pivot,
+  };
+  const frames: readonly FrameInput[] = picture === undefined ? (animation?.frames ?? [own]) : [];
   if (frames.length > MAXIMUM_FRAMES) {
     throw new TilewrightError('limit-exceeded', `an animation holds at most ${MAXIMUM_FRAMES} frames`);
   }

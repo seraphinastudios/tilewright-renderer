@@ -229,6 +229,19 @@ test('wrong ground pictures are refused before they are staged', () => {
 
 test('a contact shadow has a default size and strength', () => {
   const { world, submit } = subject();
+test('art that is not there is refused before it is staged', () => {
+  const { world } = subject();
+  world.put(tree(1));
+  for (const none of [null, 0, '', Number.NaN]) {
+    for (const art of [{ texture: none }, { texture: undefined, animation: none }]) {
+      assert.throws(() => world.put(tree(2, art)));
+      assert.throws(() => world.update(1, art));
+    }
+  }
+  assert.equal(world.size, 1);
+  assert.equal(world.get(1).texture, texture);
+});
+
   world.put(tree(1, { contact: {} })).put(tree(2)).put(tree(3, { contact: { radius: 0.2, strength: 1 } }));
   const records = submit(0).find(([name]) => name === 'change')[1].slice();
   const size = HEAD + FRAME;
