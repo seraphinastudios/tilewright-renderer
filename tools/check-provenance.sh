@@ -17,9 +17,9 @@ jq -e --slurpfile font crates/tilewright-render-ui/assets/manifest.json '
   and (.provenance | contains("synthetic MIT"))
   and (.failure_cases | length == 5)
   and all(.failure_cases[]; .name != "" and .expected != "" and .owner == "renderer")
-  and (.resources | length == 12)
-  and ([.resources[] | select(.resource_id != 301 and .resource_id != 302)] | length == 10)
-  and ([.resources[] | select(.resource_id != 301 and .resource_id != 302) | .resource_id] | sort == [1,101,102,103,104,105,106,201,401,402])
+  and (.resources | length == 14)
+  and ([.resources[] | select(.resource_id != 301 and .resource_id != 302)] | length == 12)
+  and ([.resources[] | select(.resource_id != 301 and .resource_id != 302) | .resource_id] | sort == [1,101,102,103,104,105,106,107,108,201,401,402])
   and (.resources | map(.name) | length == (unique | length))
   and (.resources | map(.resource_id) | length == (unique | length))
   and all(.resources[] | select(.resource_id != 301 and .resource_id != 302);
