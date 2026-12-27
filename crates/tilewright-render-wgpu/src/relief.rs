@@ -3,111 +3,27 @@
 
 //! What quads with a relief map draw with besides others.
 
-use crate::{LightVertex, Vertex};
-use bytemuck::{Pod, Zeroable};
 use std::sync::{Arc, LazyLock};
-use tilewright_render_resources::packed_way;
-use tilewright_scene::{LightField, Quad, SceneBundle};
+use tilewright_scene::{LightField, SceneBundle};
 
 /// Follows the shared shader in one module.
 pub const SHADER: &str = concat!(include_str!("shader.wgsl"), include_str!("relief.wgsl"));
 
-/// The smallest field there is. The relief pipelines always bind one, so a
-/// scene without light that has relief gets this one; its quads use none.
+/// The smallest field there is. All pipelines bind one, so a scene without light
+/// gets this one; its quads use none.
 static NO_LIGHT: LazyLock<Option<Arc<LightField>>> = LazyLock::new(|| {
     LightField::from_squares([1, 1], 1, 2, [0, 0], vec![None])
         .ok()
         .map(Arc::new)
 });
 
-/// The field a scene draws with, if any.
+/// The field a scene draws with.
 pub fn light_of(scene: &SceneBundle) -> Option<&Arc<LightField>> {
-    scene
-        .light()
-        .or_else(|| NO_LIGHT.as_ref().filter(|_| has_relief(scene)))
+    scene.light().or(NO_LIGHT.as_ref())
 }
 
 pub fn has_relief(scene: &SceneBundle) -> bool {
     !scene.reliefs().is_empty() && scene.quads().iter().any(|quad| quad.relief.is_some())
-}
-
-/// What the vertices of quads with a relief map carry besides [`Vertex`] and
-/// the light's. Other quads have none, so the buffer holds such quads alone,
-/// in the scene's order.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-pub struct ReliefVertex {
-    /// Per colour, as [`packed_way`] stores it.
-    ways: [[i16; 4]; 3],
-    origin: [u16; 2],
-}
-
-impl ReliefVertex {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-        wgpu::vertex_attr_array![11 => Sint16x4, 12 => Sint16x4, 13 => Sint16x4, 14 => Uint16x2];
-}
-
-/// [`Vertex`] as the relief pipelines read it: without the glow, and with the
-/// effect and greyscale in one.
-const ATTRIBUTES: [wgpu::VertexAttribute; 8] = {
-    const fn at(
-        shader_location: u32,
-        format: wgpu::VertexFormat,
-        offset: usize,
-    ) -> wgpu::VertexAttribute {
-        wgpu::VertexAttribute {
-            format,
-            offset: offset as wgpu::BufferAddress,
-            shader_location,
-        }
-    }
-    use std::mem::offset_of;
-    use wgpu::VertexFormat::{Float32x2, Float32x3, Float32x4, Uint16x4, Uint32};
-    [
-        at(0, Float32x3, offset_of!(Vertex, position)),
-        at(1, Float32x4, offset_of!(Vertex, color)),
-        at(2, Float32x2, offset_of!(Vertex, uv)),
-        at(3, Float32x2, offset_of!(Vertex, effect)),
-        at(4, Uint32, offset_of!(Vertex, flags)),
-        at(5, Uint16x4, offset_of!(Vertex, frame)),
-        at(6, Float32x4, offset_of!(Vertex, screen_rect)),
-        at(7, Float32x4, offset_of!(Vertex, uv_rect)),
-    ]
-};
-
-/// The light's vertices as the relief pipelines read them.
-const LIGHT_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![8 => Float32x3, 9 => Uint16x4, 10 => Uint16x2];
-
-/// The vertex buffers of the relief pipelines.
-pub fn layouts() -> [wgpu::VertexBufferLayout<'static>; 3] {
-    const fn layout<V>(
-        attributes: &'static [wgpu::VertexAttribute],
-    ) -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<V>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes,
-        }
-    }
-    [
-        layout::<Vertex>(&ATTRIBUTES),
-        layout::<LightVertex>(&LIGHT_ATTRIBUTES),
-        layout::<ReliefVertex>(&ReliefVertex::ATTRIBUTES),
-    ]
-}
-
-pub fn vertices(scene: &SceneBundle) -> Vec<ReliefVertex> {
-    let bent = |quad: &Quad| {
-        let relief = scene.relief_of(quad)?;
-        // A map's part lies inside a texture, whose sides fit 16 bits.
-        let origin = relief.origin.map(|at| u16::try_from(at).unwrap_or(0));
-        Some([0, 1, 2, 0, 2, 3].map(|corner| ReliefVertex {
-            ways: relief.ways[corner].map(packed_way),
-            origin,
-        }))
-    };
-    scene.quads().iter().filter_map(bent).flatten().collect()
 }
 
 #[cfg(test)]

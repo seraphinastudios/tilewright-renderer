@@ -30,39 +30,34 @@ struct ReliefVertexOutput {
     @location(12) blue: vec4<f32>,
 };
 
+// Four numbers of 16 bits, with their signs.
+fn signed_halves(words: vec2<u32>) -> vec4<f32> {
+    return vec4<f32>(bitcast<vec4<i32>>(halves(words) << vec4<u32>(16u)) >> vec4<u32>(16u));
+}
+
 @vertex
-fn vertex_relief(
-    @location(0) position: vec3<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) tone: vec2<f32>,
-    @location(4) flags: u32,
-    @location(5) frame: vec4<u32>,
-    @location(6) screen_rect: vec4<f32>,
-    @location(7) uv_rect: vec4<f32>,
-    @location(8) light_at: vec3<f32>,
-    @location(9) light_tiles: vec4<u32>,
-    @location(10) light_layer: vec2<u32>,
-    @location(11) red: vec4<i32>,
-    @location(12) green: vec4<i32>,
-    @location(13) blue: vec4<i32>,
-    @location(14) origin: vec2<u32>,
-) -> ReliefVertexOutput {
+fn vertex_relief(@builtin(vertex_index) vertex: u32) -> ReliefVertexOutput {
+    let loaded = load(vertex);
+    let quad = loaded.quad;
+    // The corner's own part of ReliefRecord in records.rs.
+    let relief = loaded.more.y + loaded.corner * 2u;
+    let first = record(relief);
+    let second = record(relief + 1u);
     var output: ReliefVertexOutput;
-    output.position = vec4<f32>(position, 1.0);
-    output.color = color;
-    output.uv = vec3<f32>(uv, f32(flags >> 16u) / SHADE_STEPS);
-    output.tone = tone;
-    output.flags = flags;
-    output.frame = vec4<f32>(frame);
-    output.screen_rect = screen_rect;
-    output.uv_rect = uv_rect;
-    output.light_at = light_at;
-    output.light_tiles = vec4<f32>(light_tiles);
-    output.layer = vec4<u32>(light_layer, origin);
-    output.red = vec4<f32>(red) / WAY_STEPS;
-    output.green = vec4<f32>(green) / WAY_STEPS;
-    output.blue = vec4<f32>(blue) / WAY_STEPS;
+    output.position = position_of(loaded);
+    output.color = numbers(quad);
+    output.uv = vec3<f32>(loaded.place.zw, f32(shade_of(loaded)) / SHADE_STEPS);
+    output.tone = bitcast<vec2<f32>>(loaded.tone.yz);
+    output.flags = loaded.tone.w;
+    output.frame = vec4<f32>(halves(loaded.areas.xy));
+    output.screen_rect = numbers(quad + 2u);
+    output.uv_rect = numbers(quad + 3u);
+    output.light_at = light_place(loaded);
+    output.light_tiles = vec4<f32>(halves(loaded.areas.zw));
+    output.layer = vec4<u32>(light_layer(loaded), second.z & 0xffffu, second.z >> 16u);
+    output.red = signed_halves(first.xy) / WAY_STEPS;
+    output.green = signed_halves(first.zw) / WAY_STEPS;
+    output.blue = signed_halves(second.xy) / WAY_STEPS;
     return output;
 }
 
