@@ -1,23 +1,23 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Where something can lie on a world's ground, such as snow, and how much of it
-//! lies now.
+//! Where something can lie in a world, on its ground, roofs and walls, such as
+//! snow, and how much of it lies now.
 
 use crate::{
     Camera, Error, FogField, MAXIMUM_HEIGHT_FIELD_CELLS, Projector, Visibility, Wall, WallField,
     WorldObject, WorldView,
-    levels::cells_ok,
+    levels::{MAXIMUM_LEVELS, cells_ok},
     light::{solid, storeys},
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{
     COVER_AREAS, COVER_CELL_STEPS, CoverAmount, CoverKind, CoverLand, CoverLook, CoverSquare,
-    CoverTile, LIGHT_SQUARE, LightField, MAXIMUM_COVER_CELL, MAXIMUM_COVER_KINDS, Quad, QuadCover,
-    QuadLight, SceneCover,
+    CoverTile, LIGHT_SQUARE, LightField, MAXIMUM_COVER_CELL, MAXIMUM_COVER_KINDS,
+    MAXIMUM_COVER_LAYERS, Quad, QuadCover, QuadLight, SceneCover,
 };
 
-/// What lies on the ground of a world, such as snow, ash or sand: how much, and
+/// What lies on the ground and the roofs of a world, such as snow, ash or sand: how much, and
 /// how it looks. [`WorldView::land`] says where it can lie, and
 /// [`WorldObject::cover`] on what.
 ///
@@ -30,7 +30,7 @@ use tilewright_scene::{
 pub struct Cover {
     /// How much lies now in each area that [`LandTile::areas`] names.
     pub amounts: [CoverAmount; COVER_AREAS],
-    /// The kinds of ground that [`WorldObject::cover`] names by their place, at
+    /// The kinds of surface that [`WorldObject::cover`] names by their place, at
     /// most [`MAXIMUM_COVER_KINDS`].
     pub kinds: Vec<CoverKind>,
     pub look: CoverLook,
@@ -62,10 +62,12 @@ const TILES: usize = (LIGHT_SQUARE * LIGHT_SQUARE) as usize;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LandTile {
     /// How far the sky reaches the level's own ground, from 0, under a roof, to
-    /// 255. It blends from tile to tile, but not through walls.
+    /// 255. It blends from tile to tile, but not through walls. The top of a wall
+    /// lies as openly as the less open tile beside it.
     pub open: u8,
-    /// The same for what lies above that: further surfaces of the level, such as
-    /// a bridge. It blends whatever walls there are below.
+    /// The same for what lies above that: roofs, which are
+    /// [`WorldObject::overhead`], and further surfaces of the level, such as a
+    /// bridge. It blends whatever walls there are below.
     pub open_above: u8,
     /// The two areas whose amounts mix here, below 8.
     pub areas: [u8; 2],
@@ -329,14 +331,42 @@ struct Last {
     land: Arc<CoverLand>,
 }
 
+/// The layers of a level's land, from its first one on. Quads name one of these
+/// until [`name_layers`] knows where each level's begin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub(crate) enum LandLayer {
+    /// The level's own ground.
+    Ground,
+    /// What lies above that.
+    Above,
+    /// Tops of walls on the side of their tile at y + 1, and of posts at its
+    /// corner. A level has this layer and the next only while tops are in view.
+    SouthTop,
+    /// Tops of walls at x + 1.
+    EastTop,
+}
+
+/// The layers of a level without tops of walls, and of one with them.
+const LAYERS: [usize; 2] = [2, 4];
+
+// There is room for all levels of a view.
+const _: () = assert!(MAXIMUM_LEVELS * LAYERS[1] <= MAXIMUM_COVER_LAYERS as usize);
+
 #[derive(Clone, Debug)]
 struct Inputs {
+    /// Whether there are layers for tops of walls.
+    tops: bool,
     land: Arc<LandField>,
     fog: Option<Arc<FogField>>,
     walls: Option<Arc<WallField>>,
 }
 
 impl Inputs {
+    fn layers(&self) -> usize {
+        LAYERS[usize::from(self.tops)]
+    }
+
     /// Whether nothing changed, as far as that is seen at a glance.
     fn same(&self, other: &Self) -> bool {
         fn same<T>(one: Option<&Arc<T>>, other: Option<&Arc<T>>) -> bool {
@@ -345,7 +375,8 @@ impl Inputs {
                 (one, other) => one.is_none() && other.is_none(),
             }
         }
-        Arc::ptr_eq(&self.land, &other.land)
+        self.tops == other.tops
+            && Arc::ptr_eq(&self.land, &other.land)
             && same(self.fog.as_ref(), other.fog.as_ref())
             && same(self.walls.as_ref(), other.walls.as_ref())
     }
@@ -357,36 +388,42 @@ thread_local! {
     pub(crate) static SQUARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Points the quads on which something can lie at the layers of the land, two for
-/// each level that has any. Until then their layer says whether they lie above
-/// the level's own ground. Returns those levels.
-#[allow(clippy::cast_possible_truncation)] // A field has at most 128 levels.
-pub(crate) fn name_layers(view: &WorldView, quads: &mut [Quad]) -> Vec<i16> {
+/// Points the quads on which something can lie at the layers of the land. Until
+/// then theirs is a [`LandLayer`]. Returns the levels that have any, and whether
+/// each has layers for tops of walls.
+#[allow(clippy::cast_possible_truncation)] // At most as many as a land may have.
+pub(crate) fn name_layers(view: &WorldView, quads: &mut [Quad]) -> Vec<(i16, bool)> {
     if view.cover.is_none() {
         return Vec::new();
     }
     let storeys = storeys(view);
     let storey = |light: &QuadLight| usize::from(light.level / 3);
-    let mut there = vec![false; storeys.len()];
+    let top = |cover: QuadCover| cover.layer() >= LandLayer::SouthTop as u8;
+    // For each level, whether it has any such quads, and tops of walls.
+    let mut there = vec![[false; 2]; storeys.len()];
     let covered = quads.iter().filter_map(|quad| quad.light.as_ref());
     for light in covered.filter(|light| light.cover.kind().is_some()) {
-        there[storey(light)] = true;
+        let there = &mut there[storey(light)];
+        *there = [true, there[1] || top(light.cover)];
     }
     let mut levels = Vec::new();
+    let mut next = 0;
     let layers: Vec<Option<u8>> = storeys
         .iter()
         .zip(there)
-        .map(|((level, _), there)| {
+        .map(|((level, _), [there, tops])| {
             (there && view.land.contains_key(level)).then(|| {
-                levels.push(*level);
-                (levels.len() as u8 - 1) * 2
+                levels.push((*level, tops));
+                let first = next;
+                next += LAYERS[usize::from(tops)];
+                first as u8
             })
         })
         .collect();
     for light in quads.iter_mut().filter_map(|quad| quad.light.as_mut()) {
         if light.cover.kind().is_some() {
-            light.cover = layers[storey(light)].map_or(QuadCover::NONE, |layer| {
-                light.cover.on(layer + light.cover.layer())
+            light.cover = layers[storey(light)].map_or(QuadCover::NONE, |first| {
+                light.cover.on(first + light.cover.layer())
             });
         }
     }
@@ -397,7 +434,7 @@ pub(crate) fn name_layers(view: &WorldView, quads: &mut [Quad]) -> Vec<i16> {
 pub(crate) fn scene_cover(
     view: &WorldView,
     projector: &Projector,
-    levels: Vec<i16>,
+    levels: Vec<(i16, bool)>,
     light: Option<&LightField>,
     cache: &mut LandCache,
 ) -> Result<Option<Arc<SceneCover>>, Error> {
@@ -409,8 +446,9 @@ pub(crate) fn scene_cover(
         cache.last = None;
         return Ok(None);
     }
-    let inputs = |level: i16| {
+    let inputs = |(level, tops): (i16, bool)| {
         let inputs = Inputs {
+            tops,
             land: Arc::clone(&view.land[&level]),
             fog: view.fog.get(&level).cloned(),
             walls: view.walls.get(&level).cloned(),
@@ -450,7 +488,7 @@ impl Projector {
     }
 }
 
-/// The land under a light field: two layers for each of these levels.
+/// The land under a light field: the layers of each of these levels.
 fn land(
     levels: Vec<(i16, Inputs)>,
     light: &LightField,
@@ -482,7 +520,8 @@ fn land(
         return Ok(land);
     }
     let count = across[0] * across[1];
-    let mut squares = Vec::with_capacity(levels.len() * 2 * count);
+    let layers: usize = levels.iter().map(|(_, inputs)| inputs.layers()).sum();
+    let mut squares = Vec::with_capacity(layers * count);
     // Squares of a layer of the last land.
     let kept = |last: &Last, layer: usize, square: [i64; 2]| {
         let place = index_of(square, last.first, last.across)?;
@@ -492,32 +531,36 @@ fn land(
     for (level, inputs) in &levels {
         let before = last.as_ref().and_then(|last| {
             let place = last.levels.iter().position(|(known, _)| known == level)?;
-            Some((last, place, &last.levels[place].1))
+            let before = last.levels[..place].iter();
+            let first: usize = before.map(|(_, inputs)| inputs.layers()).sum();
+            Some((last, first, &last.levels[place].1))
         });
         let changed = before.map(|(.., before)| changes(before, inputs, first, across));
-        let mut above = Vec::with_capacity(count);
+        let start = squares.len();
+        squares.resize(start + inputs.layers() * count, None);
         for (index, square) in squares_from(first, across).enumerate() {
-            let old = before.and_then(|(last, place, _)| {
-                Some([
-                    kept(last, place * 2, square)?,
-                    kept(last, place * 2 + 1, square)?,
-                ])
-            });
-            let [own, over] = match old {
-                Some(old) if changed.as_ref().is_some_and(|changed| !changed[index]) => old,
-                old => {
-                    let new = inputs.square(square);
-                    // What changed may not show here.
-                    old.filter(|old| *old == new).unwrap_or(new)
+            // Those that the last land had, which may have been without tops.
+            let mut old: [Option<Option<CoverSquare>>; LAYERS[1]] = [const { None }; LAYERS[1]];
+            if let Some((last, first, before)) = before {
+                for (layer, old) in old.iter_mut().enumerate().take(before.layers()) {
+                    *old = kept(last, first + layer, square);
                 }
-            };
-            squares.push(own);
-            above.push(over);
+            }
+            let whole = old[..inputs.layers()].iter().all(Option::is_some);
+            let fresh = !whole || changed.as_ref().is_none_or(|changed| changed[index]);
+            let new = fresh.then(|| inputs.square(square));
+            for (layer, old) in old.into_iter().enumerate().take(inputs.layers()) {
+                squares[start + layer * count + index] = match (old, &new) {
+                    // What changed may not show here.
+                    (Some(old), Some(new)) if old == new[layer] => old,
+                    (_, Some(new)) => new[layer].clone(),
+                    (old, None) => old.flatten(),
+                };
+            }
         }
-        squares.append(&mut above);
     }
-    #[allow(clippy::cast_possible_truncation)] // A field has at most 128 levels.
-    let layers = levels.len() as u32 * 2;
+    #[allow(clippy::cast_possible_truncation)] // As many as were named.
+    let layers = layers as u32;
     let land = CoverLand::from_squares(light.size(), layers, light.place(), squares)?;
     // One that is as the last is known by its place in memory.
     let same = |last: &CoverLand| {
@@ -765,23 +808,27 @@ impl Inputs {
         (tiles, walls)
     }
 
-    /// A square of the level's own ground, and one of what lies above that.
-    fn square(&self, square: [i64; 2]) -> [Option<CoverSquare>; 2] {
+    /// A square of each [`LandLayer`], without those of tops if there are none.
+    #[allow(clippy::too_many_lines)] // One point after another.
+    fn square(&self, square: [i64; 2]) -> [Option<CoverSquare>; LAYERS[1]] {
         #[cfg(test)]
         SQUARES.set(SQUARES.get() + 1);
         let (tiles, walls) = self.known(square);
         if tiles.iter().all(Option::is_none) {
-            return [None, None];
+            return [const { None }; LAYERS[1]];
         }
-        // Whether a tile opens onto the one a step on, across its side.
-        let opens = |from: usize, step: usize, side: usize| {
+        // Whether anything stands between a tile and the one a step on, across
+        // its side.
+        let walled = |from: usize, step: usize, side: usize| {
             let to = from + step;
-            tiles[from].is_some()
-                && tiles[to].is_some()
-                && walls[from].sides[side] < u8::MAX
-                && walls[to].sides[(side + 2) % 4] < u8::MAX
-                && !solid(walls[from])
-                && !solid(walls[to])
+            walls[from].sides[side] == u8::MAX
+                || walls[to].sides[(side + 2) % 4] == u8::MAX
+                || solid(walls[from])
+                || solid(walls[to])
+        };
+        // Whether they open onto each other.
+        let opens = |from: usize, step: usize, side: usize| {
+            tiles[from].is_some() && tiles[from + step].is_some() && !walled(from, step, side)
         };
         let mut own = [CoverTile::default(); TILES];
         for (place, own) in own.iter_mut().enumerate() {
@@ -797,6 +844,7 @@ impl Inputs {
                 above.place = tile.place_above;
             }
         }
+        let mut tops = [own; 2];
         // Each point, for all tiles around it at once.
         for point in 0..(ALONG + 1) * (ALONG + 1) {
             let [x, y] = [point % (ALONG + 1), point / (ALONG + 1)];
@@ -831,10 +879,55 @@ impl Inputs {
                 } else {
                     mean(&around, reached(slot, onto), |tile| tile.open)
                 };
+                if !self.tops {
+                    continue;
+                }
+                // The top of a wall lies as openly as the less open one of the
+                // two tiles that it stands between, if both are known. Each
+                // blends only with the next one along the wall: what comes in
+                // by a door or a window does not reach up there.
+                let blended = |slot: usize, next: usize, joined: bool| {
+                    let mut within = [false; 4];
+                    within[slot] = true;
+                    within[next] |= joined;
+                    around[slot].map(|_| mean(&around, within, |tile| tile.open))
+                };
+                let row = |slot: &usize| blended(*slot, slot ^ 1, onto[slot & 2]);
+                let column = |slot: &usize| {
+                    blended(
+                        *slot,
+                        3 - slot,
+                        onto[if slot.is_multiple_of(3) { 3 } else { 1 }],
+                    )
+                };
+                // The wall ends at this corner and at the one beside it on the
+                // same side of the tile. The two others say the same.
+                if slot < 2 {
+                    // A post ends the walls of any tile around it.
+                    let post = slot == 0 && !walled(first, 1, 1) && !walled(first, REACH, 2);
+                    let slots: &[usize] = if post {
+                        &[0, 1, 2, 3]
+                    } else {
+                        &[slot, 3 - slot]
+                    };
+                    let open = slots.iter().filter_map(row).min().unwrap_or(0);
+                    tops[0][place].open[corner] = open;
+                    tops[0][place].open[3 - corner] = open;
+                }
+                if slot.is_multiple_of(3) {
+                    let open = [slot, slot ^ 1]
+                        .iter()
+                        .filter_map(column)
+                        .min()
+                        .unwrap_or(0);
+                    tops[1][place].open[corner] = open;
+                    tops[1][place].open[corner ^ 1] = open;
+                }
             }
         }
         // Their areas were checked with the land.
-        [own, above].map(|tiles| {
+        let [south, east] = tops;
+        [own, above, south, east].map(|tiles| {
             let any = tiles.iter().any(|tile| tile.open != [0; 4]);
             any.then(|| CoverSquare::new(tiles)).flatten()
         })

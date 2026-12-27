@@ -7,10 +7,13 @@
 use crate::{
     Anchor, AnimationFrame, Cutter, Error, GROUND_UV_MARGIN, Projection, Projector, SEAM_BLEED_PX,
     Sight, SlopeLight, TextureRef, WorldObject, WorldView, finite,
+    land::LandLayer,
     light::{Part, TILE_OFFSET, within_storey},
     span_of,
 };
-use tilewright_scene::{MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, SceneLimits, TextureRect};
+use tilewright_scene::{
+    CoverWay, MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, QuadCover, SceneLimits, TextureRect,
+};
 
 /// Most faces one object may have.
 pub const MAXIMUM_OBJECT_FACES: usize = 1_024;
@@ -39,6 +42,14 @@ const FACE_TIE_OFFSET_PX: [f64; 2] = [3.0 / 256.0, 1.0 / 256.0];
 
 /// How much further up they move with [`WorldView::smooth_edges`], in pixels.
 const SMOOTH_RISE_PX: f64 = 0.25;
+
+/// Something can lie on a face that rises less than about 73°: that looks up by
+/// more than this share of how far it looks aside.
+const UPRIGHT: f64 = 0.3;
+
+/// It lies there as on ground if the face looks aside by less than this share of
+/// how far it looks up, and in lines down the slope otherwise.
+const LEVEL: f64 = 0.05;
 
 /// One flat face of an object, drawn from either side.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -184,6 +195,63 @@ impl Projector {
         }
     }
 
+    /// What can lie on a face, from the way its corners lie: its normals may only
+    /// be there for its shade.
+    #[allow(clippy::cast_possible_truncation)] // Held to its range.
+    fn face_cover(&self, object: &WorldObject, face: &ObjectFace) -> QuadCover {
+        let points = face.corners.map(|corner| corner.map(f64::from));
+        let (side, isometric) = match self.projection {
+            Projection::Isometric { tile_width, .. } => {
+                let side = f64::from(tile_width) * std::f64::consts::FRAC_1_SQRT_2;
+                (side, true)
+            }
+            Projection::TopDown { tile_size } => (f64::from(tile_size), false),
+        };
+        // Across its middle, which is right for a triangle too.
+        let way = |from: usize, to: usize| {
+            let [x, y, z] = [0, 1, 2].map(|axis| points[to][axis] - points[from][axis]);
+            [x, y, z / side]
+        };
+        let ([ax, ay, az], [bx, by, bz]) = (way(0, 2), way(1, 3));
+        let [east, south] = [ay * bz - az * by, az * bx - ax * bz].map(f64::abs);
+        let up = (ax * by - ay * bx).abs();
+        let down = face.normals.iter().any(|normal| normal[2] < 0.0);
+        if down || up <= UPRIGHT * east.hypot(south) {
+            return QuadCover::NONE;
+        }
+        let way = if !isometric {
+            CoverWay::Round
+        } else if east.max(south) < LEVEL * up {
+            CoverWay::Flat
+        } else if east > south {
+            CoverWay::Rising
+        } else {
+            CoverWay::Falling
+        };
+        // A sill takes the light in front of its wall, but lies on its own tile.
+        let back = [0, 1].map(|axis| {
+            let middle = points.iter().map(|point| point[axis]).sum::<f64>() / 4.0;
+            f64::from(face.light_tile[axis]) - middle.floor() >= 1.0
+        });
+        let layer = if object.overhead || object.surface > 0 {
+            LandLayer::Above
+        } else if face.wall_top {
+            // One along the tile's south side reaches all along x.
+            let [x, y] = [0, 1].map(|axis| {
+                let all = points.iter().map(|point| point[axis]);
+                all.fold(f64::INFINITY, f64::min)
+            });
+            if y < x {
+                LandLayer::EastTop
+            } else {
+                LandLayer::SouthTop
+            }
+        } else {
+            LandLayer::Ground
+        };
+        self.cover(object, layer, way).behind(back)
+    }
+
     /// Emits an object's faces in the order it lists them. As
     /// [`Self::emit`] otherwise.
     #[allow(
@@ -261,6 +329,9 @@ impl Projector {
                     ]
                 }),
             );
+            if let Some(light) = &mut light {
+                light.cover = self.face_cover(object, face);
+            }
             if face.wall_top {
                 if let Some(light) = &mut light
                     && within_storey(light, &self.tall)

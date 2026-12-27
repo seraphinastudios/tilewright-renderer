@@ -59,7 +59,7 @@ pub use terrain::{CliffArt, SlopeLight};
 
 use kept::{Kept, Name, Wanted};
 pub use land::{Cover, LandField, LandPart, LandTile, TileRect};
-use land::{LandCache, kinds_ok, land_ok};
+use land::{LandCache, LandLayer, kinds_ok, land_ok};
 use large::{AllStrips, Part};
 use levels::{cut_away, levels_ok, sight_ok};
 use light::{LightCache, TILE_OFFSET, level_name, light_ok, light_quads};
@@ -656,11 +656,15 @@ pub struct WorldObject {
     pub contact: Option<ContactShadow>,
     /// Moves ripples and glints over the art of ground, in its light.
     pub water: Option<Water>,
-    /// The kind of ground this is for what lies on it, by its place in
-    /// [`Cover::kinds`]; `None`, the default, for ground that stays bare. Only
-    /// for ground without water that takes light. Ground of the level itself
-    /// lies as open as [`LandTile::open`] says, and that of a further surface as
-    /// [`LandTile::open_above`] does.
+    /// The kind of surface this is for what lies on it, by its place in
+    /// [`Cover::kinds`]; `None`, the default, for one that stays bare. Only for
+    /// ground without water and for objects with [`Self::faces`], if they take
+    /// light. Of those faces, upright ones and those that look down stay bare.
+    ///
+    /// Objects of the level's own ground lie as open as [`LandTile::open`] says,
+    /// and [`Self::overhead`] ones and those of further surfaces as
+    /// [`LandTile::open_above`] does. The top of a wall lies as the less open one
+    /// of the two tiles beside it, so it is bare if one of them is a room.
     pub cover: Option<u8>,
     /// How strongly standing art shows where other art covers it, from 0, not
     /// at all, to 1. The parts in sight stay as they are. The object's glow
@@ -1664,7 +1668,14 @@ fn shown_through(quad: &Quad, strength: f32, line: Option<(LinePlace, f32)>, dra
     Quad {
         color: [1.0; 4],
         grayscale: 0.0,
-        light: quad.light.filter(|_| light > 0.0),
+        light: quad
+            .light
+            .filter(|_| light > 0.0)
+            // Nothing lies on lines.
+            .map(|light| QuadLight {
+                cover: QuadCover::NONE,
+                ..light
+            }),
         line: Some(place),
         ..copy
     }
@@ -1897,7 +1908,7 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
         })
         && object.cover.is_none_or(|kind| {
             usize::from(kind) < MAXIMUM_COVER_KINDS
-                && object.anchor == Anchor::Ground
+                && (object.anchor == Anchor::Ground || !object.faces.is_empty())
                 && !object.emissive
                 && object.water.is_none()
         })
@@ -2886,18 +2897,27 @@ impl Projector {
         })
     }
 
-    /// What can lie on an object's ground. Its layer says whether that is above
-    /// the level's own ground, until [`land::name_layers`] knows the layers.
+    /// What can lie on an object's ground.
     fn ground_cover(&self, object: &WorldObject) -> QuadCover {
         let way = match self.projection {
             Projection::Isometric { .. } => CoverWay::Flat,
             Projection::TopDown { .. } => CoverWay::Round,
         };
-        let layer = u8::from(object.surface > 0);
+        let layer = if object.surface > 0 {
+            LandLayer::Above
+        } else {
+            LandLayer::Ground
+        };
+        self.cover(object, layer, way)
+    }
+
+    /// What can lie on a quad of an object, if it is of a kind. Its layer is a
+    /// [`LandLayer`] until [`land::name_layers`] knows where each level's begin.
+    fn cover(&self, object: &WorldObject, layer: LandLayer, way: CoverWay) -> QuadCover {
         object
             .cover
             .filter(|_| self.covers)
-            .and_then(|kind| QuadCover::new(kind, layer, way))
+            .and_then(|kind| QuadCover::new(kind, layer as u8, way))
             .unwrap_or(QuadCover::NONE)
     }
 

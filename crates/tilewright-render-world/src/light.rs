@@ -1975,6 +1975,16 @@ impl Shown {
     }
 }
 
+/// How many tiles before the first whose light it shows a quad lies on which
+/// something can lie.
+fn own_back(light: &QuadLight) -> [i64; 2] {
+    let covered = light.cover.kind().is_some();
+    light
+        .cover
+        .back()
+        .map(|back| i64::from(back) * i64::from(covered))
+}
+
 /// The levels and tiles quads show the light of.
 struct Extent {
     /// Their levels, ascending.
@@ -2012,6 +2022,8 @@ impl Extent {
             }
             for axis in 0..2 {
                 let [start, end] = [axis, axis + 2].map(|at| i64::from(light.tiles[at]));
+                // With the tile it lies on, whose land counts.
+                let start = start - own_back(&light)[axis];
                 extent.first[axis] = extent.first[axis].min(start - TILE_OFFSET);
                 extent.end[axis] = extent.end[axis].max(end - TILE_OFFSET);
             }
@@ -2107,7 +2119,7 @@ pub(crate) fn light_quads(
             let place = |tile: u16| i64::from(tile) - TILE_OFFSET + shift;
             let first_tile = place(light.tiles[axis]);
             let start = first_tile.clamp(0, span[axis] - 1);
-            if first_tile < 0 || place(light.tiles[axis + 2]) > span[axis] {
+            if first_tile < own_back(light)[axis] || place(light.tiles[axis + 2]) > span[axis] {
                 // Its own tile has no light here, and so no land.
                 light.cover = QuadCover::NONE;
             }

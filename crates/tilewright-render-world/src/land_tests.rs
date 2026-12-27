@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! What lies on ground, in kept worlds and new ones.
+//! What lies on ground and faces, in kept worlds and new ones.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -12,17 +12,22 @@
 )]
 
 use crate::{
-    Anchor, Camera, Cover, Error, FogField, FogStyle, HeightField, LandField, LandPart, LandTile,
-    Level, Lighting, Projection, RetainedWorld, TileRect, UpdateError, Visibility, Wall, WallField,
-    Water, WorldObject, WorldUpdate, WorldView, compile, land::SQUARES, light_tests::texture,
+    Anchor, BlockShape, Camera, Cover, Error, FogField, FogStyle, HeightField, LandField, LandPart,
+    LandTile, Level, Lighting, Material, Opening, Projection, RetainedWorld, Shape, ShapeArt,
+    ShapePlace, Sky, TileRect, UpdateError, Visibility, Wall, WallField, WallShape, WallSide,
+    Water, WorldObject, WorldUpdate, WorldView, compile,
+    kept::MADE,
+    land::{LandLayer, SQUARES},
+    light_tests::texture,
+    shape_faces, shown_through,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 use tilewright_scene::{
-    CoverAmount, CoverJoints, CoverKind, CoverLook, CoverSquare, CoverTile, CoverWay, Quad,
-    QuadCover, Sampling, SceneBundle, SceneCover, SceneLimits, SemanticId,
+    CoverAmount, CoverJoints, CoverKind, CoverLook, CoverSquare, CoverTile, CoverWay, LinePlace,
+    Quad, QuadCover, Sampling, SceneBundle, SceneCover, SceneLimits, SemanticId,
 };
 
 /// How far the ground goes along each side, from the first tile.
@@ -165,12 +170,105 @@ fn ground(tile: [i64; 2], level: i16, surface: u16, kind: Option<u8>) -> WorldOb
     }
 }
 
-/// Ground on three levels, and a bridge over the middle one.
+fn material() -> Material {
+    let art = ShapeArt {
+        texture: texture(16, 16),
+        rect: None,
+    };
+    Material {
+        south: art,
+        east: art,
+        top: art,
+        tiles: [1.0; 2],
+        rise: 16.0,
+    }
+}
+
+fn wall_of(south: WallSide, east: WallSide) -> Shape {
+    Shape::Wall(WallShape {
+        south,
+        east,
+        height: 24.0,
+        base: 0.0,
+        thickness: 0.25,
+        material: material(),
+        coping: None,
+        soften: 0.0,
+    })
+}
+
+fn window() -> WallSide {
+    WallSide::Opening(Box::new(Opening {
+        span: [0.2, 0.8],
+        heights: [8.0, 20.0],
+        arch: 4.0,
+        depth: 0.1,
+        panes: Vec::new(),
+        frame: None,
+    }))
+}
+
+fn block(heights: [f32; 4]) -> Shape {
+    Shape::Block(BlockShape {
+        heights,
+        south: [0.0; 2],
+        east: [0.0; 2],
+        base: 0.0,
+        material: material(),
+        sides: None,
+        shades: [1.0; 4],
+    })
+}
+
+/// Something that stands on a tile, all of one kind.
+fn built(projection: Projection, tile: [i64; 2], shape: Shape, kind: Option<u8>) -> WorldObject {
+    let faces = shape_faces(&ShapePlace { tile, projection }, &[shape]).unwrap();
+    let place = (tile[1] + 50) * 200 + tile[0] + 50;
+    WorldObject {
+        cover: kind,
+        faces,
+        ..WorldObject::new(
+            SemanticId((400_000 + place) as u32),
+            tile,
+            3,
+            Anchor::Standing,
+            texture(16, 16),
+        )
+    }
+}
+
+/// Walls of each kind on some tiles, roofs over others, and rock beside them.
+fn building(projection: Projection, tile: [i64; 2]) -> Option<WorldObject> {
+    let [open, solid] = [WallSide::Open, WallSide::Solid];
+    let shape = match tile.map(|side| side.rem_euclid(6)) {
+        [1, 1] => wall_of(solid, open),
+        [2, 1] => wall_of(solid.clone(), solid),
+        [3, 1] => wall_of(open, solid),
+        [4, 1] => wall_of(open.clone(), open),
+        [1, 3] => wall_of(window(), open),
+        [2, 3] => wall_of(open, window()),
+        [3, 3] => block([12.0, 12.0, 30.0, 12.0]),
+        [4, 3] => block([12.0, 12.0, 24.0, 24.0]),
+        [3, 4] => block([12.0, 24.0, 24.0, 12.0]),
+        [4, 4] => block([8.0; 4]),
+        _ => return None,
+    };
+    let block = matches!(shape, Shape::Block(_));
+    Some(WorldObject {
+        overhead: block && tile[0].rem_euclid(12) < 6,
+        ..built(projection, tile, shape, Some(tile[0].rem_euclid(2) as u8))
+    })
+}
+
+/// Ground on three levels, a bridge over the middle one, and what stands there.
 fn world(projection: Projection, first: [i64; 2]) -> (RetainedWorld, Camera) {
     let camera = camera(projection, first.map(|side| side + 8));
     let mut world = RetainedWorld::new(camera, SceneLimits::default());
     let mut update = WorldUpdate {
-        lighting: Some(Some(Lighting::default())),
+        lighting: Some(Some(Lighting {
+            tile_height: 16.0,
+            ..Lighting::default()
+        })),
         ground_layer_ranks: Some(1),
         ..WorldUpdate::default()
     };
@@ -205,6 +303,12 @@ fn world(projection: Projection, first: [i64; 2]) -> (RetainedWorld, Camera) {
     for tile in tiles_of(bridge) {
         update.put(ground(tile, 0, 1, Some(1)));
     }
+    for tile in tiles_of(rect(first, GROUND, GROUND)) {
+        if let Some(mut object) = building(projection, tile) {
+            object.surface = u16::from(tiles_of(bridge).any(|own| own == tile));
+            update.put(object);
+        }
+    }
     world.frame(update, camera, 0).unwrap();
     (world, camera)
 }
@@ -234,7 +338,12 @@ fn unseen(view: &WorldView, level: i16, tile: [i64; 2]) -> bool {
 }
 
 /// The rule for one tile, worked out in the plainest way.
-fn plain(view: &WorldView, level: i16, above: bool, tile: [i64; 2]) -> CoverTile {
+fn plain(view: &WorldView, level: i16, layer: LandLayer, tile: [i64; 2]) -> CoverTile {
+    let above = match layer {
+        LandLayer::Ground => false,
+        LandLayer::Above => true,
+        LandLayer::SouthTop | LandLayer::EastTop => return plain_top(view, level, layer, tile),
+    };
     let known = |tile: [i64; 2]| {
         let land = view.land.get(&level)?.get(tile)?;
         (!unseen(view, level, tile)).then_some(land)
@@ -287,6 +396,88 @@ fn plain(view: &WorldView, level: i16, above: bool, tile: [i64; 2]) -> CoverTile
     }
 }
 
+/// The rule for the top of a wall: at each end it lies as openly as the less open
+/// side of it. A side blends along the wall only.
+fn plain_top(view: &WorldView, level: i16, layer: LandLayer, tile: [i64; 2]) -> CoverTile {
+    let known = |tile: [i64; 2]| {
+        let land = view.land.get(&level)?.get(tile)?;
+        (!unseen(view, level, tile)).then_some(land)
+    };
+    let own = plain(view, level, LandLayer::Ground, tile);
+    if known(tile).is_none() {
+        return own;
+    }
+    let wall = |[x, y]: [i64; 2]| {
+        let walls = view.walls.get(&level);
+        walls.map_or_else(Wall::default, |walls| walls.get([x, y]))
+    };
+    let south = layer == LandLayer::SouthTop;
+    // From here on x runs along the wall, and y across it.
+    let turned = |[x, y]: [i64; 2]| if south { [x, y] } else { [y, x] };
+    let [x, y] = turned(tile);
+    // The sides of a tile towards the next one along the wall, and back.
+    let [on, back, out, home] = if south { [1, 3, 2, 0] } else { [2, 0, 1, 3] };
+    let shut = |tile, side: usize| wall(tile).body == 255 || wall(tile).sides[side] == 255;
+    // The tile at a place, blended with the next one along the wall.
+    let side = |here: [i64; 2], by: i64| {
+        let [this, next] = [here, [here[0] + by, here[1]]].map(turned);
+        let first = f64::from(known(this)?.open);
+        let [towards, from] = if by > 0 { [on, back] } else { [back, on] };
+        let second = known(next).filter(|_| !shut(this, towards) && !shut(next, from));
+        let open = second.map_or(first, |second| f64::midpoint(first, f64::from(second.open)));
+        Some(open.round() as u8)
+    };
+    let least = |tiles: &[([i64; 2], i64)]| {
+        let known = tiles.iter().filter_map(|(tile, by)| side(*tile, *by));
+        known.min().unwrap()
+    };
+    let far = least(&[([x, y], -1), ([x, y + 1], -1)]);
+    let (next, front) = (turned([x + 1, y]), turned([x, y + 1]));
+    let free = !shut(tile, on) && !shut(next, back) && !shut(tile, out) && !shut(front, home);
+    let near = if south && free {
+        // Without a wall of its own there is only a post, which ends others'.
+        least(&[
+            ([x, y], 1),
+            ([x, y + 1], 1),
+            ([x + 1, y], -1),
+            ([x + 1, y + 1], -1),
+        ])
+    } else {
+        least(&[([x, y], 1), ([x, y + 1], 1)])
+    };
+    let open = if south {
+        [far, near, near, far]
+    } else {
+        [far, far, near, near]
+    };
+    CoverTile { open, ..own }
+}
+
+/// The layer that a face of an object should name, if something can lie on it.
+fn layer_of(object: &WorldObject, part: u16) -> Option<LandLayer> {
+    let above = object.overhead || object.surface > 0;
+    let own = if above {
+        LandLayer::Above
+    } else {
+        LandLayer::Ground
+    };
+    let Some(face) = object.faces.get(usize::from(part)) else {
+        return Some(own);
+    };
+    if face.normals[0][2] <= 0.0 {
+        return None;
+    }
+    let start = [0, 1].map(|axis| {
+        let along = face.corners.iter().map(|corner| corner[axis]);
+        along.fold(f32::INFINITY, f32::min)
+    });
+    match (above, face.wall_top) {
+        (true, _) | (_, false) => Some(own),
+        _ if start == [0.75, 0.0] => Some(LandLayer::EastTop),
+        _ => Some(LandLayer::SouthTop),
+    }
+}
+
 /// Checks each covered quad: that it names its kind and its own tile of the land.
 /// Returns how many there are, and how many should be but have no land.
 fn check(view: &WorldView, scene: &SceneBundle) -> [usize; 2] {
@@ -303,26 +494,32 @@ fn check(view: &WorldView, scene: &SceneBundle) -> [usize; 2] {
         let kind = light.and_then(|light| light.cover.kind());
         let wanted = object.cover.filter(|_| view.cover.is_some());
         let wanted = wanted.filter(|_| view.land.contains_key(&object.level));
+        let part = if object.faces.is_empty() {
+            0
+        } else {
+            quad.part
+        };
+        let layer = layer_of(object, part);
+        let wanted = wanted.filter(|_| layer.is_some());
         assert_eq!(kind, wanted, "{:?} {}", object.tile, object.level);
-        let (Some(_), Some(light)) = (kind, light) else {
+        let (Some(_), Some(light), Some(own)) = (kind, light, layer) else {
             count[1] += usize::from(object.cover.is_some());
             continue;
         };
         count[0] += 1;
         let (field, cover) = (scene.light().unwrap(), scene.cover().unwrap());
-        let at = [0, 1].map(|axis| i64::from(light.tiles[axis]) + field.place()[axis]);
+        let tiles = [0, 1].map(|axis| u32::from(light.tiles[axis] - light.cover.back()[axis]));
+        let at = [0, 1].map(|axis| i64::from(tiles[axis]) + field.place()[axis]);
         assert_eq!(at, object.tile);
-        let above = object.surface > 0;
-        if seen.insert((object.level, above, object.tile)) {
+        if seen.insert((object.level, own as u8, object.tile)) {
             let layer = u32::from(light.cover.layer());
-            let at = [light.tiles[0], light.tiles[1]].map(u32::from);
-            let mut wanted = plain(view, object.level, above, object.tile);
-            let found = cover.land.tile(layer, at);
+            let mut wanted = plain(view, object.level, own, object.tile);
+            let found = cover.land.tile(layer, tiles);
             // Nothing says anything of a square on which nothing can lie.
             if found == CoverTile::default() && wanted.open == [0; 4] {
                 wanted = found;
             }
-            assert_eq!(found, wanted, "{:?} {} {above}", object.tile, object.level);
+            assert_eq!(found, wanted, "{:?} {} {own:?}", object.tile, object.level);
         }
     }
     count
@@ -334,10 +531,11 @@ fn change(
     models: &mut BTreeMap<i16, Model>,
     update: &mut WorldUpdate,
     kinds: usize,
+    projection: Projection,
 ) {
     let level = dice.pick(&LEVELS);
     let near = |dice: &mut Dice| first.map(|side| side + dice.roll(26) as i64 - 6);
-    match dice.roll(14) {
+    match dice.roll(16) {
         0 => {
             // A new land, or none.
             if dice.one_in(3) {
@@ -410,9 +608,27 @@ fn change(
         12 => {
             let light = Lighting {
                 steps: 2 + dice.roll(3) as u32,
+                tile_height: 16.0,
                 ..Lighting::default()
             };
             update.lighting = Some((!dice.one_in(3)).then_some(light));
+        }
+        13 => {
+            update.sky = Some(dice.one_in(2).then(Sky::default));
+        }
+        14 => {
+            // What stands somewhere now, or stops to be covered.
+            let tile = first.map(|side| side + dice.roll(20) as i64);
+            let like = [dice.roll(4) as i64 + 1, 1 + 2 * dice.roll(2) as i64];
+            if let Some(mut object) = building(projection, like) {
+                object = WorldObject {
+                    cover: dice.pick(&[None, Some(0), Some(1)]),
+                    semantic_id: built(projection, tile, block([1.0; 4]), None).semantic_id,
+                    tile,
+                    ..object
+                };
+                update.put(object);
+            }
         }
         _ => {
             update.cover = Some((!dice.one_in(3)).then(|| {
@@ -469,7 +685,7 @@ fn at_random(seed: u64, projection: Projection, first: [i64; 2]) {
             update.cover = Some(Some(dice.cover()));
         }
         for _ in 0..=dice.roll(3) {
-            change(&mut dice, first, &mut next, &mut update, kinds);
+            change(&mut dice, first, &mut next, &mut update, kinds, projection);
         }
         camera.center = camera
             .center
@@ -645,6 +861,7 @@ fn only_what_changes_the_land_is_worked_out() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn rooms_that_nobody_has_seen_leave_no_trace() {
     // A room behind walls, one without any, and one below a floor in sight.
     let area = rect([-4, -4], 40, 40);
@@ -658,6 +875,17 @@ fn rooms_that_nobody_has_seen_leave_no_trace() {
     let view = |inside: Option<LandTile>, wall: Wall, shown: bool| {
         let (world, _) = snowed(true);
         let mut view = world.view();
+        // Walls whose tops lie right beside the first room.
+        for place in 6..11 {
+            for (tile, south) in [([place, 5], true), ([5, place], false)] {
+                let sides = [WallSide::Open, WallSide::Solid];
+                let [own, other] = [usize::from(south), usize::from(!south)];
+                let wall = wall_of(sides[own].clone(), sides[other].clone());
+                view.objects
+                    .retain(|object| object.faces.is_empty() || object.tile != tile);
+                view.objects.push(built(ISOMETRIC, tile, wall, Some(0)));
+            }
+        }
         for level in LEVELS {
             let seen = |tile| {
                 if hidden(level, tile) && !shown {
@@ -939,4 +1167,332 @@ fn the_corner_follows_the_camera() {
         let scene = world.frame(WorldUpdate::default(), camera, 0).unwrap();
         assert_eq!(scene.cover().unwrap().cell, cell);
     }
+}
+
+/// Tiles 5 to 7 along x and y.
+fn in_house(tile: [i64; 2]) -> bool {
+    tile.iter().all(|side| (5..8).contains(side))
+}
+
+/// A house without its roof, a garden wall that goes on from its back wall, and
+/// what the viewer knows of each tile.
+fn house(known: impl Fn([i64; 2]) -> Visibility) -> WorldView {
+    let mut view = snowed(false).0.view();
+    let area = rect([-4, -4], 40, 40);
+    let land = field(area, |tile| {
+        Some(LandTile {
+            open: if in_house(tile) { 0 } else { 255 },
+            open_above: 255,
+            ..LandTile::default()
+        })
+    });
+    let stands = |[x, y]: [i64; 2], [across, down]: [i64; 2]| {
+        let garden = down == 1 && y == 4 && x > 7;
+        garden || in_house([x, y]) != in_house([x + across, y + down])
+    };
+    let own = |tile| {
+        let mut wall = Wall::default();
+        wall.sides[1] = u8::from(stands(tile, [1, 0])) * 255;
+        wall.sides[2] = u8::from(stands(tile, [0, 1])) * 255;
+        wall
+    };
+    view.walls = BTreeMap::from([(0, walls(area, own))]);
+    view.land = BTreeMap::from([(0, Arc::new(land))]);
+    view.fog = BTreeMap::from([(0, fog(area, known))]);
+    view.camera = camera(ISOMETRIC, [6, 6]);
+    view.objects = tiles_of(rect([2, 2], 11, 9))
+        .filter_map(|tile| {
+            let side = |way| {
+                if stands(tile, way) {
+                    WallSide::Solid
+                } else {
+                    WallSide::Open
+                }
+            };
+            let sides = [side([0, 1]), side([1, 0])];
+            let post = tile == [4, 4];
+            (post || sides.contains(&WallSide::Solid)).then(|| {
+                let [south, east] = sides;
+                built(ISOMETRIC, tile, wall_of(south, east), Some(0))
+            })
+        })
+        .collect();
+    view
+}
+
+/// The numbers of the tile that each top of a wall shows, by the wall's tile.
+fn tops(view: &WorldView) -> Vec<([i64; 2], [u8; 4])> {
+    let scene = compile(view, SceneLimits::default()).unwrap();
+    check(view, &scene);
+    let land = &scene.cover().unwrap().land;
+    let quads = scene.quads().iter().filter_map(|quad| {
+        let object = view
+            .objects
+            .iter()
+            .find(|object| object.semantic_id == quad.semantic_id)?;
+        let light = quad.light?;
+        light.cover.kind()?;
+        let tile = [light.tiles[0], light.tiles[1]].map(u32::from);
+        let tile = land.tile(u32::from(light.cover.layer()), tile);
+        Some((object.tile, tile.open))
+    });
+    quads.collect()
+}
+
+#[test]
+fn outer_walls_of_a_house_are_bare_and_garden_walls_are_not() {
+    let shown = tops(&house(|_| Visibility::Visible));
+    let garden = |tile: [i64; 2]| tile[1] == 4 && tile[0] > 7;
+    assert_eq!(shown.iter().filter(|(tile, _)| garden(*tile)).count(), 5);
+    assert_eq!(shown.len(), 5 + 13);
+    for (tile, open) in shown {
+        if garden(tile) {
+            assert_eq!(open, [255; 4], "{tile:?}");
+        } else if tile == [4, 4] {
+            // All of a post is right at this corner.
+            assert_eq!(open[1..3], [0; 2]);
+        } else {
+            assert_eq!(open, [0; 4], "{tile:?}");
+        }
+    }
+}
+
+/// A wall beside a room that nobody has seen looks as if there were none.
+#[test]
+fn tops_say_nothing_of_a_room_behind_them() {
+    let inside = |tile| {
+        if in_house(tile) {
+            Visibility::Unseen
+        } else {
+            Visibility::Visible
+        }
+    };
+    let shown = tops(&house(inside));
+    // The walls at the front stand on tiles of the room and do not show.
+    assert_eq!(shown.len(), 5 + 7);
+    assert!(shown.iter().all(|(_, open)| *open == [255; 4]), "{shown:?}");
+    // The other way round, those of a room show what is in it.
+    let outside = |tile| {
+        if in_house(tile) {
+            Visibility::Visible
+        } else {
+            Visibility::Unseen
+        }
+    };
+    let shown = tops(&house(outside));
+    assert_eq!(shown.len(), 6);
+    assert!(shown.iter().all(|(_, open)| *open == [0; 4]), "{shown:?}");
+}
+
+/// What lies on each face of a shape, if anything does.
+fn covers_of(projection: Projection, change: impl FnOnce(&mut WorldObject)) -> Vec<QuadCover> {
+    let mut object = built(projection, [4, 4], block([0.0; 4]), Some(1));
+    change(&mut object);
+    let scene = alone(object, projection).unwrap();
+    let covers = scene.quads().iter().map(|quad| quad.light.unwrap().cover);
+    covers.collect()
+}
+
+#[test]
+fn faces_hold_what_their_corners_let_lie() {
+    use CoverWay::{Falling, Flat, Rising, Round};
+    let above = Projection::TopDown { tile_size: 24 };
+    let shape = |projection, heights: [f32; 4]| {
+        let all = covers_of(projection, |object| {
+            // Its normals may say anything, or nothing at all.
+            object.faces = built(projection, [4, 4], block(heights), None).faces;
+            for face in &mut object.faces {
+                face.normals = [[0.0; 3]; 4];
+            }
+        });
+        let ways = all.into_iter().filter(|cover| cover.kind().is_some());
+        ways.map(QuadCover::way).collect::<Vec<_>>()
+    };
+    for (heights, way) in [
+        ([10.0; 4], Flat),
+        ([10.0, 11.0, 11.0, 10.0], Flat),
+        ([30.0, 10.0, 10.0, 30.0], Rising),
+        ([10.0, 30.0, 30.0, 10.0], Rising),
+        ([30.0, 30.0, 10.0, 10.0], Falling),
+        ([10.0, 10.0, 30.0, 30.0], Falling),
+    ] {
+        assert_eq!(shape(ISOMETRIC, heights), [way], "{heights:?}");
+        assert_eq!(shape(above, heights), [Round], "{heights:?}");
+    }
+    // Of a tip each half goes its own way.
+    let tip = shape(ISOMETRIC, [10.0, 10.0, 30.0, 10.0]);
+    assert_eq!(tip.len(), 2);
+    assert!(tip.contains(&Rising) && tip.contains(&Falling));
+    // So steep that nothing stays.
+    assert_eq!(shape(ISOMETRIC, [120.0, 0.0, 0.0, 120.0]), []);
+    // Right side down, as the inside of an arch.
+    let under = covers_of(ISOMETRIC, |object| {
+        for face in &mut object.faces {
+            face.normals = [[0.0, 0.0, -1.0]; 4];
+        }
+    });
+    assert!(under.iter().all(|cover| cover.kind().is_none()));
+}
+
+#[test]
+fn roofs_lie_above_and_sills_on_their_own_tile() {
+    let layers = |overhead: bool, wall: Shape| {
+        let all = covers_of(ISOMETRIC, |object| {
+            object.faces = built(ISOMETRIC, [4, 4], wall, None).faces;
+            object.overhead = overhead;
+        });
+        let all = all.into_iter().filter(|cover| cover.kind().is_some());
+        let mut all: Vec<_> = all.map(|cover| (cover.layer(), cover.back())).collect();
+        all.sort_unstable();
+        all
+    };
+    let wall = || wall_of(window(), WallSide::Open);
+    assert_eq!(layers(false, wall()), [(0, [0, 1]), (2, [0, 0])]);
+    assert_eq!(layers(true, wall()), [(1, [0, 0]), (1, [0, 1])]);
+    let east = || wall_of(WallSide::Open, window());
+    assert_eq!(layers(false, east()), [(0, [1, 0]), (3, [0, 0])]);
+    assert_eq!(layers(false, block([9.0; 4])), [(0, [0, 0])]);
+    assert_eq!(layers(true, block([9.0; 4])), [(1, [0, 0])]);
+}
+
+/// The light field reaches the tile a sill lies on even if nothing else shows it.
+#[test]
+fn a_sill_takes_its_tile_along() {
+    for tile in [[4, 4], [0, 8], [8, 0], [-4, -4], [3, 3]] {
+        for wall in [
+            wall_of(window(), WallSide::Joined),
+            wall_of(WallSide::Joined, window()),
+        ] {
+            let mut object = built(ISOMETRIC, tile, wall, Some(0));
+            object.faces.retain(|face| {
+                let [_, _, up] = face.normals[0];
+                up > 0.0 && !face.wall_top
+            });
+            assert_eq!(object.faces.len(), 1);
+            let scene = alone(object, ISOMETRIC).unwrap();
+            let light = scene.quads()[0].light.unwrap();
+            assert_eq!(light.cover.kind(), Some(0), "{tile:?}");
+            let place = scene.light().unwrap().place();
+            let own = [0, 1].map(|axis| {
+                place[axis] + i64::from(light.tiles[axis]) - i64::from(light.cover.back()[axis])
+            });
+            assert_eq!(own, tile);
+        }
+    }
+}
+
+#[test]
+fn growing_snow_makes_no_quad_anew() {
+    let (mut world, camera) = snowed(true);
+    // A few frames keep all that is near.
+    for _ in 0..40 {
+        world.frame(WorldUpdate::default(), camera, 0).unwrap();
+    }
+    let mut cover = world.view().cover.unwrap();
+    for step in 0..6_u8 {
+        MADE.set(0);
+        SQUARES.set(0);
+        let mut update = WorldUpdate::default();
+        if step > 2 {
+            // The first frames rest.
+            cover.amounts = [CoverAmount {
+                least: step,
+                most: step * 40,
+            }; 8];
+            update.cover = Some(Some(cover.clone()));
+        }
+        let scene = world.frame(update, camera, u64::from(step)).unwrap();
+        assert_eq!((MADE.get(), SQUARES.get()), (0, 0));
+        let roofs = scene.quads().iter().filter(|quad| {
+            let light = quad.light.unwrap();
+            quad.semantic_id.0 > 400_000 && light.cover.kind().is_some()
+        });
+        assert!(roofs.count() > 20);
+    }
+}
+
+#[test]
+fn pictures_and_things_that_glow_have_no_kind_yet() {
+    let stands = built(ISOMETRIC, [4, 4], block([9.0; 4]), Some(1));
+    assert!(alone(stands.clone(), ISOMETRIC).is_ok());
+    for change in [
+        (|object| object.faces.clear()) as fn(&mut WorldObject),
+        |object| object.emissive = true,
+        |object| object.cover = Some(15),
+    ] {
+        let mut wrong = stands.clone();
+        change(&mut wrong);
+        assert_eq!(alone(wrong, ISOMETRIC).err(), Some(Error::InvalidValue));
+    }
+}
+
+#[test]
+fn copies_of_a_roof_keep_what_lies_but_lines_do_not() {
+    let scene = alone(
+        built(ISOMETRIC, [4, 4], block([9.0; 4]), Some(1)),
+        ISOMETRIC,
+    )
+    .unwrap();
+    let covered = |quad: &&Quad| quad.light.unwrap().cover.kind().is_some();
+    let quad = scene.quads().iter().find(covered).unwrap();
+    let copy = shown_through(quad, 0.5, None, 10);
+    assert_eq!(copy.light, quad.light);
+    let line = LinePlace::new(0).unwrap();
+    let copy = shown_through(quad, 0.5, Some((line, 1.0)), 10);
+    let light = copy.light.unwrap();
+    assert_eq!(light.cover, QuadCover::NONE);
+    assert_eq!((light.at, light.tiles), {
+        let light = quad.light.unwrap();
+        (light.at, light.tiles)
+    });
+}
+
+#[test]
+fn all_levels_have_room_for_tops() {
+    let mut view = snowed(false).0.view();
+    let levels = 0..64_i16;
+    view.camera.height = 1_000;
+    let land = field(rect([0, 0], 12, 12), |_| {
+        Some(LandTile {
+            open: 255,
+            ..LandTile::default()
+        })
+    });
+    let land = Arc::new(land);
+    view.levels = levels
+        .clone()
+        .filter(|level| *level > 0)
+        .map(|level| {
+            let level_height = Level {
+                elevation: i32::from(level),
+                heights: HeightField::empty(),
+            };
+            (level, Arc::new(level_height))
+        })
+        .collect();
+    view.fog.clear();
+    view.land = levels
+        .clone()
+        .map(|level| (level, Arc::clone(&land)))
+        .collect();
+    view.objects = levels
+        .map(|level| WorldObject {
+            level,
+            semantic_id: SemanticId(level as u32 + 1),
+            ..built(
+                ISOMETRIC,
+                [6, 6],
+                wall_of(WallSide::Solid, WallSide::Open),
+                Some(0),
+            )
+        })
+        .collect();
+    let scene = compile(&view, SceneLimits::default()).unwrap();
+    let mut layers = BTreeSet::new();
+    let covers = scene.quads().iter().map(|quad| quad.light.unwrap().cover);
+    for cover in covers.filter(|cover| cover.kind().is_some()) {
+        assert!(layers.insert(cover.layer()));
+    }
+    assert_eq!(scene.cover().unwrap().land.layers(), 256);
+    assert_eq!(layers, (0..64).map(|level| level * 4 + 2).collect());
 }

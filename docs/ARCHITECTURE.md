@@ -450,13 +450,24 @@ between pixels has its quads made for that frame alone.
     shadows: moving 10,000 tall ones, all in view, takes about 0.4 s a frame
     with one soft sun and 3 s with four soft ones that blend, and more on
     several levels.
-- **What lies on ground**, such as snow (`land.rs`). `WorldView::cover` says how much
-  lies in each of 8 areas, which kinds of ground there are and what it looks like,
-  `WorldView::land` how openly each level's tiles lie, and `WorldObject::cover` which kind
-  a piece of ground is. The compiler makes the scene's [cover](SCENE.md#cover) of that,
-  with two layers for each level: one for its own ground and one for further surfaces,
-  such as a bridge, which lies as openly as `LandTile::open_above` says and not as what
-  is below it.
+- **What lies on ground, roofs and walls**, such as snow (`land.rs`). `WorldView::cover`
+  says how much lies in each of 8 areas, which kinds of surface there are and what it
+  looks like, `WorldView::land` how openly each level's tiles lie, and
+  `WorldObject::cover` which kind a piece of ground or an object with faces is. The
+  compiler makes the scene's [cover](SCENE.md#cover) of that, with two layers for each
+  level: one for its own ground and one for `overhead` objects, such as roofs, and further
+  surfaces, such as a bridge, which lie as openly as `LandTile::open_above` says and not
+  as what is below them. While the tops of walls are in view, their level has two more.
+  - *Faces.* Their corners, not their normals, say what can lie on one: nothing if it is
+    steeper than about 73° or its normals look down, and in isometric views lines down the
+    slope if it is not level. A face lies on its own tile whatever light it takes, so a
+    window sill is as its wall's tile is and not as the one in front.
+  - *Tops of walls.* One lies as openly as the less open of the two tiles it stands
+    between, so those around a room are bare and that of a garden wall is not, whichever
+    tile the wall belongs to. It blends along the wall only: what comes in by a door does
+    not reach the top above it. Beside a tile that nobody has seen its own tile counts
+    alone. Tops along a tile's two sides have different neighbours, hence two layers.
+  - *Not yet:* standing art without faces has no kind.
   - *Corners.* Each tile has its own `areas`, `second` and `place`, so give neighbours the
     same numbers at common corners. How openly a corner lies is worked out: it is the mean
     of the tiles around it. On a level's own ground only tiles count that open onto each
@@ -466,7 +477,7 @@ between pixels has its quads made for that frame alone.
     land, and nothing about it changes another tile: neither its land nor its walls. Its
     neighbours look as if it were not there, and can change when it comes in sight. Of the
     fog only that counts, so land that fades in costs nothing here.
-  - *Light.* What lies takes the light of its ground. A view with cover and without
+  - *Light.* What lies takes the light of what it lies on. A view with cover and without
     `lighting` takes plain light, in which art looks as it does without; lamps, shares of
     ambient light and the sky still count for nothing. In a view too wide for its light,
     ground past the lit tiles is bare.

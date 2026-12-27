@@ -1,16 +1,17 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! What lies on the ground of a compiled world, as the reference draws it: a
-//! street, a house without its roof, a bridge and a corner that nobody has seen.
+//! What lies in a compiled world, as the reference draws it: a street, a house
+//! with and without its roof, a bridge and a corner that nobody has seen.
 
 use crate::{ReferenceRenderer, cover_provider, cover_textures, offscreen_target};
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_api::{RenderRequest, Renderer};
 use tilewright_render_world::{
-    Anchor, Camera, Cover, FogField, FogStyle, HeightField, LandField, LandTile, Lighting,
-    Projection, RetainedWorld, TextureRef, TileRect, Visibility, Wall, WallField, WorldObject,
-    WorldUpdate, WorldView, compile,
+    Anchor, BlockShape, Camera, Cover, EaveShape, FogField, FogStyle, HeightField, LandField,
+    LandTile, Lighting, Material, Opening, Projection, RetainedWorld, Shape, ShapeArt, ShapePlace,
+    Side, TextureRef, TileRect, Visibility, Wall, WallField, WallShape, WallSide, WorldObject,
+    WorldUpdate, WorldView, compile, shape_faces,
 };
 use tilewright_scene::{CoverAmount, CoverJoints, CoverKind, CoverLook, SceneLimits, SemanticId};
 
@@ -257,6 +258,222 @@ fn snow_lies_where_the_land_is_open_and_seen() {
             };
             assert!(share(12) < share(14), "{} {}", share(12), share(14));
             assert!(share(14) > 0.15);
+        }
+    }
+}
+
+/// How much of the house's roof is there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Roof {
+    None,
+    /// It comes or goes.
+    Half,
+    Whole,
+}
+
+fn material(name: &str, side: &str, tiles: [f32; 2]) -> Material {
+    let arts = cover_textures();
+    let art = |name: &str| {
+        let (_, id, [width, height], digest) = *arts.iter().find(|(own, ..)| *own == name).unwrap();
+        ShapeArt {
+            texture: TextureRef {
+                id,
+                revision: 1,
+                digest,
+                width,
+                height,
+            },
+            rect: None,
+        }
+    };
+    Material {
+        south: art(side),
+        east: art(side),
+        top: art(name),
+        tiles,
+        rise: 32.0,
+    }
+}
+
+const WALL_HEIGHT: f32 = 40.0;
+const GARDEN: std::ops::Range<i64> = 9..18;
+
+/// How high the roof lies over a corner of a tile: it rises from all sides.
+fn roof_height([x, y]: [i64; 2]) -> f32 {
+    let inwards = (x - 4).min(9 - x).min(y - 5).min(10 - y);
+    WALL_HEIGHT
+        + if inwards > 1 {
+            26.0
+        } else {
+            13.0 * f32::from(u8::from(inwards == 1))
+        }
+}
+
+/// The house with its walls and roof, and a garden wall that goes on from its
+/// back wall to the street and past it. All of it is seen.
+#[allow(clippy::too_many_lines)]
+fn street(projection: Projection, amount: u8, roof: Roof) -> WorldView {
+    let mut view = view(projection, Some(amount));
+    let tiles = each(|_| Visibility::Visible);
+    let fog = FogField {
+        tiles,
+        ..(*view.fog[&0]).clone()
+    };
+    view.fog.insert(0, Arc::new(fog));
+    let mut id = 10_000;
+    let mut put = |tile: [i64; 2], shapes: &[Shape], roof: Option<f32>| {
+        let place = ShapePlace { tile, projection };
+        id += 1;
+        let blocks = material("cover-blocks", "cover-blocks", [2.0; 2]);
+        let object = WorldObject {
+            cover: Some(0),
+            faces: shape_faces(&place, shapes).unwrap(),
+            overhead: roof.is_some(),
+            alpha: roof.unwrap_or(1.0),
+            ..WorldObject::new(
+                SemanticId(id),
+                tile,
+                3 + u16::from(roof.is_some()),
+                Anchor::Standing,
+                blocks.top.texture,
+            )
+        };
+        view.objects.push(object);
+    };
+    for tile in each(|tile| tile) {
+        let [x, y] = tile;
+        let stands = |next: [i64; 2]| indoors(tile) != indoors(next);
+        let (south, east) = (stands([x, y + 1]), stands([x + 1, y]));
+        let garden = y == 4 && GARDEN.contains(&x) && !(11..14).contains(&x);
+        let window = || {
+            WallSide::Opening(Box::new(Opening {
+                span: [0.25, 0.75],
+                heights: [14.0, 30.0],
+                arch: 0.0,
+                depth: 0.15,
+                panes: Vec::new(),
+                frame: None,
+            }))
+        };
+        let door = || {
+            WallSide::Opening(Box::new(Opening {
+                span: [0.2, 0.8],
+                heights: [0.0, 32.0],
+                arch: 8.0,
+                depth: 0.15,
+                panes: Vec::new(),
+                frame: None,
+            }))
+        };
+        let side = |there: bool, open: bool, what: &dyn Fn() -> WallSide| match (there, open) {
+            (false, _) => WallSide::Open,
+            (true, false) => WallSide::Solid,
+            (true, true) => what(),
+        };
+        let post = tile == [3, 4];
+        if south || east || post || garden {
+            let wall = WallShape {
+                south: side(south || garden, x == 6, &window),
+                east: side(east, y == 7, if x == 8 { &door } else { &window }),
+                height: if garden { 18.0 } else { WALL_HEIGHT },
+                base: 0.0,
+                thickness: 0.25,
+                material: material("cover-blocks", "cover-blocks", [2.0; 2]),
+                coping: None,
+                soften: 0.2,
+            };
+            put(tile, &[Shape::Wall(wall)], None);
+        }
+        if indoors(tile) && roof != Roof::None {
+            let corner = |across, down| roof_height([x + across, y + down]);
+            let heights = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
+            let tiles = material("cover-roof-red-tiles", "cover-roof-red-tiles", [2.0, 1.0]);
+            let mut shapes = vec![Shape::Block(BlockShape {
+                heights,
+                south: [heights[3], heights[2]],
+                east: [heights[1], heights[2]],
+                base: 0.0,
+                material: tiles,
+                sides: None,
+                shades: [1.0; 4],
+            })];
+            for (at_edge, side, last) in
+                [(y == 9, Side::South, x == 8), (x == 8, Side::East, false)]
+            {
+                let over = 0.3;
+                let corner = [
+                    side == Side::East && y == 9,
+                    last || side == Side::East && y == 5,
+                ];
+                if at_edge {
+                    shapes.push(Shape::Eave(EaveShape {
+                        side,
+                        height: WALL_HEIGHT,
+                        over,
+                        fall: 13.0,
+                        ends: corner.map(|corner| if corner { over } else { 0.0 }),
+                        material: tiles,
+                        trim: None,
+                        shade: 1.0,
+                    }));
+                }
+            }
+            put(
+                tile,
+                &shapes,
+                Some(if roof == Roof::Half { 0.5 } else { 1.0 }),
+            );
+        }
+    }
+    view
+}
+
+#[test]
+fn a_house_is_white_from_outside_and_dry_inside() {
+    for (at, projection) in PROJECTIONS.into_iter().enumerate() {
+        for roof in [Roof::None, Roof::Half, Roof::Whole] {
+            let (before, ids) = picture(&street(projection, 0, roof));
+            let amounts: &[u8] = if at == 0 { &[90, 255] } else { &[255] };
+            for &amount in amounts {
+                let snowed = street(projection, amount, roof);
+                let (after, _) = picture(&snowed);
+                let mut changed: BTreeMap<u32, [u32; 2]> = BTreeMap::new();
+                let pairs = before.chunks_exact(4).zip(after.chunks_exact(4));
+                for ((before, after), id) in pairs.zip(&ids) {
+                    let count = changed.entry(*id).or_default();
+                    count[0] += u32::from(before != after);
+                    count[1] += 1;
+                }
+                let mut roofs = [0; 2];
+                let mut garden = 0;
+                for object in &snowed.objects {
+                    let Some([white, all]) = changed.get(&object.semantic_id.0).copied() else {
+                        continue;
+                    };
+                    if object.overhead {
+                        roofs = [roofs[0] + white, roofs[1] + all];
+                    } else if object.faces.is_empty() {
+                        let [x, y] = object.tile;
+                        let beside_door = x == 8 && (6..9).contains(&y);
+                        if indoors(object.tile) && !beside_door {
+                            assert_eq!(white, 0, "{:?}", object.tile);
+                        }
+                    } else if GARDEN.contains(&object.tile[0]) {
+                        garden += white;
+                    } else if [[6, 4], [3, 7]].contains(&object.tile) {
+                        // A sill of a window at the back, out in the open, which the
+                        // roof hides, and from above the wall over it.
+                        let hidden = roof != Roof::None || at > 0;
+                        assert!(white > 0 || amount < 255 || hidden);
+                    } else if object.tile != [3, 4] {
+                        assert_eq!(white, 0, "{:?}", object.tile);
+                    }
+                }
+                assert!(garden > 40, "{garden}");
+                if amount == 255 && roof != Roof::None {
+                    assert!(roofs[0] * 10 > roofs[1] * 9, "{roofs:?}");
+                }
+            }
         }
     }
 }

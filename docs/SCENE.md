@@ -113,17 +113,17 @@ like. It needs a light field, as `QuadLight::cover` names the kind of each quad'
 surface. A quad without a kind, such as the front of a wall, stays as it is.
 
 The CPU reference and the GPU renderer draw it, and [ARCHITECTURE.md](ARCHITECTURE.md)
-says how. The world compiler makes it for ground; roofs' edges, the tops of walls and
-other standing art, and the browser package, are yet to come.
+says how. The world compiler makes it for ground and for objects with faces, such as
+roofs and walls; pictures that stand, and the browser package, are yet to come.
 
 ### Where it lies
 
 `CoverLand` holds layers of tiles, each as large as the light field and from the same
 first tile. A quad reads one layer. Two surfaces over the same tile need two: a floor
-under a roof is dry while the roof is white. The top of a wall belongs with the floor
-it stands on, so that it is dry in a room and not on a garden wall. A window sill takes
-the light of the tile in front of its wall, but what lies there is its own tile's:
-`QuadCover::behind` says so. That tile must be in the light field too.
+under a roof is dry while the roof is white. The top of a wall belongs with the less
+open of the floors beside it, so that it is dry around a room and not on a garden wall.
+A window sill takes the light of the tile in front of its wall, but what lies there is
+its own tile's: `QuadCover::behind` says so. That tile must be in the light field too.
 
 A `CoverTile` has at each of its corners:
 
