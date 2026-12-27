@@ -260,6 +260,7 @@ fn a_tint_and_a_shade_multiply() {
 /// Every part of a tile takes the kind, the layer and the place on its tile, and is
 /// otherwise what it is where nothing can lie.
 #[test]
+#[allow(clippy::float_cmp, clippy::too_many_lines)]
 fn something_lies_on_each_part_of_a_picture() {
     let small = GroundPicture::new(texture(7, 96, 48), [48, 24]);
     let tint = [1.5, 0.5, 1.0];

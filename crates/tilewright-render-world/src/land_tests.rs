@@ -580,6 +580,7 @@ fn check(view: &WorldView, scene: &SceneBundle) -> [usize; 3] {
     count
 }
 
+#[allow(clippy::too_many_lines)] // A list.
 fn change(
     dice: &mut Dice,
     first: [i64; 2],
