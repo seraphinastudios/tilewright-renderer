@@ -22,6 +22,7 @@ use tilewright_scene::{
 };
 
 const SOUTH: u16 = 32_768;
+const EAST: u16 = 16_384;
 
 /// Two corners, in hundredths of a tile side, and a colour.
 type Block = ([i16; 3], [i16; 3], [u8; 3]);
@@ -62,8 +63,8 @@ const fn south(foot: [i32; 3], rank: u8) -> Shown {
     )
 }
 
-/// How far a bed that is one picture steps back: 0.3 tile sides.
-const BED_BACK: u16 = 1_229;
+/// How far a chest, or a bed that is one picture, steps back: 0.3 tile sides.
+const BACK: u16 = 1_229;
 
 /// The side that faces the viewer of the art.
 const VIEWER: u16 = SolidArt::ISOMETRIC.turn - SOUTH;
@@ -86,6 +87,8 @@ struct Object {
     place: [i32; 3],
     /// `None` for a model in both.
     shown: Option<Shown>,
+    /// How the art to the right of its foot stands, if not as the rest.
+    end: Option<Stands>,
     /// More than one picture, instead of `shown`.
     pieces: Vec<Piece>,
     /// Where a model lies on a picture, as `Shown::on`.
@@ -98,6 +101,7 @@ impl Object {
             blocks,
             place,
             shown,
+            end: None,
             pieces: Vec::new(),
             lies: None,
         }
@@ -155,27 +159,39 @@ impl SolidCase {
         ]
     }
 
-    /// A person in the same place as a chest.
+    /// A person in the same place as a chest that stands on a rug.
     fn chest() -> Self {
         Self {
             name: "chest",
-            objects: vec![Object::new(
-                vec![
-                    ([-34, 0, -22], [34, 34, 22], WOOD),
-                    ([-36, 34, -24], [36, 48, 24], DARK),
-                ],
-                [0; 3],
-                Some(shown(Stands::Free { back: 1_843 }, [0; 3], 0)),
-            )],
-            people: vec![[0; 3]],
+            objects: vec![
+                Object::new(
+                    vec![
+                        ([-34, 0, -22], [34, 34, 22], WOOD),
+                        ([-36, 34, -24], [36, 48, 24], DARK),
+                    ],
+                    [0; 3],
+                    Some(shown(Stands::Free { back: BACK }, [0; 3], 1)),
+                ),
+                Object::new(
+                    vec![([-90, 0, -90], [90, 1, 90], LINEN)],
+                    [0; 3],
+                    Some(shown(Stands::Flat, [0; 3], 0)),
+                ),
+            ],
+            people: vec![[0, 1, 0]],
         }
     }
 
-    /// A long table with loot, and people beside its far end, behind it and in
-    /// front of it.
+    /// A long table with loot, and people beside both of its ends, behind it and in
+    /// front of it. Its art is cut at the corner that is nearest to the viewer.
     fn loot() -> Self {
-        let front = [0, 0, 50];
-        let flask = |place: [i32; 3], color, rank| {
+        let corner = [150, 0, 50];
+        let mut table = Object::new(table(150), [0; 3], Some(south(corner, 0)));
+        table.end = Some(Stands::Along {
+            side: EAST,
+            back: 0,
+        });
+        let flask = |place: [i32; 3], color, side, rank| {
             Object::new(
                 vec![
                     ([-7, 0, -7], [7, 16, 7], color),
@@ -183,21 +199,21 @@ impl SolidCase {
                 ],
                 place,
                 Some(Shown {
-                    on: Some((front, SOUTH)),
-                    ..south([0; 3], rank)
+                    on: Some((corner, side)),
+                    ..shown(Stands::Along { side, back: 0 }, [0; 3], rank)
                 }),
             )
         };
         Self {
             name: "long table with loot",
             objects: vec![
-                Object::new(table(150), [0; 3], Some(south(front, 0))),
-                flask([-90, 74, 5], [190, 50, 50], 1),
-                flask([-10, 74, -14], [60, 90, 200], 2),
-                flask([8, 74, 10], [70, 170, 80], 3),
-                flask([110, 74, -5], [220, 180, 60], 4),
+                table,
+                flask([-90, 74, 5], [190, 50, 50], SOUTH, 1),
+                flask([-10, 74, -14], [60, 90, 200], SOUTH, 2),
+                flask([8, 74, 10], [70, 170, 80], SOUTH, 3),
+                flask([110, 74, -5], [220, 180, 60], EAST, 4),
             ],
-            people: vec![[-205, 0, 0], [-70, 0, -85], [80, 0, 85]],
+            people: vec![[-205, 0, 0], [205, 0, 0], [-70, 0, -85], [80, 0, 85]],
         }
     }
 
@@ -243,7 +259,7 @@ impl SolidCase {
                         ([-52, 0, 96], [52, 58, 104], DARK),
                     ],
                     [0; 3],
-                    Some(shown(Stands::Free { back: BED_BACK }, [0; 3], 0)),
+                    Some(shown(Stands::Free { back: BACK }, [0; 3], 0)),
                 ),
                 sleeper,
             ],
@@ -266,7 +282,7 @@ impl SolidCase {
         bed.shown = None;
         let piece = |block, up, shown| Piece { block, up, shown };
         let east = Stands::Along {
-            side: 16_384,
+            side: EAST,
             back: 0,
         };
         bed.pieces = vec![
@@ -533,7 +549,7 @@ impl SolidCases {
                 if let Some((on, side)) = shown.on {
                     place = place_on_sprite(SolidArt::ISOMETRIC, place, on.map(steps), side)?;
                 }
-                sprites.push(SolidSprite {
+                let mut sprite = SolidSprite {
                     semantic_id: SemanticId(id),
                     part,
                     texture,
@@ -542,7 +558,16 @@ impl SolidCases {
                     place,
                     stands: shown.stands,
                     rank: shown.rank,
-                });
+                };
+                if let Some(stands) = object.end {
+                    let left = u32::try_from(foot[0]).ok()?;
+                    let mut end = sprite;
+                    (end.part, end.stands, end.foot[0]) = (1, stands, 0);
+                    (end.frame.x, end.frame.width) = (left, frame.width - left);
+                    sprite.frame.width = left;
+                    sprites.push(end);
+                }
+                sprites.push(sprite);
             }
         }
         for (id, place) in (FIRST_PERSON..).zip(&case.people) {
@@ -746,8 +771,9 @@ mod tests {
         let with_models = |reach| {
             let mut case = SolidCase::loot();
             for flask in &mut case.objects[1..] {
-                flask.shown = None;
-                flask.lies = Some(([0, 0, 50 + reach], SOUTH));
+                let (mut on, side) = flask.shown.take().unwrap().on.unwrap();
+                on[if side == SOUTH { 2 } else { 0 }] += reach;
+                flask.lies = Some((on, side));
             }
             other_pixels(&case)
         };
@@ -764,6 +790,36 @@ mod tests {
                 both.check(case.name, turn);
             }
         }
+    }
+
+    #[test]
+    fn a_curtain_hangs_from_its_lower_edge() {
+        let with_foot = |height| {
+            Both::new(&SolidCase {
+                name: "curtain",
+                objects: vec![Object::new(
+                    vec![([-50, 0, -2], [50, 80, 2], LINEN)],
+                    [0, 90, 0],
+                    Some(south([0, height, 2], 0)),
+                )],
+                people: vec![[0, 0, 40], [0, 0, -40]],
+            })
+        };
+        // How many pixels it takes from somebody in front of it.
+        let hidden = |both: &Both| {
+            let turn = SolidArt::ISOMETRIC.turn;
+            let [person, curtain] = [FIRST_PERSON, FIRST_OBJECT]
+                .map(|id| both.alone(&both.pictures, id, turn).solid.unwrap().depth);
+            let pairs = person.iter().zip(&curtain);
+            pairs.filter(|(p, c)| **p > 0 && c >= p).count()
+        };
+        let right = with_foot(0);
+        assert_eq!(hidden(&right), 0);
+        for turn in (0..8).map(|step| step * 8_192) {
+            right.check("curtain", turn);
+        }
+        // From its upper edge it would lie on the ground there.
+        assert!(hidden(&with_foot(80)) > 100);
     }
 
     #[test]
@@ -787,11 +843,14 @@ mod tests {
                 frame.semantic_ids.iter().map(|own| *own == id).collect()
             };
             assert_eq!(of(&all, FIRST_PERSON), of(&person, FIRST_PERSON), "{turn}");
-            // The ground hides nothing of the chest that steps back.
+            // Neither the ground nor the rug hides anything of the chest that steps back.
             let chest = both.alone(&both.pictures, FIRST_OBJECT, turn);
             for (at, there) in of(&chest, FIRST_OBJECT).into_iter().enumerate() {
                 let shown = all.semantic_ids[at];
-                assert!(!there || shown != GROUND, "{turn}");
+                assert!(
+                    !there || [FIRST_OBJECT, FIRST_PERSON].contains(&shown),
+                    "{turn}"
+                );
             }
         }
     }

@@ -38,6 +38,11 @@ pub const MAXIMUM_SOLID_SPRITES: usize = 16_384;
 /// the frame's corner either way, in texels.
 pub const MAXIMUM_SPRITE_SIDE: u32 = 16_384;
 
+/// Most texels that the different [`SolidSprite::frame`]s of a scene may have
+/// together: as many as its textures. Renderers keep a copy of each, with smaller
+/// sizes. Frames that do not overlap never come to more.
+pub const MAXIMUM_SOLID_FRAME_TEXELS: u64 = 67_108_864;
+
 /// The end of the ways that [`Stands`] can step back, in
 /// [`PLACE_STEPS_PER_TILE`]: half a tile side.
 pub const STEP_BACK_END: u16 = 2_048;
@@ -48,6 +53,9 @@ const ART_TILT: std::ops::RangeInclusive<u16> = 500..=8_500;
 /// How near, in steps of a turn, a side can be to edge-on in the view of the
 /// art: an eighth of a right angle.
 const EDGE_ON: u16 = 2_048;
+
+/// A quarter of a turn.
+const QUARTER: u16 = 1 << 14;
 
 /// Most triangles that the things of a scene may have together. Renderers count
 /// them, as a scene only names its models.
@@ -122,14 +130,16 @@ pub struct SolidThing {
 }
 
 /// The view for which the art of all [`SolidSprite`]s was painted. From there,
-/// and at that scale, they look just as they were painted.
+/// at that scale and with [`SolidReading::calm`] at 0, one whose foot falls on a whole
+/// pixel looks just as it was painted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SolidArt {
     /// As [`SolidCamera::turn`].
     pub turn: u16,
     /// As [`SolidCamera::tilt`], from 500 to 8,500.
     pub tilt: u16,
-    /// As [`SolidCamera::scale`]: texels instead of pixels for a tile side.
+    /// As [`SolidCamera::scale`]: texels instead of pixels for a tile side, and at
+    /// least one.
     pub scale: u32,
 }
 
@@ -149,18 +159,34 @@ impl SolidArt {
             .cast_signed()
             .unsigned_abs()
     }
+
+    /// Whether its viewer sees a side almost edge-on. No sprite can stand
+    /// [`Stands::Along`] or [`Stands::OnWall`] such a side.
+    #[must_use]
+    pub const fn edge_on(&self, side: u16) -> bool {
+        self.away(side).abs_diff(QUARTER) < EDGE_ON
+    }
+
+    /// Whether its values are in their ranges.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        ART_TILT.contains(&self.tilt) && (SCALE_STEPS..=MAXIMUM_SCALE).contains(&self.scale)
+    }
 }
 
 /// How a [`SolidSprite`] stands in the world. `back` is how far it steps back,
 /// in [`PLACE_STEPS_PER_TILE`] below [`STEP_BACK_END`], for whoever stands in the
-/// same place. It stays above the ground then, and looks the same.
+/// same place. It stays above the ground then, and looks the same. 0.3 of a tile side
+/// is enough for a person; more can reach into a wall at the edge of the tile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Stands {
     /// Upright on its foot, and it turns with the viewer, like a tree. What is
     /// below its foot lies on the ground in front of it.
     Free { back: u16 },
     /// In the upright plane through its foot that faces `side`, a turn as that of
-    /// a thing, like a fence. It is seen from both sides.
+    /// a thing, like a fence. It is seen from both sides. What is below its foot in
+    /// that plane lies on the ground in front of it, so the foot of what hangs, like
+    /// a curtain, is at its lower edge.
     Along { side: u16, back: u16 },
     /// In the plane of a wall that faces `side`. It is seen from there only.
     OnWall { side: u16 },
@@ -186,7 +212,8 @@ pub struct SolidSprite {
     pub place: [i32; 3],
     pub stands: Stands,
     /// Which of several in one plane shows: the highest. Each rank is 1/1,024 of a
-    /// tile side nearer, and 0 is that much nearer than a model's surface.
+    /// tile side nearer, and 0 is that much nearer than a model's surface. What stands
+    /// on a [`Stands::Flat`] sprite needs a higher rank than that one.
     pub rank: u8,
 }
 
@@ -248,24 +275,29 @@ impl SolidScene {
             || self.reading.softness > 2 * READING_STEPS
             || !models_ok
             || !things_ok
-            || !ART_TILT.contains(&self.art.tilt)
-            || !(1..=MAXIMUM_SCALE).contains(&self.art.scale)
+            || !self.art.valid()
             || !self.sprites.iter().all(|sprite| self.sprite_ok(sprite))
         {
             return Err(Error::InvalidValue);
+        }
+        let frames: HashSet<_> = (self.sprites.iter())
+            .map(|sprite| (sprite.texture, sprite.frame))
+            .collect();
+        let texels = (frames.iter())
+            .map(|(_, frame)| u64::from(frame.width) * u64::from(frame.height))
+            .sum::<u64>();
+        if texels > MAXIMUM_SOLID_FRAME_TEXELS {
+            return Err(Error::LimitExceeded);
         }
         Ok(())
     }
 
     fn sprite_ok(&self, sprite: &SolidSprite) -> bool {
-        let quarter = 1_u16 << 14;
         let stands_ok = match sprite.stands {
             Stands::Free { back } => back < STEP_BACK_END,
-            Stands::Along { side, back } => {
-                back < STEP_BACK_END && self.art.away(side).abs_diff(quarter) >= EDGE_ON
-            }
+            Stands::Along { side, back } => back < STEP_BACK_END && !self.art.edge_on(side),
             // Its art shows its front.
-            Stands::OnWall { side } => self.art.away(side) <= quarter - EDGE_ON,
+            Stands::OnWall { side } => self.art.away(side) < QUARTER && !self.art.edge_on(side),
             Stands::Flat => true,
         };
         stands_ok
@@ -288,8 +320,9 @@ impl SceneBundle {
     /// # Errors
     /// Returns [`Error::InvalidValue`] for a value outside its range or a scene
     /// with a painted world, [`Error::LimitExceeded`] for more models, things,
-    /// sprites or textures than a scene may have, and [`Error::DuplicateSemanticId`] for an
-    /// identity and part that two of its quads, things and sprites have.
+    /// sprites, textures or texels in frames than a scene may have, and
+    /// [`Error::DuplicateSemanticId`] for an identity and part that two of its quads,
+    /// things and sprites have.
     pub fn with_solid(self, solid: Option<SolidScene>) -> Result<Self, Error> {
         let Some(mut solid) = solid else {
             return Ok(Self {
@@ -468,10 +501,11 @@ mod tests {
             }),
             wrong
         );
-        let cases: [&dyn Fn(&mut SolidScene); 8] = [
+        let cases: [&dyn Fn(&mut SolidScene); 9] = [
             &|solid| solid.art.tilt = 499,
             &|solid| solid.art.tilt = 8_501,
-            &|solid| solid.art.scale = 0,
+            &|solid| solid.art.scale = SCALE_STEPS - 1,
+            &|solid| solid.art.scale = MAXIMUM_SCALE + 1,
             &|solid| solid.sprites[0].semantic_id = SemanticId(0),
             &|solid| solid.sprites[0].texture = name(0),
             &|solid| solid.sprites[0].frame.width = 0,
@@ -489,6 +523,31 @@ mod tests {
         };
         assert_eq!(many(16_384), Ok(()));
         assert_eq!(many(16_385), Err(Error::LimitExceeded));
+        // Each names a texture of its own, and the models name two more.
+        let named = |count| {
+            let sprites = (0..count).map(|id| SolidSprite {
+                texture: name(u64::from(id) + 9),
+                ..sprite(id + 9, 0)
+            });
+            let sprites: Vec<_> = sprites.collect();
+            with(&|solid| solid.sprites.clone_from(&sprites)).map(|_| ())
+        };
+        assert_eq!(named(4_094), Ok(()));
+        assert_eq!(named(4_095), Err(Error::LimitExceeded));
+        // Four frames have as many texels as they may, however often they are shown.
+        let framed = |frames: u32| {
+            let sprites = (0..8).map(|id| SolidSprite {
+                frame: TextureRect {
+                    x: id % frames,
+                    ..TextureRect::whole(4_096, 4_096)
+                },
+                ..sprite(id + 9, 0)
+            });
+            let sprites: Vec<_> = sprites.collect();
+            with(&|solid| solid.sprites.clone_from(&sprites)).map(|_| ())
+        };
+        assert_eq!(framed(4), Ok(()));
+        assert_eq!(framed(5), Err(Error::LimitExceeded));
         let under = quad(3, Layer::Interface);
         let over = whole.with_overlay([Quad { part: 2, ..under }], SceneLimits::default());
         assert_eq!(over, Err(Error::DuplicateSemanticId));

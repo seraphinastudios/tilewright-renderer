@@ -99,7 +99,8 @@ impl ArtView {
 /// such a table, move `foot` out from the plane by as much as the model reaches back
 /// from its place, or that part of it sinks into the table.
 ///
-/// `None` for a plane that the art's viewer sees almost edge-on.
+/// `None` for a plane that the art's viewer sees almost edge-on, for an `art` that no
+/// scene may have, and where the place is outside the world.
 #[must_use]
 pub fn place_on_sprite(
     art: SolidArt,
@@ -107,13 +108,12 @@ pub fn place_on_sprite(
     foot: [i32; 3],
     side: u16,
 ) -> Option<[i32; 3]> {
+    if !art.valid() || art.edge_on(side) {
+        return None;
+    }
     let view = ArtView::new(art);
     let [faces, _] = ways(side);
     let nearer = -dot(view.ahead, faces);
-    // The sine of an eighth of a right angle.
-    if nearer.abs() < 209_476_638 {
-        return None;
-    }
     let apart: i128 = [0, 2]
         .into_iter()
         .zip(faces)
@@ -260,6 +260,10 @@ impl Placed<'_> {
 impl SolidView {
     /// The pieces that a sprite is drawn from. Where they lie one over another,
     /// they show the same texels, and the nearest counts.
+    ///
+    /// # Panics
+    /// It may for a sprite or an `art` that
+    /// [`with_solid`](tilewright_scene::SceneBundle::with_solid) refuses.
     pub fn boards(
         &self,
         sprite: &SolidSprite,

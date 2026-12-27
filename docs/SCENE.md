@@ -301,9 +301,9 @@ the caller makes with `Model::make`.
   names the body it hangs on, and `pose` is that body's.
 - **The camera** has a middle, a turn, a tilt in hundredths of a degree and a scale.
   There is no perspective. When its middle moves, the picture moves by whole pixels.
-- **The reading** says how pictures on models are read. With `calm` at 0 a pixel shows
-  one texel, which is crisp. At 256 it shows the mean of the slanted spot that it
-  covers, which stays calm while the camera turns. Values between blend the two.
+- **The reading** says how sprites and pictures on models are read. With `calm` at 0 a
+  pixel shows one texel, which is crisp. At 256 it shows the mean of the slanted spot that
+  it covers, which stays calm while the camera turns. Values between blend the two.
   `softness` makes calm pictures smaller, in 256ths of a size.
 
 Which of two things shows is decided by depth alone. At the same depth the later one
@@ -325,26 +325,35 @@ lowest for the solid world, and interface quads write theirs as ever.
 
 A `SolidSprite` is a picture in a solid world: a frame of a texture, the texel that is
 its foot, and the place of that foot. `SolidScene::art` says once for which view all
-sprites were painted. From there, at the same scale, a sprite whose foot falls on a
-whole pixel looks just as it was painted. A texel shows if half of it or more is covered.
+sprites were painted. From there, at the same scale and with `calm` at 0, a sprite whose
+foot falls on a whole pixel looks just as it was painted. Calm reading softens it there
+too. A texel shows if half of it or more is covered. The art has at least one texel for a
+tile side.
 
 | `Stands` | Where it is | Seen from |
 |---|---|---|
 | `Free` | Upright on its foot; it turns with the viewer. What is below the foot lies on the ground. | all sides |
-| `Along` | In the upright plane through its foot that faces `side` | both sides |
-| `OnWall` | The same, for what hangs on a wall | the front |
-| `Flat` | Level, at the height of its foot | above and below |
+| `Along` | In the upright plane through its foot that faces `side`. What is below the foot in that plane lies on the ground. | both sides |
+| `OnWall` | All of it in that plane, for what hangs on a wall | the front |
+| `Flat` | Level, at the height of its foot | above |
 
 `Along` and `OnWall` refuse a side that the art's viewer sees almost edge-on, and
 `OnWall` also one that this viewer sees from behind.
 
 - **Rank** orders sprites in one plane: the higher shows. A rank is 1/1,024 of a tile
-  side nearer, and rank 0 is that much nearer than the surface of a model there.
+  side nearer, and rank 0 is that much nearer than the surface of a model there. A
+  sprite that stands on a `Flat` one needs a higher rank than that one, or the `Flat` one
+  covers its lower part. Neighbouring ranks are safe while a tile side of the ground and
+  of their plane is at least 8 pixels long in the picture, both ways. Leave gaps between
+  ranks for views that are nearly level or from further away.
 - **Stepping back** (`back`) puts a sprite behind whoever stands in the same place, such
-  as a chest. It is below half a tile side, and the sprite never sinks into the ground.
+  as a chest. 0.3 of a tile side is enough for a person. More can reach into a wall at the
+  edge of the tile, and half a tile side is refused. The sprite never sinks into the
+  ground, nor into a `Flat` sprite of a lower rank.
 - **Loot on a table that is a sprite** would vanish behind the table's plane.
   `place_on_sprite` gives the place in that plane that looks the same in the view of the
-  art. Put the loot there, `Along` the same side and with a higher rank.
+  art. Put the loot there, `Along` the same side and with a higher rank. On a table of two
+  sprites, take the plane of the one that the loot is painted over.
 - **A model on such a table** would sink in with its rear part. Give `place_on_sprite` a
   foot that is as much further out from the plane as the model reaches back from its
   place, and no more, or it shows before people who stand at the table.
@@ -354,7 +363,9 @@ Which stand to take:
 | Thing | Stand |
 |---|---|
 | Tree, statue, also over 2 x 2 tiles | `Free`, its foot in its middle |
-| Fence, door, long table | `Along` its long side |
+| Fence, door | `Along` its long side |
+| Long table | Two sprites, its art cut from top to bottom at the corner nearest to the viewer. That corner is the foot of both, and each stands `Along` the side that it shows. As one sprite `Along` its front, it covers part of whoever stands beside its near end. |
+| Curtain, hanging sign | `Along`, its foot at its lower edge, or it hides who stands in front of it |
 | Painting | `OnWall` |
 | Carpet, deck | `Flat` |
 | Bed of 1 x 2 tiles in one picture | `Free`, its foot in its middle, 0.3 of a tile side back; try other sizes first. Whoever sleeps in it moves as far towards the viewer, by `place_on_sprite` with a plane that faces the viewer. Right in the view of the art only. |
@@ -364,14 +375,19 @@ A sprite has no other side. As the camera turns, one that stands `Along` leans a
 narrower until it is gone, and a `Free` bed keeps its old direction. Tables and beds need
 a model before the camera may turn.
 
+The different frames of a scene may have 67,108,864 texels together, as many as its
+textures: a renderer keeps a copy of each with its smaller sizes. Frames that do not
+overlap never come to more.
+
 ### For a renderer on the GPU
 
-It must choose the size of a picture on a model by the rule of the CPU reference, not by
-the card's own. A crisp pixel takes the smaller of two sizes from 1.45 on, counted in
-texels of the larger one along its spot's longer side. The card's own border is near the
-square root of 2, where the ground of an isometric view lies if its tiles are 48 pixels
-wide with 48 texels a side: its triangles would then show different sizes side by side.
-A place on the border of two texels shows the second one, however it was rounded.
+It must choose the size of a picture, on a model or a sprite, by the rule of the CPU
+reference, not by the card's own. A crisp pixel takes the smaller of two sizes from 1.45
+on, counted in texels of the larger one along its spot's longer side. The card's own
+border is near the square root of 2, where the ground of an isometric view lies if its
+tiles are 48 pixels wide with 48 texels a side: its triangles would then show different
+sizes side by side. A place on the border of two texels shows the second one, however it
+was rounded.
 
 It must also hold the camera's middle on a whole pixel and on a whole step of
 `FrameOutput::solid`'s depth. Otherwise surfaces that lie in one plane change their
@@ -379,9 +395,10 @@ pixels while the view scrolls.
 
 The smaller sizes of a sprite's art are made for each frame by itself, as if the frame
 were a texture. Neighbouring frames of a sheet must not mix in them, and reading holds at
-the edges of the frame. `SolidView::boards` gives the pieces of a sprite. They cover the
-same pixels with the same texels where they overlap, so drawing them all with a depth
-test is enough.
+the edges of the frame. Alpha shows from 127.5 of 255 on: texels of 128, added up by
+their weights, can come out a little below 128. `SolidView::boards` gives the pieces of a
+sprite. They cover the same pixels with the same texels where they overlap, so drawing
+them all with a depth test is enough.
 
 ## Overlays
 

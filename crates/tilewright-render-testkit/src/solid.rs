@@ -20,6 +20,10 @@ use tilewright_scene::{
 /// How many points of a thing are kept while its triangles are drawn.
 const RECENT: usize = 256;
 
+/// The least alpha of a picture that shows: half of 255. Texels of 128 that are read
+/// calmly add up to a little less than 128.
+const HALF: f64 = 127.5;
+
 /// A model of the scene with its pictures, one for each surface.
 struct Loaded {
     model: Arc<Model>,
@@ -277,7 +281,7 @@ impl Frame<'_> {
             if let Some((picture, places, spot)) = &picture {
                 let place = [0, 1].map(|axis| blend(places.map(|place| place[axis])));
                 let [red, green, blue, alpha] = picture.read(place, spot, reading);
-                if alpha < 128.0 {
+                if alpha < HALF {
                     return;
                 }
                 art = [red, green, blue];
@@ -336,7 +340,8 @@ mod tests {
     };
     use tilewright_scene::{
         Grade, Layer, Quad, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidArt,
-        SolidCamera, SolidModel, SolidReading, SolidScene, SolidThing, TextureIdentity,
+        SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite, SolidThing, Stands,
+        TextureIdentity, TextureRect,
     };
 
     const WIDTH: u32 = 240;
@@ -363,7 +368,7 @@ mod tests {
 
     /// The digest of the pictures of a solid world. The browser test
     /// (`packages/tilewright-render/test/smoke.test.mjs`) expects the same.
-    const PROBE: &str = "2a01f6c07b6b3d7b54bd3b1edbb9a0a77f889929cdbbfc112a2d655e4100bd96";
+    const PROBE: &str = "58be6d01e958b42596c14021e114a09f467042718bb3e1376ddbe53c30611ee8";
 
     #[test]
     fn a_solid_world_is_the_same_everywhere() {
@@ -499,6 +504,20 @@ mod tests {
             self.solid.models.push(SolidModel {
                 model,
                 textures: vec![picture],
+            });
+        }
+
+        /// A sprite in the middle of the world, whose foot is in the middle of its frame.
+        fn stand(&mut self, texture: TextureIdentity, frame: TextureRect, stands: Stands) {
+            self.solid.sprites.push(SolidSprite {
+                semantic_id: SemanticId(u32::try_from(self.solid.sprites.len()).unwrap() + 20_000),
+                part: 0,
+                texture,
+                frame,
+                foot: [frame.width, frame.height].map(|side| (side / 2).cast_signed()),
+                place: [0; 3],
+                stands,
+                rank: 0,
             });
         }
 
@@ -693,6 +712,138 @@ mod tests {
         };
         assert_eq!(draw(2 * 32 * 32), Ok(()));
         assert_eq!(draw(2 * 32 * 32 - 1), Err(Error::LimitExceeded));
+    }
+
+    const ALONG_SOUTH: Stands = Stands::Along {
+        side: 32_768,
+        back: 0,
+    };
+
+    #[test]
+    fn a_sprite_counts_as_six_triangles() {
+        let mut many = tile(true, false);
+        many.corners = [0, 1, 2].repeat(256);
+        many.levels[0].corners = vec![3 * 256];
+        let mut world = World::new(FROM_SOUTH);
+        // Room for 256 more triangles.
+        world.add(&many, None, &vec![[0; 3]; 16_383]);
+        // Where there are not too many, this stops it before it draws.
+        world.solid.things[0].pose = 1;
+        let picture = world.picture(1, |_, _| [255; 4]);
+        let mut with = |count| {
+            world.solid.sprites.clear();
+            for _ in 0..count {
+                world.stand(picture, TextureRect::whole(1, 1), Stands::Flat);
+            }
+            world.render()
+        };
+        assert!(matches!(with(42), Err(Error::Resource(_))));
+        assert_eq!(with(43), Err(Error::LimitExceeded));
+    }
+
+    #[test]
+    fn frames_of_a_sheet_look_as_painted_wherever_their_foot_is() {
+        let texel = |x: u32, y: u32| [x, y, 9, 25].map(|part| u8::try_from(part * 10).unwrap());
+        let mut world = World::new(isometric_camera([0; 3]));
+        let sheet = world.picture(8, texel);
+        let stands = [
+            Stands::Free { back: 0 },
+            Stands::Free { back: 900 },
+            ALONG_SOUTH,
+            Stands::OnWall { side: 16_384 },
+            Stands::Flat,
+        ];
+        // The foot within the frames, below them and above them.
+        for (stands, foot_y) in (stands.iter()).flat_map(|own| [2, 9, -3].map(|y| (*own, y))) {
+            world.solid.sprites.clear();
+            // The left half of the sheet and, two pixels further, the right one.
+            for (x, foot_x) in [(0, 5), (4, -1)] {
+                let frame = TextureRect {
+                    x,
+                    y: 2,
+                    width: 4,
+                    height: 5,
+                };
+                world.stand(sheet, frame, stands);
+                world.solid.sprites.last_mut().unwrap().foot = [foot_x, foot_y];
+            }
+            let frame = world.render().unwrap();
+            let shown = frame.semantic_ids.iter().filter(|id| **id != 0).count();
+            assert_eq!(shown, 2 * 4 * 5, "{stands:?} {foot_y}");
+            for (id, first, left) in [(20_000, 0, -5), (20_001, 4, 1)] {
+                for (x, y) in (0..5_u32).flat_map(|y| (0..4_u32).map(move |x| (x, y))) {
+                    let column = (WIDTH / 2 + x).strict_add_signed(left);
+                    let row = (HEIGHT / 2 + y).strict_add_signed(-foot_y);
+                    let at = (row * WIDTH + column) as usize;
+                    assert_eq!(frame.semantic_ids[at], id, "{stands:?} {foot_y}");
+                    let [red, green, blue, _] = texel(first + x, 2 + y);
+                    assert_eq!(frame.rgba8[at * 4..at * 4 + 3], [red, green, blue]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn half_covered_texels_show_however_they_are_read() {
+        let mut world = World::new(isometric_camera([0; 3]));
+        let mut count = |alpha, turn, calm| {
+            let picture = world.picture(48, |_, _| [200, 0, 0, alpha]);
+            world.solid.sprites.clear();
+            world.stand(picture, TextureRect::whole(48, 48), ALONG_SOUTH);
+            world.solid.camera.turn = turn;
+            world.solid.reading.calm = calm;
+            let ids = world.render().unwrap().semantic_ids;
+            ids.iter().filter(|id| **id != 0).count()
+        };
+        for turn in [ISOMETRIC_TURN, 1_000, 5_000] {
+            for calm in [0, 1, 128, 256] {
+                let whole = count(255, turn, calm);
+                assert!(whole > 1_000);
+                assert_eq!(count(128, turn, calm), whole, "{turn} {calm}");
+                assert_eq!(count(127, turn, calm), 0, "{turn} {calm}");
+            }
+        }
+    }
+
+    #[test]
+    fn neighbouring_ranks_are_told_apart() {
+        // A tile side is 16 pixels wide and 8 high, the least for which that holds.
+        let mut world = World::new(SolidCamera {
+            scale: 16 << 22,
+            ..isometric_camera([0; 3])
+        });
+        let picture = world.picture(200, |_, _| [255; 4]);
+        world.stand(picture, TextureRect::whole(140, 150), Stands::Flat);
+        world.stand(picture, TextureRect::whole(200, 200), Stands::Flat);
+        // The lower one comes later.
+        world.solid.sprites[0].rank = 1;
+        world.solid.sprites[0].foot = [70, 77];
+        world.solid.sprites[0].place = [137, 0, 59];
+        for turn in (0..32).map(|step| step * 2_048 + 11) {
+            world.solid.camera.turn = turn;
+            let upper = |world: &World| {
+                let ids = world.render().unwrap().semantic_ids;
+                ids.iter().filter(|id| **id == 20_000).count()
+            };
+            let both = upper(&world);
+            let lower = world.solid.sprites.pop().unwrap();
+            assert_eq!(both, upper(&world), "{turn}");
+            world.solid.sprites.push(lower);
+        }
+    }
+
+    #[test]
+    fn a_sprite_faces_whoever_sees_it() {
+        let mut world = World::new(FROM_SOUTH);
+        let picture = world.picture(16, |_, _| [255; 4]);
+        world.stand(picture, TextureRect::whole(16, 16), ALONG_SOUTH);
+        for (turn, south) in [(0, 127), (32_768, -127)] {
+            world.solid.camera.turn = turn;
+            let solid = world.render().unwrap().solid.unwrap();
+            let mut seen = solid.facing.iter().filter(|facing| **facing != [0; 3]);
+            assert!(seen.clone().count() > 50);
+            assert!(seen.all(|facing| *facing == [0, 0, south]), "{turn}");
+        }
     }
 
     type Change<'a> = &'a dyn Fn(&mut SolidScene);
