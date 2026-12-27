@@ -219,9 +219,9 @@ struct Kept {
 ///   the heights of its edge. An entry holds them, and counts only for the same;
 ///   which floor it is, and why another is not drawn, does not matter,
 /// - the heights near the object on its own surface,
-/// - which levels and surfaces there are, how high the levels lie, how heights
-///   and slopes draw, the projection, the zoom, the size of the view and
-///   whether there is light, but not which: all of a view that
+/// - which levels there are and how high they lie, which further surfaces
+///   there are and which of them lie anywhere, how heights and slopes draw, the projection, the zoom, the size
+///   of the view and whether there is light, but not which: all of a view that
 ///   [`RetainedWorld::frame`](crate::RetainedWorld::frame) compares before it
 ///   lends these, and
 /// - the limits, which a kept world never changes.

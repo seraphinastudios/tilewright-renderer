@@ -41,33 +41,34 @@ pub(crate) struct Differences {
     first: [i64; 2],
     width: usize,
     tiles: Vec<bool>,
-    /// The fields cannot be compared, so every tile may differ.
+    /// The fields lie too far apart to compare.
     all: bool,
 }
 
 impl Differences {
-    /// Every tile there is.
-    fn everywhere() -> Self {
-        Self {
-            all: true,
-            ..Self::default()
-        }
-    }
-
     /// Compares two fields tile by tile of the world. `differ` gets the place
     /// of a tile's cell in the one and in the other, or `None` for a tile that
     /// a field does not cover, and is not asked where neither does.
     pub fn between(
-        mut before: Area,
-        mut after: Area,
+        before: Area,
+        after: Area,
         differ: impl Fn(Option<usize>, Option<usize>) -> bool,
     ) -> Self {
-        // Where an empty field lies says nothing.
-        if before.size().contains(&0) {
-            before.origin = after.origin;
-        } else if after.size().contains(&0) {
-            after.origin = before.origin;
-        }
+        // Where a field without tiles lies says nothing, nor how long it is.
+        let none_at = |area: Area, other: Area| {
+            let nothing = Area {
+                origin: other.origin,
+                width: 0,
+                height: 0,
+            };
+            if area.size().contains(&0) {
+                nothing
+            } else {
+                area
+            }
+        };
+        let before = none_at(before, after);
+        let after = none_at(after, before);
         let areas = [before, after];
         let end = |area: &Area, axis: usize| area.origin[axis].saturating_add(area.size()[axis]);
         let first = [0, 1].map(|axis| before.origin[axis].min(after.origin[axis]));
@@ -79,7 +80,10 @@ impl Differences {
         let most = (cells(&before) + cells(&after)).saturating_mul(4);
         let across = size[0].saturating_mul(size[1]);
         if u64::try_from(across).is_ok_and(|across| across > most) {
-            return Self::everywhere();
+            return Self {
+                all: true,
+                ..Self::default()
+            };
         }
         let mut tiles = Vec::with_capacity(across);
         // How far the columns of either begin after the first.
@@ -138,6 +142,7 @@ pub(crate) struct GroundChanges(BTreeMap<SurfaceKey, Differences>);
 
 impl GroundChanges {
     /// Compares surfaces that were replaced: what they were and what they are.
+    /// Invalid fields are left out, as no view that has one is drawn.
     pub fn new<'a>(
         fields: impl Iterator<Item = (SurfaceKey, &'a HeightField, &'a HeightField)>,
     ) -> Self {
@@ -146,27 +151,22 @@ impl GroundChanges {
             width: field.width,
             height: field.height,
         };
-        let changes =
-            fields
-                .filter(|(_, before, after)| before != after)
-                .map(|(key, before, after)| {
-                    let get =
-                        |field: &'a HeightField, cell: Option<usize>| field.heights.get(cell?);
-                    // Its size may not be true. The view is refused later.
-                    if heights_ok(after).is_err() {
-                        return (key, Differences::everywhere());
-                    }
-                    // Outside a field is not the same as a hole in it.
-                    let found = Differences::between(area(before), area(after), |was, is| {
-                        get(before, was) != get(after, is)
-                    });
-                    (key, found)
+        let changes = fields
+            .filter(|(_, before, after)| heights_ok(after).is_ok() && before != after)
+            .map(|(key, before, after)| {
+                let get = |field: &'a HeightField, cell: Option<usize>| field.heights.get(cell?);
+                // Outside a field is not the same as a hole in it.
+                let found = Differences::between(area(before), area(after), |was, is| {
+                    get(before, was) != get(after, is)
                 });
+                (key, found)
+            });
         Self(changes.filter(|(_, found)| found.any()).collect())
     }
 
-    /// Whether the ground changed that an object depends on: its quads, what
-    /// they count towards the limits and where it draws.
+    /// Whether the ground changed that an object's quads depend on, and what they
+    /// count towards the limits. Where ground draws also depends on what stands
+    /// on other surfaces of its level, which this does not look at.
     pub fn under(&self, object: &WorldObject) -> bool {
         // Surfaces never join each other.
         let own = self.0.get(&(object.level, object.surface));
@@ -260,5 +260,21 @@ mod tests {
         let nothing = area([1 << 40, 0], 0, 0);
         let changes = Differences::between(area([0, 0], 0, 0), nothing, |_, _| true);
         assert!(!changes.any() && !changes.near([0, 0], [1, 1], 9));
+    }
+
+    #[test]
+    fn fields_without_tiles_have_no_size() {
+        let long = [area([3, 0], 0, u32::MAX), area([0, 3], u32::MAX, 0)];
+        let some = area([5, 5], 2, 1);
+        for empty in long {
+            for other in long {
+                let changes = Differences::between(empty, other, |_, _| true);
+                assert!(!changes.any() && !changes.near([0, 0], [9, 9], 9));
+            }
+            for (before, after) in [(empty, some), (some, empty)] {
+                let changes = Differences::between(before, after, |_, _| true);
+                assert_eq!(found(&changes), [[5, 5], [6, 5]]);
+            }
+        }
     }
 }

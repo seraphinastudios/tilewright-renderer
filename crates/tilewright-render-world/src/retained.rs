@@ -6,6 +6,7 @@
 use crate::differences::GroundChanges;
 use crate::kept::Kept;
 use crate::repair::{Moves, keeps_charge};
+use crate::surfaces::lies;
 use crate::{
     AmbientField, Anchor, Camera, Charges, Cutaway, EffectMove, EffectStyle, Error, FogField,
     FogStyle, HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projection,
@@ -547,6 +548,13 @@ impl RetainedWorld {
         self.order.as_ref().map(|order| order.entries.as_ptr())
     }
 
+    /// What the kept order says that ground draws after.
+    #[cfg(test)]
+    pub(crate) fn ground_places(&self) -> Vec<Option<u16>> {
+        let order = self.order.as_ref();
+        order.map(|order| order.after.clone()).unwrap_or_default()
+    }
+
     /// Checks that the kept draw order is what a new one would be.
     #[cfg(test)]
     pub(crate) fn assert_order(&self, what: &str) {
@@ -594,18 +602,23 @@ impl RetainedWorld {
             && (camera.width, camera.height) == (last.width, last.height)
     }
 
-    /// Whether the same levels and surfaces are there after `update`, and all
-    /// levels at the same elevation, so that only the ground on them may be
-    /// other than before.
+    /// Whether the same levels are there after `update`, at the same elevation,
+    /// and the same further surfaces, and the same of these lie anywhere, so that
+    /// only the ground on them may be other than before.
     fn keeps_storeys(&self, update: &WorldUpdate) -> bool {
         let levels = update.levels.iter().all(|(number, level)| {
             let last = self.settings.levels.get(number);
             let pair = last.zip(level.as_ref());
             pair.is_some_and(|(last, level)| last.elevation == level.elevation)
         });
-        let known = |key| self.settings.surfaces.contains_key(key);
+        // One of holes only counts as none for what art costs and how often it
+        // draws, but something may stand on it.
+        let there = |heights: Option<&Arc<HeightField>>| heights.map(|it| lies(it));
         let mut surfaces = update.surfaces.iter();
-        levels && surfaces.all(|(key, heights)| heights.is_some() && known(key))
+        levels
+            && surfaces.all(|(key, heights)| {
+                there(self.settings.surfaces.get(key)) == there(heights.as_ref())
+            })
     }
 }
 
@@ -657,6 +670,7 @@ mod tests {
     use crate::{
         Anchor, Animation, Camera, Error, HeightField, Projection, TextureRef, WorldObject, compile,
     };
+    use std::sync::Arc;
     use tilewright_scene::{Digest256, ResourceId, Sampling, SceneLimits, SemanticId};
 
     fn texture(id: u64, width: u32, height: u32) -> TextureRef {
@@ -777,6 +791,41 @@ mod tests {
         let scene = world.frame(update, camera([0.0, 0.0]), 0).unwrap();
         assert_eq!(world.len(), 1);
         assert_matches_compile(&world, &scene);
+    }
+
+    /// A field that claims more tiles than it has costs nothing, and what was
+    /// there stays.
+    #[test]
+    fn heights_of_another_size_or_far_out_are_refused() {
+        let camera = camera([4.0, 4.0]);
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        world.frame(filled(), camera, 0).unwrap();
+        let field = |origin, [width, height]: [u32; 2], count| HeightField {
+            origin,
+            width,
+            height,
+            heights: vec![Some(1); count],
+        };
+        for heights in [
+            field([0; 2], [u32::MAX; 2], 0),
+            field([0; 2], [3_000_000; 2], 1),
+            field([0; 2], [1, 1], 2),
+            field([i64::MIN; 2], [1, 1], 1),
+            field([i64::MAX; 2], [1, 1], 1),
+        ] {
+            let update = |own: bool| WorldUpdate {
+                heights: own.then(|| heights.clone()),
+                surfaces: [((0, 1), (!own).then(|| Arc::new(heights.clone())))].into(),
+                ..WorldUpdate::default()
+            };
+            for own in [true, false] {
+                let refused = world.frame(update(own), camera, 0);
+                assert_eq!(refused, Err(UpdateError::World(Error::InvalidValue)));
+                let scene = world.frame(WorldUpdate::default(), camera, 0).unwrap();
+                assert_eq!(world.view().heights, filled().heights.unwrap());
+                assert_matches_compile(&world, &scene);
+            }
+        }
     }
 
     /// Settings that change the order or its checks are never passed over.

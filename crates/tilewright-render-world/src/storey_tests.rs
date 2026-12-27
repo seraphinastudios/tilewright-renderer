@@ -9,9 +9,9 @@
 )]
 
 use super::{
-    Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, EffectStyle, Error, FogField, FogStyle,
-    GlowEffect, HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection, RetainedWorld,
-    UpdateError, Visibility, WorldObject, WorldUpdate, WorldView, compile,
+    Anchor, AnimationFrame, Camera, CliffArt, ContactShadow, Cutaway, EffectStyle, Error, FogField,
+    FogStyle, GlowEffect, HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection,
+    RetainedWorld, UpdateError, Visibility, WorldObject, WorldUpdate, WorldView, compile,
     face_tests::south,
     tests::{field, texture},
 };
@@ -2123,8 +2123,6 @@ fn other_looks_keep_the_order() {
     assert!(kept > 2_000 && repaired > 300, "{kept}, {repaired}");
 }
 
-/// Ground, floors and roofs that fade cut and hide more or less of others,
-/// which counts towards the limits.
 /// The same ground in another window of the world, with a few new heights in
 /// it. It covers all that [`crowd`] puts on it.
 fn window(numbers: &mut Numbers, last: &HeightField, step: i32) -> HeightField {
@@ -2245,7 +2243,115 @@ fn a_field_that_lies_about_its_size_is_refused() {
     assert!(same.unwrap() == fresh.unwrap(), "nothing of them stays");
 }
 
-/// Art draws twice only where no level or surface lies above its own.
+/// A surface that lies nowhere counts for no art, but something may stand on it.
+/// Without it, that is refused, whatever was kept.
+#[test]
+fn a_surface_of_holes_that_goes_takes_its_objects_along() {
+    let standing = WorldObject {
+        level: 1,
+        surface: 1,
+        ..art(20, 40)
+    };
+    let ground = WorldObject {
+        surface: 1,
+        ..floor(2, [1, 1])
+    };
+    let holes = Arc::new(field([20, 20], 1, 1, &[None]));
+    let level = view(Vec::new()).levels[&1].clone();
+    let gone = [
+        WorldUpdate {
+            surfaces: [((1, 1), None)].into(),
+            ..WorldUpdate::default()
+        },
+        WorldUpdate {
+            levels: [(1, None)].into(),
+            ..WorldUpdate::default()
+        },
+    ];
+    let come = [
+        WorldUpdate {
+            surfaces: [((1, 1), Some(holes.clone()))].into(),
+            ..WorldUpdate::default()
+        },
+        WorldUpdate {
+            levels: [(1, Some(level))].into(),
+            ..WorldUpdate::default()
+        },
+    ];
+    for (gone, come) in gone.into_iter().zip(come) {
+        let mut start = view(vec![standing.clone()]);
+        start.surfaces.insert((1, 1), holes.clone());
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        // Ground cannot lie on holes.
+        let mut laid = WorldUpdate::default();
+        laid.put(ground.clone());
+        assert!(world.frame(laid, start.camera, 0).is_err());
+        world
+            .frame(WorldUpdate::default(), start.camera, 0)
+            .unwrap();
+        assert!(world.frame(gone.clone(), start.camera, 0).is_err());
+        world
+            .frame(WorldUpdate::default(), start.camera, 0)
+            .unwrap();
+        // It may go together with who stands there, and come back.
+        let mut both = gone;
+        both.remove(standing.semantic_id);
+        world.frame(both, start.camera, 0).unwrap();
+        world.assert_order("gone");
+        let mut again = come;
+        again.put(standing.clone());
+        let scene = world.frame(again, start.camera, 0).unwrap();
+        let fresh = compile(&world.view(), SceneLimits::default());
+        assert!(scene == fresh.unwrap(), "back");
+        world.assert_order("back");
+    }
+}
+
+/// Where ground draws depends on what stands on other surfaces of its level.
+#[test]
+fn a_deck_that_rises_under_somebody_moves_the_ground_beside_it() {
+    let mut numbers = Numbers(53);
+    let mut moved = 0;
+    for _ in 0..40 {
+        let mut objects: Vec<_> = (0..49)
+            .map(|at| WorldObject {
+                level: 0,
+                ..floor(100 + at, [at % 7, at / 7].map(i64::from))
+            })
+            .collect();
+        objects.push(WorldObject {
+            surface: 1,
+            tile: [0; 2].map(|_| 1 + i64::from(numbers.below(4))),
+            ..art(60, 90)
+        });
+        let mut start = view(objects);
+        let hills: Vec<_> = (0..49)
+            .map(|_| Some(i32::try_from(numbers.below(4)).unwrap() * 12))
+            .collect();
+        start.heights = field([0, 0], 7, 7, &hills);
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        for step in 0..8 {
+            let height = i32::try_from(numbers.below(4)).unwrap() * 12;
+            let deck = field([0, 0], 7, 7, &[Some(height); 49]);
+            let update = WorldUpdate {
+                surfaces: [((0, 1), Some(Arc::new(deck)))].into(),
+                ..WorldUpdate::default()
+            };
+            let before = world.ground_places();
+            let scene = world.frame(update, start.camera, 0).unwrap();
+            let fresh = compile(&world.view(), SceneLimits::default());
+            assert!(scene == fresh.unwrap(), "{step}");
+            world.assert_order(&format!("{step}"));
+            moved += usize::from(world.ground_places() != before);
+        }
+    }
+    assert!(moved > 40, "{moved}");
+}
+
+/// Art draws twice only where no level or surface lies above its own. A surface
+/// of holes only lies nowhere, and one tile of it anywhere is enough.
 #[test]
 fn a_storey_that_comes_or_goes_charges_art_that_draws_twice() {
     let wide = WorldObject {
@@ -2260,9 +2366,11 @@ fn a_storey_that_comes_or_goes_charges_art_that_draws_twice() {
     let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
     world.frame(all_of(&view), view.camera, 0).unwrap();
     let alone = world.charges().clone();
-    let there = |on: bool| on.then(|| surface.clone());
-    let changes = [true, false].map(|on| WorldUpdate {
-        surfaces: [((0, 1), there(on))].into(),
+    let far = |height| Some(Arc::new(field([20, 20], 1, 1, &[height])));
+    let [tile, holes] = [far(Some(40)), far(None)];
+    let there = [&Some(surface), &None, &tile, &holes, &tile, &None];
+    let changes = there.map(|surface| WorldUpdate {
+        surfaces: [((0, 1), surface.clone())].into(),
         ..WorldUpdate::default()
     });
     let raised = |on: bool| on.then(|| level.clone());
@@ -2298,6 +2406,8 @@ fn a_cleared_world_takes_the_same_objects_again() {
     assert!(scene == fresh.unwrap(), "the same objects");
 }
 
+/// Ground, floors and roofs that fade cut and hide more or less of others,
+/// which counts towards the limits.
 #[test]
 fn other_looks_are_refused_like_a_new_world() {
     let mut numbers = Numbers(41);
@@ -2343,7 +2453,7 @@ fn all_that_places_a_draw_changes_the_order() {
         show_through: 0.5,
         ..art(20, 40)
     };
-    let cases: [(&str, Change); 21] = [
+    let cases: [(&str, Change); 22] = [
         ("tile", |o| o.tile[0] += 1),
         ("footprint", |o| o.footprint = [2, 1]),
         ("layer", |o| o.layer_rank += 1),
@@ -2368,6 +2478,12 @@ fn all_that_places_a_draw_changes_the_order() {
         ("surface", |o| o.surface = 1),
         ("overhead", |o| o.overhead = true),
         ("underfoot", |o| o.underfoot = true),
+        ("cliff", |o| {
+            o.cliff = Some(CliffArt {
+                texture: texture(32, 48, 24),
+                rect: None,
+            });
+        }),
         ("emissive", |o| o.emissive = true),
         ("contact", |o| {
             o.contact = Some(ContactShadow {
