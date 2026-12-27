@@ -861,8 +861,11 @@ machines without a graphics card too.
   draw calls. It costs one look at the 8 amounts, so land can stay all year.
 - **Draw calls.** Neighbours of the same art share one as ever. If something can lie on
   any of them, the whole call uses the pipelines for cover, so that a wall and its top
-  need no two. A quad without a kind leaves the added work out there. Quads that these
-  pipelines cannot draw, which are glows, spots, water and lines, end the call.
+  need no two. A quad without a kind leaves the added work out there. A call without
+  any that stands between two such calls uses them as well: to change the pipeline and
+  the light's binding there and back costs a processor more than the longer shader costs
+  the card. Quads that these pipelines cannot draw, which are glows, spots, water and
+  lines, end the call.
 - **What is sent.** The quads carry their cover in bytes of the light's vertices that
   were 0. The land is a whole-number texture of 16 bytes a tile with a layer for each
   of its own, sent when a scene has another `Arc`. The pattern, 128 KiB, is sent once. The

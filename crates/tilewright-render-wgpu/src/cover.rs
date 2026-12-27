@@ -49,7 +49,7 @@ pub struct CoveredQuad {
     lies: Lies,
     /// Where its rows are, if it needs any.
     rows: Option<RowsPlace>,
-    /// Its art and rows, if something can lie on it.
+    /// Its art and rows for these pipelines, if anything lies in the scene.
     binding: Option<wgpu::BindGroup>,
 }
 
@@ -75,7 +75,7 @@ impl CoveredQuad {
         (quad, frame): (&Quad, TextureRect),
     ) -> Self {
         let lies = Lies::on(quad);
-        if lies != Lies::Kind {
+        if lies == Lies::Never {
             return Self::bare(quad);
         }
         let rows = needs_rows(cover, quad).then(|| art.place(frame)).flatten();
@@ -120,6 +120,8 @@ pub fn inputs(scene: &SceneBundle) -> [Option<Inputs>; 2] {
 pub struct Batch<'a> {
     /// Whether that pipeline can draw all of them.
     can: bool,
+    /// Whether something can lie on any of them.
+    lies: bool,
     sheet: Option<usize>,
     binding: Option<&'a wgpu::BindGroup>,
 }
@@ -128,6 +130,7 @@ impl<'a> Batch<'a> {
     pub fn new(first: &'a CoveredQuad) -> Self {
         Self {
             can: first.lies != Lies::Never,
+            lies: first.lies == Lies::Kind,
             sheet: first.rows.map(|rows| rows.sheet),
             binding: first.binding.as_ref(),
         }
@@ -137,7 +140,7 @@ impl<'a> Batch<'a> {
     /// its own.
     pub fn take(&mut self, next: &'a CoveredQuad) -> bool {
         if next.lies == Lies::Never {
-            if self.binding.is_some() {
+            if self.lies {
                 return false;
             }
             self.can = false;
@@ -150,16 +153,25 @@ impl<'a> Batch<'a> {
         if !self.can || (self.sheet.is_some() && sheet.is_some() && self.sheet != sheet) {
             return false;
         }
-        if self.binding.is_none() || (self.sheet.is_none() && sheet.is_some()) {
+        if !self.lies || (self.sheet.is_none() && sheet.is_some()) {
             self.binding = next.binding.as_ref();
         }
+        self.lies = true;
         self.sheet = self.sheet.or(sheet);
         true
     }
 
-    /// What the art is bound as if something can lie on any of them.
-    pub const fn binding(&self) -> Option<&'a wgpu::BindGroup> {
-        self.binding
+    /// Whether something can lie on any of them.
+    pub const fn lies(&self) -> bool {
+        self.lies
+    }
+
+    /// What the art is bound as for the pipelines for cover, if they draw them:
+    /// where something can lie, or `between` two calls where it can. To change
+    /// the pipeline and the light's binding twice costs more than the longer
+    /// shader does on one call.
+    pub fn binding(&self, between: bool) -> Option<&'a wgpu::BindGroup> {
+        self.binding.filter(|_| self.lies || between && self.can)
     }
 }
 
@@ -708,6 +720,12 @@ impl CoveredArt {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// How often a scene's quads went on with another pipeline, for tests.
+    pub static CHANGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::{COVER_PATTERN_SIDE, Lies, Shelves, land_size, lying, needs_rows};
     use crate::WgpuRenderer;
@@ -1066,7 +1084,10 @@ mod tests {
                     return;
                 };
                 eprintln!("night {night} smooth {smooth} {sampling:?}: {found:?}");
-                assert_eq!((found.other, found.far), (0, 0), "{found:?}");
+                // Linear art can be a step off by itself, and where joints are
+                // dark, a step can decide whether something lies.
+                let steps = [0, 40][usize::from(sampling == Sampling::Linear)];
+                assert!(found.other + found.far <= steps, "{found:?}");
                 assert!(found.lie > 30_000 && found.before <= 4, "{found:?}");
             }
         }
@@ -1265,6 +1286,28 @@ mod tests {
         assert!(shows(&mut card, &bare, &without));
         assert!(!shows(&mut card, &thin, &without));
         assert!(shows(&mut card, &bare, &without));
+    }
+
+    #[test]
+    fn things_without_cover_between_others_do_not_change_the_pipeline() {
+        let resources = cover_provider().unwrap();
+        let thin = village(2.0, 1, [CoverView::THIN; 2]);
+        let bare = changed(&thin, |cover| cover.amounts = [BARE; COVER_AREAS]);
+        let Some(mut card) = renderer(&thin) else {
+            return;
+        };
+        let mut changes = |scene| {
+            super::CHANGES.set(0);
+            draw(&mut card, scene, &resources);
+            super::CHANGES.get()
+        };
+        let [without, with] = [&bare, &thin].map(&mut changes);
+        // Quads that draw one after another, on which something can lie or not.
+        let lies = |quad: &Quad| Lies::on(quad) == Lies::Kind;
+        let turns = thin.quads().windows(2);
+        let turns = turns.filter(|two| lies(&two[0]) != lies(&two[1])).count();
+        assert!(turns > 12, "{turns} turns");
+        assert!(with <= without + 4, "{with} changes, {without} without");
     }
 
     #[test]

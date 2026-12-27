@@ -2452,6 +2452,27 @@ struct ScenePipelines {
     cover: [Option<PipelineSet>; 2],
 }
 
+impl ScenePipelines {
+    /// Those that treat marks one way, for quads that have a relief map or not, and
+    /// on which something can lie or not.
+    fn of(&self, marks: Marks, [relief, covered]: [bool; 2]) -> Result<&Pipelines, Error> {
+        let missing = |what: &str| Error::Internal(format!("{what} pipelines missing"));
+        let set = match &self.relief {
+            _ if covered => self.cover[usize::from(relief)]
+                .as_ref()
+                .ok_or_else(|| missing("cover"))?,
+            Some(set) if relief => set,
+            _ => &self.plain,
+        };
+        Ok(match (&set.marking, marks) {
+            (None, _) | (_, Marks::Keep) => &set.plain,
+            (Some(marking), Marks::Write) => &marking.write,
+            (Some(marking), Marks::Copy) => &marking.copy,
+            (Some(_), Marks::Line) => self.lines.as_ref().ok_or_else(|| missing("line"))?,
+        })
+    }
+}
+
 /// What a pipeline reads for each quad.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Inputs {
@@ -2790,7 +2811,7 @@ impl SceneDraws<'_> {
         let mut whole = false;
         // Which binding of the light is in place.
         let mut lit_as_covered = false;
-        while start < sprites.len() {
+        let batch = |start: usize| {
             let mut end = start + 1;
             let mut covers = cover::Batch::new(&sprites[start].cover);
             while end < sprites.len()
@@ -2802,28 +2823,21 @@ impl SceneDraws<'_> {
             {
                 end += 1;
             }
+            (end, covers)
+        };
+        let mut next = (start < sprites.len()).then(|| batch(start));
+        while let Some((end, covers)) = next {
+            next = (end < sprites.len()).then(|| batch(end));
+            let between = lit_as_covered && next.as_ref().is_some_and(|(_, next)| next.lies());
             let (marks, mark) = marks_of(&sprites[start]);
             let sampling = sprites[start].sampling;
             let relief = sprites[start].relief.as_ref();
-            let covered = covers.binding();
+            let covered = covers.binding(between);
             let state = (sampling, marks, mark, relief.is_some(), covered.is_some());
             if current != Some(state) {
-                let set = match (relief, &pipelines.relief) {
-                    _ if covered.is_some() => pipelines.cover[usize::from(relief.is_some())]
-                        .as_ref()
-                        .ok_or_else(|| Error::Internal("cover pipelines missing".to_owned()))?,
-                    (Some(_), Some(set)) => set,
-                    _ => &pipelines.plain,
-                };
-                let set = match (&set.marking, marks) {
-                    (None, _) | (_, Marks::Keep) => &set.plain,
-                    (Some(marking), Marks::Write) => &marking.write,
-                    (Some(marking), Marks::Copy) => &marking.copy,
-                    (Some(_), Marks::Line) => pipelines
-                        .lines
-                        .as_ref()
-                        .ok_or_else(|| Error::Internal("line pipelines missing".to_owned()))?,
-                };
+                #[cfg(test)]
+                cover::CHANGES.set(cover::CHANGES.get() + 1);
+                let set = pipelines.of(marks, [relief.is_some(), covered.is_some()])?;
                 pass.set_pipeline(set.get(sampling));
                 if marks != Marks::Keep {
                     pass.set_stencil_reference(mark);

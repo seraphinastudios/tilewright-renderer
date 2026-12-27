@@ -289,7 +289,8 @@ tint. Linear sampling rounds art to whole bytes twice, across and then down, and
 some cards a tie falls to the other side each time, on straight quads as on slanted
 ones. So linear art can differ by 2 by itself. What makes art brighter multiplies
 that: relief, `shade` and light by up to 2 each. It can differ by 4 with relief
-alone, and by up to 16 with all three at 2.
+alone, and by up to 16 with all three at 2. Where cover has dark joints, a step in linear
+art can also decide whether something lies on a pixel.
 
 ## Showing through
 
