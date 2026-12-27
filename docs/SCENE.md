@@ -413,8 +413,7 @@ then be `Layer::Interface`, and it can have no particles and no `cover`. None of
 quads can have a `line`, as only copies have one and the interface has no copies. Bloom,
 the vignette and grading cover a solid world as they do a painted one.
 
-**Only the CPU reference draws solid worlds yet.** The GPU renderer refuses them
-with `BackendUnavailable`. They have no light, no finishes and one sample a pixel.
+Solid worlds have no light, no finishes and one sample a pixel yet.
 
 A `SolidScene` holds no shapes, only the names of [model files](MODELS.md), which
 the resource provider supplies like textures. Ground and walls are still models that
@@ -450,8 +449,11 @@ its place, and never lay two models in one plane.
 
 Whether a model fits its body, has the pose and gets the right textures shows only
 when the scene is drawn: `render` then returns `Error::Resource`. More than 4,194,304
-triangles, where a sprite counts as six, or more pixels to look at than the default
-`maximum_raster_samples`, are `Error::LimitExceeded`.
+triangles, where a sprite counts as six, are `Error::LimitExceeded`. Two limits belong to
+one renderer only: the CPU reference refuses more pixels to look at than the default
+`maximum_raster_samples` with `Error::LimitExceeded`, and a graphics card refuses poses
+that have more than 2,097,152 points together with `Error::Resource`. That is room for
+some 1,300 different poses of a person with 1,536 points, however many people share them.
 
 `FrameOutput::solid` holds the real depth of each pixel and which way its surface
 faces, below the interface. `semantic_ids` and `coverage` work as ever. `depth` is at its
@@ -522,6 +524,23 @@ The different frames of a scene may have 67,108,864 texels together, as many as 
 textures: a renderer keeps a copy of each with its smaller sizes. Frames that do not
 overlap never come to more.
 
+### On the graphics card
+
+`tilewright-render-wgpu` draws a solid world as the CPU reference does, pixel by pixel
+but for two things. A pixel whose middle lies almost on the border of two surfaces may
+show the other one, and two different surfaces that lie in one plane by chance may show
+through each other in other places. Cards keep the corners of a triangle in parts of a
+pixel. Nearly all keep 8 bits: then another thing shows at some 0.001 of 1,000 pixels.
+They must keep 4 (`SUBPIXEL_BITS` in WebGL 2): then it is 0.5 of 1,000, 2 in the worst
+picture of a usual view, and more where a surface is seen exactly from its edge.
+`SolidDifference` in the test kit counts all this and has the limits that the tests hold.
+
+A pose of a model is worked out once and then stays on the card, whichever things take
+it, until its room is needed for others. `RecoveryMetrics::poses_made` counts those that a
+frame had to make. So a frame in which only the camera moves sends 96 bytes, and one in
+which people move into poses that somebody had before sends 44 bytes for each surface of
+each thing.
+
 ### For a renderer on the GPU
 
 It must choose the size of a picture, on a model or a sprite, by the rule of the CPU
@@ -530,6 +549,11 @@ on, counted in texels of the larger one along its spot's longer side. The card's
 border is near the square root of 2, where the ground of an isometric view lies if its
 tiles are 48 pixels wide with 48 texels a side: its triangles would then show different
 sizes side by side.
+
+The four samples of a calm pixel reach as far along the longer side of its spot as the
+spot is longer than wide, by the root of the difference of the squares. A round spot, as
+of ground seen from straight above, has no longer side. Rounding would choose one, another
+for each pixel, so the samples must come together there.
 
 A crisp pixel shows the texel at its place plus 1/1,024 of a texel, rounded down. A
 place on the border of two texels then shows the second one, however it was rounded: the

@@ -7,17 +7,21 @@
 use super::{Frame, Instance, POINT_BYTES, SolidPasses, new_frame, shelf::Shelf};
 use crate::WgpuRenderer;
 use bytemuck::bytes_of;
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, sync::Arc};
 use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
-use tilewright_render_resources::{MIDDLE_DEPTH, ResourceProvider, SolidView, turn_steps};
+use tilewright_render_resources::{
+    DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES, MIDDLE_DEPTH, ResourceProvider, ResourceRequest,
+    SolidView, turn_steps,
+};
 use tilewright_render_testkit::{
-    ReferenceRenderer, SolidCase, SolidCases, SolidDifference, SolidStreet,
+    FakeResourceProvider, ReferenceRenderer, SolidCase, SolidCases, SolidDifference, SolidStreet,
     graded_bloom_world_scene, offscreen_target, seen_from, solid_scene, solid_world,
-    solid_world_provider, synthetic_scene, world_provider,
+    solid_world_provider, synthetic_scene, texture_envelope, world_provider,
 };
 use tilewright_scene::{
-    Bloom, Grade, Layer, MAXIMUM_SCALE, MAXIMUM_TILT, Quad, SceneBundle, SceneLimits, SemanticId,
-    SolidCamera, SolidReading, SolidScene, SolidThing, Vignette,
+    Bloom, Grade, Layer, MAXIMUM_SCALE, MAXIMUM_TILT, Quad, ResourceId, SceneBundle, SceneLimits,
+    SemanticId, SolidArt, SolidCamera, SolidReading, SolidScene, SolidSprite, SolidThing, Stands,
+    TextureRect, Vignette,
 };
 
 const SIZE: [u32; 2] = [240, 160];
@@ -71,6 +75,12 @@ fn alone(solid: SolidScene) -> SceneBundle {
     solid_scene(solid, SIZE[0], SIZE[1]).unwrap()
 }
 
+/// Surfaces that cross do so in few pixels. Were the order at equal depth another one,
+/// there would be thousands.
+fn few_ties(found: &SolidDifference) -> bool {
+    found.share(found.tied) <= 0.01
+}
+
 #[test]
 fn a_solid_world_is_that_of_the_reference() {
     let Some(mut beside) = Beside::new() else {
@@ -85,7 +95,7 @@ fn a_solid_world_is_that_of_the_reference() {
             all.join(&beside.compare(&alone(solid), resources.clone()));
         }
         eprintln!("{name}: {all}");
-        assert!(all.is_near() && all.tied == 0, "{name}: {all}");
+        assert!(all.is_near() && few_ties(&all), "{name}: {all}");
     }
 }
 
@@ -102,7 +112,8 @@ fn scenes_made_by_chance_are_those_of_the_reference() {
         all.join(&found);
     }
     eprintln!("by chance: {all}");
-    assert!(all.is_near(), "{all}");
+    // Nearly all of the ties are one picture that lies in the ground's own plane.
+    assert!(all.is_near() && all.share(all.tied) < 1.0, "{all}");
 }
 
 #[test]
@@ -121,8 +132,136 @@ fn who_stands_before_whom_is_as_in_the_reference() {
             }
             let what = format!("{}, pictures {pictures}: {all}", case.name);
             eprintln!("{what}");
-            assert!(all.is_near() && all.tied == 0, "{what}");
+            assert!(all.is_near() && few_ties(&all), "{what}");
         }
+    }
+}
+
+#[test]
+fn sprites_of_one_frame_keep_their_own_sides() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let mut cases = SolidCases::new();
+    let all = SolidCase::all();
+    let painting = all.iter().find(|case| case.name == "painting").unwrap();
+    let mut solid = cases.scene(painting, true).unwrap();
+    let hung = |sprite: &&SolidSprite| matches!(sprite.stands, Stands::OnWall { .. });
+    let sprite = *solid.sprites.iter().find(hung).unwrap();
+    let Stands::OnWall { side } = sprite.stands else {
+        unreachable!()
+    };
+    // Nothing else, so that the back of the painting is in sight.
+    solid.things.clear();
+    solid.sprites = (1..)
+        .zip([Stands::Along { side, back: 0 }, sprite.stands, Stands::Flat])
+        .map(|(id, stands)| SolidSprite {
+            semantic_id: SemanticId(id),
+            place: [
+                sprite.place[0] + 4_096 * i32::try_from(id).unwrap(),
+                sprite.place[1],
+                sprite.place[2],
+            ],
+            stands,
+            ..sprite
+        })
+        .collect();
+    let mut found = SolidDifference::default();
+    for number in 0..64 {
+        let scene = alone(seen_from(solid.clone(), number));
+        found.join(&beside.compare(&scene, cases.provider()));
+    }
+    assert!(found.is_near() && found.pixels > 1_000, "{found}");
+}
+
+#[test]
+fn a_sprite_with_a_corner_too_far_away_is_left_out() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let (width, height) = (8_192, 4);
+    let texels = vec![[200, 100, 50, 255]; (width * height) as usize];
+    let (bytes, digest) = texture_envelope(width, height, &texels);
+    let resources = Arc::new(FakeResourceProvider::default());
+    resources.insert(ResourceId(1), 1, bytes).unwrap();
+    let camera = SolidCamera {
+        middle: [0; 3],
+        scale: MAXIMUM_SCALE,
+        ..SolidStreet::camera(SolidArt::ISOMETRIC.turn)
+    };
+    let mut shown = |width, foot| {
+        let solid = SolidScene {
+            camera,
+            things: Vec::new(),
+            models: Vec::new(),
+            // One texel for a tile side.
+            art: SolidArt {
+                scale: 1 << 22,
+                ..SolidArt::ISOMETRIC
+            },
+            sprites: vec![SolidSprite {
+                semantic_id: SemanticId(1),
+                part: 0,
+                texture: (ResourceId(1), 1, digest),
+                frame: TextureRect::whole(width, height),
+                foot: [foot, 2],
+                place: [0; 3],
+                stands: Stands::Free { back: 0 },
+                rank: 0,
+            }],
+            ..solid_world().unwrap()
+        };
+        beside
+            .draw(&alone(solid), resources.clone())
+            .map(|frame| frame.unwrap().semantic_ids.contains(&1))
+    };
+    // Seen from each of its ends, where one half or the other is thinner than a pixel.
+    for end in [0, 1] {
+        assert_eq!(shown(1_024, end * 1_024), [true; 2]);
+        assert_eq!(shown(8_192, end * 8_192), [false; 2]);
+    }
+}
+
+#[test]
+fn the_interface_gets_what_a_solid_world_leaves_of_the_memory() {
+    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+        eprintln!("skipping memory: no supported adapter");
+        return;
+    };
+    let scene = with_sign(alone(solid_world().unwrap()));
+    let resources = solid_world_provider().unwrap();
+    let (_, mut charged) = card.load_solid(&scene, resources.as_ref()).unwrap();
+    // Models as their files, and each texture once, however many surfaces show it.
+    let solid = scene.solid().unwrap();
+    let textures: HashSet<_> = solid.textures().collect();
+    let size = |(id, revision, digest)| {
+        let request = ResourceRequest {
+            id,
+            revision,
+            digest,
+            maximum_bytes: 1 << 24,
+        };
+        resources.load(request).unwrap().bytes().len() as u64
+    };
+    let models: HashSet<_> = solid.models.iter().map(|named| named.model).collect();
+    let files: u64 = models.into_iter().map(size).sum();
+    let pixels: u64 = textures.iter().map(|key| size(*key) - 12).sum();
+    assert_eq!(charged.bytes, files + pixels);
+    assert_eq!(charged.textures, textures);
+    // The sign shows a texture that is paid for.
+    let most = DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES;
+    charged.bytes = most;
+    assert!(
+        card.prepare_sprites(&scene, resources.as_ref(), &charged)
+            .is_ok()
+    );
+    // Were it not, there would be no room, or just enough.
+    let sign = scene.quads()[0].texture();
+    charged.textures.remove(&sign);
+    for (room, fits) in [(size(sign) - 13, false), (size(sign) - 12, true)] {
+        charged.bytes = most - room;
+        let prepared = card.prepare_sprites(&scene, resources.as_ref(), &charged);
+        assert_eq!(prepared.is_ok(), fits);
     }
 }
 
@@ -398,6 +537,27 @@ fn things_far_away_are_left_out() {
             });
         }
     }
+    // Seen from the south at 64 pixels for a tile side, this one is 2^60 steps to the
+    // right, and the lower bits of that are those of the middle of the picture.
+    solid.camera = SolidCamera {
+        middle: [0; 3],
+        turn: 0,
+        tilt: 0,
+        scale: 64 << 22,
+    };
+    let whole = SolidScene {
+        things: vec![SolidThing {
+            place: [1 << 30, 0, 0],
+            ..solid.things[2]
+        }],
+        ..solid.clone()
+    };
+    let [truth_whole, shown_whole] = beside
+        .draw(&alone(whole), solid_world_provider().unwrap())
+        .map(Result::unwrap);
+    assert!(truth_whole.semantic_ids.iter().all(|id| *id == 0));
+    assert!(shown_whole.semantic_ids.iter().all(|id| *id == 0));
+    solid.camera = near.solid().unwrap().camera;
     let far = alone(solid);
     let [truth_far, shown_far] = beside
         .draw(&far, solid_world_provider().unwrap())
@@ -471,8 +631,22 @@ fn what_the_reference_refuses_the_card_refuses_too() {
     solid.things = (0..1_400)
         .map(|part| SolidThing { part, ..person })
         .collect();
-    let error = refused(&mut beside, solid, street.provider());
+    let error = refused(&mut beside, solid.clone(), street.provider());
     assert_eq!(error, Error::LimitExceeded.to_string());
+    // Room for 16 more, and a sprite counts as six. The pose is refused later.
+    solid.things.truncate(1_387);
+    solid.things[0].pose = u16::MAX;
+    let sprite = SolidCases::new()
+        .scene(&SolidCase::all()[0], true)
+        .unwrap()
+        .sprites[0];
+    for (count, expected) in [(2, "no such pose"), (3, "LimitExceeded")] {
+        solid.sprites = (0..count)
+            .map(|part| SolidSprite { part, ..sprite })
+            .collect();
+        let error = refused(&mut beside, solid.clone(), street.provider());
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
 #[test]
@@ -594,7 +768,7 @@ fn a_solid_world_is_finished_under_the_interface() {
             .map(Result::unwrap);
         let mut found = SolidDifference::default();
         found.add(&truth, &shown);
-        assert!(found.is_near() && found.tied == 0, "{number}: {found}");
+        assert!(found.is_near() && few_ties(&found), "{number}: {found}");
         assert_eq!(truth.depth, shown.depth, "{number}");
         assert_eq!(truth.coverage, shown.coverage, "{number}");
         assert_eq!(shown.semantic_ids.contains(&900), number > 1);
@@ -625,7 +799,9 @@ fn painted_and_solid_worlds_take_turns() {
         }
         .unwrap()
     };
+    let targets = |card: &WgpuRenderer| card.metrics().target_allocation_bytes;
     let [other_width, other_height] = [97, 211];
+    let mut allocated = Vec::new();
     let painted = draw(&mut card, false, SIZE);
     let solid = draw(&mut card, true, SIZE);
     assert!(painted.solid.is_none() && solid.solid.is_some());
@@ -635,6 +811,7 @@ fn painted_and_solid_worlds_take_turns() {
         assert!(draw(&mut card, true, SIZE).rgba8 == solid.rgba8);
         card.resize(other_width, other_height).unwrap();
         draw(&mut card, true, [other_width, other_height]);
+        allocated.push(targets(&card));
         draw(&mut card, false, [other_width, other_height]);
         card.resize(SIZE[0], SIZE[1]).unwrap();
         assert!(draw(&mut card, true, SIZE).rgba8 == solid.rgba8);
@@ -642,6 +819,7 @@ fn painted_and_solid_worlds_take_turns() {
         assert!(smooth || again.rgba8 == painted.rgba8);
         assert!(again.solid.is_none() && again.semantic_ids == painted.semantic_ids);
     }
+    assert_eq!(allocated[0], allocated[1]);
 }
 
 #[test]

@@ -5,7 +5,10 @@
 
 use crate::{
     FakeResourceProvider, ISOMETRIC_SCALE, ISOMETRIC_TURN, SolidCase, SolidCases, digest_of,
-    isometric_camera, models::surface, solid_world, solid_world::insert_solid_world,
+    isometric_camera,
+    models::{Shapes, surface},
+    solid_world,
+    solid_world::insert_solid_world,
 };
 use std::sync::Arc;
 use tilewright_render_resources::{
@@ -19,6 +22,7 @@ use tilewright_scene::{
 };
 
 const PERSON: u64 = 790;
+const LEAF: u64 = 791;
 const BONES: u8 = 24;
 const POSES: u16 = 64;
 
@@ -61,7 +65,7 @@ fn person_model() -> Option<Model> {
                 let row = begins + ring * AROUND;
                 let [one, two] = [number, (number + 1) % AROUND].map(|at| row + at);
                 let [over, beside] = [one + AROUND, two + AROUND];
-                corners.extend([one, over, two, two, over, beside]);
+                corners.extend([one, two, over, two, beside, over]);
             }
         }
         levels.push(ModelLevel {
@@ -118,6 +122,17 @@ fn person_model() -> Option<Model> {
     .ok()
 }
 
+/// One upright leaf with two sides, whose direction is the same from both.
+fn leaf_model() -> Option<Model> {
+    let mut shapes = Shapes::new(1);
+    shapes.level();
+    let corners = [[0, 0, 0], [4_096, 0, 0], [4_096, 4_096, 0], [0, 4_096, 0]];
+    shapes.side(0, [0, 90, 90], 255, corners);
+    let mut leaf = surface(Finish::Plain, [90, 160, 60]);
+    (leaf.both_sides, leaf.keeps_facing) = (true, true);
+    Model::make(&shapes.into_parts(ModelKind::Still, vec![leaf])).ok()
+}
+
 /// A numbers' maker that is the same everywhere.
 struct Dice(u64);
 
@@ -147,13 +162,14 @@ impl Dice {
 /// The models and pictures of the test world and of all cases, with people.
 pub struct SolidStreet {
     provider: Arc<FakeResourceProvider>,
-    /// The ground, stairs, a box, the arm, its sleeve, blades and a person.
+    /// The ground, stairs, a box, the arm, its sleeve, blades, a person and a leaf.
     world: SolidScene,
     /// Those of the cases, as they stand there.
     sprites: Vec<SolidSprite>,
 }
 
 const PERSON_MODEL: u32 = 6;
+const LEAF_MODEL: u32 = 7;
 
 impl SolidStreet {
     /// `None` if a model could not be made.
@@ -167,13 +183,16 @@ impl SolidStreet {
         let provider = cases.provider();
         insert_solid_world(&provider).ok()?;
         let mut world = solid_world().ok()?;
-        let person = person_model()?.bytes().to_vec();
-        let name = (ResourceId(PERSON), 1, digest_of(&person));
-        provider.insert(name.0, name.1, person).ok()?;
-        world.models.push(SolidModel {
-            model: name,
-            textures: vec![world.models[1].textures[0]],
-        });
+        let skin = world.models[1].textures[0];
+        for (id, model, texture) in [(PERSON, person_model()?, skin), (LEAF, leaf_model()?, None)] {
+            let bytes = model.bytes().to_vec();
+            let name = (ResourceId(id), 1, digest_of(&bytes));
+            provider.insert(name.0, name.1, bytes).ok()?;
+            world.models.push(SolidModel {
+                model: name,
+                textures: vec![texture],
+            });
+        }
         Some(Self {
             provider,
             world,
@@ -300,7 +319,7 @@ impl SolidStreet {
         };
         let mut things = vec![Self::thing(1, 0, middle, 0)];
         for id in 2..3 + dice.next(12) {
-            let model = 1 + dice.next(PERSON_MODEL);
+            let model = 1 + dice.next(LEAF_MODEL);
             let place = [
                 middle[0] + dice.around(reach),
                 middle[1] + dice.around(reach / 8),
@@ -428,7 +447,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(kinds.len(), 8, "{kinds:?}");
+        assert_eq!(kinds.len(), 9, "{kinds:?}");
         assert!(kinds.values().all(|count| *count >= 10), "{kinds:?}");
     }
 

@@ -537,6 +537,8 @@ for (const backend of ['webgl2', 'webgpu']) {
     }
     // What is on the page is what is read back.
     assert.equal(result.presented, 0);
+    assert.equal(result.finish.presented, 0);
+    assert.ok(result.finish.changed > 30_000, JSON.stringify(result.finish));
     const { all, rest, camera, people, again } = result.sent;
     assert.ok(all.bytes > 500_000 && all.poses === 24, JSON.stringify(all));
     assert.deepEqual(rest, { bytes: 0, poses: 0 });

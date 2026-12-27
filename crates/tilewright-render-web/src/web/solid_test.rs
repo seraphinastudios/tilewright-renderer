@@ -13,7 +13,7 @@ use tilewright_render_testkit::{
     offscreen_target, seen_from, solid_scene, solid_world, solid_world_provider,
 };
 use tilewright_render_wgpu::WgpuRenderer;
-use tilewright_scene::{SceneBundle, SolidReading, SolidScene};
+use tilewright_scene::{Grade, SceneBundle, SolidReading, SolidScene};
 use wasm_bindgen::prelude::*;
 
 type Provider = Arc<FakeResourceProvider>;
@@ -87,12 +87,20 @@ fn street(
     people: u16,
     step: u16,
     turn: u16,
+    finished: bool,
 ) -> Result<(SceneBundle, Provider), JsError> {
     let target = card.target();
     STREET.with(|street| {
         let street = street.as_ref().ok_or_else(|| invalid("no street"))?;
         let solid = street.scene(people, step, SolidStreet::camera(turn));
-        let scene = solid_scene(solid, target.width, target.height).map_err(invalid)?;
+        let grade = finished.then_some(Grade {
+            tint: [1.0, 0.6, 0.2],
+            contrast: 1.0,
+            saturation: 0.5,
+        });
+        let scene = solid_scene(solid, target.width, target.height)
+            .and_then(|scene| scene.with_grade(grade))
+            .map_err(invalid)?;
         Ok((scene, street.provider()))
     })
 }
@@ -125,8 +133,9 @@ impl WebRenderer {
         })
     }
 
-    /// Shows a street with so many people, whose poses go on with `step`. Returns the
-    /// bytes that it sent and the poses that it made.
+    /// Shows a street with so many people, whose poses go on with `step`, in
+    /// other colours if it is `finished`. Returns the bytes that it sent and the poses
+    /// that it made.
     ///
     /// # Errors
     /// Throws `invalid-argument`, `busy` or an error of the renderer.
@@ -137,11 +146,12 @@ impl WebRenderer {
         people: u16,
         step: u16,
         turn: u16,
+        finished: bool,
     ) -> Result<Vec<f64>, JsError> {
         self.ready()?;
         let mut inner = self.inner.try_borrow_mut().map_err(|_| busy())?;
         let card = inner.renderer()?;
-        let (scene, resources) = street(card, people, step, turn)?;
+        let (scene, resources) = street(card, people, step, turn, finished)?;
         let request = RenderRequest {
             scene: &scene,
             resources,
@@ -157,7 +167,13 @@ impl WebRenderer {
 
     /// The same street read back, as red, green, blue and alpha.
     #[wasm_bindgen(js_name = readStreetForTest)]
-    pub fn read_street_for_test(&self, people: u16, step: u16, turn: u16) -> js_sys::Promise {
+    pub fn read_street_for_test(
+        &self,
+        people: u16,
+        step: u16,
+        turn: u16,
+        finished: bool,
+    ) -> js_sys::Promise {
         if let Err(error) = self.ready() {
             return js_sys::Promise::reject(&error.into());
         }
@@ -168,7 +184,7 @@ impl WebRenderer {
         wasm_bindgen_futures::future_to_promise(async move {
             let mut inner = inner.try_borrow_mut().map_err(|_| busy())?;
             let card = inner.renderer()?;
-            let (scene, resources) = street(card, people, step, turn)?;
+            let (scene, resources) = street(card, people, step, turn, finished)?;
             let request = RenderRequest {
                 scene: &scene,
                 resources,

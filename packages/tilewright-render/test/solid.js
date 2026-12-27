@@ -56,7 +56,7 @@ async function run() {
   const bits = subpixelBits(backend);
   show(`${renderer.backend}, ${renderer.adapter}, bits of a pixel's sides: ${bits ?? 'not told'}`);
   const draw = (people, step, turn) => {
-    const [bytes, poses] = renderer.showStreetForTest(people, step, turn);
+    const [bytes, poses] = renderer.showStreetForTest(people, step, turn, false);
     return { bytes, poses };
   };
   const sent = {
@@ -70,8 +70,12 @@ async function run() {
   }
   sent.again = draw(20, 64, 9_000);
   const shown = canvasPixels(canvas);
-  const read = await renderer.readStreetForTest(20, 64, 9_000);
+  const read = await renderer.readStreetForTest(20, 64, 9_000, false);
   const presented = different(shown, read);
+  renderer.showStreetForTest(20, 64, 9_000, true);
+  const finished = canvasPixels(canvas);
+  const finishedRead = await renderer.readStreetForTest(20, 64, 9_000, true);
+  const finish = { presented: different(finished, finishedRead), changed: different(finished, shown) };
   const found = {};
   const share = Number(query.get('share') ?? 1);
   // The two of `pictures` and `models` are for each of the ten cases.
@@ -85,9 +89,9 @@ async function run() {
   renderer.destroy();
   // Everything was on that card; the next one gets it again.
   const next = await create();
-  const afterLoss = different(read, await next.renderer.readStreetForTest(20, 64, 9_000));
+  const afterLoss = different(read, await next.renderer.readStreetForTest(20, 64, 9_000, false));
   next.renderer.destroy();
-  const result = { hooks: true, backend: renderer.backend, adapter: renderer.adapter, bits, found, sent, presented, afterLoss };
+  const result = { hooks: true, backend: renderer.backend, adapter: renderer.adapter, bits, found, sent, presented, finish, afterLoss };
   show(`shown and read back differ at ${presented} pixels, after a loss at ${afterLoss}`);
   return result;
 }

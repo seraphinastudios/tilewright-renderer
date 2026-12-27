@@ -829,7 +829,13 @@ also capped at 256 MiB, and prepared quads share decoded immutable pixels
 instead of cloning them. For a solid world the CPU reference makes copies of
 pictures with all smaller sizes, which do not count towards that: at most four of a
 texture for its models, and one of each different frame of its sprites. The scene
-allows those frames 256 MiB together, before their smaller sizes. The shared vertex
+allows those frames 256 MiB together, before their smaller sizes. The GPU renderer keeps
+the same copies as textures, with the models and the sheets of its frames. It frees what a
+frame did not need, the oldest first, while all of it is over 256 MiB or 4,096 entries,
+so what the scene itself needs always stays. A solid world also takes a texture of 32 MiB
+for posed points from the first one on, and a depth buffer of 4 bytes a pixel, which goes
+with the next painted scene. Reading a frame back takes 16 bytes a pixel more, twice. The
+shared vertex
 buffer grows geometrically to the next power of two, capped at the device's largest buffer (larger streams are
 rejected before they are generated), and is reused by offscreen and surface
 presentation until a larger scene is submitted; per-texture nearest/linear bind

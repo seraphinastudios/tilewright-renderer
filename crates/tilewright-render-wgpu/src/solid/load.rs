@@ -81,6 +81,7 @@ pub(super) struct Kept {
 impl Kept {
     /// Frees what this frame did not need, the oldest first, while there is more than
     /// a scene's textures may take.
+    /// Before a frame begins, that is what the last one did not need.
     pub fn tidy(&mut self) {
         fn all<K, T>(kept: &HashMap<K, Held<T>>) -> impl Iterator<Item = (u64, u64)> + '_ {
             kept.values().map(|held| (held.used, held.bytes))

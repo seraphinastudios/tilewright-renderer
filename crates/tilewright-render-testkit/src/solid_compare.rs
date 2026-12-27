@@ -23,7 +23,7 @@ pub struct SolidDifference {
     /// than 1,000 pixels counts as if it were 1,000.
     pub worst: f64,
     /// Pixels that show another thing at the same depth, but for one step. Two surfaces
-    /// that lie in one plane by chance have no true order.
+    /// have no true order where they cross, nor where they lie in one plane by chance.
     pub tied: u64,
     /// Pixels whose neighbours all show the same thing and face the same way.
     pub inside: u64,
@@ -62,7 +62,7 @@ impl SolidDifference {
             let (x, y) = (at % width, at / width);
             pixels += 1;
             let off = truth.depth[at].abs_diff(shown.depth[at]);
-            if id != own && truth.facing[at] == shown.facing[at] && off <= 1 {
+            if id != own && off <= 1 {
                 self.tied += 1;
                 continue;
             }
@@ -125,7 +125,7 @@ impl SolidDifference {
     /// surface is seen from its edge, or two lie almost in one plane.
     #[must_use]
     pub fn is_near_with_4_bits(&self) -> bool {
-        self.share(self.other) <= 1.0 && self.share(self.foreign) <= 0.1
+        self.share(self.other + self.tied) <= 1.0 && self.share(self.foreign) <= 0.1
     }
 
     fn values_are_near(&self, most: f64) -> bool {

@@ -690,6 +690,8 @@ impl WgpuRenderer {
         let passes = self
             .solid
             .get_or_insert_with(|| SolidPasses::new(&self.device));
+        // Here too, as a scene that is refused leaves behind what it had loaded.
+        passes.kept.tidy();
         let mut loader = Loader::new(
             &self.device,
             &self.queue,
