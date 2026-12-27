@@ -935,6 +935,14 @@ fn little_light_is_written_again() {
     update.lights.insert(15, Some(lamp));
     let colour = frame(update);
     assert!((1..whole / 2).contains(&colour), "{colour} of {whole}");
+    // One tile gets less ambient light, which its neighbours' corners share.
+    let mut ambient = AmbientField::clone(&view.ambient[&0]);
+    let index = (46 - ambient.origin[1]) * i64::from(ambient.width) + 46 - ambient.origin[0];
+    ambient.tiles[usize::try_from(index).unwrap()] = [7; 3];
+    let mut update = WorldUpdate::default();
+    update.ambient.insert(0, Some(Arc::new(ambient)));
+    let share = frame(update);
+    assert!((1..=25).contains(&share), "{share}");
 }
 
 #[test]

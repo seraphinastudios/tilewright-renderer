@@ -500,6 +500,18 @@ pub(crate) fn lookups(
     found.into_iter().flatten()
 }
 
+/// The tiles whose light somebody sees: those of the squares that show, but for the
+/// unseen ones, which fog leaves dark whatever light they get.
+struct Seeable<'a> {
+    shown: &'a Shown,
+    fog: &'a BTreeMap<i16, Arc<FogField>>,
+}
+
+/// Whether fog leaves a tile dark.
+fn unseen(fog: Option<&FogField>, tile: [i64; 2]) -> bool {
+    fog.is_some_and(|fog| fog.get(tile) == Visibility::Unseen)
+}
+
 /// One light's reach over its samples, before its colour: falloff times how
 /// much of its source each sample sees.
 #[derive(Clone, Debug)]
@@ -685,11 +697,17 @@ impl Mask {
         ((index / across) * across * steps + index % across) * steps
     }
 
-    /// Works out the light on the tiles that are shown and lack it. Given the
+    /// Works out the light on the tiles that somebody sees and that lack it. Given the
     /// walls there are now, if those are others, first takes it from all tiles
     /// that changed walls may touch. Notes the tiles whose light changes.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn light(&mut self, shown: &Shown, walls: Option<Vec<Vec<Wall>>>, changes: &mut Changes) {
+    fn light(
+        &mut self,
+        seeable: &Seeable<'_>,
+        walls: Option<Vec<Vec<Wall>>>,
+        changes: &mut Changes,
+    ) {
+        let Seeable { shown, fog } = seeable;
         let old = walls.map(|walls| std::mem::replace(&mut self.walls, walls));
         let mut maze = None;
         let steps = self.steps as usize;
@@ -724,13 +742,16 @@ impl Mask {
             .filter_map(|storey| {
                 let level = self.stack.storeys[storey].level;
                 let blocks = shown.level(level)?;
+                let fog = fog.get(&level).map(Arc::as_ref);
                 let done = self.lit[storey].as_ref().map(|lit| lit.done.as_slice());
                 let tiles = (0..self.reach.size[1]).flat_map(|y| {
                     (0..self.reach.size[0]).map(move |x| [x, y].map(|side| side as i64))
                 });
                 let missing = tiles.enumerate().map(|(index, tile)| {
                     let tile = [0, 1].map(|axis| self.reach.origin[axis] + tile[axis]);
-                    !done.is_some_and(|done| done[index]) && shown.has(blocks, tile)
+                    !done.is_some_and(|done| done[index])
+                        && shown.has(blocks, tile)
+                        && !unseen(fog, tile)
                 });
                 let missing: Vec<bool> = missing.collect();
                 missing.contains(&true).then_some((storey, missing))
@@ -2530,7 +2551,12 @@ fn refresh(
     changes: &mut Changes,
 ) {
     let steps = inputs.lighting.steps;
-    let same_shown = last.is_some_and(|last| Arc::ptr_eq(&last.shown, &inputs.shown));
+    let same_shown =
+        last.is_some_and(|last| Arc::ptr_eq(&last.shown, &inputs.shown) && last.fog == inputs.fog);
+    let seeable = Seeable {
+        shown: &inputs.shown,
+        fog: &inputs.fog,
+    };
     // The levels whose walls are still those of the last field.
     let same_walls: Vec<i16> = last.map_or_else(Vec::new, |last| {
         let levels = inputs.storeys.iter().map(|(level, _)| *level);
@@ -2595,13 +2621,13 @@ fn refresh(
                     .all(|storey| same_walls.binary_search(&storey.level).is_ok());
             let walls = (!same).then(walls).filter(|walls| *walls != mask.walls);
             if !same || !same_shown {
-                mask.light(&inputs.shown, walls, changes);
+                mask.light(&seeable, walls, changes);
             }
             mask
         } else {
             let walls = walls();
             let mut mask = Mask::new(light, steps, inputs.front, stack, walls);
-            mask.light(&inputs.shown, None, changes);
+            mask.light(&seeable, None, changes);
             mask
         };
         let mask = Mask {
@@ -2790,11 +2816,23 @@ impl<'a> Plane<'a> {
         let plane = side * side;
         let ambient = self.inputs.lighting.ambient;
         let open = self.encode(ambient.map(|value| value * value), Seen::CLEAR);
+        let dark = self.unseen();
         let keep = 1.0 - self.inputs.lighting.fade;
         for [column, row] in self.tiles(square, stale) {
             #[cfg(test)]
             WRITTEN.set(WRITTEN.get() + 1);
             let tile = [self.inputs.origin[0] + column, self.inputs.origin[1] + row];
+            if unseen(self.fog, tile) {
+                let [column, row] = [column - from[0], row - from[1]].map(|side| side as usize);
+                for (plane, y) in [0, plane]
+                    .into_iter()
+                    .flat_map(|plane| (0..steps).map(move |y| (plane, y)))
+                {
+                    let first = plane + (row * steps + y) * side + column * steps;
+                    samples[first..first + steps].fill(dark);
+                }
+                continue;
+            }
             let within = [column - from[0], row - from[1]].map(|side| side as usize);
             let shares = self.shares(tile);
             let sight = self.sight(tile);
@@ -2915,8 +2953,17 @@ impl<'a> Plane<'a> {
         }
         let ambient = self.inputs.lighting.ambient;
         let keep = [1.0, 1.0 - self.inputs.lighting.fade];
+        let dark = self.unseen();
         for [column, row] in self.tiles(square, tiles) {
             let tile = [self.inputs.origin[0] + column, self.inputs.origin[1] + row];
+            if unseen(self.fog, tile) {
+                for (_, _, into) in edge_samples(steps) {
+                    let index = own([column, row], into);
+                    samples[index] = dark;
+                    samples[plane + index] = dark;
+                }
+                continue;
+            }
             let (shares, sight) = (self.shares(tile), self.sight(tile));
             for (_, from, into) in edge_samples(steps) {
                 let at = from.map(|step| step as f32 / (steps - 1) as f32);
@@ -3030,6 +3077,12 @@ impl<'a> Plane<'a> {
             }
             sum.map(|sum| sum / count)
         })
+    }
+
+    /// A stored sample of a tile that was never seen, which is as unseen up to its
+    /// edges.
+    fn unseen(&self) -> [u16; 4] {
+        self.encode([0.0; 3], self.seen([[0.0; 3]; 3], [0.5; 2]))
     }
 
     /// What is known of the 3 × 3 tiles around one, or `None` if all of them
@@ -3255,6 +3308,46 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_possible_truncation)]
+    fn a_lamp_does_not_light_tiles_that_were_never_seen() {
+        let mut dice = Dice(4);
+        let light = dice.light();
+        let levels = LEVELS.map(|(level, _)| level);
+        let shown = Shown::all([-500; 2], [1_500; 2], &levels);
+        let mut mask = dice.mask(&light, &LEVELS);
+        let home = mask.stack.home;
+        let middle = light.position.map(|at| at.floor() as i64);
+        let index = (0..mask.reach.size[0] * mask.reach.size[1])
+            .find(|index| mask.tile(*index) == middle)
+            .unwrap();
+        for known in [Visibility::Unseen, Visibility::Remembered] {
+            let fog = FogField {
+                origin: middle,
+                width: 1,
+                height: 1,
+                tiles: vec![known],
+            };
+            let seeable = Seeable {
+                shown: &shown,
+                fog: &BTreeMap::from([(mask.stack.storeys[home].level, Arc::new(fog))]),
+            };
+            let mut changes = Changes {
+                squares: shown
+                    .levels
+                    .iter()
+                    .map(|(_, all)| vec![0; all.len()])
+                    .collect(),
+                shown: Arc::new(shown.clone()),
+            };
+            mask.light(&seeable, None, &mut changes);
+            let done = &mask.lit[home].as_ref().unwrap().done;
+            assert_eq!(done[index], known != Visibility::Unseen);
+            let others = done.iter().filter(|done| **done).count();
+            assert_eq!(others - usize::from(done[index]), done.len() - 1);
+        }
+    }
+
+    #[test]
     fn walls_that_change_only_touch_the_ways_past_them() {
         let mut dice = Dice(9);
         let mut kept = 0;
@@ -3271,7 +3364,11 @@ mod tests {
                     .collect(),
                 shown: Arc::new(shown.clone()),
             };
-            old.light(&shown, None, &mut changes);
+            let seeable = Seeable {
+                shown: &shown,
+                fog: &BTreeMap::new(),
+            };
+            old.light(&seeable, None, &mut changes);
             let mut walls = old.walls.clone();
             for _ in 0..=dice.roll(3) {
                 let storey = usize::from(dice.roll(4)) % walls.len();
@@ -3279,12 +3376,12 @@ mod tests {
                 walls[storey][tile] = dice.wall();
             }
             let mut fresh = Mask::new(&light, 4, FRONT, old.stack.clone(), walls.clone());
-            fresh.light(&shown, None, &mut changes);
+            fresh.light(&seeable, None, &mut changes);
             for squares in &mut changes.squares {
                 squares.fill(0);
             }
             let mut mask = old.clone();
-            mask.light(&shown, Some(walls), &mut changes);
+            mask.light(&seeable, Some(walls), &mut changes);
             for (storey, (lit, fresh)) in mask.lit.iter().zip(&fresh.lit).enumerate() {
                 let (lit, fresh) = (lit.as_ref().unwrap(), fresh.as_ref().unwrap());
                 assert!(
