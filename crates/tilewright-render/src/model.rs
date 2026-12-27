@@ -314,6 +314,7 @@ fn read_surfaces(values: &[Value]) -> Result<Vec<(String, ModelSurface)>> {
                 "area",
                 "finish",
                 "both_sides",
+                "keeps_facing",
                 "cut_out",
                 "repeat",
             ],
@@ -349,9 +350,13 @@ fn read_surfaces(values: &[Value]) -> Result<Vec<(String, ModelSurface)>> {
             area,
             finish,
             both_sides: flag(surface, "both_sides", &context)?,
+            keeps_facing: flag(surface, "keeps_facing", &context)?,
             cut_out: flag(surface, "cut_out", &context)?,
             repeat: small(surface, "repeat", 1, 1, 255, &context)?,
         };
+        if made.keeps_facing && !made.both_sides {
+            return Err(format!("{context}: \"keeps_facing\" needs \"both_sides\""));
+        }
         if made.cut_out && made.picture.is_none() {
             return Err(format!("{context}: \"cut_out\" needs a \"picture\""));
         }

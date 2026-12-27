@@ -4,9 +4,9 @@
 // Headless Chromium smoke tests: the corpus atlas scene, built with the
 // TypeScript API, and world views kept in the renderer, rendered with WebGPU
 // and with WebGL2, against the CPU reference; the page helpers; lost WebGL2
-// contexts; traps; and the poses of models. Both backends are required:
+// contexts; traps; the poses of models; and cover. Both backends are required:
 // set TILEWRIGHT_REQUIRE_WEBGPU=0 to skip, rather than fail, WebGPU where the
-// browser offers no adapter. The last two need a full bundle built with
+// browser offers no adapter. The last three need a full bundle built with
 // TILEWRIGHT_WEB_TEST_HOOKS=1, as tools/validate-web.sh builds it; with that
 // variable set they fail rather than skip without the hooks.
 
@@ -494,7 +494,7 @@ for (const point of ['submit', 'readback', 'create']) {
 const MODEL_PROBE = 'bab792e6ef6df6288120d0deb1c015a59562d40c5ee241cf1d307d0b52a8e87f';
 // The same for `a_solid_world_is_the_same_everywhere` in
 // crates/tilewright-render-testkit/src/solid.rs.
-const SOLID_PROBE = '58be6d01e958b42596c14021e114a09f467042718bb3e1376ddbe53c30611ee8';
+const SOLID_PROBE = '8a816002a70e62d77c4fb870b64e97c341a7840bf2a672c12e77534287c2c20a';
 // The same for `the_rule_is_the_same_everywhere` in
 // crates/tilewright-render-testkit/src/cover.rs.
 const COVER_PROBE = '1af4169a08f536c56021af27033404e2939b5987f907d0bc3f50ba7c610a3f6b';
@@ -511,3 +511,38 @@ test('models, solid pictures and cover are the same as natively, bit by bit', TI
   assert.equal(result.solid, SOLID_PROBE);
   assert.equal(result.cover, COVER_PROBE);
 });
+
+for (const backend of ['webgl2', 'webgpu']) {
+  test(`${backend} draws what lies on surfaces like the CPU reference`, TIMEOUT, async (context) => {
+    const { result, messages } = await visit(`cover.html?backend=${backend}`, 'coverResult');
+    if (result.hooks === false) {
+      assert.notEqual(process.env.TILEWRIGHT_WEB_TEST_HOOKS, '1', 'the full bundle has no test hooks');
+      context.skip('the full bundle has no test hooks; build it with TILEWRIGHT_WEB_TEST_HOOKS=1');
+      return;
+    }
+    if (result.unavailable && backend === 'webgpu' && process.env.TILEWRIGHT_REQUIRE_WEBGPU === '0') {
+      context.skip(`no WebGPU adapter: ${result.error}`);
+      return;
+    }
+    assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
+    assert.equal(result.backend, backend);
+    for (const [name, found] of Object.entries(result.pictures)) {
+      context.diagnostic(`${name}: ${JSON.stringify(found)}`);
+    }
+    for (const [name, found] of Object.entries(result.pictures)) {
+      assert.ok(found.planes, `${name}: a plane differs`);
+      // Of roofs with rows, SwiftShader now and then picks a neighbour of the same colour,
+      // which only shows once something lies there.
+      if (found.beside) {
+        assert.ok(found.own <= 12, `${name}: ${JSON.stringify(found)}`);
+      }
+    }
+    // Land on which nothing lies shows nothing, and all else shows something.
+    const { bare, ...lies } = result.lies;
+    assert.equal(bare, 0);
+    assert.ok(Object.values(lies).every((count) => count > 10_000), JSON.stringify(lies));
+    // While more falls, 16 bytes a frame, and nothing at rest.
+    assert.deepEqual(result.uploads, { rest: 0, more: 16, moreAgain: 16, same: 0, none: 0 });
+    assert.equal(result.again, 0);
+  });
+}

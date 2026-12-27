@@ -831,6 +831,11 @@ style();
 `npm run bench:effects` measures what fires all over the view cost, standing and
 moving, and heavy rain with and without `over`.
 
+`npm run bench:weather` measures what lies on a street costs: none, a thin layer, a closed
+one, and one that grows in every frame. It also times the first frames with it. The package has
+no calls for cover yet, so the bench draws a scene of the test kit and needs a bundle
+built with `TILEWRIGHT_WEB_TEST_HOOKS=1 tools/build-web.sh`.
+
 ### Bridges and other surfaces
 
 ```ts

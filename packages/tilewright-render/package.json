@@ -53,7 +53,8 @@
     "test": "node --test test/*.test.mjs",
     "bench": "node bench/frame-time.mjs",
     "bench:effects": "node bench/effects.mjs",
-    "bench:figures": "node bench/figures.mjs"
+    "bench:figures": "node bench/figures.mjs",
+    "bench:weather": "node bench/weather.mjs"
   },
   "engines": {
     "node": ">=22"

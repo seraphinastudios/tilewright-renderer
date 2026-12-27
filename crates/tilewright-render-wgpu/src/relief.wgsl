@@ -35,9 +35,7 @@ fn signed_halves(words: vec2<u32>) -> vec4<f32> {
     return vec4<f32>(bitcast<vec4<i32>>(halves(words) << vec4<u32>(16u)) >> vec4<u32>(16u));
 }
 
-@vertex
-fn vertex_relief(@builtin(vertex_index) vertex: u32) -> ReliefVertexOutput {
-    let loaded = load(vertex);
+fn relief_vertex(loaded: Loaded) -> ReliefVertexOutput {
     let quad = loaded.quad;
     // The corner's own part of ReliefRecord in records.rs.
     let relief = loaded.more.y + loaded.corner * 2u;
@@ -59,6 +57,11 @@ fn vertex_relief(@builtin(vertex_index) vertex: u32) -> ReliefVertexOutput {
     output.green = signed_halves(first.zw) / WAY_STEPS;
     output.blue = signed_halves(second.xy) / WAY_STEPS;
     return output;
+}
+
+@vertex
+fn vertex_relief(@builtin(vertex_index) vertex: u32) -> ReliefVertexOutput {
+    return relief_vertex(load(vertex));
 }
 
 // How far a texel leans right and up, in steps of 1/127.

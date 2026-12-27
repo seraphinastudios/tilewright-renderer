@@ -865,7 +865,9 @@ with more are rejected before anything is loaded. Three such textures take turns
 that none is written while the graphics card may still read it. They are reused
 until a scene needs a larger one. Bind groups go from what stays longest to what
 changes most, as wgpu binds a group again after any before it changes: first the
-records and the light for the whole frame, then the picture, then its relief map.
+records, the light and what lies on surfaces for the whole frame, then the picture,
+then its relief map. All pipelines for quads share the first group, though most read
+only a part of it, so that none binds it again.
 
 A light field goes into one texture that stays from scene to scene. It has room
 for two more squares of 4 × 4 tiles along each side than the field that it was
@@ -875,6 +877,46 @@ begins again at the first after the last (`light.rs`). The renderer keeps what
 it wrote to each place, shared with the fields, and writes only squares that
 another one takes the place of, neighbours together. A field that does not fit,
 or for which a new texture would be less than a quarter as large, gets a new one.
+
+### Cover on the card
+
+What lies on surfaces ([SCENE.md](SCENE.md#cover)) is drawn by two pipelines of its own,
+one for art with a relief map and one for art without (`cover.wgsl`, `cover.rs`). The
+common shader knows nothing of it, so scenes without cover cost what they did, on
+machines without a graphics card too.
+
+- **When they are made.** As soon as a scene has a `cover`, even if nothing lies yet,
+  and not when the first of it falls. Give the scene its land while it loads. Those for
+  relief follow with the first scene that has cover and a quad with relief.
+- **While all amounts are 0** the scene draws with the common pipelines, in the same
+  draw calls. It costs one look at the 8 amounts, so land can stay all year.
+- **Draw calls.** Neighbours of the same art share one as ever. If something can lie on
+  any of them, the whole call uses the pipelines for cover, so that a wall and its top
+  need no two. A quad without a kind leaves the added work out there. A call without
+  any that stands between two such calls uses them as well: to change the pipeline
+  there and back costs a processor more than the longer shader costs the card. Quads
+  that these pipelines cannot draw, which are glows, spots, water and lines, end the
+  call.
+- **What is bound.** The land, the pattern and the numbers are in the frame's group. A
+  frame in which nothing lies binds the smallest there are in their place. The rows are
+  beside the picture.
+- **What is sent.** The quads carry their cover in bytes of their records that are 0
+  without. The land is a whole-number texture of 16 bytes a tile with a layer for each
+  of its own, sent when a scene has another `Arc`. The pattern, 128 KiB, is sent once. The
+  amounts are 16 bytes, and all that is sent while more falls; the view of the pattern
+  is another 16 when the corner moves, and the 15 kinds are 240. Nothing is sent at rest.
+- **Rows.** The numbers for roofs are worked out once a frame of a texture, a byte for
+  each texel, and lie side by side on a sheet that belongs to the texture. It grows when
+  it is full, so quads of the same art still share a draw call. An art gets more sheets, and
+  its quads more calls, only when one would be higher than the device allows, or when all of
+  them would take more memory than the art itself and than eight times its rows. Many
+  long and thin frames that come into view a few at a time can do that. The rows count
+  towards the 256 MiB where the CPU reference counts them, even while nothing lies; what
+  stays empty on a sheet does not.
+- **Reads.** A covered pixel reads three texels more than one that is lit, which reads
+  nine: one of the land and two of the pattern. A roof reads one more for its rows, and
+  a pixel that nothing reaches, such as one under a roof, only the land's.
+- **What is kept.** The land stays on the card until a scene without cover is drawn.
 
 Particles take 32 bytes each in a buffer of their own, and a draw call for each
 run. Their shader, pipeline and buffer are made when a scene first has some; a

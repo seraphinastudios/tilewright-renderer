@@ -706,14 +706,9 @@ mod tests {
         let entry = renderer.textures.remove(&art).unwrap();
         assert_eq!(renderer.textures.len(), 1);
         for index in 1..crate::MAXIMUM_CACHED_TEXTURES as u64 {
-            renderer.textures.insert(
-                (ResourceId(1_000 + index), 1, art.2),
-                crate::TextureCacheEntry {
-                    image: entry.image.clone(),
-                    nearest: entry.nearest.clone(),
-                    linear: entry.linear.clone(),
-                },
-            );
+            renderer
+                .textures
+                .insert((ResourceId(1_000 + index), 1, art.2), entry.again());
         }
         let frame = renderer.render(request).unwrap();
         assert_eq!(frame.rgba8, expected);

@@ -11,14 +11,18 @@
 
 use crate::{
     FLAG_ALIGNED, FLAG_GLOW, FLAG_HELD, FLAG_SHADED, FLAG_SPOT, FLAG_WATER, PreparedSprite,
-    WgpuRenderer, depth_value, effect_amount, light::LightTexture, relief::light_of,
+    WgpuRenderer,
+    cover::{self, CoverPasses, CoverViews},
+    depth_value, effect_amount,
+    light::LightTexture,
+    relief::light_of,
 };
 use bytemuck::{Pod, Zeroable};
 use tilewright_render_api::Error;
 use tilewright_render_resources::{
     SHADE_STEPS, holds_uvs, packed_shade, packed_way, shade_bounds, subpixel_position,
 };
-use tilewright_scene::{EdgeLine, Layer, Quad, QuadRelief, SceneBundle};
+use tilewright_scene::{EdgeLine, Layer, Quad, QuadLight, QuadRelief, SceneBundle, TextureRect};
 
 type Texel = [u32; 4];
 
@@ -44,12 +48,13 @@ struct QuadRecord {
     grayscale: f32,
     /// [`FLAG_GLOW`], [`FLAG_ALIGNED`], [`FLAG_SHADED`], [`FLAG_SPOT`],
     /// [`FLAG_HELD`] and [`FLAG_WATER`], which takes over the two glow fields.
-    /// A quad's line takes over the glow fields, the colour and the greyscale.
+    /// A quad's line takes over the glow fields, the colour and the greyscale,
+    /// and where a frame's rows lie for its cover the glow's radius.
     flags: u32,
     frame: [u16; 4],
     light_tiles: [u16; 4],
     /// The ground plane's layer and the samples along a tile's side, which are
-    /// 0 for a quad without light.
+    /// 0 for a quad without light. The high bytes are [`cover::packed`].
     light_layer: [u16; 2],
     /// The first texel of its [`ReliefRecord`], if it has a relief map.
     relief: u32,
@@ -136,24 +141,17 @@ pub fn records(
     let steps = scene
         .light()
         .map_or(0, |field| u16::try_from(field.steps()).unwrap_or(0));
+    // Only the pipelines for cover know anything of a kind.
+    let lying = cover::lying(scene).is_some();
     let mut reliefs = Vec::new();
     let mut texels = Vec::with_capacity(quads.len() * QUAD_TEXELS);
     for (quad, prepared) in quads.iter().zip(prepared) {
         let line = scene.line_of(quad);
-        let (glow_color, glow_radius, mut flags) = glow_fields(quad, line);
+        let (glow_color, glow_radius, mut flags) =
+            glow_fields(quad, line, prepared.cover.rows_origin());
         let (color, grayscale) = line.map_or((quad.color, quad.grayscale), |line| {
             (line.inner, line.light)
         });
-        let frame = [
-            prepared.frame.x,
-            prepared.frame.y,
-            prepared.frame.width,
-            prepared.frame.height,
-        ]
-        .map(u16::try_from);
-        let [Ok(left), Ok(top), Ok(width), Ok(height)] = frame else {
-            return Err(Error::LimitExceeded);
-        };
         let snapped = Quad {
             positions: quad.positions.map(|point| point.map(subpixel_position)),
             ..*quad
@@ -217,9 +215,11 @@ pub fn records(
             effect: effect_amount(quad, scene.clock_millis()),
             grayscale,
             flags,
-            frame: [left, top, width, height],
+            frame: halves(prepared.frame)?,
             light_tiles: quad.light.map_or([0; 4], |light| light.tiles),
-            light_layer: quad.light.map_or([0; 2], |light| [light.level * 2, steps]),
+            light_layer: quad
+                .light
+                .map_or([0; 2], |light| light_layer(&light, steps, lying)),
             relief,
             shades,
             corners: [0, 1, 2, 3].map(corner),
@@ -230,9 +230,29 @@ pub fn records(
     Ok(texels)
 }
 
+/// A frame's origin and size, which fit 16 bits as every texture's sides do.
+fn halves(frame: TextureRect) -> Result<[u16; 4], Error> {
+    let fields = [frame.x, frame.y, frame.width, frame.height].map(u16::try_from);
+    let [Ok(left), Ok(top), Ok(width), Ok(height)] = fields else {
+        return Err(Error::LimitExceeded);
+    };
+    Ok([left, top, width, height])
+}
+
+/// The ground plane's layer and the samples along a tile's side, with what lies
+/// on the quad in the high bytes.
+fn light_layer(light: &QuadLight, steps: u16, lying: bool) -> [u16; 2] {
+    let [land, own] = if lying { cover::packed(light) } else { [0; 2] };
+    [(light.level * 2) | land, steps | own]
+}
+
 /// The glow's colour and its radius at each corner, or what takes their place,
 /// with the flag that says so.
-const fn glow_fields(quad: &Quad, line: Option<&EdgeLine>) -> ([f32; 4], [[f32; 2]; 4], u32) {
+const fn glow_fields(
+    quad: &Quad,
+    line: Option<&EdgeLine>,
+    rows: [f32; 2],
+) -> ([f32; 4], [[f32; 2]; 4], u32) {
     match (quad.glow, quad.water, line) {
         (Some(glow), ..) => (glow.color, [glow.radius_uv; 4], FLAG_GLOW),
         (None, None, Some(line)) => (line.color, [line.step_uv; 4], 0),
@@ -241,7 +261,7 @@ const fn glow_fields(quad: &Quad, line: Option<&EdgeLine>) -> ([f32; 4], [[f32; 
             water.at,
             FLAG_WATER,
         ),
-        (None, None, None) => ([0.0; 4], [[0.0; 2]; 4], 0),
+        (None, None, None) => ([0.0; 4], [rows; 4], 0),
     }
 }
 
@@ -250,14 +270,15 @@ const fn glow_fields(quad: &Quad, line: Option<&EdgeLine>) -> ([f32; 4], [[f32; 
 pub struct RecordTextures {
     rows: u32,
     textures: [wgpu::Texture; TURNS],
-    /// The bindings, once made, and the view of the light that all are for.
+    /// The bindings, once made, and the light and cover that all are for.
     bindings: [Option<wgpu::BindGroup>; TURNS],
     light: wgpu::TextureView,
+    cover: CoverViews,
     next: usize,
 }
 
 impl RecordTextures {
-    fn new(device: &wgpu::Device, rows: u32, light: &LightTexture) -> Self {
+    fn new(device: &wgpu::Device, rows: u32, light: &LightTexture, cover: &CoverViews) -> Self {
         let texture = |_| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Tilewright quad records"),
@@ -275,8 +296,15 @@ impl RecordTextures {
             textures: std::array::from_fn(texture),
             bindings: [const { None }; TURNS],
             light: light.view().clone(),
+            cover: cover.clone(),
             next: 0,
         }
+    }
+
+    /// The cover that its bindings are for.
+    #[cfg(test)]
+    pub const fn cover(&self) -> &CoverViews {
+        &self.cover
     }
 
     /// Bytes of all its textures.
@@ -291,11 +319,12 @@ impl RecordTextures {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
-        light: &LightTexture,
+        (light, cover): (&LightTexture, &CoverViews),
         mut records: Vec<Texel>,
     ) -> Result<wgpu::BindGroup, Error> {
-        if self.light != *light.view() {
+        if self.light != *light.view() || self.cover != *cover {
             self.light = light.view().clone();
+            self.cover = cover.clone();
             self.bindings = [const { None }; TURNS];
         }
         let turn = self.next;
@@ -319,23 +348,22 @@ impl RecordTextures {
         }
         let binding = self.bindings[turn].get_or_insert_with(|| {
             let records = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let [land, pattern, told] = cover.resources();
+            let resources = [
+                wgpu::BindingResource::TextureView(&records),
+                wgpu::BindingResource::TextureView(light.view()),
+                light.place().as_entire_binding(),
+                land,
+                pattern,
+                told,
+            ];
+            let entries = (0..).zip(resources);
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Tilewright frame binding"),
                 layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&records),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(light.view()),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: light.place().as_entire_binding(),
-                    },
-                ],
+                entries: &entries
+                    .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+                    .collect::<Vec<_>>(),
             })
         });
         Ok(binding.clone())
@@ -352,7 +380,8 @@ const fn extent(rows: u32) -> wgpu::Extent3d {
 
 /// The first bind group of every pipeline that draws quads: what stays the same
 /// for a whole frame. wgpu binds a group again after any before it changes, so
-/// what changes with each draw comes after this one.
+/// what changes with each draw comes after this one. All pipelines share the
+/// layout, those too that do not read all of it, so that none binds it again.
 pub fn create_frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
         binding,
@@ -365,28 +394,24 @@ pub fn create_frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         view_dimension,
         multisampled: false,
     };
+    let uniform = wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Uniform,
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
+    let flat = numbers(wgpu::TextureViewDimension::D2);
+    let layers = numbers(wgpu::TextureViewDimension::D2Array);
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Tilewright frame layout"),
         entries: &[
-            entry(
-                0,
-                wgpu::ShaderStages::VERTEX,
-                numbers(wgpu::TextureViewDimension::D2),
-            ),
-            entry(
-                1,
-                wgpu::ShaderStages::FRAGMENT,
-                numbers(wgpu::TextureViewDimension::D2Array),
-            ),
-            entry(
-                2,
-                wgpu::ShaderStages::FRAGMENT,
-                wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-            ),
+            entry(0, wgpu::ShaderStages::VERTEX, flat),
+            // The light, and where it begins.
+            entry(1, wgpu::ShaderStages::FRAGMENT, layers),
+            entry(2, wgpu::ShaderStages::FRAGMENT, uniform),
+            // The land, the pattern and the numbers of what lies.
+            entry(3, wgpu::ShaderStages::FRAGMENT, layers),
+            entry(4, wgpu::ShaderStages::FRAGMENT, flat),
+            entry(5, wgpu::ShaderStages::FRAGMENT, uniform),
         ],
     })
 }
@@ -396,13 +421,13 @@ pub struct FrameBinding {
     pub group: wgpu::BindGroup,
     /// Bytes allocated for the records this frame.
     pub allocated: u64,
-    /// Bytes of the light field written this frame.
+    /// Bytes of the light field and the cover written this frame.
     pub uploaded: u64,
 }
 
 impl WgpuRenderer {
-    /// Puts a scene's light field and [`records`] on the graphics card. Only what
-    /// of the field is not there yet is written.
+    /// Puts a scene's light field, its cover and [`records`] on the graphics card.
+    /// Only what of the field and the cover is not there yet is written.
     pub(crate) fn ensure_frame(
         &mut self,
         scene: &SceneBundle,
@@ -415,14 +440,23 @@ impl WgpuRenderer {
             None => LightTexture::new(&self.device, field),
         };
         let light = self.light.insert(light);
-        let uploaded = light.write(&self.queue, field);
+        let mut uploaded = light.write(&self.queue, field);
+        let cover = match (&mut self.cover, cover::lying(scene)) {
+            (Some(passes), Some(cover)) => passes.prepare(&self.device, &self.queue, cover),
+            (Some(passes), None) => {
+                passes.rest(scene);
+                self.no_cover.clone()
+            }
+            (None, _) => self.no_cover.clone(),
+        };
+        uploaded += self.cover.as_mut().map_or(0, CoverPasses::take_uploaded);
         let rows = rows(scene, self.limits.maximum_dimension)?;
         let kept = self.records.take().filter(|kept| kept.rows >= rows);
         let (textures, allocated) = if let Some(kept) = kept {
             (kept, 0)
         } else {
             let rows = rows.next_power_of_two().min(self.limits.maximum_dimension);
-            let made = RecordTextures::new(&self.device, rows, light);
+            let made = RecordTextures::new(&self.device, rows, light, &cover);
             let bytes = made.bytes();
             (made, bytes)
         };
@@ -430,7 +464,7 @@ impl WgpuRenderer {
             &self.device,
             &self.queue,
             &self.frame_layout,
-            light,
+            (light, &cover),
             records,
         )?;
         Ok(FrameBinding {

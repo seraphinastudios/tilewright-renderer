@@ -47,6 +47,9 @@ pub const MAXIMUM_SOLID_FRAME_TEXELS: u64 = 67_108_864;
 /// [`PLACE_STEPS_PER_TILE`]: half a tile side.
 pub const STEP_BACK_END: u16 = 2_048;
 
+/// The highest [`SolidSprite::rank`]. Its sprite is a quarter of a tile side nearer.
+pub const MAXIMUM_RANK: u8 = 63;
+
 /// The least and the most [`SolidArt::tilt`].
 const ART_TILT: std::ops::RangeInclusive<u16> = 500..=8_500;
 
@@ -93,8 +96,8 @@ pub struct SolidReading {
     pub softness: u16,
 }
 
-/// A model file and the textures of its surfaces.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A model file and the textures of its surfaces. Its order is that of these names.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SolidModel {
     /// The file, which the scene's resources hold as they hold textures.
     pub model: TextureIdentity,
@@ -211,9 +214,11 @@ pub struct SolidSprite {
     /// East, up and south, in [`PLACE_STEPS_PER_TILE`].
     pub place: [i32; 3],
     pub stands: Stands,
-    /// Which of several in one plane shows: the highest. Each rank is 1/1,024 of a
-    /// tile side nearer, and 0 is that much nearer than a model's surface. What stands
-    /// on a [`Stands::Flat`] sprite needs a higher rank than that one.
+    /// Which of several in one plane shows: the highest, up to [`MAXIMUM_RANK`]. Each
+    /// rank is 1/256 of a tile side nearer, and 0 is that much nearer than a model's
+    /// surface. A high rank also covers what is a little in front, so begin at 0 in
+    /// each place. What stands on a [`Stands::Flat`] sprite needs a higher rank than
+    /// that one.
     pub rank: u8,
 }
 
@@ -302,6 +307,7 @@ impl SolidScene {
         };
         stands_ok
             && sprite.semantic_id.0 != 0
+            && sprite.rank <= MAXIMUM_RANK
             && named(&sprite.texture)
             && (sprite.frame).fits(MAXIMUM_SPRITE_SIDE, MAXIMUM_SPRITE_SIDE)
             && (sprite.foot.iter()).all(|part| part.unsigned_abs() <= MAXIMUM_SPRITE_SIDE)
@@ -316,7 +322,8 @@ impl SceneBundle {
     /// grading cover the solid world as they do a painted one.
     ///
     /// Its things are sorted by semantic identity and part, and so are its sprites,
-    /// which come after them. Where two lie at the same depth, the later one shows.
+    /// which come after them. Where two sprites lie at the same depth, the later one
+    /// shows. Among things, the names of their models decide first.
     ///
     /// # Errors
     /// Returns [`Error::InvalidValue`] for a value outside its range or a scene
@@ -496,6 +503,8 @@ mod tests {
             Ok(())
         );
         assert_eq!(stands(Stands::Free { back: 2_048 }), wrong);
+        let highest = with(&|solid| solid.sprites[0].rank = 63);
+        assert!(highest.is_ok());
         assert_eq!(
             stands(Stands::Along {
                 side: 0,
@@ -503,7 +512,8 @@ mod tests {
             }),
             wrong
         );
-        let cases: [&dyn Fn(&mut SolidScene); 9] = [
+        let cases: [&dyn Fn(&mut SolidScene); 10] = [
+            &|solid| solid.sprites[0].rank = MAXIMUM_RANK + 1,
             &|solid| solid.art.tilt = 499,
             &|solid| solid.art.tilt = 8_501,
             &|solid| solid.art.scale = SCALE_STEPS - 1,
