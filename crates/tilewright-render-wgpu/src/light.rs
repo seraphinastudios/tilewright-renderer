@@ -296,11 +296,11 @@ impl LightTexture {
 }
 
 /// The first square of a rectangle, and the one after its last, along x and y.
-type Area = [[usize; 2]; 2];
+pub type Area = [[usize; 2]; 2];
 
 /// Few rectangles that cover the marked squares of a level, given how many there
 /// are in a row, and not many others.
-fn areas(marked: &[bool], columns: usize) -> Vec<Area> {
+pub fn areas(marked: &[bool], columns: usize) -> Vec<Area> {
     let count = |[from, to]: Area| (to[0] - from[0]) * (to[1] - from[1]);
     let mut areas: Vec<Area> = Vec::new();
     let mut add = |area: Area| {

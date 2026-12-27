@@ -655,7 +655,7 @@ mod tests {
         // Cover lies on painted worlds, whether a quad shows it or not.
         let tile = crate::CoverTile::default();
         let cover = crate::SceneCover {
-            land: Arc::new(crate::CoverLand::new(1, 1, 1, vec![tile]).unwrap()),
+            land: Arc::new(crate::CoverLand::new(1, 1, 1, &[tile]).unwrap()),
             amounts: [crate::CoverAmount::default(); crate::COVER_AREAS],
             kinds: vec![],
             look: crate::CoverLook::default(),

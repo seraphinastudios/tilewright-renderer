@@ -3,7 +3,7 @@
 
 //! What lies on ground, roofs and wall tops, such as snow, ash or sand.
 
-use crate::{Error, LightField, MAXIMUM_LIGHT_LEVELS, QuadLight};
+use crate::{Error, LIGHT_SQUARE, LightField, MAXIMUM_LIGHT_LEVELS, QuadLight};
 use std::sync::Arc;
 
 /// Areas a scene tells apart, each with an amount of its own.
@@ -141,11 +141,48 @@ pub enum CoverJoints {
 ///
 /// Two surfaces over one tile, such as a floor and the deck or roof above it,
 /// need two layers.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// Lands share the squares of tiles that are the same, so one that is like
+/// another but for a few squares costs little to make, to keep and to draw. Two
+/// lands are equal if their tiles are, wherever they lie.
+#[derive(Clone, Debug)]
 pub struct CoverLand {
     size: [u32; 2],
     layers: u32,
-    tiles: Vec<CoverTile>,
+    place: [i64; 2],
+    /// Per layer, its squares row by row, on whole squares from the origin of
+    /// `place`; `None` where nothing can lie.
+    squares: Vec<Option<CoverSquare>>,
+}
+
+const SQUARE: usize = LIGHT_SQUARE as usize;
+
+/// What [`LIGHT_SQUARE`] × [`LIGHT_SQUARE`] tiles of a [`CoverLand`] say, row by
+/// row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverSquare(Arc<[CoverTile; SQUARE * SQUARE]>);
+
+impl CoverSquare {
+    /// `None` if a tile names an area that does not exist.
+    #[must_use]
+    pub fn new(tiles: [CoverTile; SQUARE * SQUARE]) -> Option<Self> {
+        let areas = tiles.iter().flat_map(|tile| tile.areas);
+        let valid = areas
+            .into_iter()
+            .all(|area| usize::from(area) < COVER_AREAS);
+        valid.then(|| Self(Arc::new(tiles)))
+    }
+
+    #[must_use]
+    pub fn tiles(&self) -> &[CoverTile; SQUARE * SQUARE] {
+        &self.0
+    }
+
+    /// Whether both are one that lands share, which is known at a glance.
+    #[must_use]
+    pub fn shared(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// Each corner's number blends across the tile. Corners run from the tile's
@@ -171,29 +208,69 @@ impl CoverLand {
     /// Returns [`Error::LimitExceeded`] past [`MAXIMUM_COVER_LAYERS`] or
     /// [`MAXIMUM_COVER_TILES`], and [`Error::InvalidValue`] for an empty size, a
     /// number of tiles that does not match it or an area that does not exist.
-    pub fn new(width: u32, height: u32, layers: u32, tiles: Vec<CoverTile>) -> Result<Self, Error> {
-        if width == 0 || height == 0 || layers == 0 {
+    pub fn new(width: u32, height: u32, layers: u32, tiles: &[CoverTile]) -> Result<Self, Error> {
+        let mut land = Self::bare([width, height], layers, [0; 2])?;
+        let [across, down] = [width, height].map(|side| side as usize);
+        if tiles.len() != across * down * layers as usize {
             return Err(Error::InvalidValue);
         }
-        let count = u64::from(width)
-            .checked_mul(u64::from(height))
+        let [columns, rows] = land.squares_across().map(|side| side as usize);
+        for (index, square) in land.squares.iter_mut().enumerate() {
+            let [left, top] = [index % columns, index / columns % rows].map(|at| at * SQUARE);
+            let first = index / (columns * rows) * down;
+            let mut own = [CoverTile::default(); SQUARE * SQUARE];
+            for (place, own) in own.iter_mut().enumerate() {
+                let [x, y] = [left + place % SQUARE, top + place / SQUARE];
+                if x < across && y < down {
+                    *own = tiles[(first + y) * across + x];
+                }
+            }
+            *square = Some(CoverSquare::new(own).ok_or(Error::InvalidValue)?);
+        }
+        Ok(land)
+    }
+
+    /// Land of `size` tiles, the first of them `place`, made of squares: per
+    /// layer those that its tiles lie on, row by row, or `None` where nothing can
+    /// lie. A square begins at every multiple of [`LIGHT_SQUARE`] tiles from tile
+    /// 0, so those at the edges may reach past the land.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn from_squares(
+        size: [u32; 2],
+        layers: u32,
+        place: [i64; 2],
+        squares: Vec<Option<CoverSquare>>,
+    ) -> Result<Self, Error> {
+        let land = Self::bare(size, layers, place)?;
+        if squares.len() != land.squares.len() {
+            return Err(Error::InvalidValue);
+        }
+        Ok(Self { squares, ..land })
+    }
+
+    /// Land on which nothing can lie.
+    fn bare(size: [u32; 2], layers: u32, place: [i64; 2]) -> Result<Self, Error> {
+        if size.contains(&0) || layers == 0 {
+            return Err(Error::InvalidValue);
+        }
+        let [width, height] = size.map(u64::from);
+        width
+            .checked_mul(height)
             .and_then(|count| count.checked_mul(u64::from(layers)))
             .and_then(|count| usize::try_from(count).ok())
             .filter(|count| layers <= MAXIMUM_COVER_LAYERS && *count <= MAXIMUM_COVER_TILES)
             .ok_or(Error::LimitExceeded)?;
-        let area = |tile: &CoverTile| {
-            tile.areas
-                .iter()
-                .all(|area| usize::from(*area) < COVER_AREAS)
-        };
-        if tiles.len() != count || !tiles.iter().all(area) {
-            return Err(Error::InvalidValue);
-        }
-        Ok(Self {
-            size: [width, height],
+        let mut land = Self {
+            size,
             layers,
-            tiles,
-        })
+            place,
+            squares: Vec::new(),
+        };
+        let [across, down] = land.squares_across().map(|side| side as usize);
+        land.squares = vec![None; across * down * layers as usize];
+        Ok(land)
     }
 
     /// Tiles along x and y.
@@ -207,22 +284,68 @@ impl CoverLand {
         self.layers
     }
 
-    /// All tiles: each layer's, row by row.
+    /// The first tile, in the tiles of the world that the land is a part of. As
+    /// [`LightField::place`], it only says where squares are shared.
     #[must_use]
-    pub fn tiles(&self) -> &[CoverTile] {
-        &self.tiles
+    pub const fn place(&self) -> [i64; 2] {
+        self.place
+    }
+
+    /// Per layer, the squares its tiles lie on, as [`Self::from_squares`] takes
+    /// them.
+    #[must_use]
+    pub fn squares(&self) -> &[Option<CoverSquare>] {
+        &self.squares
+    }
+
+    /// How many squares lie along each side.
+    #[must_use]
+    pub fn squares_across(&self) -> [u32; 2] {
+        let inset = self.inset();
+        [0, 1].map(|axis| (inset[axis] + self.size[axis]).div_ceil(LIGHT_SQUARE))
+    }
+
+    /// The tiles of the first square before the land's first.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Below the divisor.
+    fn inset(&self) -> [u32; 2] {
+        self.place
+            .map(|first| first.rem_euclid(i64::from(LIGHT_SQUARE)) as u32)
     }
 
     /// One tile; one of no area's for a place past the last.
     #[must_use]
     pub fn tile(&self, layer: u32, [x, y]: [u32; 2]) -> CoverTile {
-        let [width, height] = self.size.map(|side| side as usize);
         if layer >= self.layers || x >= self.size[0] || y >= self.size[1] {
             return CoverTile::default();
         }
-        self.tiles[(layer as usize * height + y as usize) * width + x as usize]
+        let ([left, top], [across, down]) = (self.inset(), self.squares_across());
+        let [x, y] = [x + left, y + top];
+        let square = (layer * down + y / LIGHT_SQUARE) * across + x / LIGHT_SQUARE;
+        let own = y % LIGHT_SQUARE * LIGHT_SQUARE + x % LIGHT_SQUARE;
+        self.squares[square as usize]
+            .as_ref()
+            .map_or_else(CoverTile::default, |square| square.0[own as usize])
     }
 }
+
+impl PartialEq for CoverLand {
+    fn eq(&self, other: &Self) -> bool {
+        let size = |land: &Self| (land.size, land.layers);
+        let same = |pair: (&Option<CoverSquare>, &Option<CoverSquare>)| match pair {
+            (Some(one), Some(other)) => one.shared(other),
+            (one, other) => one.is_none() && other.is_none(),
+        };
+        let [width, height] = self.size;
+        size(self) == size(other)
+            && (self.inset() == other.inset() && self.squares.iter().zip(&other.squares).all(same)
+                || (0..self.layers).all(|layer| {
+                    let mut tiles = (0..height).flat_map(|y| (0..width).map(move |x| [x, y]));
+                    tiles.all(|at| self.tile(layer, at) == other.tile(layer, at))
+                }))
+    }
+}
+
+impl Eq for CoverLand {}
 
 impl SceneCover {
     /// `light` is the scene's.
@@ -309,6 +432,12 @@ impl QuadCover {
         }
     }
 
+    /// The same on another layer.
+    #[must_use]
+    pub const fn on(self, layer: u8) -> Self {
+        Self { layer, ..self }
+    }
+
     /// Its place in [`SceneCover::kinds`], or `None` if nothing can lie here.
     #[must_use]
     pub const fn kind(self) -> Option<u8> {
@@ -371,7 +500,7 @@ mod tests {
 
     fn land(width: u32, layers: u32) -> CoverLand {
         let tiles = vec![CoverTile::default(); (width * 2 * layers) as usize];
-        CoverLand::new(width, 2, layers, tiles).unwrap()
+        CoverLand::new(width, 2, layers, &tiles).unwrap()
     }
 
     fn cover() -> SceneCover {
@@ -497,7 +626,7 @@ mod tests {
             (|cover| cover.land = Arc::new(land(2, 2))) as fn(&mut SceneCover),
             |cover| {
                 let tiles = vec![CoverTile::default(); 9];
-                cover.land = Arc::new(CoverLand::new(3, 3, 1, tiles).unwrap());
+                cover.land = Arc::new(CoverLand::new(3, 3, 1, &tiles).unwrap());
             },
             |cover| cover.kinds = vec![SAND; 16],
             |cover| cover.cell = 255,
@@ -576,14 +705,15 @@ mod tests {
         };
         let mut tiles = vec![CoverTile::default(); 12];
         tiles[2 * 3 + 5] = tile;
-        let land = CoverLand::new(3, 2, 2, tiles.clone()).unwrap();
+        let land = CoverLand::new(3, 2, 2, &tiles).unwrap();
         assert_eq!((land.size(), land.layers()), ([3, 2], 2));
-        assert_eq!((land.tile(1, [2, 1]), land.tiles()), (tile, &*tiles));
+        assert_eq!(land.tile(1, [2, 1]), tile);
         assert_eq!(land.tile(0, [2, 1]), CoverTile::default());
         for (layer, at) in [(2, [0, 0]), (0, [3, 0]), (0, [0, 2])] {
             assert_eq!(land.tile(layer, at), CoverTile::default());
         }
-        let make = |width, height, layers, tiles| CoverLand::new(width, height, layers, tiles);
+        let make =
+            |width, height, layers, tiles: Vec<_>| CoverLand::new(width, height, layers, &tiles);
         assert_eq!(make(3, 2, 1, tiles.clone()), Err(Error::InvalidValue));
         assert_eq!(make(0, 2, 1, vec![]), Err(Error::InvalidValue));
         let most = vec![CoverTile::default(); 1 << 20];
@@ -596,5 +726,66 @@ mod tests {
         );
         tiles[0].areas[1] = 8;
         assert_eq!(make(3, 2, 2, tiles), Err(Error::InvalidValue));
+    }
+    /// Tiles of a land that say where they lie.
+    #[test]
+    fn squares_lie_on_whole_squares_of_the_world() {
+        let own = |layer: u8, [x, y]: [i64; 2]| CoverTile {
+            open: [layer, x.rem_euclid(251) as u8, y.rem_euclid(251) as u8, 1],
+            ..CoverTile::default()
+        };
+        let make = |place: [i64; 2], size: [u32; 2]| {
+            let first = place.map(|at| at.div_euclid(4));
+            let last = [0, 1].map(|axis| (place[axis] + i64::from(size[axis]) - 1).div_euclid(4));
+            let mut squares = Vec::new();
+            for layer in 0..2 {
+                for y in first[1]..=last[1] {
+                    for x in first[0]..=last[0] {
+                        let tiles = std::array::from_fn(|at| {
+                            own(layer, [x * 4 + at as i64 % 4, y * 4 + at as i64 / 4])
+                        });
+                        let bare = layer == 1 && [x, y] == first;
+                        squares.push((!bare).then(|| CoverSquare::new(tiles).unwrap()));
+                    }
+                }
+            }
+            CoverLand::from_squares(size, 2, place, squares)
+        };
+        for (place, size) in [([0, 0], [4, 4]), ([-3, 5], [9, 2]), ([7, -8], [1, 8])] {
+            let land = make(place, size).unwrap();
+            let mut tiles = Vec::new();
+            for layer in 0..2 {
+                for y in 0..size[1] {
+                    for x in 0..size[0] {
+                        let at = [place[0] + i64::from(x), place[1] + i64::from(y)];
+                        let bare = layer == 1
+                            && (0..2)
+                                .all(|axis| at[axis].div_euclid(4) == place[axis].div_euclid(4));
+                        let tile = if bare {
+                            CoverTile::default()
+                        } else {
+                            own(layer, at)
+                        };
+                        assert_eq!(land.tile(layer.into(), [x, y]), tile, "{place:?}, {at:?}");
+                        tiles.push(tile);
+                    }
+                }
+            }
+            // The same tiles make the same land, wherever it lies.
+            let mut whole = CoverLand::new(size[0], size[1], 2, &tiles).unwrap();
+            assert_eq!(whole, land);
+            tiles.last_mut().unwrap().areas = [1, 0];
+            whole = CoverLand::new(size[0], size[1], 2, &tiles).unwrap();
+            assert_ne!(whole, land);
+        }
+        assert_eq!(
+            CoverLand::from_squares([5, 1], 1, [0, 0], vec![None]),
+            Err(Error::InvalidValue)
+        );
+        let wrong = CoverTile {
+            areas: [0, 8],
+            ..CoverTile::default()
+        };
+        assert_eq!(CoverSquare::new([wrong; 16]), None);
     }
 }

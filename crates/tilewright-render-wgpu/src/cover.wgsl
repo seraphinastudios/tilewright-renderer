@@ -19,6 +19,9 @@ struct Cover {
     amounts: vec4<u32>,
     // The corner, less whole repeats of the pattern, and the cell.
     view: vec4<u32>,
+    // Where the land's first tile lies in its texture, and after how many tiles
+    // that begins again.
+    place: vec4<u32>,
     // For each kind: `holds` and the shares of patches, joints and grain, a byte
     // each; then the colours of rim, body and deep, a byte for each channel, with
     // `soft` and the way of its joints in the high bytes of the first two.
@@ -156,7 +159,11 @@ fn cover_here(at: vec2<f32>, tiles: vec4<f32>, back: vec2<f32>, layer: u32) -> u
     let tile = clamp(floor(point), tiles.xy - back, tiles.zw - back - vec2<f32>(1.0));
     let steps = f32(COVER_TILE_STEPS);
     let on = vec2<u32>(clamp(floor((point - tile) * steps), vec2<f32>(0.0), vec2<f32>(steps)));
-    let land = textureLoad(cover_land, vec2<i32>(tile), i32(layer), 0);
+    let along = vec2<i32>(tile) + vec2<i32>(cover.place.xy);
+    let room = vec2<i32>(cover.place.zw);
+    // WebGL2 has no `select` of whole numbers by a vector.
+    let texel = along - room * vec2<i32>(along >= room);
+    let land = textureLoad(cover_land, texel, i32(layer), 0);
     let away = vec2<u32>(COVER_TILE_STEPS) - on;
     let weights = vec4<u32>(away.x * away.y, on.x * away.y, on.x * on.y, away.x * on.y);
     let half = COVER_TILE_STEPS * COVER_TILE_STEPS / 2u;

@@ -25,8 +25,8 @@ mod water;
 pub use bloom::{Bloom, MAXIMUM_BLOOM_RADIUS};
 pub use cover::{
     COVER_AREAS, COVER_CELL_STEPS, COVER_CLOSED, CoverAmount, CoverJoints, CoverKind, CoverLand,
-    CoverLook, CoverTile, CoverWay, MAXIMUM_COVER_CELL, MAXIMUM_COVER_CORNER, MAXIMUM_COVER_KINDS,
-    MAXIMUM_COVER_LAYERS, MAXIMUM_COVER_TILES, QuadCover, SceneCover,
+    CoverLook, CoverSquare, CoverTile, CoverWay, MAXIMUM_COVER_CELL, MAXIMUM_COVER_CORNER,
+    MAXIMUM_COVER_KINDS, MAXIMUM_COVER_LAYERS, MAXIMUM_COVER_TILES, QuadCover, SceneCover,
 };
 pub use grade::Grade;
 pub use light::{
