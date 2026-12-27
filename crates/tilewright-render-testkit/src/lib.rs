@@ -5,6 +5,7 @@
 
 mod atlas;
 mod corpus;
+mod cover;
 mod crowd;
 mod effects;
 #[cfg(test)]
@@ -38,6 +39,7 @@ pub use atlas::{
     atlas_scene, character_sheet,
 };
 pub use corpus::corpus_maximum_rgba_channel_difference;
+pub use cover::{CoverView, cover_probe_digest, cover_provider, cover_world_scene, with_cover};
 pub use crowd::{
     CROWD_ATLAS_ID, CROWD_FRAME, CROWD_LAYER_IDS, CROWD_SHEET, CROWD_TILE, CROWD_TILES_ID, Crowd,
     CrowdSheets, crowd_provider, crowd_scene, crowd_textures,
@@ -83,15 +85,18 @@ use tilewright_render_api::{
     TargetKind, TargetLimits,
 };
 use tilewright_render_resources::{
-    DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_MODEL_BYTES, MAXIMUM_SAMPLES,
-    MAXIMUM_SCENE_TEXTURES, Model, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
-    SMOOTH_SAMPLES, Surface, add_working_set_bytes, bloom_rgba8, for_each_relief_pixel,
-    frame_in_image, glow_rgba8, grade_rgba8, light_quad_rgba8, line_rgba8, quad_frame, quad_texel,
-    relief_bend, relief_lean, relief_part, sample_light, shade_quad_rgba8, vignette_rgba8,
+    COVER_LEVEL, DEFAULT_MAXIMUM_RESOURCE_BYTES, Error as ResourceError, MAXIMUM_MODEL_BYTES,
+    MAXIMUM_SAMPLES, MAXIMUM_SCENE_TEXTURES, Model, ResourceBlob, ResourceProvider,
+    ResourceRequest, Rgba8Image, SMOOTH_SAMPLES, Surface, add_working_set_bytes, bloom_rgba8,
+    cover_cell, cover_here, cover_joint, cover_quad_rgba8, cover_row_index, cover_rows, covered,
+    for_each_relief_pixel, frame_in_image, glow_rgba8, grade_rgba8, light_quad_rgba8, line_rgba8,
+    quad_frame, quad_texel, relief_bend, relief_lean, relief_part, sample_light, sample_quad_rgba8,
+    shade_quad_rgba8, vignette_rgba8,
 };
 use tilewright_scene::{
-    Digest256, EdgeLine, Layer, LightField, Quad, QuadRelief, ResourceId, Reveal, Sampling,
-    SceneBundle, SceneLimits, SemanticId, Sprite, TextureIdentity, TextureRect, Viewport,
+    CoverJoints, CoverKind, Digest256, EdgeLine, Layer, LightField, Quad, QuadRelief, ResourceId,
+    Reveal, Sampling, SceneBundle, SceneCover, SceneLimits, SemanticId, Sprite, TextureIdentity,
+    TextureRect, Viewport,
 };
 
 /// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
@@ -111,6 +116,8 @@ pub(crate) struct Images<'a> {
     resources: &'a dyn ResourceProvider,
     loaded: HashMap<TextureIdentity, Arc<Rgba8Image>>,
     models: HashMap<TextureIdentity, Arc<Model>>,
+    /// The rows of [`cover_rows`], for the frames that need them.
+    rows: HashMap<(TextureIdentity, TextureRect), Arc<[u8]>>,
     bytes: u64,
 }
 
@@ -120,6 +127,7 @@ impl<'a> Images<'a> {
             resources,
             loaded: HashMap::new(),
             models: HashMap::new(),
+            rows: HashMap::new(),
             bytes: 0,
         }
     }
@@ -146,6 +154,25 @@ impl<'a> Images<'a> {
             .map_err(|_| RenderError::LimitExceeded)?;
         self.loaded.insert(key, image.clone());
         Ok(image)
+    }
+
+    /// The rows of a frame of a loaded texture, worked out once. They count as a
+    /// texture of a byte for each texel does.
+    fn rows(
+        &mut self,
+        key: TextureIdentity,
+        image: &Rgba8Image,
+        frame: TextureRect,
+    ) -> Result<Arc<[u8]>, RenderError> {
+        if let Some(rows) = self.rows.get(&(key, frame)) {
+            return Ok(rows.clone());
+        }
+        let bytes = u64::from(frame.width) * u64::from(frame.height);
+        self.bytes =
+            add_working_set_bytes(self.bytes, bytes).map_err(|_| RenderError::LimitExceeded)?;
+        let rows: Arc<[u8]> = cover_rows(image, frame).into();
+        self.rows.insert((key, frame), rows.clone());
+        Ok(rows)
     }
 
     /// A model file, which counts as a texture of its length does.
@@ -374,6 +401,15 @@ impl Renderer for ReferenceRenderer {
                 Ok::<_, RenderError>((relief, map, part))
             });
             let relief = relief.transpose()?;
+            let cover = quad.light.zip(request.scene.cover());
+            let cover = cover.and_then(|(light, cover)| Some((cover, cover.kind_of(&light)?)));
+            let cover = cover.map(|(cover, kind)| {
+                let rows = (kind.joints == CoverJoints::Rows)
+                    .then(|| images.rows(quad.texture(), &image, frame));
+                let rows = rows.transpose()?;
+                Ok::<_, RenderError>(QuadLies { cover, kind, rows })
+            });
+            let cover = cover.transpose()?;
             let art = QuadArt {
                 quad,
                 image: &image,
@@ -382,6 +418,7 @@ impl Renderer for ReferenceRenderer {
                     .as_ref()
                     .map(|(relief, map, part)| (*relief, map.as_ref(), *part)),
                 line: request.scene.line_of(quad),
+                cover,
                 field: request.scene.light().map(Arc::as_ref),
                 clock_millis: request.scene.clock_millis(),
             };
@@ -460,6 +497,14 @@ fn pixel_count(width: u32, height: u32) -> Result<usize, RenderError> {
         .ok_or(RenderError::LimitExceeded)
 }
 
+/// What can lie on a quad.
+struct QuadLies<'a> {
+    cover: &'a SceneCover,
+    kind: &'a CoverKind,
+    /// The rows of the quad's frame, if its kind asks for them.
+    rows: Option<Arc<[u8]>>,
+}
+
 /// One quad and what it is drawn with.
 struct QuadArt<'a> {
     quad: &'a Quad,
@@ -467,6 +512,7 @@ struct QuadArt<'a> {
     frame: TextureRect,
     relief: Option<(&'a QuadRelief, &'a Rgba8Image, TextureRect)>,
     line: Option<&'a EdgeLine>,
+    cover: Option<QuadLies<'a>>,
     field: Option<&'a LightField>,
     clock_millis: u64,
 }
@@ -474,9 +520,9 @@ struct QuadArt<'a> {
 impl QuadArt<'_> {
     /// What it draws at a texture coordinate: its colour and what its corners
     /// give there, or `None` for nothing, which leaves marks alone.
-    fn drawn(&self, u: f32, v: f32, surface: Surface) -> Option<[u8; 4]> {
+    fn drawn(&self, pixel: [u32; 2], u: f32, v: f32, surface: Surface) -> Option<[u8; 4]> {
         let Some(line) = self.line else {
-            let color = self.color(u, v, surface);
+            let color = self.color(pixel, u, v, surface);
             return (color[3] != 0).then_some(color);
         };
         let light = self
@@ -497,7 +543,25 @@ impl QuadArt<'_> {
         )
     }
 
-    fn color(&self, u: f32, v: f32, surface: Surface) -> [u8; 4] {
+    /// The colour of what lies on the quad at a pixel, if anything does.
+    fn lies(&self, pixel: [u32; 2], u: f32, v: f32, surface: &Surface) -> Option<[u8; 3]> {
+        let QuadLies { cover, kind, rows } = self.cover.as_ref()?;
+        let light = self.quad.light?;
+        let here = cover_here(cover, &light, surface.light);
+        let joint = match (kind.joints, rows) {
+            (CoverJoints::Rows, Some(rows)) => rows[cover_row_index(self.frame, u, v)],
+            (CoverJoints::Dark, _) => {
+                let sampling = self.quad.sampling;
+                cover_joint(sample_quad_rgba8(self.image, self.frame, u, v, sampling))
+            }
+            _ => 0,
+        };
+        let way = light.cover.way();
+        let cell = cover_cell(cover, pixel);
+        covered(joint, cell, way, COVER_LEVEL, here, kind, &cover.look)
+    }
+
+    fn color(&self, pixel: [u32; 2], u: f32, v: f32, surface: Surface) -> [u8; 4] {
         let (quad, image, frame) = (self.quad, self.image, self.frame);
         if let Some(glow) = quad.glow {
             return glow_rgba8(image, frame, u, v, &glow, quad.sampling);
@@ -515,6 +579,11 @@ impl QuadArt<'_> {
                 *light *= bend;
             }
         }
+        if let Some(color) = self.lies(pixel, u, v, &surface) {
+            let light = light.unwrap_or([1.0, 1.0, 1.0, 0.0]);
+            let shade = surface.shade;
+            return cover_quad_rgba8(color, texel, quad, shade, light, self.clock_millis);
+        }
         match light {
             Some(light) => light_quad_rgba8(texel, quad, surface.shade, light, self.clock_millis),
             None => shade_quad_rgba8(texel, quad, surface.shade, self.clock_millis),
@@ -529,8 +598,8 @@ fn raster_quad(output: &mut FrameOutput, marks: &mut [bool], art: &QuadArt<'_>) 
         art.relief.map(|(relief, ..)| relief),
         output.width,
         output.height,
-        |_x, _y, index, u, v, surface| {
-            if let Some(source) = art.drawn(u, v, surface) {
+        |x, y, index, u, v, surface| {
+            if let Some(source) = art.drawn([x, y], u, v, surface) {
                 if !quad.leaves_marks() {
                     if marks[index] && quad.reveal == Reveal::Copy {
                         return;

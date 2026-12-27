@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-use crate::{Digest256, EdgeLine, LightField, Quad, ResourceId, SceneBundle};
+use crate::{Digest256, EdgeLine, LightField, Quad, ResourceId, SceneBundle, SceneCover};
 use std::sync::Arc;
 
 /// The farthest place a [`QuadRelief`] may name, in tiles.
@@ -24,6 +24,9 @@ pub struct SceneTables {
     /// What [`Quad::line`] names by its place in this list, in the same way. At
     /// most [`crate::MAXIMUM_SCENE_LINES`].
     pub lines: Vec<EdgeLine>,
+    /// What lies on ground, roofs and wall tops, for [`crate::QuadLight::cover`].
+    /// It needs a light field, whose tiles it lies on.
+    pub cover: Option<Arc<SceneCover>>,
 }
 
 /// A relief map over a quad's texture, and where the quad's light comes from.

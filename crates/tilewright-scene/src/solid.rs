@@ -310,8 +310,9 @@ impl SolidScene {
 
 impl SceneBundle {
     /// The scene with a solid world, or without one for `None`. All its quads
-    /// must be [`crate::Layer::Interface`] and it can have no particles: the painter's
-    /// order and real depth never mix in one picture. Bloom, the vignette and
+    /// must be [`crate::Layer::Interface`] and it can have no particles and no
+    /// [`crate::SceneCover`]: the painter's order and real depth never mix in one
+    /// picture. Bloom, the vignette and
     /// grading cover the solid world as they do a painted one.
     ///
     /// Its things are sorted by semantic identity and part, and so are its sprites,
@@ -330,7 +331,7 @@ impl SceneBundle {
                 ..self
             });
         };
-        if self.world_quads() > 0 || !self.particles().is_empty() {
+        if self.world_quads() > 0 || !self.particles().is_empty() || self.cover().is_some() {
             return Err(Error::InvalidValue);
         }
         solid.check()?;
@@ -372,6 +373,7 @@ impl SceneBundle {
 mod tests {
     use super::*;
     use crate::{Layer, Quad, Sampling, SceneLimits, Sprite, Viewport};
+    use std::sync::Arc;
 
     fn quad(semantic_id: u32, layer: Layer) -> Quad {
         Quad::from(Sprite {
@@ -650,5 +652,28 @@ mod tests {
         assert_eq!(mixed, Err(Error::InvalidValue));
         let empty = scene(vec![]).with_solid(Some(solid())).unwrap();
         assert!(empty.with_particles(vec![], vec![], limits).is_ok());
+        // Cover lies on painted worlds, whether a quad shows it or not.
+        let tile = crate::CoverTile::default();
+        let cover = crate::SceneCover {
+            land: Arc::new(crate::CoverLand::new(1, 1, 1, vec![tile]).unwrap()),
+            amounts: [crate::CoverAmount::default(); crate::COVER_AREAS],
+            kinds: vec![],
+            look: crate::CoverLook::default(),
+            corner: [0; 2],
+            cell: crate::COVER_CELL_STEPS,
+        };
+        for (cover, fits) in [(None, true), (Some(Arc::new(cover)), false)] {
+            let light = crate::LightField::new(1, 1, 1, 2, vec![[0; 4]; 8]).unwrap();
+            let tables = crate::SceneTables {
+                light: Some(Arc::new(light)),
+                cover,
+                ..crate::SceneTables::default()
+            };
+            let viewport = scene(vec![]).viewport();
+            let quads = [quad(1, Layer::Interface)];
+            let painted = SceneBundle::from_tables(1, 0, viewport, [0.0; 4], tables, quads, limits);
+            let mixed = painted.unwrap().with_solid(Some(solid()));
+            assert_eq!(mixed.err(), (!fits).then_some(Error::InvalidValue));
+        }
     }
 }

@@ -11,8 +11,8 @@ use tilewright_render_resources::{
     Error as ResourceError, HeightRelief, RELIEF_LEVEL, Rgba8Image, relief_from_heights,
 };
 use tilewright_scene::{
-    Digest256, Layer, LightField, Quad, QuadLight, QuadRelief, ResourceId, Reveal, Sampling,
-    SceneBundle, SceneLimits, SceneTables, SemanticId, Sprite, TextureRect, Viewport,
+    Digest256, Layer, LightField, Quad, QuadCover, QuadLight, QuadRelief, ResourceId, Reveal,
+    Sampling, SceneBundle, SceneLimits, SceneTables, SemanticId, Sprite, TextureRect, Viewport,
 };
 
 /// Resource identity of the art: a frame of blocks and one of a round knob.
@@ -53,7 +53,11 @@ fn heights() -> Vec<f32> {
         .collect()
 }
 
-fn envelope(width: u32, height: u32, texels: impl IntoIterator<Item = [u8; 4]>) -> Vec<u8> {
+pub(crate) fn envelope(
+    width: u32,
+    height: u32,
+    texels: impl IntoIterator<Item = [u8; 4]>,
+) -> Vec<u8> {
     let mut bytes = b"ATX1".to_vec();
     bytes.extend_from_slice(&width.to_le_bytes());
     bytes.extend_from_slice(&height.to_le_bytes());
@@ -164,6 +168,7 @@ fn rebuilt(
             light: scene.light().cloned(),
             reliefs: scene.reliefs().iter().copied().map(relief).collect(),
             lines: scene.lines().to_vec(),
+            cover: scene.cover().cloned(),
         },
         scene.quads().iter().copied().map(quad),
         SceneLimits::default(),
@@ -235,6 +240,7 @@ pub fn relief_scene(width: u32, height: u32) -> Result<SceneBundle, tilewright_s
             level: 0,
             tiles: [0, 0, 2, 1],
             at: [[0.0, 0.0], [tiles, 0.0], [tiles, 1.0], [0.0, 1.0]].map(|[x, y]| [x, y, 0.0]),
+            cover: QuadCover::NONE,
         })
     };
     let near = quad(1, 0, [8.0, 8.0, 32.0], [24.0, 24.0, 0.5], 1.0);

@@ -24,6 +24,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 13 | Copies that show only lines along the edge of their art, and quads that lie over others without covering them. |
 | 14 | An optional solid world: models in real space, sorted by depth. |
 | 15 | Sprites in solid worlds: pictures with four ways to stand. |
+| 16 | Optional cover: what lies on ground, roofs and wall tops, such as snow. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -38,7 +39,9 @@ version 9, with `reveal: Reveal::None`, version 10, as a scene has no vignette
 unless `SceneBundle::with_vignette` gives it one, version 11, as a scene has no
 particles unless `SceneBundle::with_particles` gives it some, version 12, with
 `relief: None`, version 13, with `line: None`, version 14, as a scene has no solid
-world unless `SceneBundle::with_solid` gives it one, and version 15, with no `sprites`.
+world unless `SceneBundle::with_solid` gives it one, version 15, with no `sprites`,
+and version 16, with `cover: None` in `SceneTables` and `cover: QuadCover::NONE` in
+`QuadLight`.
 
 ## Quads
 
@@ -100,6 +103,129 @@ fits a WebGL2 texture. Only the samples of its own tiles count, but memory and
 the texture take whole squares, up to 128 MiB for a very narrow field. Its
 samples are whole numbers and both renderers blend them with the same arithmetic,
 so no backend's texture filtering is involved.
+
+## Cover
+
+Something can lie on the ground, the roofs and the wall tops of a painted world:
+snow, or with other colours ash or sand. `SceneTables::cover` holds a `SceneCover`,
+which says how much lies where, what kinds of surface there are and what lies looks
+like. It needs a light field, as `QuadLight::cover` names the kind of each quad's
+surface. A quad without a kind, such as the front of a wall, stays as it is.
+
+**Only the CPU reference draws cover yet.** The GPU renderer refuses a scene that has
+it with `BackendUnavailable`, and the world compiler and the browser package do not
+make it.
+
+### Where it lies
+
+`CoverLand` holds layers of tiles, each as large as the light field and from the same
+first tile. A quad reads one layer. Two surfaces over the same tile need two: a floor
+under a roof is dry while the roof is white. The top of a wall belongs with the floor
+it stands on, so that it is dry in a room and not on a garden wall. A window sill takes
+the light of the tile in front of its wall, but what lies there is its own tile's:
+`QuadCover::behind` says so. That tile must be in the light field too.
+
+A `CoverTile` has at each of its corners:
+
+- `second`: how much of the second of its two areas counts there. A scene has 8 areas,
+  each with a `CoverAmount` of its own, so two climates can meet softly over as many
+  tiles as the caller likes;
+- `place`: where the corner lies between the least amount of the areas, 0, and the
+  most, 255. High numbers beside walls and trees and low ones in the middle of a way
+  let a thin layer gather where it would. As both amounts rise, it closes from there;
+- `open`: how far it lies under open sky.
+
+So more or less of it needs other amounts, 16 bytes in all, and never other land or
+quads. Scenes share the land through its `Arc`. Neighbours that give their common
+corner the same numbers meet softly, and hard where they do not, as at a wall.
+
+Land belongs to the tiles of one light field. When the field begins at another tile or
+has another size, make the land anew for it. Another size is refused, but no check
+notices another first tile.
+
+### The rule
+
+`covered` in `tilewright-render-resources` is the one place that decides what a point
+shows. It uses whole numbers only, no clock and no chance. `share(n)` is
+(n + 127) / 255, rounded down.
+
+```text
+here      = share(amount at the point × open)                          cover_here
+lies      = share(share(here × holds) × stays)
+threshold = share(patches × patch_share + joint × joint_share + grain × grain_share)
+covered where lies > threshold
+```
+
+- The amount at the point comes from its place, the blend of `QuadLight::at` there.
+  First 1/1023 of a tile is added along x and y, as for light. The tile is that number
+  rounded down, but one of the quad's own. The place on it is what is left × 64,
+  rounded down and held to 0 to 64. Centres of pixels often lie exactly on a 64th, and
+  thanks to the small addition renderers whose blends differ in the last bits still agree.
+- With that place, `second`, `place` and `open` blend between the corners. Each corner
+  counts (64 − its distance along x) × (64 − its distance along y), which is 4,096 for
+  all four, and the blend is (sum + 2,048) / 4,096, rounded down. `least` and `most`
+  are then each share(first area × (255 − `second`) + second area × `second`), and the
+  amount is share(`least` × (255 − `place`) + `most` × `place`).
+- `stays` is (up − 64) × 4, held to 0 to 255, where up is 255 for level ground and 0
+  for a wall. So it is 255 for a surface that looks up at least halfway and 0 for one
+  steeper than about 75°. Every painted surface with a kind counts as level.
+- `patches` and `grain` come from `cover_pattern`, 256 × 256 texels that code makes,
+  the same bytes everywhere. Both have every number from 0 to 255 equally often. They
+  are read at the point's `cover_cell`: the pixel of the world it lies on, which is the
+  pixel of the viewport plus `corner`, × 256 / `cell`, rounded down. `grain` is read at
+  that square (x, y). `patches` are read at column x / 2, and at a row that the quad's
+  `CoverWay` gives: y / 2 for `Round`, y for `Flat`, y + x / 2 for `Rising` and y − x / 2
+  for `Falling`, with halves rounded down. All of it repeats after 512 squares.
+- `joint` is how late the art fills there. With `CoverJoints::Dark` it is the texel's
+  brightness, `cover_joint`, so dark joints fill first. `CoverJoints::Rows` is for
+  roofs: `cover_rows` works out one number for each texel, once for each frame of a
+  texture. It keeps the dark rows and drops the short joints between the tiles of a row,
+  which would look like a grid. Nothing outside the frame counts, so a roof in an atlas
+  fills as one in a texture of its own. Cut a picture into quads by texture coordinates,
+  not by frames, or each piece fills by itself. The numbers of each frame count towards
+  the textures of the scene, a byte for each texel, right after the quad's art and
+  relief map.
+
+The three shares of a kind add up to 178. So whatever the kind and the art, a surface
+that `holds` all is closed at the latest when 179 of 255 lie there. It closes as soon as
+more lies there than its highest threshold: about `patch_share` + `grain_share` +
+`joint_share` × the greatest `joint` that its art shows / 255. That is 178 without joints
+and often less with them. With the numbers below, stone no brighter than 160 has 133, so
+it closes from 134 on, while sand beside it still has bare points. A roof of one tone has
+a `joint` of 127 everywhere and closes from 116 on. With less than 255, `holds` makes a
+kind close later and stay thinner, and never if it is not above that threshold.
+
+Good first numbers for patches, joints and grain are 40, 122 and 16 for stone, 100, 0
+and 78 for sand and other art without joints, and 24, 126 and 28 for roofs with rows.
+
+**Amounts that look restless.** Between about 0.15 and 0.9 of what closes a surface,
+a layer that is even everywhere is a crowd of small spots, and people are hard to see
+on it. Let such an amount pass, not stay. A thin layer that stays looks calm if it
+gathers by `place`, and with little in the open: 31 for `least` and 204 for `most` are
+good first numbers. More patches make large blots, and more grain makes flicker.
+
+### How it looks
+
+A covered point takes one of three tones: `rim` up to `soft` over its threshold,
+`deep` more than 128 over it, and `body` between them. `trodden` moves all three
+towards `pressed`, for streets: closed as well, but in another tone. Each channel
+changes by ((`pressed` − `body`) × `trodden` + 127) / 255, rounded down below 0 too, and
+is held to 0 to 255.
+
+The tone takes the place of the tinted colour, so tint does not change it. Its alpha
+stays the art's and so do picking, coverage and depth. Shade, light and relief then
+apply, but never make it brighter than its tone, or it would burn out under a lamp:
+if they come to more than 1 in a channel, all three are divided by the largest, so
+the lamp keeps its colour. Greyscale and the rest follow as ever.
+
+Only art takes cover: water, spots, glows, lines and the interface have none.
+
+### Keeping it still
+
+What lies must not swim when the view moves. It does not if `corner` moves as the art
+does, so the camera must stand on whole pixels of the viewport. `cell` is best the size
+of an art pixel. The corner can be at most 4,194,304 from 0. A larger world leaves out
+any multiple of 2 × `cell` pixels, after which the pattern repeats.
 
 ## Water
 
@@ -283,9 +409,9 @@ the quads', and reject art outside its texture with `FrameOutOfBounds`.
 A scene shows its world in one of two ways and never mixes them: painted, with
 quads and particles in the order above, or solid, with models and pictures that stand in
 real space. `SceneBundle::with_solid` gives a scene a solid world. All of its quads must
-then be `Layer::Interface`, and it can have no particles. None of its quads can have a
-`line`, as only copies have one and the interface has no copies. Bloom, the vignette and
-grading cover a solid world as they do a painted one.
+then be `Layer::Interface`, and it can have no particles and no `cover`. None of its
+quads can have a `line`, as only copies have one and the interface has no copies. Bloom,
+the vignette and grading cover a solid world as they do a painted one.
 
 **Only the CPU reference draws solid worlds yet.** The GPU renderer refuses them
 with `BackendUnavailable`. They have no light, no finishes and one sample a pixel.
