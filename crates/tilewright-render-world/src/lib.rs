@@ -688,7 +688,10 @@ pub struct WorldObject {
     /// Shows a part of this one of [`WorldView::ground_pictures`] on each tile,
     /// for ground, instead of art of its own: the animation then lists no
     /// frames. In isometric views the ground is cut exactly to its tile, on
-    /// slopes and bent ground too.
+    /// slopes and bent ground too. In top-down views a footprint takes one quad
+    /// for each repeat of the picture under it, at most 28,672: beyond that the
+    /// view exceeds the limits, so use a picture over more tiles or several
+    /// objects.
     pub picture: Option<u16>,
 }
 
@@ -1181,13 +1184,14 @@ impl std::error::Error for Error {}
 /// cells. Every quad the view's objects and double-draw repeats would emit,
 /// counted before culling (a bent or unevenly shaded isometric tile emits 16 and
 /// 4 more where the edge of its [`GroundPicture`] runs through it, a level one 1
-/// and 1 more there, a glowing object 2, a contact shadow one more, a cliff face
-/// up to 65 and each of [`WorldObject::faces`] one, all of it once more with
-/// [`WorldObject::show_through`] or [`WorldObject::hidden_line`], and on top of
-/// that the most pieces that isometric standing art over several tiles takes,
-/// about 20 for 2 × 2 tiles, or art under a floor with
-/// [`WorldView::cut_at_floors`]: 12 for a wall picture, 21 for an unevenly
-/// shaded wall face), must fit
+/// and 1 more there, as an evenly sloping one with such a picture does, a top-down
+/// footprint 1 for each repeat of its picture, a glowing object 2, a contact
+/// shadow one more, a cliff face up to 65 and each of [`WorldObject::faces`] one,
+/// all of it once more with [`WorldObject::show_through`] or
+/// [`WorldObject::hidden_line`], and on top of that the most pieces that isometric
+/// standing art over several tiles takes, about 20 for 2 × 2 tiles, or art under a
+/// floor with [`WorldView::cut_at_floors`]: 12 for a wall picture, 21 for an
+/// unevenly shaded wall face), must fit
 /// [`SceneLimits::maximum_quads`]. An animation lists at most
 /// [`MAXIMUM_ANIMATION_FRAMES`] frames, and a view's animations at most twice
 /// [`SceneLimits::maximum_quads`] together, faces included, naming at

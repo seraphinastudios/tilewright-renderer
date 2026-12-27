@@ -673,9 +673,10 @@ for (let y = 0; y < height; y += 1) {
     rgba.set([80 * shade, 145 * shade, 65 * shade, 255], (y * width + x) * 4);
   }
 }
-const meadow = { texture: renderer.uploadTexture({ id: 40, width, height, rgba }), tile: [96, 48] };
-world.setGroundPicture(1, meadow);
-world.setGroundPicture(2, { ...meadow, tint: [1.6, 1.1, 0.8], mirrored: true }); // dry, waves the other way
+const texture = renderer.uploadTexture({ id: 40, width, height, rgba });
+world.setGroundPicture(1, { texture, tile: [96, 48] });
+// Dry, with waves the other way.
+world.setGroundPicture(2, { texture, tile: [96, 48], tint: [1.6, 1.1, 0.8], mirrored: true });
 world.put({ id: 1, tile: [0, 0], anchor: 'ground', picture: 1 });
 world.put({ id: 2, tile: [1, 0], anchor: 'ground', picture: 2 });
 ```
@@ -690,16 +691,23 @@ world.put({ id: 2, tile: [1, 0], anchor: 'ground', picture: 2 });
   width and height must be whole numbers of tiles, else `submitWorld` fails with
   `invalid-world`. `frame` takes the picture from a larger texture.
 - Every tile is cut exactly along its edges, so tiles meet without a gap at any
-  zoom, on slopes and on [bridges](#bridges-and-other-surfaces) too. Next to ground with art of its own, which
-  ends in pixel steps, single pixels of that art can show over the border.
+  zoom, on slopes and on [bridges](#bridges-and-other-surfaces) too. Isometric art of its
+  own ends in pixel steps instead. Where such ground lies next to a picture, single
+  pixels along the border show that art over the picture, or what lies behind both.
+  Put a picture under it to close them: a second ground object on the same tile, with a
+  lower `rank` and `picture`.
 - The object takes no `frame`, `pivot` or animation. Its `tint`, `cliff`, `water`
   and all else work as on other ground.
 - Setting another picture under the same number changes all of its ground,
   without sending a tile again. For a picture with twice the detail, set one at
   half the size while the zoom is 1 or less: a renderer does not make pictures
   smaller well.
-- Level ground takes one quad a tile and one more where the picture's edge runs
-  through it: 1.125 on average for 8 × 8 tiles. Slopes take 16, or 20 at that edge.
+- In an isometric world, level and evenly sloping ground takes one quad a tile and
+  one more where the picture's edge runs through it: 1.125 on average for 8 × 8
+  tiles. Bent or unevenly shaded ground takes 16, or 20 at that edge.
+- In a top-down world, an object takes one quad for each repeat of the picture
+  under its footprint. Above 28,672 `submitWorld` fails with `limit-exceeded`: use a
+  picture over more tiles, or several objects.
 
 ### Light
 

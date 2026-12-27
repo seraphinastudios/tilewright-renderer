@@ -301,7 +301,9 @@ between pixels has its quads made for that frame alone.
     1/16 pixel left and up, which keeps the middle of every pixel off the edges and,
     at whole zooms, off the borders of texels. For bent ground, where a border can
     still run through the middle of a row of pixels, the picture lies a few
-    thousandths of a texel further that way.
+    thousandths of a texel further that way. Beside isometric art of its own, single
+    pixels between that art's steps and the picture's edge show what lies behind both,
+    unless ground with a picture lies under that art.
   - *The picture's edge.* A diamond over the left or right edge of the picture
     takes two quads, and so does one over its upper or lower edge. In a picture of
     8 × 8 tiles one tile in eight does, 1.125 quads a tile. Quads never blend over that
@@ -815,7 +817,9 @@ between pixels has its quads made for that frame alone.
   edge to stay closed. So does standing art meant to abut its neighbours, such
   as walls built from segments.
 - **Validation.** Every quad the objects and their double-draw repeats will
-  emit (16 for a bent or unevenly shaded isometric tile, 2 for a glowing
+  emit (16 for a bent or unevenly shaded isometric tile and 4 more where the edge
+  of its ground picture runs through it, 2 for a level or evenly sloping one there, 1
+  for each repeat of such a picture under a top-down footprint, 2 for a glowing
   object, 1 more for a contact shadow, up to 65 for a cliff face, 1 for each of an
   object's faces, at most 1,024, the most pieces that the strips of large art and
   cuts under floors may take, and all of an
