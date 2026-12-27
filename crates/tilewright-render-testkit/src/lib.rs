@@ -6,6 +6,8 @@
 mod atlas;
 mod corpus;
 mod cover;
+#[cfg(test)]
+mod cover_ground;
 mod crowd;
 mod effects;
 #[cfg(test)]

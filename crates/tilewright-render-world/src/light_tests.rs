@@ -50,6 +50,8 @@ pub(crate) fn dark() -> WorldView {
         bloom: None,
         grade: None,
         round_fog: None,
+        cover: None,
+        land: BTreeMap::new(),
         smooth_edges: false,
         lighting: Some(Lighting {
             ambient: [0.0; 3],

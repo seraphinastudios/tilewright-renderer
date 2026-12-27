@@ -299,6 +299,7 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
     let [level, surface] = head.halves(27);
     let [rank, sub_layer] = head.halves(2);
     Ok(WorldObject {
+        cover: None,
         semantic_id: SemanticId(head.word(0)),
         tile: [coordinate(6)?, coordinate(8)?],
         footprint: head.halves(3),
@@ -806,6 +807,7 @@ mod tests {
             AnimationFrame::part(texture, rect, millis)
         };
         WorldObject {
+            cover: None,
             semantic_id: SemanticId(9),
             tile: [-(1 << 40), 12],
             footprint: [2, 3],

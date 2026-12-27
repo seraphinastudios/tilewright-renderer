@@ -113,7 +113,8 @@ like. It needs a light field, as `QuadLight::cover` names the kind of each quad'
 surface. A quad without a kind, such as the front of a wall, stays as it is.
 
 The CPU reference and the GPU renderer draw it, and [ARCHITECTURE.md](ARCHITECTURE.md)
-says how. The world compiler and the browser package do not make it yet.
+says how. The world compiler makes it for ground; roofs' edges, the tops of walls and
+other standing art, and the browser package, are yet to come.
 
 ### Where it lies
 
@@ -140,7 +141,10 @@ corner the same numbers meet softly, and hard where they do not, as at a wall.
 
 Land belongs to the tiles of one light field. When the field begins at another tile or
 has another size, make the land anew for it. Another size is refused, but no check
-notices another first tile.
+notices another first tile. Land is made of squares of 4 × 4 tiles that lie on whole
+squares of the world, as the light field's do, and lands can share those:
+`CoverLand::from_squares` takes the ones of the last land with the new ones, and only
+the new ones are sent to the card.
 
 ### The rule
 

@@ -6,10 +6,11 @@
 use crate::kept::Kept;
 use crate::repair::{Changed, MOST, repairable};
 use crate::{
-    AmbientField, Anchor, Camera, Charges, Cutaway, EffectMove, EffectStyle, Error, FogField,
-    FogStyle, HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projector,
-    RoundFog, Sky, SlopeLight, Stretch, WallField, WorldObject, WorldView, camera_ok, cut_away,
-    draw_order, effects_ok, emit_scene, light_ok, object_ok, sight_ok,
+    AmbientField, Anchor, Camera, Charges, Cover, Cutaway, EffectMove, EffectStyle, Error,
+    FogField, FogStyle, HeightField, LandCache, LandField, LandPart, Level, Light, LightCache,
+    Lighting, Order, PlacedEffect, Projector, RoundFog, Sky, SlopeLight, Stretch, WallField,
+    WorldObject, WorldView, camera_ok, cut_away, draw_order, effects_ok, emit_scene, land::laid,
+    land_ok, light_ok, object_ok, sight_ok,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -62,6 +63,13 @@ pub struct WorldUpdate {
     /// Per level number, its new share of ambient light, or `None` for all
     /// of it.
     pub ambient: BTreeMap<i16, Option<Arc<AmbientField>>>,
+    /// What lies on the ground now; `Some(None)` takes it all away.
+    pub cover: Option<Option<Cover>>,
+    /// Per level number, its new land, or `None` for none.
+    pub land: BTreeMap<i16, Option<Arc<LandField>>>,
+    /// Parts of land that lie over what the levels have, in this order. They
+    /// come after `land`.
+    pub land_parts: Vec<LandPart>,
     /// Per identity, the effect's new state, or `None` to remove it at once.
     pub effects: BTreeMap<u32, Option<Arc<PlacedEffect>>>,
     /// Per identity, where the effect goes at this frame's clock. Its flames
@@ -146,6 +154,8 @@ pub struct RetainedWorld {
     charges: Charges,
     /// Light worked out for earlier frames.
     light: LightCache,
+    /// And land.
+    land: LandCache,
     /// The quads of the last frame, around their objects.
     quads: Kept,
     /// Effects that go by themselves, and the clock from which they are over.
@@ -182,6 +192,8 @@ impl RetainedWorld {
                 lights: BTreeMap::new(),
                 walls: BTreeMap::new(),
                 ambient: BTreeMap::new(),
+                cover: None,
+                land: BTreeMap::new(),
                 effects: BTreeMap::new(),
                 effect_style: EffectStyle::default(),
                 objects: Vec::new(),
@@ -191,6 +203,7 @@ impl RetainedWorld {
             cut: Vec::new(),
             charges: Charges::default(),
             light: LightCache::default(),
+            land: LandCache::default(),
             quads: Kept::default(),
             leaving: BTreeMap::new(),
             limits,
@@ -200,6 +213,12 @@ impl RetainedWorld {
     #[cfg(test)]
     pub(crate) fn charges(&self) -> &Charges {
         &self.charges
+    }
+
+    /// Forgets the land worked out so far.
+    #[cfg(test)]
+    pub(crate) fn land_forgotten(&mut self) {
+        self.land = LandCache::default();
     }
 
     /// How many draws it keeps, and how many quads.
@@ -287,6 +306,15 @@ impl RetainedWorld {
                 return Err(UpdateError::Object(*id));
             }
         }
+        let mut land = replaced(&self.settings.land, std::mem::take(&mut update.land));
+        laid(&mut land, &update.land_parts).map_err(UpdateError::World)?;
+        if let Some(cover) = update.cover.as_ref().unwrap_or(&self.settings.cover) {
+            // Those that stay were checked, unless there are fewer kinds now.
+            let mut named = update.objects.values().flatten();
+            if named.any(|object| !cover.has(object)) {
+                return Err(UpdateError::World(Error::InvalidValue));
+            }
+        }
         let keeps_settings = self.keeps_settings(&update, camera);
         let keeps_order = keeps_settings && !update.clear && update.objects.is_empty();
         let changed = (keeps_settings && !update.clear)
@@ -329,6 +357,8 @@ impl RetainedWorld {
             lights: replaced(&self.settings.lights, update.lights),
             walls: replaced(&self.settings.walls, update.walls),
             ambient: replaced(&self.settings.ambient, update.ambient),
+            cover: update.cover.unwrap_or_else(|| self.settings.cover.clone()),
+            land,
             effects,
             effect_style: update.effect_style.unwrap_or(self.settings.effect_style),
             objects: Vec::new(),
@@ -347,6 +377,7 @@ impl RetainedWorld {
         };
         settings.heights = heights;
         let mut light = std::mem::take(&mut self.light);
+        let mut seen = std::mem::take(&mut self.land);
         let mut order = self.order.take();
         // They come back only from a frame that is not refused.
         let mut quads = std::mem::take(&mut self.quads);
@@ -382,11 +413,12 @@ impl RetainedWorld {
                 changed.as_deref(),
                 [keeps_cut, keeps_cost],
                 &mut charges,
-                &mut light,
+                (&mut light, &mut seen),
                 &mut quads,
             )
         };
         self.light = light;
+        self.land = seen;
         match result {
             Ok((scene, cut)) => {
                 self.settings = settings;
@@ -472,7 +504,7 @@ impl RetainedWorld {
         changed: Option<&[Changed]>,
         [keeps_cut, keeps_cost]: [bool; 2],
         charges: &mut Charges,
-        light: &mut LightCache,
+        caches: (&mut LightCache, &mut LandCache),
         quads: &mut Kept,
     ) -> Result<(SceneBundle, Option<Vec<bool>>), Error> {
         let mut kept = false;
@@ -480,6 +512,7 @@ impl RetainedWorld {
             // If one is wrong, a new order names the error.
             let valid = sight_ok(view).is_ok()
                 && light_ok(view).is_ok()
+                && land_ok(view).is_ok()
                 && camera_ok(view)
                 && effects_ok(view, self.limits).is_ok();
             kept =
@@ -506,7 +539,7 @@ impl RetainedWorld {
             cut.as_deref().unwrap_or(&self.cut),
             check.then_some(charges),
             Some(quads),
-            light,
+            caches,
             self.limits,
         )?;
         Ok((scene, cut))
@@ -580,6 +613,12 @@ impl RetainedWorld {
             && update
                 .lighting
                 .is_none_or(|lighting| lighting.is_some() == self.settings.lighting.is_some())
+            // Without light, cover brings some.
+            && update.cover.as_ref().is_none_or(|cover| {
+                let kinds = |cover: &Option<Cover>| cover.as_ref().map(|cover| cover.kinds.len());
+                let [last, new] = [&self.settings.cover, cover].map(kinds);
+                last.is_some() == new.is_some() && last <= new
+            })
             && camera.projection == last.projection
             && camera.zoom.to_bits() == last.zoom.to_bits()
             && (camera.width, camera.height) == (last.width, last.height)
