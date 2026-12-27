@@ -29,7 +29,8 @@ mod water;
 pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
 pub use cover::{
     COVER_DEEP, COVER_LEVEL, COVER_PATTERN_SIDE, COVER_ROW_REACH, COVER_TILE_STEPS, cover_cell,
-    cover_here, cover_joint, cover_pattern, cover_quad_rgba8, cover_row_index, cover_rows, covered,
+    cover_here, cover_joint, cover_pattern, cover_quad_rgba8, cover_row_index, cover_rows,
+    cover_tones, covered,
 };
 pub use figure::{
     ComposedFigure, DYE_AREAS, Dye, DyeMaterial, FEET_DEPTH, Figure, FigureError, FigureLayer,

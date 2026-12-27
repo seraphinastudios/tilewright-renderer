@@ -13,7 +13,7 @@ use tilewright_render_resources::{
 };
 use tilewright_render_world::{
     AmbientField, Anchor, BlockShape, Camera, HeightField, Light, Lighting, Material, ObjectFace,
-    Projection, Shape, ShapeArt, ShapePlace, TextureRef, WallShape, WallSide, WorldObject,
+    Opening, Projection, Shape, ShapeArt, ShapePlace, TextureRef, WallShape, WallSide, WorldObject,
     shape_faces,
 };
 use tilewright_scene::{
@@ -326,7 +326,10 @@ fn face_cover(face: &ObjectFace, kind: u8) -> QuadCover {
     } else {
         CoverWay::Falling
     };
-    quad_cover(kind, if face.wall_top { GROUND } else { ABOVE }, way)
+    // A sill takes the light in front of its wall, but lies on its own tile.
+    let front = face.light_tile.map(|away| away > 0);
+    let of_wall = face.wall_top || front != [false; 2];
+    quad_cover(kind, if of_wall { GROUND } else { ABOVE }, way).behind(front)
 }
 
 const HOUSES: [[i64; 2]; ROOFS] = [[1, 1], [6, 1], [11, 1], [1, 6], [6, 6]];
@@ -399,9 +402,22 @@ fn village(projection: Projection) -> Result<Vec<Built>, Error> {
             builder.shape(tile, wall, KIND_STONE)?;
         }
     }
-    // A garden wall, and steps and a slope of stone.
+    // A garden wall with a window, and steps and a slope of stone.
+    let window = Opening {
+        span: [0.15, 0.85],
+        heights: [9.0, 21.0],
+        arch: 0.0,
+        depth: 0.2,
+        panes: Vec::new(),
+        frame: None,
+    };
     for x in 1..4 {
-        let wall = wall(WallSide::Solid, WallSide::Open, stone);
+        let south = if x == 2 {
+            WallSide::Opening(Box::new(window.clone()))
+        } else {
+            WallSide::Solid
+        };
+        let wall = wall(south, WallSide::Open, stone);
         builder.shape([x, 9], wall, KIND_STONE)?;
     }
     let slabs = (stone, KIND_STONE);

@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod cover;
 mod finish;
 mod light;
 mod particles;
@@ -10,6 +11,7 @@ mod relief;
 mod smooth;
 
 use bytemuck::{Pod, Zeroable};
+use cover::{CoverPasses, CoveredArt, CoveredQuad};
 use finish::{FinishFrame, FinishPasses};
 use light::LightTexture;
 use particles::{ParticleDraws, ParticlePasses, key_of_run};
@@ -33,9 +35,9 @@ use tilewright_render_api::{
 use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, DEFAULT_MAXIMUM_TEXTURE_WORKING_SET_BYTES,
     MAXIMUM_SCENE_TEXTURES, ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image,
-    SHADE_STEPS, add_working_set_bytes, check_particle_frames, for_each_quad_pixel, frame_in_image,
-    holds_uvs, packed_shade, relief_part, sample_quad_rgba8, shade_bounds, shade_quad_rgba8,
-    subpixel_position,
+    SHADE_STEPS, add_working_set_bytes, check_particle_frames, cover_rows, for_each_quad_pixel,
+    frame_in_image, holds_uvs, packed_shade, relief_part, sample_quad_rgba8, shade_bounds,
+    shade_quad_rgba8, subpixel_position,
 };
 use tilewright_scene::{
     Layer, LightField, Quad, QuadRelief, Reveal, Sampling, SceneBundle, TextureRect,
@@ -99,6 +101,8 @@ pub struct WgpuRenderer {
     light_vertices: Option<VertexCache>,
     relief_vertices: Option<VertexCache>,
     light: Option<LightTexture>,
+    /// What quads with cover draw with, made when a scene first has any.
+    cover: Option<CoverPasses>,
     /// Passes for scenes with bloom, a vignette or a grade, made when first needed.
     finish: Option<FinishPasses>,
     /// What particles draw with, made when a scene first has any.
@@ -317,8 +321,25 @@ struct OffscreenTarget {
 
 struct TextureCacheEntry {
     image: Arc<Rgba8Image>,
+    view: wgpu::TextureView,
+    /// The rows of its frames, and what it draws with where something can lie.
+    covered: CoveredArt,
     nearest: wgpu::BindGroup,
     linear: wgpu::BindGroup,
+}
+
+#[cfg(test)]
+impl TextureCacheEntry {
+    /// The same art under another name.
+    fn again(&self) -> Self {
+        Self {
+            image: self.image.clone(),
+            view: self.view.clone(),
+            covered: CoveredArt::default(),
+            nearest: self.nearest.clone(),
+            linear: self.linear.clone(),
+        }
+    }
 }
 
 struct SurfaceDepthTarget {
@@ -329,6 +350,8 @@ struct SurfaceDepthTarget {
 /// What a scene with light or relief draws with besides any other.
 struct LightBinding {
     field: wgpu::BindGroup,
+    /// The field and what lies, if anything can.
+    cover: Option<wgpu::BindGroup>,
     vertices: wgpu::Buffer,
     /// The vertices of the quads with a relief map, if there are any.
     relief: Option<wgpu::Buffer>,
@@ -451,8 +474,7 @@ impl WgpuRenderer {
         ];
         let pipelines = create_pipelines(
             &device,
-            &texture_layout,
-            &light_layout,
+            [&texture_layout, &light_layout, &texture_layout],
             Inputs::Plain,
             OUTPUT_FORMAT,
             wgpu::ColorWrites::ALL,
@@ -483,6 +505,7 @@ impl WgpuRenderer {
             light_vertices: None,
             relief_vertices: None,
             light: None,
+            cover: None,
             finish: None,
             particles: None,
             smooth,
@@ -859,18 +882,19 @@ impl WgpuRenderer {
         } else {
             (self.ensure_surface_pipelines(format), Inputs::Plain)
         };
+        let set = |renderer: &mut Self, inputs| PipelineSet {
+            plain: renderer.ensure_lit_pipelines(format, writes, inputs, samples),
+            marking: marks
+                .then(|| renderer.ensure_marking_pipelines(format, writes, inputs, samples)),
+        };
         ScenePipelines {
             plain: PipelineSet {
                 plain,
                 marking: marks
                     .then(|| self.ensure_marking_pipelines(format, writes, inputs, samples)),
             },
-            relief: relief::has_relief(scene).then(|| PipelineSet {
-                plain: self.ensure_lit_pipelines(format, writes, Inputs::Relief, samples),
-                marking: marks.then(|| {
-                    self.ensure_marking_pipelines(format, writes, Inputs::Relief, samples)
-                }),
-            }),
+            relief: relief::has_relief(scene).then(|| set(self, Inputs::Relief)),
+            cover: cover::inputs(scene).map(|inputs| Some(set(self, inputs?))),
             // Few scenes have any, and all others draw as if there were none.
             lines: (marks && !scene.lines().is_empty())
                 .then(|| self.ensure_line_pipelines(format, writes, inputs, samples)),
@@ -884,13 +908,17 @@ impl WgpuRenderer {
         inputs: Inputs,
         samples: u32,
     ) -> Pipelines {
+        let layouts = bind_layouts(
+            [&self.texture_layout, &self.light_layout],
+            self.cover.as_ref(),
+            inputs,
+        );
         self.line_pipelines
             .entry((format, writes, inputs, samples))
             .or_insert_with(|| {
                 create_pipelines(
                     &self.device,
-                    &self.texture_layout,
-                    &self.light_layout,
+                    layouts,
                     inputs,
                     format,
                     writes,
@@ -908,14 +936,18 @@ impl WgpuRenderer {
         inputs: Inputs,
         samples: u32,
     ) -> MarkingPipelines {
+        let layouts = bind_layouts(
+            [&self.texture_layout, &self.light_layout],
+            self.cover.as_ref(),
+            inputs,
+        );
         self.marking_pipelines
             .entry((format, writes, inputs, samples))
             .or_insert_with(|| {
                 let create = |marks| {
                     create_pipelines(
                         &self.device,
-                        &self.texture_layout,
-                        &self.light_layout,
+                        layouts,
                         inputs,
                         format,
                         writes,
@@ -932,13 +964,17 @@ impl WgpuRenderer {
     }
 
     fn ensure_surface_pipelines(&mut self, format: wgpu::TextureFormat) -> Pipelines {
+        let layouts = [
+            &self.texture_layout,
+            &self.light_layout,
+            &self.texture_layout,
+        ];
         self.surface_pipelines
             .entry(format)
             .or_insert_with(|| {
                 create_pipelines(
                     &self.device,
-                    &self.texture_layout,
-                    &self.light_layout,
+                    layouts,
                     Inputs::Plain,
                     format,
                     wgpu::ColorWrites::COLOR,
@@ -956,13 +992,17 @@ impl WgpuRenderer {
         inputs: Inputs,
         samples: u32,
     ) -> Pipelines {
+        let layouts = bind_layouts(
+            [&self.texture_layout, &self.light_layout],
+            self.cover.as_ref(),
+            inputs,
+        );
         self.lit_pipelines
             .entry((format, writes, inputs, samples))
             .or_insert_with(|| {
                 create_pipelines(
                     &self.device,
-                    &self.texture_layout,
-                    &self.light_layout,
+                    layouts,
                     inputs,
                     format,
                     writes,
@@ -986,8 +1026,15 @@ impl WgpuRenderer {
             None => LightTexture::new(&self.device, &self.light_layout, field),
         };
         let light = self.light.insert(light);
-        let uploaded = light.write(&self.queue, field);
+        let mut uploaded = light.write(&self.queue, field);
         let binding = light.binding().clone();
+        uploaded += self.cover.as_mut().map_or(0, CoverPasses::take_uploaded);
+        let cover = cover::lying(scene).zip(self.cover.as_mut());
+        let cover = cover.map(|(cover, passes)| {
+            let (binding, bytes) = passes.prepare(&self.device, &self.queue, cover, light);
+            uploaded += bytes;
+            binding
+        });
         let vertices = light_vertices(scene, field);
         let limit = self.device.limits().max_buffer_size;
         let (buffer, allocated) = fill_vertex_buffer(
@@ -1012,6 +1059,7 @@ impl WgpuRenderer {
         };
         Ok(Some(LightBinding {
             field: binding,
+            cover,
             vertices: buffer,
             relief,
             allocated: allocated + relief_allocated,
@@ -1351,11 +1399,6 @@ impl WgpuRenderer {
                 "graphics cards cannot draw solid scenes yet".to_owned(),
             ));
         }
-        if scene.cover().is_some() {
-            return Err(Error::BackendUnavailable(
-                "graphics cards cannot draw what lies on surfaces yet".to_owned(),
-            ));
-        }
         let required = u64::try_from(scene.quads().len())
             .ok()
             .and_then(|quads| quads.checked_mul(6 * std::mem::size_of::<Vertex>() as u64))
@@ -1395,13 +1438,19 @@ impl WgpuRenderer {
             return Err(Error::LimitExceeded);
         }
         let mut staging = Staging {
-            // Bytes held by cached textures this scene does not use: the most
-            // an eviction can free.
+            // Bytes held by cached textures this scene does not use, and by all
+            // rows, which are soon made again: the most an eviction can free.
             unused_bytes: self
                 .textures
                 .iter()
-                .filter(|(key, _)| !distinct.contains(*key))
-                .map(|(_, cached)| cached.image.pixels().len() as u64)
+                .map(|(key, cached)| {
+                    cached.covered.bytes()
+                        + if distinct.contains(key) {
+                            0
+                        } else {
+                            cached.image.pixels().len() as u64
+                        }
+                })
                 .sum::<u64>(),
             ..Staging::default()
         };
@@ -1443,6 +1492,12 @@ impl WgpuRenderer {
                     let part = Some(relief_part(relief, frame));
                     self.checked_frame(relief.texture(), part, resources, &distinct, &mut staging)?;
                 }
+                if scene
+                    .cover()
+                    .is_some_and(|cover| cover::needs_rows(cover, quad))
+                {
+                    self.charge_rows((quad.texture(), frame), &mut staging)?;
+                }
                 frames.push(frame);
             }
         }
@@ -1459,12 +1514,76 @@ impl WgpuRenderer {
         ) {
             self.evict_unused(&distinct);
         }
+        let mut rows = 0;
         let mut uploads = HashMap::with_capacity(staging.decoded.len());
         for (key, image) in staging.decoded {
             uploads.insert(key, self.upload_texture(key, image)?);
         }
-        let sprites = self.prepared_sprites(scene, frames, &mut uploads)?;
+        if scene.cover().is_some() {
+            rows = self.ensure_rows(&staging.rows)?;
+        }
+        let mut sprites = self.prepared_sprites(scene, frames, &mut uploads)?;
+        if let Some(first) = sprites.first_mut() {
+            first.uploaded_bytes += rows;
+        }
         Ok((sprites, uploads.into_values().collect()))
+    }
+
+    /// Charges the rows of a frame at its first use in the scene, right after
+    /// the quad's art and relief map.
+    fn charge_rows(
+        &self,
+        place: (TextureKey, TextureRect),
+        staging: &mut Staging,
+    ) -> Result<(), Error> {
+        // Neighbours mostly show the same.
+        if staging.last_rows == Some(place) {
+            return Ok(());
+        }
+        staging.last_rows = Some(place);
+        if !staging.rows_seen.insert(place) {
+            return Ok(());
+        }
+        let (key, frame) = place;
+        let bytes = u64::from(frame.width) * u64::from(frame.height);
+        staging.working_set_bytes = add_working_set_bytes(staging.working_set_bytes, bytes)
+            .map_err(|_| Error::LimitExceeded)?;
+        let cached = self.textures.get(&key);
+        if cached.is_none_or(|cached| cached.covered.place(frame).is_none()) {
+            staging.staged_bytes += bytes;
+        }
+        staging.rows.push(place);
+        Ok(())
+    }
+
+    /// Works out the rows of the frames that have none yet, and returns their
+    /// bytes. Their textures are in the cache.
+    fn ensure_rows(&mut self, rows: &[(TextureKey, TextureRect)]) -> Result<u64, Error> {
+        let passes = self
+            .cover
+            .get_or_insert_with(|| CoverPasses::new(&self.device, &self.queue));
+        let mut uploaded = 0;
+        for (key, frame) in rows {
+            let cached = self
+                .textures
+                .get_mut(key)
+                .ok_or_else(|| Error::Internal("texture cache insertion failed".to_owned()))?;
+            if cached.covered.place(*frame).is_some() {
+                continue;
+            }
+            let rows = cover_rows(cached.image.as_ref(), *frame);
+            cached.covered.add(
+                &self.device,
+                &self.queue,
+                passes,
+                &cached.view,
+                (*frame, &rows),
+                self.limits.maximum_dimension,
+            );
+            uploaded += rows.len() as u64;
+        }
+        self.texture_bytes += uploaded;
+        Ok(uploaded)
     }
 
     /// Charges a texture at its first use in the scene, staging it if it is
@@ -1578,6 +1697,7 @@ impl WgpuRenderer {
     ) -> Result<Vec<PreparedSprite>, Error> {
         let mut prepared = Vec::with_capacity(scene.quads().len());
         let mut bent = 0;
+        let lying = cover::lying(scene);
         let mut frames = frames.into_iter();
         for run in runs(scene.quads()) {
             let key = run[0].texture();
@@ -1605,6 +1725,13 @@ impl WgpuRenderer {
                     }
                     None => None,
                 };
+                let cover = self.cover.as_ref().zip(lying).map_or_else(
+                    || CoveredQuad::bare(quad),
+                    |(passes, cover)| {
+                        let art = (&cached.covered, &cached.view);
+                        CoveredQuad::new(&self.device, passes, cover, art, (quad, frame))
+                    },
+                );
                 prepared.push(PreparedSprite {
                     bind_group,
                     image: cached.image.clone(),
@@ -1615,6 +1742,7 @@ impl WgpuRenderer {
                     sampling: quad.sampling,
                     marks: marks_of(quad),
                     frame,
+                    cover,
                 });
             }
         }
@@ -1627,9 +1755,12 @@ impl WgpuRenderer {
             .ok_or_else(|| Error::Internal("texture cache insertion failed".to_owned()))
     }
 
-    /// Drops cached textures that `used` does not name.
+    /// Drops cached textures that `used` does not name, and the rows of all.
     fn evict_unused(&mut self, used: &HashSet<TextureKey>) {
         self.textures.retain(|key, _| used.contains(key));
+        for cached in self.textures.values_mut() {
+            cached.covered = CoveredArt::default();
+        }
         self.texture_bytes = self
             .textures
             .values()
@@ -1681,6 +1812,8 @@ impl WgpuRenderer {
             key,
             TextureCacheEntry {
                 image,
+                view,
+                covered: CoveredArt::default(),
                 nearest,
                 linear,
             },
@@ -2314,6 +2447,8 @@ struct ScenePipelines {
     relief: Option<PipelineSet>,
     /// For quads with a line, which have no relief.
     lines: Option<Pipelines>,
+    /// For quads on which something can lie, without a relief map and with one.
+    cover: [Option<PipelineSet>; 2],
 }
 
 /// What a pipeline reads for each quad.
@@ -2325,6 +2460,24 @@ enum Inputs {
     Lit,
     /// Its texture, the light field and its relief map.
     Relief,
+    /// Its texture, the light field and what lies on it.
+    Cover,
+    /// All of these.
+    CoverRelief,
+}
+
+/// The bindings of a quad's art, of the light and of its relief map.
+fn bind_layouts<'a>(
+    [texture, light]: [&'a wgpu::BindGroupLayout; 2],
+    cover: Option<&'a CoverPasses>,
+    inputs: Inputs,
+) -> [&'a wgpu::BindGroupLayout; 3] {
+    match (inputs, cover) {
+        (Inputs::Cover | Inputs::CoverRelief, Some(cover)) => {
+            [&cover.art_layout, &cover.light_layout, texture]
+        }
+        _ => [texture, light, texture],
+    }
 }
 
 /// The scene pipelines for one output format. Offscreen targets write
@@ -2332,8 +2485,7 @@ enum Inputs {
 #[allow(clippy::too_many_arguments)]
 fn create_pipelines(
     device: &wgpu::Device,
-    texture_layout: &wgpu::BindGroupLayout,
-    light_layout: &wgpu::BindGroupLayout,
+    layouts: [&wgpu::BindGroupLayout; 3],
     inputs: Inputs,
     format: wgpu::TextureFormat,
     writes: wgpu::ColorWrites,
@@ -2345,18 +2497,15 @@ fn create_pipelines(
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(match inputs {
             _ if marks == Marks::Line => LINE_SHADER,
             Inputs::Relief => relief::SHADER,
+            Inputs::Cover | Inputs::CoverRelief => cover::SHADER,
             _ => include_str!("shader.wgsl"),
         })),
     });
-    let layouts = [
-        Some(texture_layout),
-        Some(light_layout),
-        Some(texture_layout),
-    ];
+    let layouts = layouts.map(Some);
     let layouts = match inputs {
         Inputs::Plain => &layouts[..1],
-        Inputs::Lit => &layouts[..2],
-        Inputs::Relief => &layouts[..],
+        Inputs::Lit | Inputs::Cover => &layouts[..2],
+        Inputs::Relief | Inputs::CoverRelief => &layouts[..],
     };
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Tilewright sprite pipeline layout"),
@@ -2401,6 +2550,12 @@ fn create_pipeline(
             "vertex_relief",
             "fragment_relief",
             relief::layouts().map(Some).to_vec(),
+        ),
+        Inputs::Cover => ("vertex_cover", "fragment_cover", cover::layouts(false)),
+        Inputs::CoverRelief => (
+            "vertex_cover_relief",
+            "fragment_cover_relief",
+            cover::layouts(true),
         ),
     };
     let fragment_entry = match (marks, inputs) {
@@ -2632,22 +2787,30 @@ impl SceneDraws<'_> {
         let mut start = range.start;
         // Whether the first two vertex buffers are bound from their start.
         let mut whole = false;
+        // Which binding of the light is in place.
+        let mut lit_as_covered = false;
         while start < sprites.len() {
             let mut end = start + 1;
+            let mut covers = cover::Batch::new(&sprites[start].cover);
             while end < sprites.len()
                 && sprites[end].key == sprites[start].key
                 && same_map(&sprites[end], &sprites[start])
                 && sprites[end].sampling == sprites[start].sampling
                 && marks_of(&sprites[end]) == marks_of(&sprites[start])
+                && covers.take(&sprites[end].cover)
             {
                 end += 1;
             }
             let (marks, mark) = marks_of(&sprites[start]);
             let sampling = sprites[start].sampling;
             let relief = sprites[start].relief.as_ref();
-            let state = (sampling, marks, mark, relief.is_some());
+            let covered = covers.binding();
+            let state = (sampling, marks, mark, relief.is_some(), covered.is_some());
             if current != Some(state) {
                 let set = match (relief, &pipelines.relief) {
+                    _ if covered.is_some() => pipelines.cover[usize::from(relief.is_some())]
+                        .as_ref()
+                        .ok_or_else(|| Error::Internal("cover pipelines missing".to_owned()))?,
                     (Some(_), Some(set)) => set,
                     _ => &pipelines.plain,
                 };
@@ -2666,7 +2829,14 @@ impl SceneDraws<'_> {
                 }
                 current = Some(state);
             }
-            pass.set_bind_group(0, &sprites[start].bind_group, &[]);
+            if let Some(light) = self.light
+                && covered.is_some() != lit_as_covered
+            {
+                lit_as_covered = covered.is_some();
+                let cover = light.cover.as_ref().filter(|_| lit_as_covered);
+                pass.set_bind_group(1, cover.unwrap_or(&light.field), &[]);
+            }
+            pass.set_bind_group(0, covered.unwrap_or(&sprites[start].bind_group), &[]);
             if let Some(map) = relief {
                 // Relief vertices lie at other places than the quads' own, so
                 // all three buffers are bound from this batch on.
@@ -2784,6 +2954,7 @@ struct PreparedSprite {
     marks: (Marks, u32),
     /// The quad's frame, checked against its texture.
     frame: TextureRect,
+    cover: CoveredQuad,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -2816,7 +2987,7 @@ fn vertices(
                 water.at,
                 FLAG_WATER,
             ),
-            (None, None, None) => ([0.0; 4], [[0.0; 2]; 4], 0),
+            (None, None, None) => ([0.0; 4], [prepared.cover.rows_origin(); 4], 0),
         };
         let (color, grayscale) = line.map_or((quad.color, quad.grayscale), |line| {
             (line.inner, line.light)
@@ -2914,7 +3085,7 @@ struct LightVertex {
     at: [f32; 3],
     tiles: [u16; 4],
     /// The ground plane's layer and the samples along a tile's side, which
-    /// are 0 for a quad without light.
+    /// are 0 for a quad without light. The high bytes are [`cover::packed`].
     layer: [u16; 2],
 }
 
@@ -2939,12 +3110,14 @@ fn light_vertices(scene: &SceneBundle, field: &LightField) -> Vec<LightVertex> {
         .iter()
         .flat_map(|quad| {
             [0, 1, 2, 0, 2, 3].map(|corner| {
-                quad.light
-                    .map_or_else(LightVertex::zeroed, |light| LightVertex {
+                quad.light.map_or_else(LightVertex::zeroed, |light| {
+                    let [land, own] = cover::packed(&light);
+                    LightVertex {
                         at: light.at[corner],
                         tiles: light.tiles,
-                        layer: [light.level * 2, steps],
-                    })
+                        layer: [(light.level * 2) | land, steps | own],
+                    }
+                })
             })
         })
         .collect()
@@ -3000,6 +3173,10 @@ struct Staging {
     over_budget: bool,
     /// Sizes of the textures checked after that.
     sizes: HashMap<TextureKey, (u32, u32)>,
+    /// The frames that need rows, in the order they were charged.
+    rows: Vec<(TextureKey, TextureRect)>,
+    rows_seen: HashSet<(TextureKey, TextureRect)>,
+    last_rows: Option<(TextureKey, TextureRect)>,
     working_set_bytes: u64,
     staged_bytes: u64,
     unused_bytes: u64,
@@ -3416,14 +3593,12 @@ mod tests {
     /// Adds as many textures as the cache may hold, which no scene uses, so
     /// the next frame evicts. There must be one to copy.
     pub(crate) fn fill_texture_cache(renderer: &mut WgpuRenderer) {
-        let unused = renderer.textures.values().next().map(|entry| {
-            (
-                entry.image.clone(),
-                entry.nearest.clone(),
-                entry.linear.clone(),
-            )
-        });
-        let (image, nearest, linear) = unused.unwrap();
+        let unused = renderer
+            .textures
+            .values()
+            .next()
+            .map(super::TextureCacheEntry::again);
+        let entry = unused.unwrap();
         for index in 0..super::MAXIMUM_CACHED_TEXTURES as u64 {
             renderer.textures.insert(
                 (
@@ -3431,11 +3606,7 @@ mod tests {
                     1,
                     tilewright_scene::Digest256([9; 32]),
                 ),
-                super::TextureCacheEntry {
-                    image: image.clone(),
-                    nearest: nearest.clone(),
-                    linear: linear.clone(),
-                },
+                entry.again(),
             );
         }
     }
@@ -3730,24 +3901,6 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(error, Error::BackendUnavailable(_)), "{error:?}");
-    }
-
-    #[test]
-    fn cover_is_refused_when_a_gpu_adapter_is_available() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(64, 48)) else {
-            eprintln!("skipping the refusal test: no supported adapter");
-            return;
-        };
-        let mut render = |amounts| {
-            renderer.render(RenderRequest {
-                scene: &cover_world_scene(&CoverView::new(64, 48, amounts)).unwrap(),
-                resources: cover_provider().unwrap(),
-            })
-        };
-        // Even where nothing lies yet.
-        let error = render(Some([tilewright_scene::CoverAmount::default(); 2])).unwrap_err();
-        assert!(matches!(error, Error::BackendUnavailable(_)), "{error:?}");
-        assert!(render(None).is_ok());
     }
 
     #[test]
@@ -4195,25 +4348,19 @@ mod tests {
             })
             .unwrap();
         // Cache fifteen more identities of the same pixels: the whole budget.
-        let cached = renderer.textures.values().next().map(|entry| {
-            (
-                entry.image.clone(),
-                entry.nearest.clone(),
-                entry.linear.clone(),
-            )
-        });
-        let (image, nearest, linear) = cached.unwrap();
+        let cached = renderer
+            .textures
+            .values()
+            .next()
+            .map(super::TextureCacheEntry::again);
+        let entry = cached.unwrap();
         for id in 2..=16 {
             renderer.textures.insert(
                 (tilewright_scene::ResourceId(id), 1, provider.digest),
-                super::TextureCacheEntry {
-                    image: image.clone(),
-                    nearest: nearest.clone(),
-                    linear: linear.clone(),
-                },
+                entry.again(),
             );
         }
-        renderer.texture_bytes = image.pixels().len() as u64 * 16;
+        renderer.texture_bytes = entry.image.pixels().len() as u64 * 16;
         // The first quad names a new texture with a bad frame; the cached
         // textures come later. The reference reaches the bad frame first, and
         // so must the renderer, however full its cache.
@@ -5124,6 +5271,7 @@ mod tests {
             include_str!("shader.wgsl"),
             super::relief::SHADER,
             super::LINE_SHADER,
+            super::cover::SHADER,
         ] {
             let module = naga::front::wgsl::parse_str(source).unwrap();
             naga::valid::Validator::new(
