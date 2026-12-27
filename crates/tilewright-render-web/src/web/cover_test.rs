@@ -11,7 +11,8 @@ use tilewright_render_resources::{
     DEFAULT_MAXIMUM_RESOURCE_BYTES, ResourceProvider as _, ResourceRequest,
 };
 use tilewright_render_testkit::{
-    CoverView, cover_land_scene, cover_provider, cover_relief_scene, cover_world_scene, with_cover,
+    CoverView, cover_frames_scene, cover_land_scene, cover_provider, cover_relief_scene,
+    cover_world_scene, with_cover,
 };
 use tilewright_scene::{CoverAmount, Quad, QuadRelief, SceneBundle};
 use wasm_bindgen::prelude::*;
@@ -84,6 +85,19 @@ impl WebRenderer {
         let (width, height) = self.size_for_test()?;
         let target = [width, height].map(|side| u16::try_from(side).unwrap_or(u16::MAX));
         let scene = cover_land_scene(target, [across, down], layers, layer);
+        self.show_for_test(scene.map_err(invalid)?)
+    }
+
+    /// Makes frames of one roof side by side the current scene.
+    ///
+    /// # Errors
+    /// Throws `invalid-argument` or `busy`.
+    #[wasm_bindgen(js_name = submitFramesForTest)]
+    pub fn submit_frames_for_test(&self, count: u16) -> Result<(), JsError> {
+        self.ready()?;
+        let (width, height) = self.size_for_test()?;
+        let target = [width, height].map(|side| u16::try_from(side).unwrap_or(u16::MAX));
+        let scene = cover_frames_scene(target, count);
         self.show_for_test(scene.map_err(invalid)?)
     }
 

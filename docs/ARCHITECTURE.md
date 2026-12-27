@@ -872,11 +872,15 @@ machines without a graphics card too.
   amounts are 16 bytes, and all that is sent while more falls; the view of the pattern
   is another 16 when the corner moves, and the 15 kinds are 240. Nothing is sent at rest.
 - **Rows.** The numbers for roofs are worked out once a frame of a texture, a byte for
-  each texel, and lie side by side on sheets that belong to the texture. They count
+  each texel, and lie side by side on a sheet that belongs to the texture. It grows when
+  it is full, so quads of the same art still share a draw call. Only an art with more rows
+  than fit on a sheet as high as the device allows, or with frames so long and thin that most of
+  the sheet would be empty, gets a second one. They count
   towards the 256 MiB where the CPU reference counts them, even while nothing lies.
 - **Reads.** A covered pixel reads three texels more than one that is lit, which reads
   nine: one of the land and two of the pattern. A roof reads one more for its rows, and
-  a pixel under open sky on which nothing lies only the land's.
+  a pixel that nothing reaches, such as one under a roof, only the land's.
+- **What is kept.** The land stays on the card until a scene without cover is drawn.
 
 Particles take 32 bytes each in a buffer of their own, and a draw call for each
 run. Their shader, pipeline and buffer are made when a scene first has some; a

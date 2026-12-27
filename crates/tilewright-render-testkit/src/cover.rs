@@ -732,6 +732,51 @@ pub fn cover_land_scene(
     rebuilt(&village, tables, [quad])
 }
 
+/// Squares of 20 pixels side by side, up to 24 in a row, that show frames of one
+/// roof. The frames are of many sizes and overlap, and each has rows of its own.
+///
+/// # Errors
+/// Returns a scene validation error for dimensions outside scene bounds.
+pub fn cover_frames_scene([width, height]: [u16; 2], count: u16) -> Result<SceneBundle, Error> {
+    let amounts = Some([CoverView::THIN; 2]);
+    let view = CoverView::new(u32::from(width), u32::from(height), amounts);
+    let village = cover_world_scene(&view)?;
+    let on_roof = |quad: &&Quad| {
+        let light = quad.light.filter(|light| light.cover.kind().is_some());
+        light.is_some() && (FIRST_ART..FIRST_ART + ROOFS as u64).contains(&quad.resource_id.0)
+    };
+    let first = village.quads().iter().find(on_roof);
+    let first = first.ok_or(Error::InvalidValue)?;
+    let quads = (0..count).map(|index| {
+        let [x, y] = [index % 24, index / 24].map(|at| f32::from(at) * 20.0);
+        let below = |end: u32, set| {
+            let chance = chance(index.into(), set, 40);
+            u32::try_from(chance).unwrap_or(0) * end / 256
+        };
+        let [left, top] = [below(20, 0), below(14, 1)];
+        let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        Quad {
+            frame: Some(TextureRect {
+                x: left,
+                y: top,
+                width: 48 - left - below(20, 2),
+                height: 32 - top - below(14, 3),
+            }),
+            positions: corners.map(|[right, down]| [x + right * 20.0, y + down * 20.0]),
+            uvs: corners,
+            painter_order: index.into(),
+            semantic_id: SemanticId(u32::from(index) + 1),
+            ..*first
+        }
+    });
+    let tables = SceneTables {
+        light: village.light().cloned(),
+        cover: village.cover().cloned(),
+        ..SceneTables::default()
+    };
+    rebuilt(&village, tables, quads)
+}
+
 /// The scene with a cover, and with what `kind` says on each quad that takes
 /// light. It keeps no bloom, vignette or grade.
 ///

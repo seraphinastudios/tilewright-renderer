@@ -40,8 +40,8 @@ pub use atlas::{
 };
 pub use corpus::corpus_maximum_rgba_channel_difference;
 pub use cover::{
-    CoverView, cover_land_scene, cover_probe_digest, cover_provider, cover_relief_scene,
-    cover_textures, cover_world_scene, with_cover,
+    CoverView, cover_frames_scene, cover_land_scene, cover_probe_digest, cover_provider,
+    cover_relief_scene, cover_textures, cover_world_scene, with_cover,
 };
 pub use crowd::{
     CROWD_ATLAS_ID, CROWD_FRAME, CROWD_LAYER_IDS, CROWD_SHEET, CROWD_TILE, CROWD_TILES_ID, Crowd,

@@ -1016,8 +1016,12 @@ impl WgpuRenderer {
 
     /// Puts the scene's light field and its quads' light and relief on the
     /// GPU. Only what of the field is not there yet is written, and a scene that
-    /// needs none drops it.
+    /// needs none drops it, as one without cover drops the land.
     fn ensure_light(&mut self, scene: &SceneBundle) -> Result<Option<LightBinding>, Error> {
+        let lying = cover::lying(scene);
+        if let Some(passes) = self.cover.as_mut().filter(|_| lying.is_none()) {
+            passes.rest(scene);
+        }
         let Some(field) = relief::light_of(scene) else {
             self.light = None;
             return Ok(None);
@@ -1030,7 +1034,7 @@ impl WgpuRenderer {
         let mut uploaded = light.write(&self.queue, field);
         let binding = light.binding().clone();
         uploaded += self.cover.as_mut().map_or(0, CoverPasses::take_uploaded);
-        let cover = cover::lying(scene).zip(self.cover.as_mut());
+        let cover = lying.zip(self.cover.as_mut());
         let cover = cover.map(|(cover, passes)| {
             let (binding, bytes) = passes.prepare(&self.device, &self.queue, cover, light);
             uploaded += bytes;

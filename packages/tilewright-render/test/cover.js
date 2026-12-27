@@ -103,6 +103,10 @@ async function run() {
         renderer.submitLandForTest(across, down, layers, layer), { farAt: new Set() });
     }
   }
+  // More rows of one art than their sheet has room for, so that it grows.
+  for (const count of [20, 264]) {
+    await show(`${count} frames`, () => renderer.submitFramesForTest(count), { farAt: new Set() });
+  }
   // What each change sends.
   const sent = (submit) => {
     submit();

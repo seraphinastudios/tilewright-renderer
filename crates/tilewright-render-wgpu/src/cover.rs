@@ -375,7 +375,9 @@ fn create_texture(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     })
 }
@@ -480,6 +482,15 @@ impl CoverPasses {
         self.write_land(device, queue, &cover.land);
         let binding = self.binding(device, light);
         (binding, self.take_uploaded())
+    }
+
+    /// Lets go of what a scene in which nothing lies does not need: the light, and
+    /// the land too unless the scene has cover.
+    pub fn rest(&mut self, scene: &SceneBundle) {
+        self.binding = None;
+        if scene.cover().is_none() {
+            self.land = None;
+        }
     }
 
     /// Bytes written since this was last asked, such as the pattern's.
@@ -603,8 +614,10 @@ pub struct RowsPlace {
     pub origin: [u32; 2],
 }
 
-/// Rows of the frames of one texture, packed on sheets, each with a binding that
-/// holds the art as well. Nothing on them ever moves.
+/// Rows of the frames of one texture, packed on a sheet with a binding that holds
+/// the art as well. Quads on different sheets cannot share a draw call, so a full
+/// sheet grows. Another follows only one that is as high as the device allows, or
+/// that would be mostly empty. Nothing on them ever moves.
 #[derive(Default)]
 pub struct CoveredArt {
     places: HashMap<TextureRect, RowsPlace>,
@@ -627,9 +640,28 @@ struct Shelves {
     /// Where the next goes, and the end of its shelf.
     next: [u32; 2],
     end: u32,
+    /// Texels taken.
+    used: u64,
+}
+
+/// How wide a sheet grows, unless a frame is wider. Every device allows it.
+const SHEET_WIDTH: u32 = 1_024;
+
+const fn area([width, height]: [u32; 2]) -> u64 {
+    width as u64 * height as u64
 }
 
 impl Shelves {
+    /// Just large enough for one.
+    const fn of(size: [u32; 2]) -> Self {
+        Self {
+            size,
+            next: [size[0], 0],
+            end: size[1],
+            used: area(size),
+        }
+    }
+
     fn put(&mut self, [width, height]: [u32; 2]) -> Option<[u32; 2]> {
         let mut at = self.next;
         if at[0] + width > self.size[0] {
@@ -640,12 +672,28 @@ impl Shelves {
         }
         self.end = self.end.max(at[1] + height);
         self.next = [at[0] + width, at[1]];
+        self.used += area([width, height]);
         Some(at)
     }
-}
 
-/// A sheet this much larger than its first frame leaves room for others.
-const SHEET_SIDE: u32 = 256;
+    /// These with one more, on a sheet that is as much larger as that takes, at
+    /// most `limit` high. `None` too if that would be less than an eighth full, so
+    /// that a few long and thin frames do not take much more memory than they have.
+    fn with(mut self, size: [u32; 2], limit: u32) -> Option<(Self, [u32; 2])> {
+        // First to the right, so that a shelf is full before another begins.
+        let wide = (self.next[0] + size[0]).next_power_of_two();
+        self.size[0] = self.size[0].max(wide.min(SHEET_WIDTH)).max(size[0]);
+        loop {
+            if let Some(at) = self.put(size) {
+                return (area(self.size) <= 8 * self.used).then_some((self, at));
+            }
+            if self.size[1] >= limit {
+                return None;
+            }
+            self.size[1] = (self.size[1] * 2).min(limit);
+        }
+    }
+}
 
 impl CoveredArt {
     /// Bytes of all rows here.
@@ -684,32 +732,34 @@ impl CoveredArt {
         limit: u32,
     ) {
         let size = [frame.width, frame.height];
-        let last = self.sheets.last_mut();
-        let origin = last.and_then(|sheet| sheet.shelves.put(size));
-        let origin = origin.unwrap_or_else(|| {
-            // Each sheet is larger than the last, so there are few of them.
-            let sheets = u32::try_from(self.sheets.len()).unwrap_or(5).min(5);
-            let most = (SHEET_SIDE << sheets).min(limit);
-            let sides = size.map(|own| own.max(most.min(own.saturating_mul(8))));
-            let texture = create_texture(
-                device,
-                "Tilewright cover rows",
-                flat(sides[0], sides[1]),
-                wgpu::TextureFormat::R8Uint,
-            );
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut shelves = Shelves {
-                size: sides,
-                next: [0; 2],
-                end: 0,
-            };
-            let origin = shelves.put(size).unwrap_or_default();
-            self.sheets.push(Sheet {
-                shelves,
-                texture,
-                binding: passes.art_binding(device, art, &view),
-            });
-            origin
+        let last = self.sheets.last();
+        let (old, (shelves, origin)) = match last.and_then(|last| last.shelves.with(size, limit)) {
+            Some(more) => (self.sheets.pop(), more),
+            None => (None, (Shelves::of(size), [0; 2])),
+        };
+        self.sheets.push(match old {
+            Some(old) if old.shelves.size == shelves.size => Sheet { shelves, ..old },
+            old => {
+                let [width, height] = shelves.size;
+                let texture = create_texture(
+                    device,
+                    "Tilewright cover rows",
+                    flat(width, height),
+                    wgpu::TextureFormat::R8Uint,
+                );
+                if let Some(old) = old {
+                    let (from, to) = (old.texture.as_image_copy(), texture.as_image_copy());
+                    let mut encoder = device.create_command_encoder(&<_>::default());
+                    encoder.copy_texture_to_texture(from, to, old.texture.size());
+                    queue.submit([encoder.finish()]);
+                }
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                Sheet {
+                    shelves,
+                    texture,
+                    binding: passes.art_binding(device, art, &view),
+                }
+            }
         });
         let sheet = self.sheets.len() - 1;
         let texture = &self.sheets[sheet].texture;
@@ -727,13 +777,13 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::{COVER_PATTERN_SIDE, Lies, Shelves, land_size, lying, needs_rows};
+    use super::{COVER_PATTERN_SIDE, Lies, Shelves, inputs, land_size, lying};
     use crate::WgpuRenderer;
     use std::sync::Arc;
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
-        CoverView, FakeResourceProvider, ReferenceRenderer, cover_land_scene, cover_provider,
-        cover_relief_scene, cover_world_scene, digest_of, facing_world_scene,
+        CoverView, FakeResourceProvider, ReferenceRenderer, cover_frames_scene, cover_land_scene,
+        cover_provider, cover_relief_scene, cover_world_scene, digest_of, facing_world_scene,
         lit_show_through_world_scene, lit_water_world_scene, lit_world_scene, offscreen_target,
         sky_world_scene, storeys_world_scene, texture_envelope, with_cover, world_provider,
     };
@@ -914,6 +964,15 @@ mod tests {
     fn draw(renderer: &mut impl Renderer, scene: &SceneBundle, from: &Resources) -> FrameOutput {
         let resources = from.clone();
         renderer.render(RenderRequest { scene, resources }).unwrap()
+    }
+
+    /// By how much two pictures differ at most.
+    fn furthest(one: &[u8], other: &[u8]) -> u8 {
+        let pairs = one.iter().zip(other);
+        pairs
+            .map(|(one, other)| one.abs_diff(*other))
+            .max()
+            .unwrap()
     }
 
     /// What a comparison with the reference found.
@@ -1106,11 +1165,7 @@ mod tests {
         let mut reference = ReferenceRenderer::new(card.target()).unwrap();
         let shown = draw(&mut card, &scene, &resources).rgba8;
         let expected = draw(&mut reference, &scene, &resources).rgba8;
-        let off = shown
-            .iter()
-            .zip(&expected)
-            .map(|(one, other)| one.abs_diff(*other));
-        assert!(off.max() <= Some(1));
+        assert!(furthest(&shown, &expected) <= 1);
     }
 
     /// Every kind of world with land and kinds of chance: water and spots beside
@@ -1279,6 +1334,10 @@ mod tests {
         };
         // Its quads go to the pipelines that they go to without any.
         assert!(lying(&bare).is_none() && lying(&none).is_none());
+        // But those for cover are made with the land, and little is enough.
+        assert!(inputs(&bare)[0].is_some() && inputs(&none)[0].is_none());
+        let little = changed(&bare, |cover| cover.amounts[7].most = 1);
+        assert!(lying(&little).is_some());
         let shows = |card: &mut WgpuRenderer, scene, picture: &[u8]| {
             draw(card, scene, &resources).rgba8 == picture
         };
@@ -1376,7 +1435,8 @@ mod tests {
         }
     }
 
-    /// Sixteen large textures leave 128 KiB for rows. What comes first fails.
+    /// Sixteen large textures leave 128 KiB for rows. What comes first fails, and
+    /// rows that are no longer needed make room.
     #[test]
     fn rows_are_charged_where_the_reference_charges_them() {
         let (bytes, digest) = texture_envelope(2_047, 2_048, &vec![[9, 8, 7, 255]; 2_047 * 2_048]);
@@ -1403,14 +1463,28 @@ mod tests {
             ..village.quads()[0]
         };
         let roof = QuadCover::new(3, 0, CoverWay::Flat).unwrap();
-        let large = (1..=16).map(|id| quad(id, [0, 1, 1], QuadCover::NONE));
+        let bent = |quad| Quad {
+            relief: Some(0),
+            ..quad
+        };
+        // Its part for the frame ends outside.
+        let relief = QuadRelief {
+            resource_id: ResourceId(3),
+            resource_revision: 1,
+            resource_digest: digest,
+            origin: [2_000, 0],
+            ways: [[[0.0, 0.0, 1.0, 1.0]; 3]; 4],
+        };
         let mut card = None;
-        for (more, refused) in [
-            (vec![quad(16, [0, 512, 256], roof)], None),
+        for (large, more, refused) in [
+            (16, vec![quad(16, [0, 512, 256], roof)], None),
             // The same frame again costs nothing.
-            (vec![quad(16, [0, 512, 256], roof); 2], None),
-            (vec![quad(16, [0, 512, 257], roof)], Some("limit")),
+            (16, vec![quad(16, [0, 512, 256], roof); 2], None),
+            (16, vec![quad(16, [0, 512, 257], roof)], Some("limit")),
+            // A relief map comes before the rows.
+            (16, vec![bent(quad(16, [0, 512, 257], roof))], Some("frame")),
             (
+                16,
                 vec![
                     quad(16, [0, 512, 256], roof),
                     quad(3, [9, 1, 1], roof),
@@ -1419,6 +1493,7 @@ mod tests {
                 Some("limit"),
             ),
             (
+                16,
                 vec![
                     quad(16, [0, 512, 256], roof),
                     quad(4, [4_000, 1, 1], roof),
@@ -1426,8 +1501,11 @@ mod tests {
                 ],
                 Some("frame"),
             ),
+            (15, vec![quad(1, [0, 2_000, 2_000], roof)], None),
+            (16, vec![], None),
         ] {
-            let quads = large.clone().chain(more).zip(0..);
+            let large = (1..=large).map(|id| quad(id, [0, 1, 1], QuadCover::NONE));
+            let quads = large.chain(more).zip(0..);
             let quads = quads.map(|(quad, painter_order)| Quad {
                 painter_order,
                 semantic_id: SemanticId(painter_order + 1),
@@ -1436,6 +1514,7 @@ mod tests {
             let tables = SceneTables {
                 light: village.light().cloned(),
                 cover: village.cover().cloned(),
+                reliefs: vec![relief],
                 ..SceneTables::default()
             };
             let scene = &rebuilt(&village, tables, quads);
@@ -1471,6 +1550,7 @@ mod tests {
             size: [256, 200],
             next: [0; 2],
             end: 0,
+            used: 0,
         };
         let mut taken = vec![false; 256 * 200];
         let mut found = 0;
@@ -1485,6 +1565,7 @@ mod tests {
             size: [256, 200],
             next: [0; 2],
             end: 0,
+            used: 0,
         };
         let mut taken = vec![false; 256 * 200];
         for _ in 0..60 {
@@ -1501,51 +1582,95 @@ mod tests {
         }
         assert!(taken.iter().filter(|taken| **taken).count() > 15_000);
         assert_eq!(shelves.put([257, 1]), None);
+        // It grows to the right until it is wide enough, and then down to the limit.
+        let grown = |shelves: Shelves, size| {
+            let grown = shelves.with(size, 500);
+            grown.map(|(shelves, at)| (shelves.size, at))
+        };
+        let one = Shelves::of([300, 40]);
+        assert_eq!(grown(one, [300, 30]), Some(([1_024, 40], [300, 0])));
+        let wide = Shelves::of([1_024, 260]);
+        assert_eq!(grown(wide, [9, 200]), Some(([1_024, 500], [0, 260])));
+        assert_eq!(grown(wide, [9, 241]), None);
+        // But not for what would leave it empty.
+        assert_eq!(grown(Shelves::of([1_000, 1]), [1, 400]), None);
     }
 
-    /// Frames of one art, all with rows of their own, on more than one sheet.
+    /// Frames of one art, all with rows of their own. They stay on one sheet, on
+    /// which quads can share a draw call, unless the device allows none so high.
     #[test]
     fn many_frames_of_one_art_have_their_own_rows() {
         let resources = cover_provider().unwrap();
-        let village = village(2.0, 1, [CoverView::THIN; 2]);
-        let roof = |quad: &&Quad| {
-            Lies::on(quad) == Lies::Kind && needs_rows(village.cover().unwrap(), quad)
-        };
-        let first = *village.quads().iter().find(roof).unwrap();
-        let mut chance = Chance(11);
-        let quads = (0..384_u16).map(|index| {
-            let [x, y] = [index % 24, index / 24].map(|at| f32::from(at) * 20.0);
-            let [left, top] = [chance.below(20), chance.below(14)];
-            let frame = TextureRect {
-                x: left,
-                y: top,
-                width: 48 - left - chance.below(20),
-                height: 32 - top - chance.below(14),
+        for limit in [None, Some(64)] {
+            let Some(mut card) = renderer(&cover_frames_scene([480, 320], 1).unwrap()) else {
+                return;
             };
-            let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-            Quad {
-                frame: Some(frame),
-                positions: corners.map(|[right, down]| [x + right * 20.0, y + down * 20.0]),
-                uvs: corners,
-                painter_order: index.into(),
-                semantic_id: SemanticId(u32::from(index) + 1),
-                ..first
+            if let Some(limit) = limit {
+                card.limits.maximum_dimension = limit;
             }
-        });
-        let tables = SceneTables {
-            light: village.light().cloned(),
-            cover: village.cover().cloned(),
-            ..SceneTables::default()
-        };
-        let scene = rebuilt(&village, tables, quads.collect::<Vec<_>>());
-        let Some(mut card) = renderer(&scene) else {
+            for count in [1, 30, 200, 384] {
+                let scene = cover_frames_scene([480, 320], count).unwrap();
+                let mut reference = ReferenceRenderer::new(card.target()).unwrap();
+                let shown = draw(&mut card, &scene, &resources).rgba8;
+                let expected = draw(&mut reference, &scene, &resources).rgba8;
+                assert!(furthest(&shown, &expected) <= 1, "{limit:?} {count}");
+                let bare = changed(&scene, |cover| cover.amounts = [BARE; COVER_AREAS]);
+                assert!(furthest(&shown, &draw(&mut card, &bare, &resources).rgba8) > 9);
+                let mut sheets = card.textures.values().map(|entry| &entry.covered.sheets);
+                let sheets = sheets.find(|sheets| !sheets.is_empty()).unwrap();
+                assert_eq!(sheets.len() > 1, limit.is_some() && count > 50, "{count}");
+            }
+        }
+    }
+
+    /// One renderer whose light and land become others, of which each may or may
+    /// not need a new texture.
+    #[test]
+    fn other_light_and_land_take_the_place_of_the_last() {
+        let resources = cover_provider().unwrap();
+        let scenes = [[5, 4], [9, 4]].map(|size| cover_land_scene([480, 320], size, 3, 1).unwrap());
+        let [small, large] = &scenes;
+        let Some(mut card) = renderer(small) else {
             return;
         };
-        draw(&mut card, &scene, &resources);
-        let sheets = |entry: &crate::TextureCacheEntry| entry.covered.sheets.len();
-        assert!(card.textures.values().map(sheets).max() > Some(1));
-        let found = compare(&scene, &resources, false, 1).unwrap();
-        assert_eq!((found.other, found.far), (0, 0), "{found:?}");
-        assert!(found.lie > 5_000, "{found:?}");
+        for (scene, levels, steps, value) in [
+            (small, 1, 2, 32_767),
+            (small, 9, 2, 9_000),
+            (small, 1, 4, 20_000),
+            (large, 1, 4, 15_000),
+            (small, 1, 2, 5_000),
+            (large, 1, 2, 30_000),
+        ] {
+            let [width, height] = scene.light().unwrap().size();
+            let samples = (width * height * steps * steps * 2 * levels) as usize;
+            let samples = vec![[value, value, value, 0]; samples];
+            let light = LightField::new(width, height, levels, steps, samples).unwrap();
+            let tables = SceneTables {
+                light: Some(Arc::new(light)),
+                cover: scene.cover().cloned(),
+                ..SceneTables::default()
+            };
+            let scene = rebuilt(scene, tables, scene.quads().iter().copied());
+            let mut reference = ReferenceRenderer::new(card.target()).unwrap();
+            let shown = draw(&mut card, &scene, &resources).rgba8;
+            let expected = draw(&mut reference, &scene, &resources).rgba8;
+            let off = furthest(&shown, &expected);
+            assert!(off <= 1, "{width} {levels} {steps}: {off}");
+        }
+        // Without anything that lies it keeps no light, and without cover no land.
+        let mut kept = |scene: &SceneBundle| {
+            draw(&mut card, scene, &resources);
+            let passes = card.cover.as_ref().unwrap();
+            [passes.binding.is_some(), passes.land.is_some()]
+        };
+        let bare = changed(small, |cover| cover.amounts = [BARE; COVER_AREAS]);
+        let quads = small.quads().iter().map(|quad| Quad {
+            light: None,
+            ..*quad
+        });
+        let none = rebuilt(small, SceneTables::default(), quads);
+        assert_eq!(kept(small), [true; 2]);
+        assert_eq!(kept(&bare), [false, true]);
+        assert_eq!(kept(&none), [false; 2]);
     }
 }
