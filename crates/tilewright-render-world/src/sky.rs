@@ -470,10 +470,11 @@ fn part(field: &WallField, [from, to]: Area) -> Area {
 }
 
 /// The walls of a row of a field from one tile to another, if it has them all.
-fn row(field: &WallField, y: i64, ends: [i64; 2]) -> Option<&[Wall]> {
+pub(crate) fn row(field: &WallField, y: i64, ends: [i64; 2]) -> Option<&[Wall]> {
     let y = usize::try_from(y - field.origin[1]).ok()?;
     let width = field.width as usize;
-    let row = field.tiles.get(y * width..(y + 1) * width)?;
+    // Far from the field the product may be larger than a number can be.
+    let row = field.tiles.get(y.checked_mul(width)?..)?.get(..width)?;
     let [first, last] = ends.map(|x| usize::try_from(x - field.origin[0]));
     row.get(first.ok()?..=last.ok()?)
 }
@@ -1044,8 +1045,6 @@ impl<'a> Tracing<'a> {
 struct Passed<'a> {
     tracing: Tracing<'a>,
     corridors: Vec<Corridors<'a>>,
-    /// The changed walls of the level itself.
-    own: Option<&'a Changed>,
 }
 
 impl Passed<'_> {
@@ -1067,7 +1066,7 @@ impl Passed<'_> {
             })
             .filter(|(changed, area, _)| changed.any(beside(*area)) != [false; 2])
             .collect();
-        if near.is_empty() && self.own.is_none() {
+        if near.is_empty() {
             return;
         }
         let ways = (
@@ -1097,8 +1096,10 @@ impl Passed<'_> {
             less | more
         };
         let mut all = 0;
-        if let Some(own) = self.own {
-            all |= any(own, [[0; 2]; 2], 0);
+        // A tile that changed itself, or a floor over it: how much a top gets of the
+        // light on the ground is up to that, even if no way loses anything.
+        for corridors in &self.corridors {
+            all |= any(corridors.changed, [[0; 2]; 2], 0);
         }
         if solid != 0 {
             for (walls, area, _) in &near {
@@ -1265,7 +1266,6 @@ impl Chunks {
                     Passed {
                         tracing,
                         corridors: corridors([before, walls.space], level, &looked, changed),
-                        own: changed.get(&level),
                     },
                 ))
             })

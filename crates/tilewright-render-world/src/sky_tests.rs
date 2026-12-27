@@ -7,7 +7,10 @@ use crate::{
     Anchor, Error, HeightField, Level, MAXIMUM_SHADOW_TILES, MAXIMUM_SKY_LIGHTS, Projection,
     RetainedWorld, Shadow, Sky, SkyLight, Wall, WallField, WorldObject, WorldView, compile,
     light::Shown,
-    light_tests::{OPAQUE, SIDE, add_storey, changes, dark, near, sample, scene, upstairs, walls},
+    light_tests::{
+        OPAQUE, SIDE, add_storey, changes, dark, flat, near, sample, scene, slanted, upstairs,
+        walls,
+    },
     sky::{FOLLOWED, KEEPS_RAYS, SkyCache, SkyInputs},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -400,6 +403,71 @@ fn a_sky_over_walls_that_come_into_sight_is_that_of_a_fresh_view() {
             let kept = world.frame(update, view.camera, 0).unwrap();
             assert!(kept == scene(&view), "seed {seed}, step {step}");
         }
+    }
+}
+
+/// No light gets down to it either way, but a low sun lights the ground from the side,
+/// and the floor over the wall decides how much of that its top gets.
+#[test]
+fn the_top_of_a_wall_below_a_closed_room_minds_the_floor_that_comes_last() {
+    let tile = [5, 5];
+    let mut view = slanted(tile, vec![flat(48.0, true)], [0.2, -1.0, 0.3]);
+    view.sky.as_mut().unwrap().open = [0.4; 3];
+    for level in 1..=2 {
+        let storey = Level {
+            elevation: 48 * i32::from(level),
+            heights: HeightField::empty(),
+        };
+        view.levels.insert(level, Arc::new(storey));
+    }
+    let roof = Wall {
+        floor: OPAQUE,
+        ..Wall::default()
+    };
+    view.walls.insert(2, field(&[(tile, roof)]));
+    let closed = |floor| Wall {
+        body: 0,
+        sides: [OPAQUE; 4],
+        floor,
+    };
+    view.walls.insert(1, field(&[(tile, closed(0))]));
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    let mut update = changes(&view);
+    update.sky = Some(view.sky);
+    for (level, storey) in &view.levels {
+        update.levels.insert(*level, Some(Arc::clone(storey)));
+    }
+    for (level, walls) in &view.walls {
+        update.walls.insert(*level, Some(Arc::clone(walls)));
+    }
+    world.frame(update, view.camera, 0).unwrap();
+    for floor in [100, 200, OPAQUE, 0, OPAQUE] {
+        let walls = field(&[(tile, closed(floor))]);
+        view.walls.insert(1, Arc::clone(&walls));
+        view.revision += 1;
+        let mut update = crate::WorldUpdate::default();
+        update.walls.insert(1, Some(walls));
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        assert!(kept == scene(&view), "floor {floor}");
+    }
+}
+
+#[test]
+fn a_row_far_from_a_field_is_none_of_its_own() {
+    let field = field(&[([5, 5], solid())]);
+    let wide = WallField {
+        origin: [0, 0],
+        width: 16,
+        height: 9,
+        tiles: field.tiles.clone(),
+    };
+    assert_eq!(
+        crate::sky::row(&wide, 8, [3, 4]).map(<[Wall]>::len),
+        Some(2)
+    );
+    // So far that the place of its first tile is no number any more.
+    for far in [9, 1 << (usize::BITS - 4), (1 << (usize::BITS - 4)) + 8] {
+        assert_eq!(crate::sky::row(&wide, far, [3, 4]), None, "{far}");
     }
 }
 
@@ -891,27 +959,31 @@ fn the_ways_kept_take_only_so_much_room() {
         walls: BTreeMap::from([(0, field(&[([5, 5], wall)]))]),
     };
     let mut cache = SkyCache::default();
-    let mut rays = |size, level| {
+    let mut rays = |size, levels: &[i16]| {
         inputs.size = size;
-        inputs.levels = vec![level];
-        inputs.storeys = vec![(level, 0.0)];
-        inputs.shown = Arc::new(Shown::all([0; 2], size, &[level]));
+        inputs.levels = levels.to_vec();
+        inputs.storeys = levels.iter().map(|level| (*level, 0.0)).collect();
+        inputs.shown = Arc::new(Shown::all([0; 2], size, levels));
         cache.update(&inputs, Vec::new());
         cache.rays()
     };
     let (small, large) = ([256, 256], [260, 256]);
     // Four bytes for each of 13 ways and 9, from two heights of 16 tiles.
     let chunk = 4 * (13 + 9) * 2 * 16;
-    let near = rays(small, 0);
+    let near = rays(small, &[0]);
     assert!(near > 0 && near < 100 * chunk && near.is_multiple_of(32 * 4));
-    assert_eq!(rays(large, 0), 0);
+    assert_eq!(rays(large, &[0]), 0);
     assert_eq!(
-        rays(small, 0),
+        rays(small, &[0]),
         0,
         "nothing is worked out again for them alone"
     );
     // They come back with a level, and go with it.
-    assert_eq!(rays(small, 1), 0);
-    assert_eq!(rays(small, 0), near);
-    assert_eq!(rays(small, 1), 0);
+    assert_eq!(rays(small, &[1]), 0);
+    assert_eq!(rays(small, &[0]), near);
+    assert_eq!(rays(small, &[1]), 0);
+    // All levels in view count.
+    let half = [128, 256];
+    assert!(rays(half, &[0, 1]) > 0);
+    assert_eq!(rays(half, &[0, 1, 2]), 0);
 }
