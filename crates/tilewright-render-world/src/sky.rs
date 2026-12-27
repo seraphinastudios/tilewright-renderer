@@ -1284,7 +1284,6 @@ impl Chunks {
                     bright,
                     ..Rays::default()
                 };
-                kept.rays.clear();
                 tracing.keep_rays(kept, all);
                 kept.walled = true;
             } else if walled != kept.walled {
@@ -1597,6 +1596,13 @@ impl SkyCache {
     #[cfg(test)]
     pub fn kept(&self) -> usize {
         self.chunks.iter().map(|chunks| chunks.kept.len()).sum()
+    }
+
+    /// How many bytes [`Kept::rays`] take, for all lights.
+    #[cfg(test)]
+    pub fn rays(&self) -> usize {
+        let chunks = self.chunks.iter().flat_map(|chunks| chunks.kept.values());
+        chunks.map(|kept| size_of_val(kept.rays.as_slice())).sum()
     }
 
     /// The sky's light on each level in view, as it was last worked out.

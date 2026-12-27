@@ -865,3 +865,53 @@ fn how_fine_the_light_is_does_not_depend_on_the_levels_in_view() {
     assert_ne!(lit(1_024), coarse);
     assert_eq!(lit(1_025), coarse);
 }
+
+#[test]
+fn the_ways_kept_take_only_so_much_room() {
+    let wall = Wall {
+        sides: [OPAQUE, 0, 0, 0],
+        ..Wall::default()
+    };
+    let mut open = sky(&[sun([-1.0, 0.0, 1.0])]);
+    open.open = [0.5; 3];
+    let mut inputs = SkyInputs {
+        sky: open,
+        tile_height: 16.0,
+        fade_height: 16.0,
+        steps: 2,
+        front: &[],
+        origin: [0, 0],
+        size: [0, 0],
+        view_tiles: 1,
+        levels: vec![0],
+        shown: Arc::new(Shown::new([0; 2], [1; 2], &[])),
+        faced: Vec::new(),
+        tops: Arc::new(Shown::new([0; 2], [1; 2], &[])),
+        storeys: vec![(0, 0.0)],
+        walls: BTreeMap::from([(0, field(&[([5, 5], wall)]))]),
+    };
+    let mut cache = SkyCache::default();
+    let mut rays = |size, level| {
+        inputs.size = size;
+        inputs.levels = vec![level];
+        inputs.storeys = vec![(level, 0.0)];
+        inputs.shown = Arc::new(Shown::all([0; 2], size, &[level]));
+        cache.update(&inputs, Vec::new());
+        cache.rays()
+    };
+    let (small, large) = ([256, 256], [260, 256]);
+    // Four bytes for each of 13 ways and 9, from two heights of 16 tiles.
+    let chunk = 4 * (13 + 9) * 2 * 16;
+    let near = rays(small, 0);
+    assert!(near > 0 && near < 100 * chunk && near.is_multiple_of(32 * 4));
+    assert_eq!(rays(large, 0), 0);
+    assert_eq!(
+        rays(small, 0),
+        0,
+        "nothing is worked out again for them alone"
+    );
+    // They come back with a level, and go with it.
+    assert_eq!(rays(small, 1), 0);
+    assert_eq!(rays(small, 0), near);
+    assert_eq!(rays(small, 1), 0);
+}
