@@ -3006,7 +3006,8 @@ fn mark_quad(
 #[cfg(test)]
 mod tests {
     use super::WgpuRenderer;
-    use tilewright_render_api::{Error, RenderRequest, Renderer};
+    use std::sync::{Mutex, PoisonError};
+    use tilewright_render_api::{Error, RenderRequest, Renderer, TargetDescriptor};
     use tilewright_render_testkit::{
         ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
         effects_world_scene, fog_world_scene, grade_world_scene, graded_bloom_world_scene,
@@ -3017,6 +3018,14 @@ mod tests {
         storeys_world_scene, surfaces_world_scene, synthetic_provider, synthetic_scene,
         terrain_world_scene, top_down_world_scene, water_world_scene, world_provider,
     };
+
+    /// Opens devices one at a time: the system's Vulkan loader crashes when a
+    /// device opens while a driver loads in another thread.
+    pub(crate) fn open_renderer(target: TargetDescriptor) -> Result<WgpuRenderer, Error> {
+        static OPENING: Mutex<()> = Mutex::new(());
+        let _one = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
+        WgpuRenderer::new(target)
+    }
 
     /// Renders a scene on the GPU and the reference, requiring exact
     /// semantic, depth and coverage planes and RGBA within one step.
@@ -3034,7 +3043,7 @@ mod tests {
     ) -> Option<tilewright_render_api::FrameOutput> {
         let viewport = scene.viewport();
         let target = offscreen_target(viewport.width, viewport.height);
-        let Ok(mut renderer) = WgpuRenderer::new(target) else {
+        let Ok(mut renderer) = open_renderer(target) else {
             eprintln!("skipping GPU comparison: no supported adapter");
             return None;
         };
@@ -3083,7 +3092,7 @@ mod tests {
     #[test]
     fn frames_outside_their_texture_fail_before_any_upload() {
         use tilewright_scene::{SceneBundle, SceneLimits, TextureRect};
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(112, 64)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(112, 64)) else {
             eprintln!("skipping GPU frame test: no supported adapter");
             return;
         };
@@ -3140,7 +3149,7 @@ mod tests {
                 Err(ResourceError::NotFound)
             }
         }
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(4, 4)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(4, 4)) else {
             eprintln!("skipping GPU vertex limit test: no supported adapter");
             return;
         };
@@ -3265,7 +3274,7 @@ mod tests {
 
     #[test]
     fn scenes_reuse_and_evict_cached_textures_by_working_set() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(16, 16)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(16, 16)) else {
             eprintln!("skipping GPU cache test: no supported adapter");
             return;
         };
@@ -3294,7 +3303,7 @@ mod tests {
     fn a_texture_stored_again_under_its_number_shows_in_every_run() {
         use tilewright_render_testkit::{FakeResourceProvider, texture_envelope};
         use tilewright_scene::ResourceId;
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(4, 4)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(4, 4)) else {
             eprintln!("skipping GPU cache test: no supported adapter");
             return;
         };
@@ -3347,7 +3356,7 @@ mod tests {
 
     #[test]
     fn a_quad_beside_one_of_almost_the_same_texture_needs_its_own() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(4, 4)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(4, 4)) else {
             eprintln!("skipping GPU texture test: no supported adapter");
             return;
         };
@@ -3420,7 +3429,7 @@ mod tests {
 
     #[test]
     fn lost_devices_fail_with_device_lost() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(16, 16)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(16, 16)) else {
             eprintln!("skipping GPU device-loss test: no supported adapter");
             return;
         };
@@ -3517,7 +3526,7 @@ mod tests {
 
     #[test]
     fn solid_scenes_are_refused_when_a_gpu_adapter_is_available() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(16, 16)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(16, 16)) else {
             eprintln!("skipping the refusal test: no supported adapter");
             return;
         };
@@ -3532,7 +3541,7 @@ mod tests {
 
     #[test]
     fn renders_offscreen_when_a_gpu_adapter_is_available() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(16, 16)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(16, 16)) else {
             eprintln!("skipping GPU smoke test: no supported adapter");
             return;
         };
@@ -3598,7 +3607,7 @@ mod tests {
         assert_eq!(resized.metrics.vertex_allocation_bytes, 0);
 
         for _ in 0..3 {
-            let mut recreated = WgpuRenderer::new(offscreen_target(8, 8)).unwrap();
+            let mut recreated = open_renderer(offscreen_target(8, 8)).unwrap();
             let recreated_scene = synthetic_scene(8, 8).unwrap();
             recreated
                 .render(RenderRequest {
@@ -3622,7 +3631,7 @@ mod tests {
             Layer, Quad, ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId, TextureRect,
             Viewport,
         };
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(112, 64)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(112, 64)) else {
             eprintln!("skipping GPU frame-order test: no supported adapter");
             return None;
         };
@@ -3933,7 +3942,7 @@ mod tests {
 
     #[test]
     fn loading_stops_at_the_working_set_bound_before_frames_are_checked() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(4, 4)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(4, 4)) else {
             eprintln!("skipping GPU working-set test: no supported adapter");
             return;
         };
@@ -3964,7 +3973,7 @@ mod tests {
 
     #[test]
     fn cached_textures_are_charged_at_their_first_quad() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(4, 4)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(4, 4)) else {
             eprintln!("skipping GPU working-set test: no supported adapter");
             return;
         };
@@ -4084,7 +4093,7 @@ mod tests {
 
     #[test]
     fn drawn_frames_skip_readback_and_finish_on_the_gpu() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(112, 64)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(112, 64)) else {
             eprintln!("skipping GPU draw test: no supported adapter");
             return;
         };
@@ -4185,7 +4194,7 @@ mod tests {
             let (resources, cases) = tilewright_render_testkit::seam_cases(smooth_edges);
             let viewport = cases[0].scene.viewport();
             let target = offscreen_target(viewport.width, viewport.height);
-            let Ok(mut renderer) = WgpuRenderer::new(target) else {
+            let Ok(mut renderer) = open_renderer(target) else {
                 eprintln!("skipping GPU seams: no supported adapter");
                 return;
             };
@@ -4252,7 +4261,7 @@ mod tests {
     #[test]
     fn one_renderer_shows_art_through_others_in_turn() {
         let target = offscreen_target(255, 190);
-        let Ok(mut renderer) = WgpuRenderer::new(target) else {
+        let Ok(mut renderer) = open_renderer(target) else {
             return;
         };
         let lit = lit_show_through_world_scene(255, 190).unwrap();
@@ -4300,7 +4309,7 @@ mod tests {
 
     #[test]
     fn a_grade_gives_the_exact_values_of_the_reference_from_the_same_picture() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(255, 190)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(255, 190)) else {
             eprintln!("skipping GPU comparison: no supported adapter");
             return;
         };
@@ -4334,7 +4343,7 @@ mod tests {
 
     #[test]
     fn a_vignette_gives_the_exact_values_of_the_reference_from_the_same_picture() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(255, 190)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(255, 190)) else {
             eprintln!("skipping GPU comparison: no supported adapter");
             return;
         };
@@ -4384,7 +4393,7 @@ mod tests {
     #[test]
     fn one_renderer_draws_scenes_with_and_without_bloom_in_turn() {
         let target = offscreen_target(255, 190);
-        let Ok(mut renderer) = WgpuRenderer::new(target) else {
+        let Ok(mut renderer) = open_renderer(target) else {
             eprintln!("skipping GPU comparison: no supported adapter");
             return;
         };
@@ -4415,7 +4424,7 @@ mod tests {
 
     #[test]
     fn bloom_and_grades_follow_new_values_and_new_sizes() {
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(255, 190)) else {
+        let Ok(mut renderer) = open_renderer(offscreen_target(255, 190)) else {
             eprintln!("skipping GPU comparison: no supported adapter");
             return;
         };
@@ -4575,8 +4584,7 @@ mod tests {
     #[allow(clippy::too_many_lines)] // One walk.
     fn light_that_moves_leaves_nothing_behind_on_the_gpu() {
         let target = offscreen_target(120, 100);
-        let (Ok(mut kept), Ok(mut fresh)) = (WgpuRenderer::new(target), WgpuRenderer::new(target))
-        else {
+        let (Ok(mut kept), Ok(mut fresh)) = (open_renderer(target), open_renderer(target)) else {
             return;
         };
         let mut reference = ReferenceRenderer::new(target).unwrap();
@@ -4656,7 +4664,7 @@ mod tests {
     fn one_renderer_draws_lit_and_unlit_scenes_in_turn() {
         // The light field's texture and vertices are kept between scenes.
         let target = offscreen_target(256, 192);
-        let Ok(mut renderer) = WgpuRenderer::new(target) else {
+        let Ok(mut renderer) = open_renderer(target) else {
             return;
         };
         let lit = lit_world_scene(256, 192).unwrap();
@@ -4762,7 +4770,7 @@ mod tests {
         )
         .unwrap();
         let target = offscreen_target(8, 8);
-        let Ok(mut renderer) = WgpuRenderer::new(target) else {
+        let Ok(mut renderer) = open_renderer(target) else {
             eprintln!("skipping GPU edge test: no supported adapter");
             return;
         };
@@ -4920,7 +4928,7 @@ mod tests {
             (lit_show_through_world_scene(224, 160).unwrap(), 0),
             (hidden_line_world_scene(224, 160).unwrap(), 1),
         ] {
-            let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(224, 160)) else {
+            let Ok(mut renderer) = open_renderer(offscreen_target(224, 160)) else {
                 eprintln!("skipping GPU pipeline test: no supported adapter");
                 return;
             };

@@ -28,9 +28,8 @@ pub fn has_relief(scene: &SceneBundle) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        WgpuRenderer,
-        tests::{assert_matches_reference, assert_matches_reference_with_allowance},
+    use crate::tests::{
+        assert_matches_reference, assert_matches_reference_with_allowance, open_renderer,
     };
     use std::sync::Arc;
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
@@ -136,7 +135,7 @@ mod tests {
     fn a_level_map_draws_the_same_bytes_as_none() {
         let scene = scene();
         let viewport = scene.viewport();
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(viewport.width, viewport.height))
+        let Ok(mut renderer) = open_renderer(offscreen_target(viewport.width, viewport.height))
         else {
             eprintln!("skipping GPU comparison: no supported adapter");
             return;
@@ -249,7 +248,7 @@ mod tests {
     fn failures_come_in_the_order_of_the_reference() {
         let scene = scene();
         let viewport = scene.viewport();
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(viewport.width, viewport.height))
+        let Ok(mut renderer) = open_renderer(offscreen_target(viewport.width, viewport.height))
         else {
             eprintln!("skipping GPU comparison: no supported adapter");
             return;
@@ -457,7 +456,7 @@ mod tests {
         });
         assert_matches_reference(&scene, &resources);
         let viewport = scene.viewport();
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(viewport.width, viewport.height))
+        let Ok(mut renderer) = open_renderer(offscreen_target(viewport.width, viewport.height))
         else {
             eprintln!("skipping GPU comparison: no supported adapter");
             return;
@@ -690,7 +689,7 @@ mod tests {
     fn needed_maps_are_not_evicted() {
         let scene = scene();
         let viewport = scene.viewport();
-        let Ok(mut renderer) = WgpuRenderer::new(offscreen_target(viewport.width, viewport.height))
+        let Ok(mut renderer) = open_renderer(offscreen_target(viewport.width, viewport.height))
         else {
             eprintln!("skipping GPU cache test: no supported adapter");
             return;
