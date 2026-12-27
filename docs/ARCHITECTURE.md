@@ -281,6 +281,39 @@ between pixels has its quads made for that frame alone.
   wider than twice the seam bleed, and tile coordinates and the camera centre
   stay within ±2⁴⁰; a view whose projected corners overflow is rejected rather
   than culled.
+- **Ground pictures.** Ground can show its part of one picture that lies over many
+  tiles, instead of art of its own: `WorldView::ground_pictures` holds such pictures by
+  number, and an object names one with `picture` (`pictures.rs`). The part follows from
+  the object's tile alone, so the pattern runs on over tiles, levels and surfaces
+  wherever their ground shows the same picture.
+  - *Place.* The picture is drawn as level ground looks on the screen. The back
+    corner of isometric tile (0, 0) lies at its top left corner, and tile (x, y)
+    starts `(x − y) · w/2` to the right of it and `(x + y) · h/2` below, where w × h
+    is one tile in the picture, both taken around the picture's size. Top-down tiles
+    step by w and h. Its size must be a whole number of tiles, or the view is
+    refused. A picture drawn at several pixels to an art pixel shows them where the
+    zoom does; it is not made smaller well, so exchange it for a smaller one below
+    that zoom. That sends no object again.
+  - *Shape.* A tile's art of its own ends in pixel steps and overlaps its
+    neighbours. A picture is cut exactly along the tile instead: one quad, whose
+    corners neighbours share down to the last bit, so that every pixel belongs to
+    one tile at any zoom, with smooth edges too. The corners move as the ground does,
+    1/16 pixel left and up, which keeps the middle of every pixel off the edges and,
+    at whole zooms, off the borders of texels.
+  - *The picture's edge.* A diamond over the left or right edge of the picture
+    takes two quads, and so does one over its upper or lower edge. In a picture of
+    8 × 8 tiles one tile in eight does, 1.125 quads a tile. Quads never blend over that
+    edge with linear sampling, which a soft pattern can show as a fine line there.
+  - *Slopes.* A bent tile takes the same 4 × 4 mesh as other ground, 16 quads, or 20
+    where the picture's edge runs through it. It does not reach past its tile, as
+    neighbours meet exactly. Where one side of a cliff is ground with a picture, the
+    faces under it and the floor that cuts art below it follow its edge.
+  - *Look.* A picture has a tint, whose factors go to 2 and which the slope light
+    multiplies up to that limit, and can be mirrored: one picture then serves
+    several kinds of ground, with lines that run two ways. The object's own tint,
+    greyscale, alpha, water, cliff, fog and light work as on other ground.
+  - *Kept worlds.* A new picture under a number makes only the quads of its own
+    ground anew.
 - **Slope light.** An optional light shades ground by how its slope faces it,
   as a brightness of each corner of its quads. Level ground keeps its
   brightness, slopes towards the light gain and slopes away lose, up to the

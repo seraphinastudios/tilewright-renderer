@@ -655,6 +655,52 @@ away from the light turn black at strength 1. A ground object's `cliff` art
 covers the drops in front of its tile; standing objects and ground of several
 tiles cannot have any.
 
+### Ground pictures
+
+One large picture can lie over many tiles of ground, such as grass over 8 × 8
+tiles, and repeat. Each tile shows its own part, by its place in the world, so
+the pattern runs on without a visible border.
+
+```ts
+// Waves over 8 × 8 tiles of 96 × 48 texels each. Whole waves fit both ways, so it repeats.
+const [width, height] = [768, 384];
+const rgba = new Uint8Array(width * height * 4);
+for (let y = 0; y < height; y += 1) {
+  for (let x = 0; x < width; x += 1) {
+    const [across, down] = [(x / width) * 2 * Math.PI, (y / height) * 2 * Math.PI];
+    const wave = Math.sin(5 * across + 3 * down) + Math.sin(2 * across - 7 * down) + Math.sin(9 * down);
+    const shade = wave > 0.8 ? 1.15 : wave < -0.8 ? 0.85 : 1;
+    rgba.set([80 * shade, 145 * shade, 65 * shade, 255], (y * width + x) * 4);
+  }
+}
+const meadow = { texture: renderer.uploadTexture({ id: 40, width, height, rgba }), tile: [96, 48] };
+world.setGroundPicture(1, meadow);
+world.setGroundPicture(2, { ...meadow, tint: [1.6, 1.1, 0.8], mirrored: true }); // dry, waves the other way
+world.put({ id: 1, tile: [0, 0], anchor: 'ground', picture: 1 });
+world.put({ id: 2, tile: [1, 0], anchor: 'ground', picture: 2 });
+```
+
+- Draw the picture as level ground looks on the screen. In an isometric world,
+  tile (0, 0) is the diamond whose back corner is the picture's top left corner,
+  so its left half lies at the picture's right edge; tile (x, y) starts
+  `(x - y) * tile[0] / 2` to the right of it and `(x + y) * tile[1] / 2` below. In a
+  top-down world, tile (x, y) starts at `x * tile[0]` and `y * tile[1]`. All of it goes on at
+  the opposite edge, and tiles below 0 follow the same rule.
+- `tile` is the size of one tile in the picture's own pixels. The picture's
+  width and height must be whole numbers of tiles, else `submitWorld` fails with
+  `invalid-world`. `frame` takes the picture from a larger texture.
+- Every tile is cut exactly along its edges, so tiles meet without a gap at any
+  zoom, on slopes and on [bridges](#bridges-and-other-surfaces) too. Next to ground with art of its own, which
+  ends in pixel steps, single pixels of that art can show over the border.
+- The object takes no `frame`, `pivot` or animation. Its `tint`, `cliff`, `water`
+  and all else work as on other ground.
+- Setting another picture under the same number changes all of its ground,
+  without sending a tile again. For a picture with twice the detail, set one at
+  half the size while the zoom is 1 or less: a renderer does not make pictures
+  smaller well.
+- Level ground takes one quad a tile and one more where the picture's edge runs
+  through it: 1.125 on average for 8 × 8 tiles. Slopes take 16, or 20 at that edge.
+
 ### Light
 
 ```ts
@@ -1010,7 +1056,7 @@ use `tilewright_render_web::world::encode_object`.
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots, bit 13 underfoot, bit 14 hidden line, bit 15 does not count as a cover |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots, bit 13 underfoot, bit 14 hidden line, bit 15 does not count as a cover, bit 16 ground picture |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -1021,7 +1067,7 @@ use `tilewright_render_web::world::encode_object`.
 | 14–15 | rotation in degrees, alpha (`f32`) |
 | 16–19 | tint (`f32` RGB), greyscale (`f32`) |
 | 20–25 | glow colour (`f32` RGBA), radius (`f32`), pulse in milliseconds (`u32`); zero without the glow flag |
-| 26 | number of frames (`u32`) |
+| 26 | number of frames (`u32`); with the picture flag, the number of the ground picture instead, and no frames follow |
 | 27 | level (`i16`, low half) and surface (`u16`, high half) |
 | 28–30 | shadow height, radius and strength (`f32`); zero without the shadow flag |
 | 31–32 | contact shadow radius and strength (`f32`); zero without the contact flag |
