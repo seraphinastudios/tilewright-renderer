@@ -321,8 +321,8 @@ impl Projector {
                 .normals
                 .map(|normal| view.slope_light.face_shade(normal));
             let [east, south] = face.light_tile.map(i64::from);
-            let lit = covered || self.lighting.is_some() && !object.emissive;
-            let mut light = lit.then(|| QuadLight {
+            let takes_light = covered || self.lighting.is_some() && !object.emissive;
+            let mut light = takes_light.then(|| QuadLight {
                 cover,
                 ..self.light_of(
                     [object.tile[0] + east, object.tile[1] + south],
