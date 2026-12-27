@@ -665,6 +665,30 @@ mod tests {
         assert!(scene(Some(rows), quad(QuadCover::NONE)).is_ok());
     }
 
+    /// What lies takes the shade of its surface but not the colour, so more than 1 of
+    /// that has to be somewhere else than in the shade.
+    #[test]
+    fn colours_beyond_one_are_only_for_what_takes_light() {
+        let kind = QuadCover::new(0, 0, CoverWay::Flat).unwrap();
+        for (color, fits) in [
+            ([2.0, 1.5, 0.0, 1.0], true),
+            ([2.001, 1.0, 1.0, 1.0], false),
+            ([1.0, -0.1, 1.0, 1.0], false),
+            ([1.0, 1.0, f32::NAN, 1.0], false),
+            ([1.0, 1.0, 1.0, 1.001], false),
+        ] {
+            for cover in [kind, QuadCover::NONE] {
+                let lit = Quad {
+                    color,
+                    ..quad(cover)
+                };
+                let dark = Quad { light: None, ..lit };
+                assert_eq!(scene(Some(self::cover()), lit).is_ok(), fits, "{color:?}");
+                assert!(scene(Some(self::cover()), dark).is_err(), "{color:?}");
+            }
+        }
+    }
+
     #[test]
     fn only_art_of_the_world_is_covered() {
         let glow = Glow {

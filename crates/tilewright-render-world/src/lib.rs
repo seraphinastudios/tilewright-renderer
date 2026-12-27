@@ -3014,6 +3014,26 @@ impl Projector {
         self.cover(object, None, way, [false; 2])
     }
 
+    /// The light of a quad of ground whose corners lie at these points of its tiles,
+    /// with what can lie there. That needs light, also in a view without any.
+    fn ground_light(
+        &self,
+        object: &WorldObject,
+        cover: QuadCover,
+        at: [[f64; 2]; 4],
+    ) -> Option<QuadLight> {
+        let lit = cover.kind().is_some() || self.lighting.is_some() && !object.emissive;
+        lit.then(|| QuadLight {
+            cover,
+            ..self.light_of(
+                object.tile,
+                object.footprint,
+                object.level,
+                at.map(|[x, y]| [x, y, 0.0]),
+            )
+        })
+    }
+
     /// What can lie on a quad of an object, if it is of a kind: on the top of a
     /// wall, on a side of it, and on the tile before that whose light it shows if
     /// `back` says so. Its layer is a
@@ -3271,16 +3291,6 @@ impl Projector {
                 part: part_base,
                 ..base
             };
-            let lit = covered || self.lighting.is_some() && !object.emissive;
-            let light = |at: [[f64; 2]; 4]| QuadLight {
-                cover,
-                ..self.light_of(
-                    object.tile,
-                    object.footprint,
-                    object.level,
-                    at.map(|[x, y]| [x, y, 0.0]),
-                )
-            };
             let shades = self.corner_shades(view, object);
             match self.projection {
                 Projection::Isometric {
@@ -3388,7 +3398,7 @@ impl Projector {
                             if covered { lands(image) } else { inside(image) }
                         };
                         Quad {
-                            light: lit.then(|| light(images.map(at))),
+                            light: self.ground_light(object, cover, images.map(at)),
                             water: object
                                 .water
                                 .map(|water| self.water(object, water, images.map(lands))),
@@ -3510,7 +3520,7 @@ impl Projector {
                         Quad {
                             uvs,
                             shade: shades.unwrap_or([1.0; 4]),
-                            light: lit.then(|| light(at)),
+                            light: self.ground_light(object, cover, at),
                             water: object.water.map(|water| self.water(object, water, at)),
                             ..base
                         },

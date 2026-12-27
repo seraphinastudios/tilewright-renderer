@@ -13,10 +13,10 @@
 
 use crate::{
     Anchor, BlockShape, Camera, CliffArt, Cover, Cutaway, EaveShape, Error, FACE_PARTS, FogField,
-    FogStyle, HeightField, LandField, LandPart, LandTile, Level, Lighting, Material, Opening,
-    Projection, RetainedWorld, Shape, ShapeArt, ShapePlace, Side, Sky, TileRect, UpdateError,
-    Visibility, Wall, WallField, WallShape, WallSide, Water, WorldObject, WorldUpdate, WorldView,
-    compile,
+    FogStyle, GroundPicture, GroundPictureError, HeightField, LandField, LandPart, LandTile, Level,
+    Lighting, Material, Opening, Projection, RetainedWorld, Shape, ShapeArt, ShapePlace, Side, Sky,
+    TileRect, UpdateError, Visibility, Wall, WallField, WallShape, WallSide, Water, WorldObject,
+    WorldUpdate, WorldView, compile,
     kept::MADE,
     land::{LandLayer, SQUARES},
     light_tests::texture,
@@ -171,6 +171,37 @@ fn ground(tile: [i64; 2], level: i16, surface: u16, kind: Option<u8>) -> WorldOb
     }
 }
 
+/// The same ground with its part of a picture, or as it is without one.
+fn showing(mut ground: WorldObject, picture: Option<u16>) -> WorldObject {
+    if picture.is_some() {
+        ground.animation.frames.clear();
+        ground.picture = picture;
+    }
+    ground
+}
+
+/// How many pictures of ground the world has.
+const PICTURES: u16 = 3;
+
+/// A picture over a few tiles, in single or double detail, as this number says.
+fn picture(projection: Projection, number: u64) -> GroundPicture {
+    let detail = 1 + (number % 2) as u32;
+    let tile = match projection {
+        Projection::Isometric {
+            tile_width,
+            tile_height,
+        } => [tile_width, tile_height],
+        Projection::TopDown { tile_size } => [tile_size; 2],
+    };
+    let tile = tile.map(|side| side * detail);
+    let [across, down] = [number / 2 % 4 + 1, number / 8 % 4 + 1].map(|tiles| tiles as u32);
+    GroundPicture {
+        tint: [[1.0; 3], [0.5, 1.0, 0.75], [1.75, 1.0, 0.5]][(number / 64 % 3) as usize],
+        mirrored: number / 32 % 2 == 1,
+        ..GroundPicture::new(texture(tile[0] * across, tile[1] * down), tile)
+    }
+}
+
 fn material() -> Material {
     let art = ShapeArt {
         texture: texture(16, 16),
@@ -261,7 +292,8 @@ fn building(projection: Projection, tile: [i64; 2]) -> Option<WorldObject> {
     })
 }
 
-/// Ground on three levels, a bridge over the middle one, and what stands there.
+/// Ground on three levels, a bridge over the middle one, and what stands there. Much
+/// of the ground shows parts of pictures.
 fn world(projection: Projection, first: [i64; 2]) -> (RetainedWorld, Camera) {
     let camera = camera(projection, first.map(|side| side + 8));
     let mut world = RetainedWorld::new(camera, SceneLimits::default());
@@ -290,19 +322,27 @@ fn world(projection: Projection, first: [i64; 2]) -> (RetainedWorld, Camera) {
         heights: vec![Some(10); 27],
     };
     update.surfaces.insert((0, 1), Some(Arc::new(heights)));
+    for number in 0..PICTURES {
+        let picture = picture(projection, u64::from(number) * 91 + 5);
+        update.ground_pictures.insert(number, Some(picture));
+    }
+    let shown = |[x, y]: [i64; 2]| {
+        let number = (x * 5 + y * 3).rem_euclid(7) as u16;
+        (number < PICTURES).then_some(number)
+    };
     for tile in tiles_of(rect(first, GROUND, GROUND)) {
         let kind = [None, Some(0), Some(1)][(tile[0] + tile[1]).rem_euclid(3) as usize];
-        update.put(ground(tile, 0, 0, kind));
+        update.put(showing(ground(tile, 0, 0, kind), shown(tile)));
         let [x, y] = tile.map(|side| side.rem_euclid(9));
         if x < 4 && y < 4 {
-            update.put(ground(tile, 1, 0, Some(0)));
+            update.put(showing(ground(tile, 1, 0, Some(0)), shown(tile)));
         }
         if x > 6 {
             update.put(ground(tile, -1, 0, Some(1)));
         }
     }
     for tile in tiles_of(bridge) {
-        update.put(ground(tile, 0, 1, Some(1)));
+        update.put(showing(ground(tile, 0, 1, Some(1)), shown(tile)));
     }
     for tile in tiles_of(rect(first, GROUND, GROUND)) {
         if let Some(mut object) = building(projection, tile) {
@@ -480,14 +520,15 @@ fn layer_of(object: &WorldObject, part: u16) -> Option<LandLayer> {
 }
 
 /// Checks each covered quad: that it names its kind and its own tile of the land.
-/// Returns how many there are, and how many should be but have no land.
-fn check(view: &WorldView, scene: &SceneBundle) -> [usize; 2] {
+/// Returns how many there are, how many should be but have no land, and how many
+/// show parts of pictures.
+fn check(view: &WorldView, scene: &SceneBundle) -> [usize; 3] {
     let objects: BTreeMap<_, _> = view
         .objects
         .iter()
         .map(|object| (object.semantic_id, object))
         .collect();
-    let mut count = [0; 2];
+    let mut count = [0; 3];
     let mut seen = BTreeSet::new();
     for quad in scene.quads() {
         let object = objects[&quad.semantic_id];
@@ -515,6 +556,16 @@ fn check(view: &WorldView, scene: &SceneBundle) -> [usize; 2] {
         let tiles = [0, 1].map(|axis| u32::from(light.tiles[axis] - light.cover.back()[axis]));
         let at = [0, 1].map(|axis| i64::from(tiles[axis]) + field.place()[axis]);
         assert_eq!(at, object.tile);
+        if object.picture.is_some() {
+            count[2] += 1;
+            // Each part of it lies on its tile, and none of it beside that. From above,
+            // corners reach 1/16 of a pixel further, but no pixel's middle does.
+            let on_tile = -1.0 / 256.0..=1.0 + 1.0 / 256.0;
+            for at in light.at {
+                let within = [0, 1].map(|axis| at[axis] - tiles[axis] as f32);
+                assert!(within.iter().all(|at| on_tile.contains(at)), "{within:?}");
+            }
+        }
         let layer = u32::from(light.cover.layer());
         if seen.insert((object.level, own as u8, layer, object.tile)) {
             let mut wanted = plain(view, object.level, own, object.tile);
@@ -539,7 +590,7 @@ fn change(
 ) {
     let level = dice.pick(&LEVELS);
     let near = |dice: &mut Dice| first.map(|side| side + dice.roll(26) as i64 - 6);
-    match dice.roll(16) {
+    match dice.roll(17) {
         0 => {
             // A new land, or none.
             if dice.one_in(3) {
@@ -601,7 +652,8 @@ fn change(
             let kind = dice.roll(kinds as u64 + 1) as usize;
             let kind = (kind < kinds).then_some(kind as u8);
             let tile = first.map(|side| side + dice.roll(20) as i64);
-            update.put(ground(tile, 0, 0, kind));
+            let shown = dice.pick(&[None, Some(0), Some(1), Some(2)]);
+            update.put(showing(ground(tile, 0, 0, kind), shown));
         }
         11 => {
             update.fog_style = Some(FogStyle {
@@ -634,6 +686,11 @@ fn change(
                 update.put(object);
             }
         }
+        15 => {
+            let number = dice.roll(PICTURES.into()) as u16;
+            let picture = picture(projection, dice.roll(192));
+            update.ground_pictures.insert(number, Some(picture));
+        }
         _ => {
             update.cover = Some((!dice.one_in(3)).then(|| {
                 let mut cover = dice.cover();
@@ -652,7 +709,7 @@ fn spoilt(dice: &mut Dice, mut update: WorldUpdate, view: &WorldView) -> WorldUp
         area,
         tiles: field(rect(origin, 1, 4), |_| Some(LandTile::default())),
     };
-    match dice.roll(5) {
+    match dice.roll(7) {
         0 => update.land_parts.push(part(7, whole, [0, 0])),
         1 => {
             update.land.insert(0, Some(Arc::default()));
@@ -668,6 +725,12 @@ fn spoilt(dice: &mut Dice, mut update: WorldUpdate, view: &WorldView) -> WorldUp
             update.put(ground([1, 1], 0, 0, Some(cover.kinds.len() as u8)));
             update.cover = Some(Some(cover));
         }
+        4 => update.put(showing(ground([1, 1], 0, 0, Some(0)), Some(PICTURES))),
+        5 => {
+            // It goes while ground still shows it.
+            update.ground_pictures.insert(1, None);
+            update.put(showing(ground([1, 1], 0, 0, Some(0)), Some(1)));
+        }
         _ => update.clear_color = Some([f32::NAN; 4]),
     }
     update
@@ -679,7 +742,7 @@ fn at_random(seed: u64, projection: Projection, first: [i64; 2]) {
     let mut dice = Dice(seed * 0x9e37_79b9);
     let (mut world, mut camera) = world(projection, first);
     let mut models = BTreeMap::new();
-    let [mut covered, mut bare, mut refused] = [0; 3];
+    let [mut covered, mut bare, mut pictured, mut refused] = [0; 4];
     for step in 0..160 {
         let mut update = WorldUpdate::default();
         let mut next = models.clone();
@@ -703,6 +766,8 @@ fn at_random(seed: u64, projection: Projection, first: [i64; 2]) {
             let known = [
                 Error::InvalidValue,
                 Error::Scene(tilewright_scene::Error::InvalidValue),
+                Error::GroundPicture(PICTURES, GroundPictureError::Missing),
+                Error::GroundPicture(1, GroundPictureError::Missing),
             ];
             assert!(
                 known.map(UpdateError::World).contains(&error),
@@ -729,11 +794,13 @@ fn at_random(seed: u64, projection: Projection, first: [i64; 2]) {
             let whole = field(model.area, |tile| model.tiles.get(&tile).copied());
             assert_eq!(**land, whole);
         }
-        let [with, without] = check(&view, &kept);
+        let [with, without, parts] = check(&view, &kept);
+        pictured += parts;
         covered += with;
         bare += without;
     }
     assert!(covered > 3_000 && bare > 500, "{seed}: {covered} {bare}");
+    assert!(pictured > 1_000, "{seed}: {pictured}");
     assert!(refused > 30, "{seed}: {refused}");
 }
 
@@ -950,7 +1017,7 @@ fn rooms_that_nobody_has_seen_leave_no_trace() {
         {
             let view = view(inside, wall, shown);
             let scene = compile(&view, SceneLimits::default()).unwrap();
-            let [covered, _] = check(&view, &scene);
+            let [covered, ..] = check(&view, &scene);
             assert!(covered > 100);
             scenes.push(scene.cover().unwrap().land.clone());
         }
