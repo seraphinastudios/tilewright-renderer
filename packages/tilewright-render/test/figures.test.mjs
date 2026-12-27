@@ -316,14 +316,16 @@ for (const backend of ['webgl2', 'webgpu']) {
       assert.deepEqual(file, { compared: 90, smaller: true, unlike: [] });
       assert.ok(drawn >= 90 * 4, `only ${drawn} people drawn`);
       // Effects find the hand of a figure, and show a picture made for one.
-      const { point, plain, before, behind } = result.effects;
+      const { point, plain, before, behind, over } = result.effects;
       const body = [20, 60, 160];
       assert.deepEqual(point, { x: 5.5, y: -10.5, front: true });
       assert.deepEqual([plain.hand, plain.aside], [body, [0, 0, 0]]);
       assert.deepEqual([behind.hand, behind.aside], [body, body]);
       assert.deepEqual(before.aside, body);
       assert.ok(before.hand.every((channel, index) => channel > body[index] + 60), `${before.hand}`);
-      for (const { difference } of [plain, before, behind]) {
+      // Over everything, whatever its layer.
+      assert.deepEqual([over.hand, over.aside], [before.hand, body]);
+      for (const { difference } of [plain, before, behind, over]) {
         assert.ok(difference <= 1, `differs by ${difference}`);
       }
       assert.deepEqual(result.codes, {

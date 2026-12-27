@@ -236,6 +236,7 @@ test('effects are sent once, replaced and taken away', () => {
     level: -1,
     surface: 2,
     overhead: true,
+    over: true,
     rank: 5,
     subLayer: -6,
     startMillis: 100,
@@ -246,8 +247,8 @@ test('effects are sent once, replaced and taken away', () => {
   const [style, one, two] = submit();
   assert.deepEqual(style, ['setEffectStyle', 0.5, false]);
   const plain = ([name, id, binding, place, ...rest]) => [name, id, binding.longestLifeMillis, [...place], ...rest];
-  assert.deepEqual(plain(one), ['setEffect', 3, 900, [1.5, 2.5, 0], 0, 0, false, 0, 0, 0, -1, 3, 0]);
-  assert.deepEqual(plain(two), ['setEffect', 4, 900, [1, 2, 8, 3, 4, 9], -1, 2, true, 5, -6, 100, 200, 11, 7]);
+  assert.deepEqual(plain(one), ['setEffect', 3, 900, [1.5, 2.5, 0], 0, 0, false, false, 0, 0, 0, -1, 3, 0]);
+  assert.deepEqual(plain(two), ['setEffect', 4, 900, [1, 2, 8, 3, 4, 9], -1, 2, true, true, 5, -6, 100, 200, 11, 7]);
   assert.deepEqual(submit(), []);
   world.setEffect(3, { effect, position: [9, 9] }).setEffect(3, null).setEffectStyle({ still: true });
   assert.deepEqual(submit(), [
@@ -326,13 +327,15 @@ test('a bad place or style changes nothing', () => {
   place({ surface: -1 }, /surface/);
   place({ rank: 1.5 }, /rank/);
   place({ overhead: 'yes' }, /overhead/);
+  place({ over: 1 }, /^over\b/);
   place({ startMillis: -1 }, /startMillis/);
   place({ endMillis: 0.5 }, /endMillis/);
   place({ position: new Array(2) }, /^effect position: /);
   place({ position: [, 4] }, /^effect position: /);
   place({ to: { position: [4, ,] } }, /^to position: /);
   // Only undefined is left out.
-  const more = ['level', 'surface', 'overhead', 'rank', 'subLayer', 'startMillis', 'endMillis', 'seed', 'importance'];
+  const more = ['level', 'surface', 'overhead', 'over', 'rank', 'subLayer'];
+  more.push('startMillis', 'endMillis', 'seed', 'importance');
   for (const field of more) {
     place({ [field]: null }, new RegExp(`^${field}\\b`));
   }
@@ -364,5 +367,5 @@ test('a bad place or style changes nothing', () => {
   const nothing = Object.fromEntries(more.map((field) => [field, undefined]));
   world.setEffect(1, { effect, position: [0, 0], ...nothing }).setEffectStyle({ amount: undefined });
   const [, , , , ...sent] = submit().find(([name]) => name === 'setEffect');
-  assert.deepEqual(sent, [0, 0, false, 0, 0, 0, -1, 1, 0]);
+  assert.deepEqual(sent, [0, 0, false, false, 0, 0, 0, -1, 1, 0]);
 });
