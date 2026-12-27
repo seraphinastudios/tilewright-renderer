@@ -3049,7 +3049,13 @@ impl Projector {
             // gap opens beside a face.
             let top = face.top.map(|point| {
                 let [x, y] = self.screen(point);
-                [centre_edge(x + self.ground_shift(0, point[0], 0.0)), y]
+                let isometric = matches!(self.projection, Projection::Isometric { .. });
+                let side = if isometric && object.picture.is_some() {
+                    self.picture_edge(0, x)
+                } else {
+                    centre_edge(x + self.ground_shift(0, point[0], 0.0))
+                };
+                [side, y]
             });
             let across =
                 std::array::from_fn(|axis| (face.top[1][axis] - face.top[0][axis]) * self.zoom);

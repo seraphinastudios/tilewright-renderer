@@ -323,21 +323,23 @@ impl Projector {
 
     /// Where a corner of a tile lies on screen. Every tile around it works it
     /// out from the same numbers, so they meet to the last bit.
-    fn picture_corner(&self, at: [f64; 2], height: f64) -> [f64; 2] {
-        let point = self.screen(self.world(at[0], at[1], height));
-        std::array::from_fn(|axis| {
-            // All ground of a view moves by the same.
-            let shift = if self.zoom.fract() == 0.0 {
-                self.ground_shift(axis, 0.0, 0.0)
-            } else {
-                0.0
-            };
-            let value = point[axis] + shift - TIE_OFFSET_PX;
-            // Halves are worked out from one side only, however little rounding
-            // did to them on the way.
-            let steps = (value * FINE_STEPS).round() * (CORNER_STEPS / FINE_STEPS);
-            (steps + 0.5).floor() / CORNER_STEPS
-        })
+    fn picture_corner(&self, [x, y]: [f64; 2], height: f64) -> [f64; 2] {
+        let [across, down] = self.screen(self.world(x, y, height));
+        [self.picture_edge(0, across), self.picture_edge(1, down)]
+    }
+
+    /// As [`Self::picture_corner`], for one axis of a point of the screen.
+    pub(crate) fn picture_edge(&self, axis: usize, at: f64) -> f64 {
+        // All ground of a view moves by the same.
+        let shift = if self.zoom.fract() == 0.0 {
+            self.ground_shift(axis, 0.0, 0.0)
+        } else {
+            0.0
+        };
+        // Halves are worked out from one side only, however little rounding did
+        // to them on the way.
+        let fine = ((at + shift - TIE_OFFSET_PX) * FINE_STEPS).round();
+        (fine * (CORNER_STEPS / FINE_STEPS) + 0.5).floor() / CORNER_STEPS
     }
 
     /// As [`Self::emit`], for ground that shows its part of a picture.

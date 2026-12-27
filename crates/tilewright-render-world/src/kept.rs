@@ -11,7 +11,10 @@
 
 use crate::{
     Camera, Draw, GroundPicture, HeightField, Lighting, Projection, Projector, Sight, SlopeLight,
-    Stretch, WorldObject, WorldView, collapsed, large::Part, snap, storeys::Edge,
+    Stretch, WorldObject, WorldView, collapsed,
+    large::Part,
+    snap,
+    storeys::{Edge, Rim},
     surfaces::SurfaceKey,
 };
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
@@ -198,7 +201,7 @@ impl Name {
 }
 
 /// A floor that cuts an object, and where: see [`Edge`].
-type Cutting = Option<(SemanticId, [f64; 2])>;
+type Cutting = Option<(SemanticId, Rim)>;
 
 /// The level of an object, as far as its quads follow from it. Levels come and
 /// go with where a camera is; those that stay keep their quads.
@@ -243,7 +246,7 @@ impl Cause {
         sides: impl Iterator<Item = &'a Option<Edge>>,
     ) -> Self {
         let cutting = |edge: &Option<Edge>| {
-            edge.map(|(floor, ends)| (objects[floor as usize].semantic_id, ends))
+            edge.map(|(floor, rim)| (objects[floor as usize].semantic_id, rim))
         };
         Self {
             frame,
