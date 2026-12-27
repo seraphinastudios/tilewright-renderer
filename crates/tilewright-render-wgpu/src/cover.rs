@@ -462,8 +462,8 @@ impl CoverPasses {
         }
     }
 
-    /// Lets go of the land in a scene without cover. One in which only nothing
-    /// lies yet keeps it.
+    /// Lets go of the land in a scene without cover. One that has cover, but in
+    /// which nothing lies yet, keeps it.
     pub fn rest(&mut self, scene: &SceneBundle) {
         if scene.cover().is_none() {
             self.land = None;
