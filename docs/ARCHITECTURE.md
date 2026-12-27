@@ -163,16 +163,17 @@ them does not count. So it is if very wide ground or floors of very many tiles
 are among them, if a level or a further surface comes or goes, even one without
 any ground, if a level is raised, if a further surface gets its first ground or
 loses its last, on whatever tile, as art draws twice only under none, if heights
-change in a view from above, or if the projection, zoom, viewport size or one of
-the settings that the order follows changes. What an object cut into pieces
-counts towards the limits is kept until more than its looks change, or the
-floors that cut it, or the heights within two tiles of it on its own surface, or
-a level or surface comes, goes, is raised or gets its first ground or loses its
-last, or the stretch, slope light, ground ranks, projection, zoom or viewport
-size change, or light begins or ends. Heights that are sent again are compared
-tile by tile of the world, wherever the field that holds them begins
-(`differences.rs`). Objects count as listed in ascending semantic ID, so a scene
-never depends on the order of earlier updates.
+change in a view from above, if a ground picture is set, exchanged or removed,
+or if the projection, zoom, viewport size or one of the settings that the order
+follows changes. What an object cut into pieces counts towards the limits is
+kept until more than its looks change, or the floors that cut it, or the heights
+within two tiles of it on its own surface, or a level or surface comes, goes, is
+raised or gets its first ground or loses its last, or the stretch, slope light,
+ground ranks, ground pictures, projection, zoom or viewport size change, or
+light begins or ends. Heights that are sent again are compared tile by tile of
+the world, wherever the field that holds them begins (`differences.rs`). Objects
+count as listed in ascending semantic ID, so a scene never depends on the order
+of earlier updates.
 
 A camera on a whole pixel moves all it sees by whole pixels. For such a camera
 quads are made around their object's tile and then placed (`kept.rs`), by
@@ -185,7 +186,8 @@ it comes, goes or moves, or the sky begins, ends or gets another wall height.
 Heights elsewhere, other objects, the rest of the sky, lights, effects and the
 clock leave them alone; water and glows only get their new time. The projection,
 zoom, view size, stretch, slope light, smooth edges, light that begins or ends,
-and its fade height and facing drop them all. A frame begins to keep only so many
+and its fade height and facing drop them all. A ground picture that is exchanged
+drops those of the ground that shows it. A frame begins to keep only so many
 quads, so that one that is all new does not take much longer for it. The light
 field, the draw order and the checks of the scene are as for any camera. A camera
 between pixels has its quads made for that frame alone.

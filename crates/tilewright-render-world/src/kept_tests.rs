@@ -521,6 +521,7 @@ fn at_random(seed: u64, land: Land) {
             assert_eq!(kept, fresh, "seed {seed}, step {step}, quad {index}");
         }
         assert!(kept == fresh, "seed {seed}, step {step}");
+        world.assert_order(&format!("seed {seed}, step {step}"));
         particles += kept.particles().len();
     }
     assert!(particles > 500, "seed {seed}: {particles}");
