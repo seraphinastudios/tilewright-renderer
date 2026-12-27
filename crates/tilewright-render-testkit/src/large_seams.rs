@@ -8,7 +8,8 @@ use crate::{FakeResourceProvider, texture_envelope};
 use std::sync::Arc;
 use tilewright_render_api::FrameOutput;
 use tilewright_render_world::{
-    Anchor, Camera, Projection, RetainedWorld, TextureRef, WorldObject, WorldView, compile,
+    Anchor, Camera, GroundPicture, Projection, RetainedWorld, TextureRef, WorldObject, WorldView,
+    compile,
 };
 use tilewright_scene::{ResourceId, Sampling, SceneBundle, SceneLimits, SemanticId};
 
@@ -64,8 +65,14 @@ impl SeamCase {
 /// # Panics
 /// If a view does not compile.
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn seam_cases(smooth_edges: bool) -> (Arc<FakeResourceProvider>, Vec<SeamCase>) {
+    seam_cases_on(smooth_edges, false)
+}
+
+/// As [`seam_cases`], on ground with art of its own or that shows parts of a
+/// picture.
+#[allow(clippy::too_many_lines)]
+fn seam_cases_on(smooth_edges: bool, pictured: bool) -> (Arc<FakeResourceProvider>, Vec<SeamCase>) {
     let resources = Arc::new(FakeResourceProvider::default());
     let picture = |id: u32, [width, height]: [u32; 2], pixel: &dyn Fn(u32, u32) -> [u8; 4]| {
         let places = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
@@ -116,6 +123,10 @@ pub fn seam_cases(smooth_edges: bool) -> (Arc<FakeResourceProvider>, Vec<SeamCas
                 [0; 4]
             }
         });
+        let meadow = GroundPicture::new(
+            picture(100 + tile_width, tile, &|_, _| [220, 30, 200, 255]),
+            tile,
+        );
         for (place, [across, down]) in places.into_iter().enumerate() {
             for (kind, name) in ["3 x 1", "1 x 3", "2 x 2", "turned"]
                 .into_iter()
@@ -154,6 +165,7 @@ pub fn seam_cases(smooth_edges: bool) -> (Arc<FakeResourceProvider>, Vec<SeamCas
                     clear_color: [1.0, 1.0, 0.0, 1.0],
                     ground_layer_ranks: 2,
                     smooth_edges,
+                    ground_pictures: [(0, meadow)].into(),
                     ..RetainedWorld::new(camera, SceneLimits::default()).view()
                 };
                 view.objects = vec![art(1)];
@@ -162,7 +174,12 @@ pub fn seam_cases(smooth_edges: bool) -> (Arc<FakeResourceProvider>, Vec<SeamCas
                 view.objects = (1..)
                     .zip(lawn)
                     .map(|(id, tile)| {
-                        WorldObject::new(SemanticId(id), tile, 0, Anchor::Ground, grass)
+                        let id = SemanticId(id);
+                        if pictured {
+                            WorldObject::pictured(id, tile, 0, 0)
+                        } else {
+                            WorldObject::new(id, tile, 0, Anchor::Ground, grass)
+                        }
                     })
                     .chain([art(usize::from(smooth_edges && overlaps))])
                     .collect();
@@ -181,14 +198,15 @@ pub fn seam_cases(smooth_edges: bool) -> (Arc<FakeResourceProvider>, Vec<SeamCas
 
 #[cfg(test)]
 mod tests {
-    use super::{SIZE, seam_cases};
+    use super::{SIZE, seam_cases_on};
     use crate::{ReferenceRenderer, offscreen_target};
     use tilewright_render_api::{RenderRequest, Renderer};
 
     #[test]
     fn large_art_has_no_seams() {
-        for smooth_edges in [false, true] {
-            let (resources, cases) = seam_cases(smooth_edges);
+        for [smooth_edges, pictured] in [[false, false], [true, false], [false, true], [true, true]]
+        {
+            let (resources, cases) = seam_cases_on(smooth_edges, pictured);
             let mut renderer = ReferenceRenderer::new(offscreen_target(SIZE[0], SIZE[1])).unwrap();
             renderer.set_smooth_edges(smooth_edges);
             let mut render = |scene| {
@@ -204,7 +222,7 @@ mod tests {
                 .collect();
             assert!(
                 wrong.is_empty(),
-                "smooth edges {smooth_edges}, {} of {}: {wrong:#?}",
+                "smooth edges {smooth_edges}, pictures {pictured}, {} of {}: {wrong:#?}",
                 wrong.len(),
                 cases.len()
             );

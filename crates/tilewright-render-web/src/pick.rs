@@ -96,8 +96,9 @@ mod tests {
     use tilewright_render_resources::{ResourceProvider, ResourceRequest};
     use tilewright_render_testkit::{
         ReferenceRenderer, iso_world_scene, large_art_world_scene, levels_world_scene,
-        lit_world_scene, offscreen_target, storey_cut_world_scene, surfaces_world_scene,
-        terrain_world_scene, top_down_world_scene, world_provider, world_texture,
+        lit_world_scene, offscreen_target, pictures_world_scene, storey_cut_world_scene,
+        surfaces_world_scene, terrain_world_scene, top_down_world_scene, world_provider,
+        world_texture,
     };
     use tilewright_render_world::{
         Anchor, Camera, Cutaway, GroundTile, HeightField, Projection, RetainedWorld, Stretch,
@@ -112,7 +113,7 @@ mod tests {
     /// Every texture of the corpus worlds.
     fn textures() -> WebTextures {
         let (store, provider) = (WebTextures::default(), world_provider().unwrap());
-        for texture in (101..=106).map(world_texture) {
+        for texture in (101..=108).map(world_texture) {
             let blob = provider
                 .load(ResourceRequest {
                     id: texture.id,
@@ -165,6 +166,7 @@ mod tests {
             levels_world_scene(224, 160).unwrap(),
             terrain_world_scene(224, 192).unwrap(),
             surfaces_world_scene(288, 224).unwrap(),
+            pictures_world_scene(256, 192).unwrap(),
             large_art_world_scene(320, 224).unwrap(),
             storey_cut_world_scene(256, 192).unwrap(),
             lit_world_scene(256, 192).unwrap(),

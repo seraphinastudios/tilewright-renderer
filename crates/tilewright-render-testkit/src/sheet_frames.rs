@@ -81,6 +81,7 @@ fn view(mode: AnimationMode, clock_millis: u64) -> WorldView {
         ambient: std::collections::BTreeMap::new(),
         effects: std::collections::BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects: vec![ground, walker],
     }

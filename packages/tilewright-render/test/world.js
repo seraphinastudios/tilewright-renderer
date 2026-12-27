@@ -32,6 +32,7 @@ import {
   changeIsoWorld,
   effectsWorld,
   movingEffectsWorld,
+  picturesWorld,
   isoWorld,
   levelsWorld,
   lightFromSky,
@@ -105,6 +106,39 @@ async function smoothEdges(renderer, canvas, textures, backend) {
   renderer.submitWorld(again, { clockMillis: 700 });
   const after = await renderer.readFrame();
   result.restored = equal(after.rgba, before.rgba) && equal(after.depth, before.depth);
+  return result;
+}
+
+/** Ground that shows parts of pictures, other pictures under it, and refused ones. */
+async function groundPictures(renderer, textures) {
+  renderer.resize(256, 192);
+  const world = picturesWorld(renderer, textures);
+  const submit = () => renderer.submitWorld(world, { clockMillis: 2_000 });
+  submit();
+  const result = await comparison(renderer);
+  result.picks = picks(renderer);
+  // One number changes all of its ground, and nothing else is sent.
+  const paving = { texture: textures.get(108), tile: [48, 24] };
+  world.setGroundPicture(0, paving);
+  submit();
+  result.changed = await comparison(renderer);
+  result.refused = [];
+  for (const picture of [{ ...paving, tile: [36, 24] }, { ...paving, tint: [1, 1, 2.5] }, null]) {
+    result.refused.push(
+      await codeOf(() => {
+        world.setGroundPicture(0, picture);
+        submit();
+      }),
+    );
+  }
+  submit();
+  result.kept = (await comparison(renderer)).digests;
+  const flat = (width, height, value) => ({ width, height, values: Array(width * height).fill(value) });
+  world.setHeights({ origin: [0, 0], ...flat(10, 10, 0) });
+  world.setSurface(0, 1, { origin: [1, 3], ...flat(2, 7, 30) });
+  world.setGroundPicture(0, { texture: textures.get(107), tile: [96, 48] });
+  submit();
+  result.flat = await comparison(renderer);
   return result;
 }
 
@@ -498,6 +532,9 @@ async function run() {
   picking.road = renderer.pick(132, 112 - 48);
   picking.below = renderer.pick(144 - 12, 112 + 66);
 
+  const pictures = await groundPictures(renderer, textures);
+  renderer.resize(288, 224);
+
   const burning = effectsWorld(renderer, textures);
   const at = async (clockMillis) => {
     renderer.submitWorld(burning, { clockMillis });
@@ -632,6 +669,7 @@ async function run() {
     terrain,
     joined,
     surfaces,
+    pictures,
     effects,
     art,
     cut,

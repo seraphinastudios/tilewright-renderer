@@ -11,7 +11,8 @@
 //!
 //! The floor's own art need not reach its edge: a pixel-art diamond ends in
 //! steps. The last pixel of the cut art therefore draws before the floor, which
-//! covers it wherever it has art of its own.
+//! covers it wherever it has art of its own. Ground that shows a picture ends
+//! exactly at its edge, and the cut follows that.
 
 use crate::{
     Anchor, COPY_PARTS, Error, GroundKey, MAXIMUM_CUTAWAY_TILES, MAXIMUM_OBJECT_FACES, Projection,
@@ -70,8 +71,18 @@ struct Floor {
     ends: [f64; 2],
 }
 
-/// A floor by its index, and the heights of the ends of its edge over one tile.
-pub(crate) type Edge = (u32, [f64; 2]);
+/// The edge of a floor over one tile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Rim {
+    /// The heights of its ends.
+    ends: [f64; 2],
+    /// Whether the floor shows a ground picture, whose edge lies where
+    /// [`Projector::picture_edge`] says.
+    pictured: bool,
+}
+
+/// A floor by its index, and its edge over one tile.
+pub(crate) type Edge = (u32, Rim);
 
 /// An object under some floor of the view.
 #[derive(Clone, Debug, PartialEq)]
@@ -175,11 +186,11 @@ impl Edges {
 /// No floors over any of the strips that large art may have.
 const NO_EDGES: [Option<Edge>; MAXIMUM_STRIPS] = [None; MAXIMUM_STRIPS];
 
-/// The heights of the floors that cut an object, all that its charge takes
-/// from other objects.
-fn heights(sides: Option<Sides>) -> impl Iterator<Item = Option<[f64; 2]>> {
+/// The edges of the floors that cut an object, all that its charge takes from
+/// other objects.
+fn rims(sides: Option<Sides>) -> impl Iterator<Item = Option<Rim>> {
     let edges = sides.into_iter().flatten().flatten();
-    edges.map(|edge| edge.map(|(_, ends)| ends))
+    edges.map(|edge| edge.map(|(_, rim)| rim))
 }
 
 /// What something counts towards a view's limits.
@@ -207,7 +218,7 @@ thread_local! {
 #[derive(Clone, Debug, PartialEq)]
 struct Kept {
     id: SemanticId,
-    edges: Box<[Option<[f64; 2]>]>,
+    edges: Box<[Option<Rim>]>,
     charge: Charge,
 }
 
@@ -216,7 +227,7 @@ struct Kept {
 /// A charge is worked out from
 /// - the object itself,
 /// - the floors that cut it: per tile along its front, whether one is drawn and
-///   the heights of its edge. An entry holds them, and counts only for the same;
+///   where its edge lies. An entry holds them, and counts only for the same;
 ///   which floor it is, and why another is not drawn, does not matter,
 /// - the heights near the object on its own surface,
 /// - which levels there are and how high they lie, which further surfaces
@@ -592,9 +603,13 @@ impl Projector {
             for floors in found.sides.iter().flatten() {
                 let mut floors = floors.iter();
                 let floor = floors.find(|floor| floor.covers(view, objects, cut));
-                edges
-                    .all
-                    .push(floor.map(|floor| (floor.object, floor.ends)));
+                edges.all.push(floor.map(|floor| {
+                    let rim = Rim {
+                        ends: floor.ends,
+                        pictured: objects[floor.object as usize].picture.is_some(),
+                    };
+                    (floor.object, rim)
+                }));
             }
         }
         edges
@@ -679,7 +694,7 @@ impl Projector {
             .into_iter()
             .filter(|own| slot == 0 || *own == side)
             .filter_map(|own| sides[own][slot])
-            .flat_map(|(_, ends)| ends)
+            .flat_map(|(_, rim)| rim.ends)
             .map(|height| height * self.zoom);
         let [low, high] = heights.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], at| {
             [low.min(at), high.max(at)]
@@ -731,7 +746,7 @@ impl Projector {
             while before.next_if(|kept| kept.id < id).is_some() {}
             let same = before.next_if(|kept| {
                 let known = kept.edges.iter().copied();
-                kept.id == id && known.eq(heights(sides))
+                kept.id == id && known.eq(rims(sides))
             });
             let entry = if let Some(same) = same {
                 same
@@ -740,7 +755,7 @@ impl Projector {
                 CHARGED.with(|count| count.set(count.get() + 1));
                 Kept {
                     id,
-                    edges: heights(sides).collect(),
+                    edges: rims(sides).collect(),
                     charge: projector.charge(view, object, sides, strips)?,
                 }
             };
@@ -861,7 +876,8 @@ impl Projector {
         // Past the footprint the edge goes on as if the floor did: down to the
         // front corner of the next tile, and up again.
         let inner = index.min(ends.len() - 1);
-        let heights = ends[inner].map(|(_, [near, far])| {
+        let heights = ends[inner].map(|(_, rim)| {
+            let [near, far] = rim.ends;
             if index < ends.len() {
                 [near, far]
             } else {
@@ -939,7 +955,13 @@ impl Projector {
                 [line[0][0], line[1][0]]
             }
             .map(crate::snap),
-            line: heights.map(|_| line),
+            line: ends[inner].map(|(_, rim)| {
+                if rim.pictured {
+                    line.map(|[x, y]| [self.picture_edge(0, x), self.picture_edge(1, y)])
+                } else {
+                    line
+                }
+            }),
             slot: inner,
             low,
             overlap: if overlaps { SMOOTH_OVERLAP_PX } else { 0.0 },
