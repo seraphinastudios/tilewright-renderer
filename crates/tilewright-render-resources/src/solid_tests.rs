@@ -111,9 +111,13 @@ fn a_moving_camera_keeps_every_pixel() {
     let first = view(0);
     for x in 1..600 {
         let [one, other] = view(x);
-        let moved = [one.x - first[0].x, one.y - first[0].y];
+        let way = |to: SolidCorner, from: SolidCorner| {
+            [to.x - from.x, to.y - from.y, to.depth - from.depth]
+        };
+        // Whole pixels and whole steps of depth.
+        let moved = way(one, first[0]);
         assert_eq!(moved, moved.map(|by| by / 256 * 256), "{x}");
-        assert_eq!([other.x - first[1].x, other.y - first[1].y], moved);
+        assert_eq!(way(other, first[1]), moved);
     }
 }
 
@@ -160,6 +164,13 @@ fn neighbours_share_no_pixel_and_leave_none_out() {
     }
     assert!(SolidTriangle::new([middle; 3]).is_none());
     assert!(SolidTriangle::new([middle, around[0], corner(1 << 30, 0, 0)]).is_none());
+    // One whose corners are a million pixels away covers all of the picture.
+    let far = 1 << 28;
+    let corners = [(-far, -far), (far, -far), (0, far)].map(|(x, y)| corner(x, y, 0));
+    let mut covered = 0;
+    let triangle = SolidTriangle::new(corners).unwrap();
+    triangle.for_each_pixel(16, 16, |_| covered += 1);
+    assert_eq!(covered, 256);
 }
 
 #[test]
@@ -255,10 +266,30 @@ fn crisp_pixels_show_one_texel_of_the_nearest_size() {
     assert_eq!(red(&repeats, [0.3, 0.8], 1.0), 130);
     assert_eq!(red(&repeats, [1.3, -0.2], 1.0), 130);
     assert_eq!(red(&ends, [1.3, -0.2], 1.0), 30);
-    // The mean of 0, 10, 40 and 50, from halfway between two sizes on.
-    assert_eq!(red(&repeats, [0.3, 0.3], 1.41), 50);
-    assert_eq!(red(&repeats, [0.3, 0.3], 1.42), 25);
+    // The mean of 0, 10, 40 and 50, from about halfway between two sizes on.
+    assert_eq!(red(&repeats, [0.3, 0.3], 1.44), 50);
+    assert_eq!(red(&repeats, [0.3, 0.3], 1.46), 25);
     assert_eq!(red(&repeats, [0.3, 0.3], 1_000.0), 75);
+    // A place on the border of two texels shows the second one, however it was
+    // rounded, and the last place of a picture its last texel.
+    for border in [0.5_f64, 0.5_f64.next_down()] {
+        assert_eq!(red(&ends, [border, 0.0], 1.0), 20);
+    }
+    assert_eq!(red(&repeats, [65_535.0 / 65_536.0, 0.0], 1.0), 30);
+}
+
+#[test]
+fn a_picture_one_texel_wide_gets_smaller_too() {
+    let rows = [0, 100, 200, 240].map(|red| [red, 0, 0, 255]);
+    for (width, height) in [(1, 4), (4, 1)] {
+        let picture = SolidPicture::new(&picture(width, height, &rows), false, false);
+        assert_eq!(picture.bytes(), (4 + 2 + 1) * 4);
+        let red = |at: f64, texels| round(picture.read([at; 2], &even(texels), CRISP))[0];
+        assert_eq!(
+            [red(0.2, 2.0), red(0.8, 2.0), red(0.2, 4.0)],
+            [50, 220, 135]
+        );
+    }
 }
 
 #[test]
@@ -287,6 +318,17 @@ fn calm_pixels_show_the_mean_of_their_spot() {
         softness: 256,
     };
     assert_eq!(read(0.1875, &along, softer), [128, 80, 0, 255]);
+    // Two sizes smaller, four texels are one, so that the white ones reach here.
+    let halves: Vec<_> = (0..64_u8).map(|at| [at % 8 / 4 * 255, 0, 0, 255]).collect();
+    let halves = SolidPicture::new(&self::picture(8, 8, &halves), false, false);
+    let shown = |softness| {
+        let reading = SolidReading {
+            calm: 256,
+            softness,
+        };
+        round(halves.read([0.375, 0.5], &point, reading))[0]
+    };
+    assert_eq!([shown(0), shown(256), shown(512)], [0, 0, 64]);
     let between = SolidReading {
         calm: 128,
         softness: 256,

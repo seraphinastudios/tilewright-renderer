@@ -282,7 +282,7 @@ mod tests {
             .unwrap();
         let order: Vec<_> = whole.solid().unwrap().things.iter().collect();
         assert_eq!(order, [&thing(2, 0), &thing(2, 1), &thing(3, 0)]);
-        assert_eq!(whole.with_solid(None).unwrap().solid(), None);
+        assert_eq!(whole.clone().with_solid(None).unwrap().solid(), None);
 
         let with = |change: &dyn Fn(&mut SolidScene)| {
             let mut solid = solid();
@@ -293,7 +293,7 @@ mod tests {
         };
         assert_eq!(with(&|solid| solid.camera.tilt = MAXIMUM_TILT), Ok(()));
         assert_eq!(with(&|solid| solid.camera.scale = MAXIMUM_SCALE), Ok(()));
-        let wrong: [&dyn Fn(&mut SolidScene); 11] = [
+        let wrong: [&dyn Fn(&mut SolidScene); 12] = [
             &|solid| solid.camera.tilt = MAXIMUM_TILT + 1,
             &|solid| solid.camera.scale = 0,
             &|solid| solid.camera.scale = MAXIMUM_SCALE + 1,
@@ -303,6 +303,7 @@ mod tests {
             &|solid| solid.things[1].model = 1,
             &|solid| solid.things[2].body = Some(1),
             &|solid| solid.models[0].model.1 = 0,
+            &|solid| solid.models[0].model.2 = Digest256([0; 32]),
             &|solid| solid.models[0].textures[1] = Some(name(0)),
             &|solid| solid.models[0].textures = vec![None; 17],
         ];
@@ -312,6 +313,13 @@ mod tests {
         let twice = Err(Error::DuplicateSemanticId);
         assert_eq!(with(&|solid| solid.things[0] = thing(2, 1)), twice);
         assert_eq!(with(&|solid| solid.things[0] = thing(1, 0)), twice);
+        let over = |id| {
+            let quads = [quad(id, Layer::Interface)];
+            let whole = whole.clone().with_overlay(quads, SceneLimits::default());
+            whole.map(|_| ())
+        };
+        assert_eq!(over(3), twice);
+        assert_eq!(over(4), Ok(()));
         let too_many = Err(Error::LimitExceeded);
         let things = |count: u32| (0..count).map(|id| thing(id + 2, 0)).collect();
         assert_eq!(with(&|solid| solid.things = things(16_384)), Ok(()));

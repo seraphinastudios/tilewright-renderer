@@ -272,7 +272,10 @@ the caller makes with `Model::make`.
   `softness` makes calm pictures smaller, in 256ths of a size.
 
 Which of two things shows is decided by depth alone. At the same depth the later one
-shows, by semantic identity and part.
+shows, by semantic identity and part. That settles surfaces with the same corners. Others
+in one plane, such as a rug that lies turned on the ground, show through each other in
+specks, because corners are rounded to parts of a pixel. Raise the upper one by a step
+or two of its place.
 
 Whether a model fits its body, has the pose and gets the right textures shows only
 when the scene is drawn: `render` then returns `Error::Resource`. More than 4,194,304
@@ -280,7 +283,16 @@ triangles, or more pixels to look at than the default `maximum_raster_samples`, 
 `Error::LimitExceeded`.
 
 `FrameOutput::solid` holds the real depth of each pixel and which way its surface
-faces. `semantic_ids` and `coverage` work as ever, and `depth` stays at its lowest.
+faces, below the interface. `semantic_ids` and `coverage` work as ever. `depth` is at its
+lowest for the solid world, and interface quads write theirs as ever.
+
+### For a renderer on the GPU
+
+It must choose the size of a picture on a model by the rule of the CPU reference, not by
+the card's own. A crisp pixel takes the smaller of two sizes from 1.45 on, counted in
+texels of the larger one along its spot's longer side. The card's own border is near the
+square root of 2, where the ground of an isometric view lies: its triangles would then
+show different sizes side by side.
 
 ## Overlays
 

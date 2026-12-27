@@ -487,7 +487,7 @@ for (const point of ['submit', 'readback', 'create']) {
 const MODEL_PROBE = 'bab792e6ef6df6288120d0deb1c015a59562d40c5ee241cf1d307d0b52a8e87f';
 // The same for `a_solid_world_is_the_same_everywhere` in
 // crates/tilewright-render-testkit/src/solid.rs.
-const SOLID_PROBE = '06fd63181c46c1558e55e68d99ee348ab5e10f4b97f4297ffbc3abfe5ab6c03d';
+const SOLID_PROBE = '17f1659accaec42c19e958aaba3d2621f47599d66123f1284b168cf6d617ae0a';
 
 test('models have the same poses and solid pictures as natively, bit by bit', TIMEOUT, async (context) => {
   const { result, messages } = await visit('models.html', 'modelsResult');

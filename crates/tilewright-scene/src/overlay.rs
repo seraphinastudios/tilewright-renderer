@@ -99,8 +99,8 @@ impl SceneBundle {
 mod tests {
     use super::*;
     use crate::{
-        Bloom, Digest256, Particle, ParticleRun, ParticleShape, QuadRelief, ResourceId, Sampling,
-        SceneTables, SemanticId, Sprite, Viewport,
+        Bloom, Digest256, LightField, Particle, ParticleRun, ParticleShape, ParticleTexture,
+        QuadLight, QuadRelief, ResourceId, Sampling, SceneTables, SemanticId, Sprite, Viewport,
     };
 
     fn quad(semantic_id: u32, texture: u64, layer: Layer) -> Quad {
@@ -122,8 +122,9 @@ mod tests {
         })
     }
 
-    /// A world quad with relief, one of the interface, a particle and bloom: 192
-    /// samples for the quads and up to 9 for the particle.
+    /// A world quad, one of the interface with the same art and a relief map, light, a
+    /// particle with a picture, and bloom: 192 samples for the quads and up to 9 for
+    /// the particle.
     fn full() -> SceneBundle {
         let tables = SceneTables {
             reliefs: vec![QuadRelief {
@@ -133,14 +134,18 @@ mod tests {
                 origin: [0, 0],
                 ways: [[[0.0, 0.0, 1.0, 1.0]; 3]; 4],
             }],
-            ..SceneTables::default()
+            light: Some(
+                LightField::new(1, 1, 1, 2, vec![[256; 4]; 8])
+                    .unwrap()
+                    .into(),
+            ),
         };
         let quads = [
+            quad(1, 1, Layer::World),
             Quad {
                 relief: Some(0),
-                ..quad(1, 1, Layer::World)
+                ..quad(5, 1, Layer::Interface)
             },
-            quad(5, 1, Layer::Interface),
         ];
         let viewport = Viewport {
             width: 8,
@@ -159,7 +164,11 @@ mod tests {
         let run = ParticleRun {
             quads: 1,
             count: 1,
-            texture: None,
+            texture: Some(ParticleTexture {
+                resource_id: ResourceId(8),
+                resource_revision: 1,
+                resource_digest: Digest256([1; 32]),
+            }),
         };
         SceneBundle::from_tables(1, 0, viewport, [0.0; 4], tables, quads, limits)
             .and_then(|scene| scene.with_particles(vec![spark], vec![run], limits))
@@ -206,7 +215,17 @@ mod tests {
         let on = |quad, limits| full().with_overlay([quad], limits).map(|_| ());
         let limits = SceneLimits::default();
         let good = quad(7, 2, Layer::Interface);
+        let lit = |level| Quad {
+            light: Some(QuadLight {
+                level,
+                tiles: [0, 0, 1, 1],
+                at: [[0.5, 0.5, 0.0]; 4],
+            }),
+            ..good
+        };
+        assert_eq!(on(lit(0), limits), Ok(()));
         let wrong = [
+            lit(1),
             quad(7, 2, Layer::World),
             quad(7, 0, Layer::Interface),
             Quad {
@@ -230,17 +249,21 @@ mod tests {
         assert_eq!(on(good, most(3, samples)), Ok(()));
         assert_eq!(on(good, most(2, samples)), Err(Error::LimitExceeded));
         assert_eq!(on(good, most(3, samples - 1)), Err(Error::LimitExceeded));
-        let small = SceneLimits {
-            maximum_dimension: 7,
-            ..limits
-        };
+        let bare = |limits| full().with_overlay([], limits).map(|_| ());
+        assert_eq!(bare(most(2, samples)), Ok(()));
+        assert_eq!(bare(most(1, samples)), Err(Error::LimitExceeded));
+        let mut small = limits;
+        small.maximum_dimension = 7;
         assert_eq!(on(good, small), Err(Error::InvalidValue));
-        // The scene has two textures, one of them a relief map.
+        small = limits;
+        small.maximum_pixels = 63;
+        assert_eq!(on(good, small), Err(Error::InvalidValue));
+        // The scene has three textures: art, its relief map and that of the particle.
         let many = |count: u32| {
             let quads = (0..count).map(|at| quad(10 + at, 10 + u64::from(at), Layer::Interface));
             full().with_overlay(quads, limits).map(|_| ())
         };
-        assert_eq!(many(4_094), Ok(()));
-        assert_eq!(many(4_095), Err(Error::LimitExceeded));
+        assert_eq!(many(4_093), Ok(()));
+        assert_eq!(many(4_094), Err(Error::LimitExceeded));
     }
 }

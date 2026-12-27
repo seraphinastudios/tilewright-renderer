@@ -4,7 +4,7 @@
 //! Where models in space lie in a picture, and which pixels their triangles
 //! cover. All in whole numbers, so every machine gets the same pixels.
 
-use crate::{BoneMatrix, Model, ModelSurface, PixelBounds, SUBPIXEL_STEPS, covers};
+use crate::{BoneMatrix, Model, ModelLevel, ModelSurface, PixelBounds, SUBPIXEL_STEPS, covers};
 use tilewright_scene::{PLACE_STEPS_PER_TILE, SolidCamera, SolidThing};
 
 /// Steps of a tile side in the depth of a solid picture.
@@ -27,6 +27,9 @@ const TAU: i128 = 7_244_019_458_077_122_842;
 /// What [`SolidView::project`] keeps of a depth step, so that slanted surfaces
 /// round only once.
 const DEPTH_PARTS: i64 = 256;
+/// Bits of a depth step in [`SolidView::seen`]: 16 of the place and 30 of each
+/// angle, less 14.
+const DEPTH_BITS: u32 = 16 + 2 * ONE - 14;
 /// Corners further away than this, in subpixels, belong to triangles that no
 /// picture shows.
 const FAR: i64 = 1 << 29;
@@ -89,7 +92,8 @@ pub struct SolidCorner {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolidPoint {
     pub corner: SolidCorner,
-    /// Which way its surface faces: east, up and south. Only the direction counts.
+    /// Which way its surface faces: east, up and south, together 1 long, so that
+    /// each corner of a triangle counts alike. All 0 where its bones cancel out.
     pub facing: [f64; 3],
 }
 
@@ -115,12 +119,13 @@ impl SolidView {
             middle_depth: 0,
         };
         let ([x, y], depth) = view.seen(camera.middle.map(in_world));
-        // The picture moves by whole pixels, and all things in it move alike.
+        // The picture moves by whole pixels and whole steps of depth, and all
+        // things in it move alike.
         let pixel = |at: i64, side: u32| {
             (at.div_euclid(SUBPIXEL_STEPS) - i64::from(side / 2)) * SUBPIXEL_STEPS
         };
         view.middle = [pixel(x, width), pixel(y, height)];
-        view.middle_depth = depth;
+        view.middle_depth = i128::from(shifted(depth, DEPTH_BITS)) << DEPTH_BITS;
         view
     }
 
@@ -146,8 +151,8 @@ impl SolidView {
     #[must_use]
     pub fn project(&self, place: [i64; 3]) -> SolidCorner {
         let ([x, y], near) = self.seen(place);
-        // 14 bits of depth and 8 of its parts.
-        let near = shifted(near - self.middle_depth, 16 + 2 * ONE - 22);
+        // 8 bits for the parts of a step.
+        let near = shifted(near - self.middle_depth, DEPTH_BITS - 8);
         SolidCorner {
             x: x - self.middle[0],
             y: y - self.middle[1],
@@ -175,6 +180,8 @@ impl SolidView {
         let own = [turn(x * cosine, -z * sine), y, turn(x * sine, z * cosine)];
         let stands = thing.place.map(in_world);
         let facing = model.facing(matrices, number)?.map(f64::from);
+        let length = facing.iter().map(|part| part * part).sum::<f64>().sqrt();
+        let facing = facing.map(|part| if length > 0.0 { part / length } else { 0.0 });
         let [sine, cosine] = [sine, cosine].map(|part| part as f64 / f64::from(1 << ONE));
         Some(SolidPoint {
             corner: self.project(std::array::from_fn(|axis| stands[axis] + own[axis])),
@@ -332,21 +339,18 @@ const fn weight(from: SolidCorner, to: SolidCorner, x: i64, y: i64) -> i64 {
 
 /// The triangles of one level of detail, or of the simplest if there are fewer.
 /// Each is the numbers of three points, which share a surface.
-pub fn level_triangles(model: &Model, level: u8) -> impl Iterator<Item = [usize; 3]> + '_ {
+#[must_use]
+pub fn level_triangles(model: &Model, level: u8) -> impl ExactSizeIterator<Item = [usize; 3]> + '_ {
     let levels = model.levels();
     let shown = usize::from(level).min(levels.len().saturating_sub(1));
-    let corners = |at: usize| -> usize {
-        let counts = levels.get(at).map(|level| level.corners.iter());
-        counts
-            .into_iter()
-            .flatten()
-            .map(|count| *count as usize)
-            .sum()
+    // Each corner is two bytes.
+    let end = |levels: &[ModelLevel]| {
+        let corners = levels.iter().flat_map(|level| &level.corners);
+        2 * corners.map(|count| *count as usize).sum::<usize>()
     };
-    let first = (0..shown).map(corners).sum();
-    let mut corners = model.corners().skip(first).take(corners(shown));
-    std::iter::from_fn(move || {
-        Some([corners.next()?, corners.next()?, corners.next()?].map(usize::from))
+    let bytes = end(&levels[..shown])..end(&levels[..levels.len().min(shown + 1)]);
+    model.corner_block()[bytes].chunks_exact(6).map(|triangle| {
+        [0, 2, 4].map(|at| usize::from(u16::from_le_bytes([triangle[at], triangle[at + 1]])))
     })
 }
 

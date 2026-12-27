@@ -211,8 +211,11 @@ mod tests {
         let mut invalid = frame.clone();
         invalid.rgba8.pop();
         assert_eq!(invalid.validate(), Err(Error::InvalidFrame));
-        let mut invalid = frame;
+        let mut invalid = frame.clone();
         invalid.solid.as_mut().unwrap().facing.pop();
+        assert_eq!(invalid.validate(), Err(Error::InvalidFrame));
+        let mut invalid = frame;
+        invalid.solid.as_mut().unwrap().depth.pop();
         assert_eq!(invalid.validate(), Err(Error::InvalidFrame));
     }
 

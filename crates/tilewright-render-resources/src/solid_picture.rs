@@ -7,8 +7,17 @@
 use crate::Texels;
 use tilewright_scene::{READING_STEPS, SolidReading};
 
-/// The square root of 2: a crisp pixel takes the size nearest to its spot.
-const NEAREST: f64 = std::f64::consts::SQRT_2;
+/// From where between two sizes on a crisp pixel takes the smaller one. The even
+/// middle is the square root of 2, but tiles that are 48 pixels wide with 48 texels
+/// a side lie just there, whichever way they turn, and tiles with 32 pixels a side
+/// lie at 1.5. Rounding would then choose for each triangle by itself.
+const NEAREST: f64 = 1.45;
+
+/// Added to the texel that a crisp pixel shows, before it is rounded down. Where
+/// the border of two texels runs just through the middles of pixels, all of them
+/// then show the same one. It is less than any step in which a model can say a
+/// place, so no pixel at the far edge of a picture goes on to the next texel.
+const BORDER: f64 = 1.0 / 1_048_576.0;
 
 /// How many samples a calm pixel takes along the longer side of its spot.
 const SAMPLES: [f64; 4] = [-0.375, -0.125, 0.125, 0.375];
@@ -185,8 +194,8 @@ impl SolidPicture {
         } else {
             size
         });
-        let x = self.held((at[0] * f64::from(size.width)).floor(), size.width);
-        let y = self.held((at[1] * f64::from(size.height)).floor(), size.height);
+        let texel = |at: f64, side: u32| self.held((at * f64::from(side) + BORDER).floor(), side);
+        let (x, y) = (texel(at[0], size.width), texel(at[1], size.height));
         add(sum, share, size.texel(x, y));
     }
 

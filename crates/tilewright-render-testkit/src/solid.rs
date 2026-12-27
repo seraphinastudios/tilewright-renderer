@@ -14,8 +14,11 @@ use tilewright_render_resources::{
     level_triangles, picture_place, surface_rgb, surface_tint,
 };
 use tilewright_scene::{
-    MAXIMUM_SOLID_TRIANGLES, SceneLimits, SolidModel, SolidScene, SolidThing, TextureIdentity,
+    MAXIMUM_SOLID_TRIANGLES, SolidModel, SolidScene, SolidThing, TextureIdentity,
 };
+
+/// How many points of a thing are kept while its triangles are drawn.
+const RECENT: usize = 256;
 
 /// A model of the scene with its pictures, one for each surface.
 struct Loaded {
@@ -90,10 +93,12 @@ fn pose(thing: &SolidThing, models: &[Loaded]) -> Result<Vec<BoneMatrix>, Render
         .ok_or_else(|| unfit("the body has no such pose"))
 }
 
+/// Its triangles may look at `most` pixels together.
 pub fn draw(
     scene: &SolidScene,
     images: &mut Images<'_>,
     output: &mut FrameOutput,
+    most: u64,
 ) -> Result<(), RenderError> {
     let mut pictures = Pictures::new();
     let models = scene
@@ -104,9 +109,7 @@ pub fn draw(
     let triangles: u64 = scene
         .things
         .iter()
-        .map(|thing| {
-            level_triangles(&models[thing.model as usize].model, thing.level).count() as u64
-        })
+        .map(|thing| level_triangles(&models[thing.model as usize].model, thing.level).len() as u64)
         .sum();
     if triangles > MAXIMUM_SOLID_TRIANGLES {
         return Err(RenderError::LimitExceeded);
@@ -120,7 +123,7 @@ pub fn draw(
             facing: vec![[0; 3]; pixels],
         },
         output,
-        left: SceneLimits::default().maximum_raster_samples,
+        left: most,
     };
     for thing in &scene.things {
         let matrices = pose(thing, &models)?;
@@ -148,16 +151,28 @@ impl Frame<'_> {
         matrices: &[BoneMatrix],
     ) -> Result<(), RenderError> {
         let model = &loaded.model;
-        let points: Vec<Option<SolidPoint>> = (0..model.point_count())
-            .map(|number| self.view.point(thing, model, matrices, number))
-            .collect();
         let tints: Vec<_> = model
             .surfaces()
             .iter()
             .map(|surface| surface_tint(surface, &thing.dyes))
             .collect();
+        // Not all points of the model: other levels have some, and a file may hold
+        // many that no triangle uses. Neighbours share points, and those of a body
+        // that moves take the most work, so the last ones are kept.
+        let mut recent: [Option<(usize, Option<SolidPoint>)>; RECENT] = [None; RECENT];
         for corners in level_triangles(model, thing.level) {
-            let [Some(a), Some(b), Some(c)] = corners.map(|corner| points[corner]) else {
+            let place = |corner: usize| {
+                let slot = &mut recent[corner % RECENT];
+                match slot {
+                    Some((number, point)) if *number == corner => *point,
+                    _ => {
+                        let point = self.view.point(thing, model, matrices, corner);
+                        *slot = Some((corner, point));
+                        point
+                    }
+                }
+            };
+            let [Some(a), Some(b), Some(c)] = corners.map(place) else {
                 continue;
             };
             let [Some(first), Some(second), Some(third)] =
@@ -245,13 +260,20 @@ fn whole_facing(facing: [f64; 3], side: f64) -> [i8; 3] {
 #[cfg(test)]
 mod tests {
     use crate::{
-        ISOMETRIC_TURN, ReferenceRenderer, offscreen_target, solid_probe_digest, solid_world,
-        solid_world_provider, solid_world_scene, synthetic_scene,
+        FakeResourceProvider, ISOMETRIC_SCALE, ISOMETRIC_TURN, Images, ReferenceRenderer,
+        digest_of, isometric_camera,
+        models::{Shapes, stairs_model, surface},
+        offscreen_target, solid_probe_digest, solid_world, solid_world_provider, solid_world_scene,
+        synthetic_scene, texture_envelope,
     };
+    use std::sync::Arc;
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
-    use tilewright_render_resources::MIDDLE_DEPTH;
+    use tilewright_render_resources::{
+        Finish, MIDDLE_DEPTH, Model, ModelKind, ModelParts, level_triangles,
+    };
     use tilewright_scene::{
-        Grade, Layer, Quad, SceneBundle, SceneLimits, SemanticId, SolidScene, SolidThing,
+        Grade, Layer, Quad, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidCamera,
+        SolidModel, SolidReading, SolidScene, SolidThing, TextureIdentity,
     };
 
     const WIDTH: u32 = 240;
@@ -278,7 +300,7 @@ mod tests {
 
     /// The digest of the pictures of a solid world. The browser test
     /// (`packages/tilewright-render/test/smoke.test.mjs`) expects the same.
-    const PROBE: &str = "06fd63181c46c1558e55e68d99ee348ab5e10f4b97f4297ffbc3abfe5ab6c03d";
+    const PROBE: &str = "17f1659accaec42c19e958aaba3d2621f47599d66123f1284b168cf6d617ae0a";
 
     #[test]
     fn a_solid_world_is_the_same_everywhere() {
@@ -352,6 +374,229 @@ mod tests {
         assert!(ids.contains(&9) && !ids.contains(&1));
     }
 
+    /// A solid world of a test's own models.
+    struct World {
+        provider: Arc<FakeResourceProvider>,
+        solid: SolidScene,
+        names: u64,
+    }
+
+    impl World {
+        fn new(camera: SolidCamera) -> Self {
+            Self {
+                provider: Arc::default(),
+                solid: SolidScene {
+                    camera,
+                    reading: SolidReading::default(),
+                    models: Vec::new(),
+                    things: Vec::new(),
+                },
+                names: 0,
+            }
+        }
+
+        fn name(&mut self, bytes: Vec<u8>) -> TextureIdentity {
+            self.names += 1;
+            let name = (ResourceId(self.names), 1, digest_of(&bytes));
+            self.provider.insert(name.0, 1, bytes).unwrap();
+            name
+        }
+
+        /// A square picture.
+        fn picture(&mut self, side: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> TextureIdentity {
+            let texels: Vec<_> = (0..side * side)
+                .map(|at| texel(at % side, at / side))
+                .collect();
+            self.name(texture_envelope(side, side, &texels).0)
+        }
+
+        /// A model with one surface, and a thing for each of the places.
+        fn add(
+            &mut self,
+            parts: &ModelParts,
+            picture: Option<TextureIdentity>,
+            places: &[[i32; 3]],
+        ) {
+            let model = self.name(Model::make(parts).unwrap().bytes().to_vec());
+            for place in places {
+                self.solid.things.push(SolidThing {
+                    semantic_id: SemanticId(u32::try_from(self.solid.things.len()).unwrap() + 1),
+                    part: 0,
+                    model: u32::try_from(self.solid.models.len()).unwrap(),
+                    body: None,
+                    pose: 0,
+                    level: 0,
+                    place: *place,
+                    turn: 0,
+                    dyes: [None; 4],
+                });
+            }
+            self.solid.models.push(SolidModel {
+                model,
+                textures: vec![picture],
+            });
+        }
+
+        fn render(&self) -> Result<FrameOutput, Error> {
+            let scene = scene(0).with_solid(Some(self.solid.clone())).unwrap();
+            ReferenceRenderer::new(offscreen_target(WIDTH, HEIGHT))?.render(RenderRequest {
+                scene: &scene,
+                resources: self.provider.clone(),
+            })
+        }
+    }
+
+    /// A tile of ground, or a wall of one tile that faces south.
+    fn tile(wall: bool, picture: bool) -> ModelParts {
+        let mut shapes = Shapes::new(1);
+        shapes.level();
+        let place = |x: i16, along: i16| if wall { [x, along, 0] } else { [x, 0, -along] };
+        let facing = if wall { [0, 0, 127] } else { [0, 127, 0] };
+        let corners = [(0, 0), (4_096, 0), (4_096, 4_096), (0, 4_096)];
+        shapes.side(0, facing, 255, corners.map(|(x, along)| place(x, along)));
+        let mut surface = surface(Finish::Plain, [255; 3]);
+        surface.picture = picture.then(|| "picture".to_owned());
+        shapes.into_parts(ModelKind::Still, vec![surface])
+    }
+
+    /// Level and from the south, 32 pixels for a tile side.
+    const FROM_SOUTH: SolidCamera = SolidCamera {
+        middle: [0; 3],
+        turn: 0,
+        tilt: 0,
+        scale: 32 << 22,
+    };
+
+    #[test]
+    fn a_floor_shows_one_size_of_its_picture() {
+        let checks = |x: u32, y: u32| {
+            let light = if (x / 2 + y / 2).is_multiple_of(2) {
+                255
+            } else {
+                0
+            };
+            [light, light, light, 255]
+        };
+        let places: Vec<_> = (-4..4)
+            .flat_map(|x| (-4..4).map(move |z| [x * 4_096, 0, z * 4_096]))
+            .collect();
+        // Tiles near the middle of two sizes: isometric ones, and some with sides of
+        // 32 pixels. The smaller size is grey all over, the larger one nowhere.
+        for (scale, grey) in [(ISOMETRIC_SCALE, false), (32 << 22, true)] {
+            for turn in [0, 1_000, 57_345] {
+                let mut world = World::new(SolidCamera {
+                    turn,
+                    scale,
+                    ..isometric_camera([0; 3])
+                });
+                let picture = world.picture(48, checks);
+                world.add(&tile(false, true), Some(picture), &places);
+                let frame = world.render().unwrap();
+                let shown = frame.semantic_ids.iter().zip(frame.rgba8.chunks(4));
+                let even = shown
+                    .filter(|(id, _)| **id != 0)
+                    .all(|(_, rgba)| [0, 255].contains(&rgba[0]) != grey);
+                assert!(even, "{scale} {turn}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_of_a_wall_shows_one_stripe() {
+        // Borders of texels run through the middles of pixels here.
+        let mut world = World::new(SolidCamera {
+            scale: 3 * ISOMETRIC_SCALE,
+            ..isometric_camera([0; 3])
+        });
+        let picture = world.picture(96, |x, _| [u8::try_from(x * 2).unwrap(), 0, 0, 255]);
+        let mut wall = tile(true, true);
+        for point in &mut wall.points {
+            point.texture = point.texture.map(|part| part.div_ceil(2));
+        }
+        world.add(&wall, Some(picture), &[[0; 3]]);
+        let frame = world.render().unwrap();
+        for x in 0..WIDTH as usize {
+            let column = (0..HEIGHT as usize).map(|y| y * WIDTH as usize + x);
+            let stripes: std::collections::HashSet<_> = column
+                .filter(|at| frame.semantic_ids[*at] != 0)
+                .map(|at| frame.rgba8[at * 4])
+                .collect();
+            assert!(stripes.len() <= 1, "{x}: {stripes:?}");
+        }
+    }
+
+    #[test]
+    fn corners_keep_their_shade_and_facing() {
+        let render = |long: i8| {
+            let mut wall = tile(true, false);
+            for (point, (shade, facing)) in wall.points.iter_mut().zip([
+                (255, [0, 0, 127]),
+                (128, [long, 0, 0]),
+                (0, [0, long, 0]),
+                (0, [0, long, 0]),
+            ]) {
+                (point.shade, point.facing) = (shade, facing);
+            }
+            let mut world = World::new(FROM_SOUTH);
+            world.add(&wall, None, &[[0; 3]]);
+            world.render().unwrap()
+        };
+        let frame = render(127);
+        let solid = frame.solid.as_ref().unwrap();
+        // The first pixel of the tile beside each corner: south-west, south-east and
+        // north-east. White at half light is 188.
+        let (left, bottom) = (WIDTH / 2, HEIGHT / 2 - 1);
+        let corners = [(0, 0, 255, 2), (31, 0, 188, 0), (31, 31, 0, 1)];
+        for (right, up, light, axis) in corners {
+            let at = ((bottom - up) * WIDTH + left + right) as usize;
+            assert_eq!(frame.semantic_ids[at], 1);
+            let shown = frame.rgba8[at * 4];
+            assert!(shown.abs_diff(light) < 40, "{right} {up}: {shown}");
+            assert!(solid.facing[at][axis] > 120, "{:?}", solid.facing[at]);
+        }
+        // Of a facing only the direction counts, not how long it is.
+        assert_eq!(render(1), frame);
+    }
+
+    #[test]
+    fn a_picture_can_be_cut_out_on_one_model_and_whole_on_another() {
+        let mut world = World::new(FROM_SOUTH);
+        let picture = world.picture(4, |x, _| [200, 0, 0, if x < 2 { 255 } else { 0 }]);
+        let mut wall = tile(true, true);
+        world.add(&wall, Some(picture), &[[0; 3]]);
+        wall.surfaces[0].cut_out = true;
+        world.add(&wall, Some(picture), &[[8_192, 0, 0]]);
+        let ids = world.render().unwrap().semantic_ids;
+        let count = |id| ids.iter().filter(|shown| **shown == id).count();
+        assert_eq!([count(1), count(2)], [32 * 32, 16 * 32]);
+    }
+
+    #[test]
+    fn a_world_has_limits() {
+        // A few triangles more than a scene may have, all outside the picture.
+        let mut many = tile(true, false);
+        many.corners = [0, 1, 2].repeat(257);
+        many.levels[0].corners = vec![3 * 257];
+        let mut world = World::new(FROM_SOUTH);
+        let places: Vec<_> = (0..16_384).map(|x| [1 << 20, 0, x]).collect();
+        world.add(&many, None, &places);
+        assert_eq!(world.render(), Err(Error::LimitExceeded));
+
+        // Two triangles that look at 32 x 32 pixels each.
+        let mut world = World::new(FROM_SOUTH);
+        let wall = tile(true, false);
+        world.add(&wall, None, &[[0; 3]]);
+        let frame = world.render().unwrap();
+        let bytes = Model::make(&wall).unwrap().bytes().len() as u64;
+        assert_eq!(frame.metrics.uploaded_bytes, bytes);
+        let draw = |most| {
+            let mut images = Images::new(world.provider.as_ref());
+            super::draw(&world.solid, &mut images, &mut frame.clone(), most)
+        };
+        assert_eq!(draw(2 * 32 * 32), Ok(()));
+        assert_eq!(draw(2 * 32 * 32 - 1), Err(Error::LimitExceeded));
+    }
+
     type Change<'a> = &'a dyn Fn(&mut SolidScene);
 
     #[test]
@@ -397,6 +642,61 @@ mod tests {
             assert_eq!((after[0], after[2]), (before[0], 0));
         }
         assert_eq!(graded.solid, bare.solid);
+    }
+
+    #[test]
+    fn the_interface_lies_over_the_finished_world() {
+        let graded = scene(0)
+            .with_grade(Some(Grade {
+                tint: [1.0, 0.5, 0.0],
+                contrast: 1.0,
+                saturation: 1.0,
+            }))
+            .unwrap();
+        let picture = graded.solid().unwrap().textures().next().unwrap();
+        // It covers a quarter of the picture.
+        let sign = Quad {
+            layer: Layer::Interface,
+            semantic_id: SemanticId(900),
+            depth: 7,
+            resource_id: picture.0,
+            resource_revision: picture.1,
+            resource_digest: picture.2,
+            ..synthetic_scene(WIDTH, HEIGHT).unwrap().quads()[0]
+        };
+        let with = |scene: SceneBundle| {
+            let scene = scene.with_overlay([sign], SceneLimits::default()).unwrap();
+            render(&scene, false).unwrap()
+        };
+        let (plain, both) = (with(scene(0)), with(graded.clone()));
+        let world = render(&graded, false).unwrap();
+        assert_ne!(plain.rgba8, both.rgba8);
+        assert_eq!(both.solid, world.solid);
+        let colour = |frame: &FrameOutput, at: usize| frame.rgba8[at * 4..at * 4 + 4].to_vec();
+        for (at, id) in both.semantic_ids.iter().enumerate() {
+            let (x, y) = (at % WIDTH as usize, at / WIDTH as usize);
+            let under = (1..=120).contains(&x) && (1..=80).contains(&y);
+            let (from, depth) = if under {
+                (&plain, 7)
+            } else {
+                (&world, i16::MIN)
+            };
+            assert_eq!(*id == 900, under, "{x} {y}");
+            assert_eq!(both.depth[at], depth, "{x} {y}");
+            assert_eq!(colour(&both, at), colour(from, at), "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn levels_follow_each_other_and_the_simplest_is_the_last() {
+        let stairs = stairs_model().unwrap();
+        let of = |level| level_triangles(&stairs, level).collect::<Vec<_>>();
+        let corners: Vec<_> = stairs.corners().map(usize::from).collect();
+        assert_eq!(stairs.levels().len(), 2);
+        assert_eq!([of(0), of(1)].concat().concat(), corners);
+        assert!(of(1).len() < of(0).len());
+        assert_eq!(of(2), of(1));
+        assert_eq!(of(255), of(1));
     }
 
     #[test]

@@ -810,7 +810,9 @@ one bounded working set. Scene validation and every renderer, the CPU reference
 included, reject a scene naming more than 4,096 distinct textures before loading
 any. Retained texture pixels and each scene's distinct texture working set are
 also capped at 256 MiB, and prepared quads share decoded immutable pixels
-instead of cloning them. The shared vertex buffer grows geometrically to the
+instead of cloning them. For the models of a solid world the CPU reference makes
+copies of their pictures with all smaller sizes, at most four of a texture, which
+do not count towards that. The shared vertex buffer grows geometrically to the
 next power of two, capped at the device's largest buffer (larger streams are
 rejected before they are generated), and is reused by offscreen and surface
 presentation until a larger scene is submitted; per-texture nearest/linear bind

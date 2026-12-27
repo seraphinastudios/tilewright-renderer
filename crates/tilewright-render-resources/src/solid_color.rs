@@ -152,6 +152,12 @@ mod tests {
             let plain = surface_rgb([255.0; 3], 1.0, surface_tint(&surface, &dyes));
             assert_eq!(plain, [255, 128, 0]);
         }
+        surface.area = 4;
+        let last = [None, None, None, Some([40, 200, 90])];
+        assert_eq!(
+            surface_rgb(level, 1.0, surface_tint(&surface, &last)),
+            [40, 200, 90]
+        );
         // Half of the light is far more than half of the byte.
         assert_eq!(surface_rgb([255.0; 3], 0.5, [1.0; 3]), [188; 3]);
     }

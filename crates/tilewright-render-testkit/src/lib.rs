@@ -87,7 +87,7 @@ use tilewright_render_resources::{
 };
 use tilewright_scene::{
     Digest256, Layer, LightField, Quad, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle,
-    SceneLimits, SemanticId, SolidScene, Sprite, TextureIdentity, TextureRect, Viewport,
+    SceneLimits, SemanticId, Sprite, TextureIdentity, TextureRect, Viewport,
 };
 
 /// Bytes per GPU vertex: position (3), colour (4), uv (2), effect, greyscale,
@@ -333,21 +333,7 @@ impl Renderer for ReferenceRenderer {
         };
         // The same per-scene texture bound as every other renderer, checked
         // before any resource is loaded.
-        let distinct = request
-            .scene
-            .quads()
-            .iter()
-            .flat_map(|quad| request.scene.textures_of(quad))
-            .chain(particles::run_textures(request.scene))
-            .chain(
-                request
-                    .scene
-                    .solid()
-                    .into_iter()
-                    .flat_map(SolidScene::textures),
-            )
-            .collect::<std::collections::HashSet<_>>();
-        if distinct.len() > MAXIMUM_SCENE_TEXTURES {
+        if request.scene.textures().len() > MAXIMUM_SCENE_TEXTURES {
             return Err(RenderError::LimitExceeded);
         }
         let mut images = Images::new(request.resources.as_ref());
@@ -356,7 +342,8 @@ impl Renderer for ReferenceRenderer {
         let mut runs = runs.iter().peekable();
         let world = request.scene.world_quads();
         if let Some(scene) = request.scene.solid() {
-            solid::draw(scene, &mut images, &mut output)?;
+            let most = SceneLimits::default().maximum_raster_samples;
+            solid::draw(scene, &mut images, &mut output, most)?;
         }
         // Where art that may show through what covers it is in sight.
         let mut marks = vec![false; pixel_count];

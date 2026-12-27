@@ -4,9 +4,9 @@ A model file, `tilewright.model/1`, holds one model with real depth: a body with
 its movements, a piece of gear, or a still thing such as a chest or a tree. It
 is small and binary, and its numbers go to a graphics card as they are.
 
-**The format is a draft** until the first release that draws it. Until then it
-can change without a new number. Keep the art a file was made from, and make
-the file again after an update.
+**The format is a draft** until the first release in which the GPU renderer
+draws it. Until then it can change without a new number. Keep the art a file was
+made from, and make the file again after an update.
 
 The reader is in `tilewright-render-resources`. This page says everything a
 reader in another language needs.
@@ -322,9 +322,9 @@ half clear.
 ## Levels of detail
 
 A model has up to three levels, each a whole model by itself, the finest first.
-Which one shows is up to the renderer. All have the same surfaces, though a
-simple level can leave some empty. About 3,000 triangles for a whole dressed
-person are a good aim for the level that shows most.
+The scene says which one shows (`SolidThing::level`). All have the same surfaces,
+though a simple level can leave some empty. About 3,000 triangles for a whole
+dressed person are a good aim for the level that shows most.
 
 ## Movements and poses
 
@@ -401,7 +401,8 @@ one bone counting 255. The points of a still thing are their numbers divided by 
 to the power of `grid`, which is exact.
 
 For the way a surface faces, leave out the division by 4,096 and the fourth
-column. Its length then means nothing.
+column. Its length then means nothing: bring it to a length of 1 before anything is
+blended between the corners of a triangle.
 
 Shaders calculate less exactly. These rules are for what must be the same
 everywhere, such as picking and test pictures.
