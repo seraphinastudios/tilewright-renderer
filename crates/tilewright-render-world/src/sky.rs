@@ -698,7 +698,7 @@ impl<'a> Walls<'a> {
             kept.values = vec![all; kept.planes * side * side];
         }
         let step = |index: usize| index as f32 / (points - 1) as f32;
-        let mut changed = false;
+        let mut changed = 0;
         let rays = Cell::from_mut(kept.rays.as_mut_slice()).as_slice_of_cells();
         for index in 0..kept.stale.len() {
             let stale = std::mem::take(&mut kept.stale[index]);
@@ -773,7 +773,7 @@ impl<'a> Walls<'a> {
                     value += (ground - value).max(0.0) * covered;
                 }
                 let before = std::mem::replace(&mut kept.values[place], value);
-                changed |= before.to_bits() != value.to_bits();
+                changed |= TileBits::from(before.to_bits() != value.to_bits()) << index;
             }
         }
         kept.changed |= changed;
@@ -878,8 +878,8 @@ struct Kept {
     /// What gets down each way, by height and tile, or nothing if that is not
     /// kept. It does not depend on the body of the tile itself.
     rays: Vec<Rays>,
-    /// Whether its values are others than when they were last looked at.
-    changed: bool,
+    /// The tiles whose values are others than when they were last looked at.
+    changed: TileBits,
 }
 
 impl Kept {
@@ -890,7 +890,7 @@ impl Kept {
             walled,
             stale: [if walled { Points::MAX } else { 0 }; CHUNK_SIDE * CHUNK_SIDE],
             rays: Vec::new(),
-            changed: true,
+            changed: TileBits::MAX,
         }
     }
 
@@ -1467,8 +1467,8 @@ pub(crate) struct SkyCache {
 struct Shaded {
     casters: Vec<Caster>,
     levels: Vec<SkyLevel>,
-    /// The squares of [`CHUNK`] tiles their shadows fall on, by level.
-    under: BTreeSet<ChunkKey>,
+    /// The tiles their shadows fall on.
+    under: ChunkTiles,
 }
 
 /// Where the sky's light is not what it was.
@@ -1476,9 +1476,17 @@ struct Shaded {
 pub(crate) struct SkyChanges {
     /// Everywhere, whatever the squares say.
     pub all: bool,
-    /// The squares of [`CHUNK`] tiles, by level, x and y. Those that did not
-    /// show before may be missing.
-    pub squares: BTreeSet<ChunkKey>,
+    /// The tiles. Those that did not show before may be missing.
+    pub tiles: ChunkTiles,
+}
+
+/// Tiles of the world by their squares of [`CHUNK`] tiles.
+pub(crate) type ChunkTiles = BTreeMap<ChunkKey, TileBits>;
+
+fn add_tiles(tiles: &mut ChunkTiles, more: &ChunkTiles) {
+    for (key, more) in more {
+        *tiles.entry(*key).or_default() |= more;
+    }
 }
 
 /// Frames in which all the chunks that lights need where they stand next are
@@ -1631,11 +1639,11 @@ impl SkyCache {
         if !same {
             // Where shadows were and where they are.
             if let Some(last) = self.shaded.take() {
-                changes.squares.extend(last.under);
+                add_tiles(&mut changes.tiles, &last.under);
             }
             if !casters.is_empty() {
                 let shaded = self.shaded(inputs, casters);
-                changes.squares.extend(&shaded.under);
+                add_tiles(&mut changes.tiles, &shaded.under);
                 self.shaded = Some(shaded);
             }
         }
@@ -1716,7 +1724,7 @@ impl SkyCache {
                 let place = last.levels.binary_search(level).ok()?;
                 Some((last.shown.as_ref(), &levels[place]))
             });
-            self.level(inputs, &walls, *level, kept, &mut found.squares)
+            self.level(inputs, &walls, *level, kept, &mut found.tiles)
         });
         let levels = levels.collect();
         self.walls.clone_from(&inputs.walls);
@@ -1733,7 +1741,7 @@ impl SkyCache {
         let mut shaded = Shaded {
             casters,
             levels: walled.unwrap_or_default(),
-            under: BTreeSet::new(),
+            under: ChunkTiles::new(),
         };
         let Some(space) = &self.space else {
             return shaded;
@@ -1792,7 +1800,7 @@ impl SkyCache {
                             tops.insert(tile);
                         }
                         let [x, y] = place.map(|side| side.div_euclid(CHUNK));
-                        shaded.under.insert((*number, x, y));
+                        *shaded.under.entry((*number, x, y)).or_default() |= 1 << own;
                         let light = chunks
                             .at(*number, place)
                             .samples(space.points, steps, plane);
@@ -1902,7 +1910,7 @@ impl SkyCache {
     }
 
     /// The sky's light on a level, given which squares it showed before and what
-    /// it was there, if it is still made of the same lights. Adds the squares
+    /// it was there, if it is still made of the same lights. Adds the tiles
     /// where any of those changed.
     fn level(
         &mut self,
@@ -1910,7 +1918,7 @@ impl SkyCache {
         walls: &Walls<'_>,
         level: i16,
         kept: Option<(&Shown, &SkyLevel)>,
-        changed: &mut BTreeSet<ChunkKey>,
+        changed: &mut ChunkTiles,
     ) -> SkyLevel {
         let shown = inputs.shown.level(level).unwrap_or_default();
         let tops = inputs.tops.level(level);
@@ -1960,9 +1968,10 @@ impl SkyCache {
                     kept.top();
                 }
                 tracing.trace(key, kept);
-                if std::mem::take(&mut kept.changed) {
+                let tiles = std::mem::take(&mut kept.changed);
+                if tiles != 0 {
                     *square = None;
-                    changed.insert(key);
+                    *changed.entry(key).or_default() |= tiles;
                 }
             }
         }
