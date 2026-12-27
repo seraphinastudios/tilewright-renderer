@@ -3105,13 +3105,15 @@ impl LightVertex {
 fn light_vertices(scene: &SceneBundle, field: &LightField) -> Vec<LightVertex> {
     // A field has at most 4 steps.
     let steps = u16::try_from(field.steps()).unwrap_or(0);
+    // The other pipelines know nothing of a kind.
+    let lying = cover::lying(scene).is_some();
     scene
         .quads()
         .iter()
         .flat_map(|quad| {
             [0, 1, 2, 0, 2, 3].map(|corner| {
                 quad.light.map_or_else(LightVertex::zeroed, |light| {
-                    let [land, own] = cover::packed(&light);
+                    let [land, own] = if lying { cover::packed(&light) } else { [0; 2] };
                     LightVertex {
                         at: light.at[corner],
                         tiles: light.tiles,
@@ -3352,11 +3354,10 @@ mod tests {
     use super::WgpuRenderer;
     use tilewright_render_api::{Error, RenderRequest, Renderer};
     use tilewright_render_testkit::{
-        CoverView, ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene,
-        contact_world_scene, cover_provider, cover_world_scene, effects_world_scene,
-        fog_world_scene, grade_world_scene, graded_bloom_world_scene, hidden_line_scenes,
-        hidden_line_world_scene, iso_world_scene, large_art_world_scene, levels_world_scene,
-        lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
+        ReferenceRenderer, atlas_provider, atlas_scene, bloom_world_scene, contact_world_scene,
+        effects_world_scene, fog_world_scene, grade_world_scene, graded_bloom_world_scene,
+        hidden_line_scenes, hidden_line_world_scene, iso_world_scene, large_art_world_scene,
+        levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
         moving_effects_world_scene, offscreen_target, pivot_world_scene, show_through_world_scene,
         sky_world_scene, solid_world_provider, solid_world_scene, storey_cut_world_scene,
         storeys_world_scene, surfaces_world_scene, synthetic_provider, synthetic_scene,
