@@ -273,7 +273,7 @@ export class TileWindow {
     if (parts && parts.reduce((sum, part) => sum + tilesOf(part), 0) < tilesOf(inside)) {
       // Without new tiles, the land still has another area.
       const sent = parts.length > 0 ? parts : [{ ...inside, width: 0, height: 0 }];
-      for (const part of sent.map(cut)) this.#world.setCoverPart(level, { ...part, area: inside });
+      this.#world.setCoverPart(level, sent.map((part) => ({ ...cut(part), area: inside })));
     } else {
       this.#world.setCoverLand(level, cut(inside));
     }

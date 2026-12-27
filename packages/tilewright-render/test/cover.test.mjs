@@ -41,7 +41,12 @@ test('kinds, look and amounts go in one buffer', () => {
   ], 'a kind keeps its place');
   world.setCover(null);
   assert.deepEqual(submit(), [['removeCover']]);
-  world.setCoverLook({}).setCover([]);
+  // Its kinds and colours stay for when something lies again.
+  world.setCover([{ least: 7, most: 8 }]);
+  assert.deepEqual([...submit()[0][1]], [
+    7, 8, ...none(14), 1, 2, 3, ...SNOW.slice(3, 9), 10, 11, 12, ...YARD, ...YARD, ...ROOF, 255, 0, 178, 0, 0, 24, 0,
+  ]);
+  world.setCoverLook({});
   assert.deepEqual([...submit()[0][1].slice(16, 28)], SNOW);
 });
 
@@ -163,8 +168,27 @@ test('parts go together in one call after the lands, and a new land drops those 
   for (const origin of [[-5, 5], [4, 5], [-3, -1], [-3, 8]]) {
     assert.throws(() => world.setCoverPart(0, part(1, { origin })), invalid, String(origin));
   }
+  // Of several, none is laid if one is wrong.
+  assert.throws(() => world.setCoverPart(0, [part(1), part(256)]), invalid);
+  assert.deepEqual(submit(), []);
+  world.setCoverPart(0, [part(1), part(2)]).setCoverPart(0, []);
+  const [[, , tiles]] = submit();
+  assert.deepEqual([0, 16, 32, 48].map((at) => tiles[at]), [1, 1, 2, 2]);
   world.setCoverPart(0, part(1, { origin: [40, 40], width: 0, open: [] }));
   assert.equal(submit()[0][2].length, 0, 'one without tiles only names the area');
+});
+
+test('the parts of one submit hold no more tiles than a land may', () => {
+  const { world, submit } = fakeWorld();
+  const large = (height) => ({ origin: [0, 0], width: 2048, height });
+  const part = (height) => ({ ...large(height), area: large(2048) });
+  world.setCoverPart(0, part(1024)).setCoverPart(1, part(1023));
+  assert.throws(() => world.setCoverPart(2, part(2)), limit);
+  assert.throws(() => world.setCoverPart(2, [part(1), part(1)]), limit);
+  world.setCoverPart(2, part(1));
+  assert.equal(submit()[0][1].length, 3 * 9);
+  // A whole land drops those of its level, and a submit all.
+  world.setCoverPart(0, part(2048)).setCoverLand(0, null).setCoverPart(1, part(2048));
 });
 
 test('a refused submit drops all of it, and a busy one keeps it', () => {
@@ -316,6 +340,23 @@ test('a window names the land of an area, and sends nothing if nothing changed',
   window.follow([13, 2]);
   assert.throws(() => window.setCoverLand(1, { open: new Array(24).fill(-1) }, []), invalid);
   assert.equal(window.setCoverLand(1, lists, []), true);
+});
+
+test('a window whose step has a wrong number in one of its edges sends none of them', () => {
+  const fake = fakeWorld();
+  const window = new TileWindow(fake.world, { width: 12, height: 12, step: 2, center: [6, 6] });
+  const open = new Array(144).fill(9);
+  window.setCoverLand(0, { open });
+  fake.submit();
+  // New rows go first, then new columns: a wrong number in one of these, and of those.
+  window.follow([10, 10]);
+  assert.deepEqual(window.origin, [4, 4]);
+  for (const wrong of [11, 132]) {
+    assert.throws(() => window.setCoverLand(0, { open: open.with(wrong, 256) }, []), invalid);
+    assert.deepEqual(fake.submit(), []);
+  }
+  window.follow([6, 6]);
+  assert.equal(window.setCoverLand(0, { open }, []), false, 'all of it is there still');
 });
 
 test('after a refused submit a window sends its land whole', () => {

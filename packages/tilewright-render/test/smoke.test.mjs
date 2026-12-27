@@ -565,6 +565,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       assert.ok(found.lies > 2_000, `${name}: ${JSON.stringify(found)}`);
     }
     assert.equal(without, 0, 'something lies without land');
+    assert.ok(result.turned.on > 1000 && result.turned.off === 0, JSON.stringify(result.turned));
     assert.deepEqual(result.steps, result.steps.map(() => 0), 'a step looks other than if all had been sent');
     assert.ok(result.moved >= 6, `the window moved ${result.moved} times`);
     assert.deepEqual([result.refused, result.homeless], ['invalid-world', 'invalid-world']);

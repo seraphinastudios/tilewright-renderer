@@ -45,7 +45,7 @@ async function run() {
   }
   const textures = new Map(townTextures().map((image) => [image.id, renderer.uploadTexture(image)]));
   const pictures = {};
-  // Not without cover: its light may start at another tile, which rounds otherwise.
+  // Not without cover: ground with a kind takes its light up to half a pixel off.
   const bareOf = async (town) => {
     town.world.setCover([]);
     renderer.submitWorld(town.world);
@@ -78,6 +78,15 @@ async function run() {
       pictures.without = changed(without.rgba, (await bareOf(town)).rgba);
     }
   }
+  // Turned off, all is as if it had never been on.
+  const { world } = new Town(renderer, textures, { center: [7, 7] }).look([7, 7]);
+  const shot = async (amounts) => {
+    if (amounts !== undefined) world.setCover(amounts);
+    renderer.submitWorld(world);
+    return (await renderer.readFrame()).rgba;
+  };
+  const [never, thin, off] = [await shot(), await shot(THIN), await shot(null)];
+  const turned = { on: changed(never, thin), off: changed(never, off) };
 
   let at = [17, 9];
   const towns = [false, true].map((whole) => ({ whole, town: new Town(renderer, textures, { center: at }) }));
@@ -110,9 +119,9 @@ async function run() {
   town.again(at);
   const again = await shown();
   // A part for a level without land, and cover without its kind, are refused.
-  const world = town.world.setCoverPart(3, { area: { origin: at, width: 1, height: 1 }, origin: at, width: 1, height: 1 });
-  const homeless = await codeOf(() => renderer.submitWorld(world));
-  const result = { backend: renderer.backend, pictures, steps: [...steps], moved: steps.moved, refused, again, homeless };
+  const lost = town.world.setCoverPart(3, { area: { origin: at, width: 1, height: 1 }, origin: at, width: 1, height: 1 });
+  const homeless = await codeOf(() => renderer.submitWorld(lost));
+  const result = { backend: renderer.backend, pictures, turned, steps: [...steps], moved: steps.moved, refused, again, homeless };
   renderer.destroy();
   return result;
 }

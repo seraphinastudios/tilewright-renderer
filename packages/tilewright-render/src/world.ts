@@ -14,6 +14,7 @@ import {
   type CoverLookInput,
   type CoverPartInput,
   CoverState,
+  LAND_BYTES,
   packLand,
 } from './cover.js';
 import {
@@ -346,9 +347,11 @@ export interface FaceInput {
   /**
    * It is the top of a wall. The higher it lies in its storey, the less the
    * walls of its own level shade it from the sky: at the storey's top, not at
-   * all. `false` by default; shapes mark the tops of their walls.
+   * all. `false` by default; shapes mark the tops of their walls. What lies on it
+   * depends on the side of its tile that it stands on: `south`, which `true` also
+   * means, towards y + 1, or `east` towards x + 1.
    */
-  readonly wallTop?: boolean;
+  readonly wallTop?: boolean | 'south' | 'east';
 }
 
 /**
@@ -549,6 +552,7 @@ const MODES = { loop: 0, 'ping-pong': 1 << 4, once: 2 << 4 } as const;
 const RULES = { mean: 0, max: 1, min: 2 } as const;
 const MAXIMUM_FRAMES = 1_024;
 const MAXIMUM_TILES = 1 << 22;
+const WALL_TOPS = { south: 1, east: 2 };
 const FLAT: HeightsInput = { origin: [0, 0], width: 0, height: 0, values: [] };
 const MAXIMUM_TILE = 2 ** 40;
 const ORIGIN: Point = [0, 0];
@@ -823,7 +827,8 @@ function encode(object: WorldObjectInput, projection: Projection, cover: number)
     const [east, south] = face.lightTile ?? ORIGIN;
     view.setInt8((base + 37) * 4, integer(east, 'lightTile x', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
     view.setInt8((base + 37) * 4 + 1, integer(south, 'lightTile y', -MAXIMUM_LIGHT_TILE, MAXIMUM_LIGHT_TILE));
-    view.setInt8((base + 37) * 4 + 2, face.wallTop ? 1 : 0);
+    const top = typeof face.wallTop === 'string' ? choice(WALL_TOPS, face.wallTop, 'wallTop') : Number(Boolean(face.wallTop));
+    view.setInt8((base + 37) * 4 + 2, top);
     writeFrame(words, base + 38, { texture: face.texture, ...(face.frame && { frame: face.frame }) });
   });
   return new Uint8Array(words.buffer);
@@ -1395,22 +1400,33 @@ export class World {
   }
 
   /**
-   * Lays new tiles over the land that a level has, which takes as long as the part
-   * is large: for an edge that comes into view, or a door that opens. Parts of one
-   * submit lie one over another in their order. A refused submit drops them, so a
-   * page then has to send the whole land again.
+   * Lays new tiles over the land that a level has: for an edge that comes into
+   * view, or a door that opens. That takes as long as the part is large, and a
+   * little for all of the level's land, so keep that about as large as the view.
+   * Of several parts, all are taken or none. Those of one submit lie one over
+   * another in their order, and have at most 4,194,304 tiles together. A refused
+   * submit drops them, so a page then has to send the whole land again.
    */
-  setCoverPart(level: number, part: CoverPartInput): this {
+  setCoverPart(level: number, parts: CoverPartInput | readonly CoverPartInput[]): this {
     levelNumber(level);
-    const { area } = part;
-    const all = rectangle(area, area.width * area.height, 'the area');
-    const place = rectangle(part, part.width * part.height, 'the part');
-    const [x, y, width, height] = place;
-    const inside = x >= all[0] && y >= all[1] && x + width <= all[0] + all[2] && y + height <= all[1] + all[3];
-    if (!inside && width * height > 0) {
-      throw new TilewrightError('invalid-argument', 'a part of the land must lie within its area');
-    }
-    this.#landParts.push({ level, places: [...all, ...place], tiles: packLand(part, width * height) });
+    let tiles = this.#landParts.reduce((sum, part) => sum + part.tiles.length / LAND_BYTES, 0);
+    const added = [parts].flat().map((part) => {
+      const { area } = part;
+      const all = rectangle(area, area.width * area.height, 'the area');
+      const place = rectangle(part, part.width * part.height, 'the part');
+      const [x, y, width, height] = place;
+      const inside = x >= all[0] && y >= all[1] && x + width <= all[0] + all[2] && y + height <= all[1] + all[3];
+      if (!inside && width * height > 0) {
+        throw new TilewrightError('invalid-argument', 'a part of the land must lie within its area');
+      }
+      tiles += width * height;
+      if (tiles > MAXIMUM_TILES) {
+        throw new TilewrightError('limit-exceeded', 'the parts of land since the last submit hold too many tiles');
+      }
+      return { level, places: [...all, ...place], tiles: packLand(part, width * height) };
+    });
+    // Only once all of them are right.
+    this.#landParts = [...this.#landParts, ...added];
     return this;
   }
 

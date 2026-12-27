@@ -863,16 +863,21 @@ world.setCover([{ least: 31, most: 204 }]);
   neighbours meet softly only if they give their common corner the same one.
 - Say of a tile only what the viewer has been told, and `null` for what they have not
   seen. The numbers of a tile in view must not follow from a room that is not.
-- `setCoverPart` lays new tiles over a level's land and takes only as long as they are
-  many. Its `area` is all of the level's land from then on, so a walk can send each edge
-  that comes in. A [`TileWindow`](#sending-only-what-changed) does that by itself. If
-  `submitWorld` refuses the changes, its parts are gone too: send the whole land again.
+- `setCoverPart` lays new tiles over a level's land, one part or a list of them. That takes
+  as long as they are many, and a little for all of the level's land, so keep a land about
+  as large as what is in view. `area` is all of the level's land from then on, so a walk can
+  send each edge that comes in. A [`TileWindow`](#sending-only-what-changed) does that by
+  itself. If `submitWorld` refuses the changes, its parts are gone too: send the whole land
+  again. The parts of one submit have at most 4,194,304 tiles together.
 - Keep the camera on whole pixels with `onWholePixels`, or the pattern trembles as it moves.
 - Without `setLighting`, ground, roofs and tops of walls that have a kind take plain light,
   as what lies needs some. They look as they do without cover, but take their fog tile by
   tile. All else stays as it was. This costs such a world about 1.5 ms more on a step.
-- With `setLighting` and cover, light may be worked out from another first tile. Some colours then round
-  one step of 255 otherwise than without cover, even where nothing lies.
+- With `setLighting`, ground that has a kind takes its light and fog where its art lies to
+  the pixel, up to half a pixel off. So some colours change a little when `setCover` turns
+  from `null` to anything else, even if nothing lies: by a few steps of 255, and by up to
+  about 20 at the edge of tiles that nobody has seen. Where something will fall, begin with
+  `[]`.
 - Put a roof on the level above its house, and give that level land of its own. A roof on
   level 0 under a level that has only `floors` lies in the shade of those floors.
 
@@ -1024,7 +1029,9 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   world it shows the light of its `lightTile`, at most 8 tiles away. Set
   `wallTop` on the top of a wall, so that walls of its own level shade it from the
   sky the less the higher it lies in its storey, and at the storey's top not at
-  all; `shapes` do so themselves. It has no effect with more than 42 levels under
+  all; `shapes` do so themselves. Say `'east'` on a wall at its tile's side towards x + 1
+  and `'south'`, which `true` also means, on one towards y + 1: what
+  [lies](#snow-ash-and-sand) there depends on it. It has no effect with more than 42 levels under
   `facing`. The object is hidden while its own front tile is unseen, so mark a
   wall's tile as seen when either side of it is. Faces do not block light
   (`setWalls` does), and textures do not repeat inside one. `pick` finds
@@ -1134,7 +1141,7 @@ is not drawn; `World` gives it the art of the first shape or face.
 | 20–31 | corner normals (`f32`, four x/y/up triples) |
 | 32–35 | corner shades (`f32`) |
 | 36 | alpha (`f32`) |
-| 37 | tile whose light it shows, x and y (`i8` each, bytes 0 and 1); byte 2: 1 for the top of a wall, otherwise 0; byte 3: 0 |
+| 37 | tile whose light it shows, x and y (`i8` each, bytes 0 and 1); byte 2: 1 for the top of a wall on its tile's south side, 2 on its east side, otherwise 0; byte 3: 0 |
 | 38–54 | its art, as a frame record with no duration |
 
 With shapes, one word follows with the tile width (low half) and height (high
