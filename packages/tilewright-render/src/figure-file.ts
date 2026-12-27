@@ -1,13 +1,14 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-/** Reads `tilewright.figure/1` files, which `docs/FIGURES.md` describes. */
+/** Reads `tilewright.figure/1` files and their parts, which `docs/FIGURES.md` describes. */
 
 import { TilewrightError } from './errors.js';
 import type { DyeInput, FigurePartInput } from './figures.js';
 import type { Point } from './scene.js';
 
 const FORMAT = 'tilewright.figure/1';
+const PART_FORMAT = 'tilewright.figure-part/1';
 const NAME = /^[a-z0-9_]{1,40}$/;
 const FACINGS = 8;
 const DYE_AREAS = 4;
@@ -24,6 +25,7 @@ const MAXIMUM_ACTIONS = 64;
 const MAXIMUM_FRAMES = 64;
 const MAXIMUM_PLACES = 64;
 const MAXIMUM_LOOKS = 4_096;
+const MAXIMUM_FILES = 4_096;
 const MAXIMUM_POINTS = 64;
 const MAXIMUM_MILLIS = 60_000;
 const MODES = ['loop', 'ping-pong', 'once'] as const;
@@ -74,6 +76,13 @@ export interface FigureArt {
   /** The parts of one action and facing all lie in one sheet. */
   readonly frames: ByFrame<PlacedPart>;
   readonly points: ReadonlyMap<string, ByFrame<FigurePoint>>;
+  /** The sheets it is drawn from. */
+  readonly used: ReadonlySet<number>;
+  /**
+   * For art that is like another's, whose `frames` and `points` these are: the
+   * sheet to take instead of each that they name.
+   */
+  readonly sheets?: ReadonlyMap<number, number>;
 }
 
 export interface FigurePlace {
@@ -103,6 +112,19 @@ export interface FigureShape {
   readonly art: ReadonlyMap<string, FigureArt>;
 }
 
+/** A file with further shapes, as the figure file lists it. */
+export interface FigurePartFile {
+  readonly file: string;
+  /** The names of all its shapes, and the index of the place of each. */
+  readonly shapes: ReadonlyMap<string, number>;
+}
+
+/** What a part adds to its figure file. */
+export interface FigurePart {
+  readonly sheets: readonly FigureSheet[];
+  readonly shapes: ReadonlyMap<string, FigureShape>;
+}
+
 export interface FigureFile {
   /** Art pixels for one pixel of the world, along each side. */
   readonly pixels: number;
@@ -114,7 +136,10 @@ export interface FigureFile {
   readonly rest: string;
   readonly places: readonly FigurePlace[];
   readonly bodies: ReadonlyMap<string, FigureBody>;
-  readonly shapes: ReadonlyMap<string, FigureShape>;
+  /** Its own, and those of each part once that is added. */
+  readonly shapes: Map<string, FigureShape>;
+  /** By the name of each shape that is in a part, read or not. */
+  readonly parts: ReadonlyMap<string, FigurePartFile>;
 }
 
 function refuse(path: string, detail: string): never {
@@ -162,7 +187,8 @@ function table<T>(
 
 function text(value: unknown, path: string): string {
   if (typeof value !== 'string' || !NAME.test(value)) {
-    refuse(path, `holds an invalid name ${JSON.stringify(value)}`);
+    const name = typeof value === 'string' ? JSON.stringify(value) : `of type ${typeof value}`;
+    refuse(path, `holds an invalid name ${name}`);
   }
   return value;
 }
@@ -222,20 +248,8 @@ function areas(value: unknown, path: string): FigureArea[] {
   });
 }
 
-/** Reads and checks a parsed figure file; throws `invalid-figure`. */
-export function readFigureFile(json: unknown): FigureFile {
-  const file = fields(json, 'file', [
-    'format', 'pixels', 'frame', 'feet', 'sheets', 'actions', 'rest', 'places', 'bodies', 'shapes',
-  ]);
-  if (file.format !== FORMAT) {
-    refuse('format', `must be ${FORMAT}`);
-  }
-  const pixels = whole(file.pixels ?? 1, 'pixels', 1, MAXIMUM_PIXELS);
-  const frame = size(file.frame, 'frame');
-  const [feetX, feetY] = list(file.feet, 'feet', 2, 2);
-  const feet: Point = [finite(feetX, 'feet'), finite(feetY, 'feet')];
-
-  const sheets = list(file.sheets, 'sheets', 0, MAXIMUM_SHEETS).map((entry, index) => {
+function readSheets(value: unknown): FigureSheet[] {
+  return list(value, 'sheets', 0, MAXIMUM_SHEETS).map((entry, index) => {
     const path = `sheets[${index}]`;
     const sheet = fields(entry, path, ['size', 'color', 'guide', 'relief']);
     const bounds = size(sheet.size, `${path}.size`);
@@ -247,40 +261,31 @@ export function readFigureFile(json: unknown): FigureFile {
       ...(sheet.relief === undefined ? {} : { relief: address(sheet.relief, `${path}.relief`) }),
     };
   });
+}
 
-  const actions = table(file.actions, 'actions', MAXIMUM_ACTIONS, (entry, path) => {
-    const action = fields(entry, path, ['millis', 'mode']);
-    const millis = list(action.millis, `${path}.millis`, 1, MAXIMUM_FRAMES).map((time) =>
-      whole(time, `${path}.millis`, 1, MAXIMUM_MILLIS),
-    );
-    holdable([millis.length * frame[0], frame[1]], `${path}.millis`);
-    return { millis, mode: choice(action.mode ?? 'loop', `${path}.mode`, MODES) };
-  });
+type PlaceAt = (value: unknown, path: string) => number;
 
-  const rest = text(file.rest, 'rest');
-  if (!actions.has(rest)) {
-    refuse('rest', `names an unknown action ${rest}`);
-  }
+/** Reads the name of a place as its index. */
+function placeReader(places: readonly FigurePlace[]): PlaceAt {
+  const indices = new Map(places.map(({ name }, index) => [name, index]));
+  return (value, path) => {
+    const name = text(value, path);
+    return indices.get(name) ?? refuse(path, `names an unknown place ${name}`);
+  };
+}
 
-  const places = list(file.places, 'places', 0, MAXIMUM_PLACES).map((entry, index) => {
-    const path = `places[${index}]`;
-    const place = fields(entry, path, ['name', 'lift', 'plain']);
-    const lifts = Array.isArray(place.lift)
-      ? list(place.lift, `${path}.lift`, FACINGS, FACINGS)
-      : Array<unknown>(FACINGS).fill(place.lift ?? 0);
-    return {
-      name: text(place.name, `${path}.name`),
-      lift: lifts.map((lift) => whole(lift, `${path}.lift`, -MAXIMUM_LIFT, MAXIMUM_LIFT)),
-      ...(place.plain === undefined ? {} : { plain: text(place.plain, `${path}.plain`) }),
-    };
-  });
-  const placeIndex = new Map(places.map(({ name }, index) => [name, index]));
-  if (placeIndex.size !== places.length) {
-    refuse('places', 'name a place twice');
-  }
-  const placeAt = (value: unknown, path: string): number =>
-    placeIndex.get(text(value, path)) ?? refuse(path, `names an unknown place ${String(value)}`);
+type ReadArt = (value: unknown, path: string) => FigureArt;
 
+/** What art is read for: its figure file, and the sheets its rectangles count. */
+interface ArtOwner {
+  readonly frame: Point;
+  readonly actions: ReadonlyMap<string, FigureAction>;
+  readonly sheets: readonly FigureSheet[];
+  /** How many sheets of the file and other parts lie before these. */
+  readonly first?: number;
+}
+
+function artReader({ frame, actions, sheets, first = 0 }: ArtOwner): ReadArt {
   const byFrame = <T>(value: unknown, path: string, read: (entry: unknown, path: string) => T): ByFrame<T> =>
     table(value ?? {}, path, MAXIMUM_ACTIONS, (entry, at) => {
       const frames = actions.get(at.slice(path.length + 1))?.millis.length;
@@ -310,30 +315,168 @@ export function readFigureFile(json: unknown): FigureFile {
     if (left + width > frame[0] || top + height > frame[1]) {
       refuse(path, 'reaches outside the box');
     }
-    return { sheet, source: [x, y], size: [width, height], at: [left, top] };
+    return { sheet: first + sheet, source: [x, y], size: [width, height], at: [left, top] };
   };
   const point = (value: unknown, path: string): FigurePoint => {
     const [x, y, front] = list(value, path, 3, 3);
     return { x: finite(x, path), y: finite(y, path), front: whole(front, path, 0, 1) === 1 };
   };
-  const art = (value: unknown, path: string): FigureArt => {
+  return (value, path) => {
     const entry = fields(value, path, ['frames', 'points']);
     const frames = byFrame(entry.frames, `${path}.frames`, part);
+    const used = new Set<number>();
     for (const [action, facings] of frames) {
       facings.forEach((parts, facing) => {
-        if (new Set(parts.flatMap((one) => (one ? [one.sheet] : []))).size > 1) {
+        const own = new Set(parts.flatMap((one) => (one ? [one.sheet] : [])));
+        if (own.size > 1) {
           refuse(`${path}.frames.${action}[${facing}]`, 'lies in more than one sheet');
         }
+        own.forEach((sheet) => used.add(sheet));
       });
     }
     return {
       frames,
+      used,
       points: table(entry.points ?? {}, `${path}.points`, MAXIMUM_POINTS, (named, at) =>
         byFrame(named, at, point),
       ),
     };
   };
+}
 
+/** Art that is to be like that of another shape. */
+interface Likeness {
+  readonly like: string;
+  readonly path: string;
+  readonly sheets: ReadonlyMap<number, number>;
+}
+
+interface ShapesOwner {
+  readonly sheets: readonly FigureSheet[];
+  readonly first?: number;
+  readonly placeAt: PlaceAt;
+  readonly builds: ReadonlySet<string>;
+  readonly art: ReadArt;
+}
+
+function readShapes(
+  value: unknown,
+  { sheets, first = 0, placeAt, builds, art }: ShapesOwner,
+): Map<string, FigureShape> {
+  const likeness = (value: unknown, path: string): Likeness | undefined => {
+    if (typeof value !== 'object' || value === null || !('like' in value)) {
+      return undefined;
+    }
+    const entry = fields(value, path, ['like', 'sheets']);
+    const numbers = table(entry.sheets, `${path}.sheets`, MAXIMUM_SHEETS, (number, at) =>
+      whole(number, at, 0, sheets.length - 1),
+    );
+    const other = new Map<number, number>();
+    for (const [name, number] of numbers) {
+      const at = `${path}.sheets.${name}`;
+      const from = sheets[Number(name)];
+      if (String(Number(name)) !== name || from === undefined) {
+        refuse(at, 'is not the number of a sheet');
+      }
+      const { size } = sheets[number];
+      if (from.size[0] !== size[0] || from.size[1] !== size[1]) {
+        refuse(at, `names sheet ${number}, which has another size`);
+      }
+      other.set(first + Number(name), first + number);
+    }
+    return { like: text(entry.like, `${path}.like`), path, sheets: other };
+  };
+  const shapes = table(value, 'shapes', MAXIMUM_LOOKS, (entry, path) => {
+    const shape = fields(entry, path, ['place', 'areas', 'takes', 'hides', 'instead', 'art']);
+    const place = placeAt(shape.place, `${path}.place`);
+    const others = (value: unknown, at: string): number[] =>
+      list(value ?? [], at, 0, MAXIMUM_PLACES).map((name) => {
+        const other = placeAt(name, at);
+        return other === place ? refuse(at, 'names its own place') : other;
+      });
+    return {
+      place,
+      areas: areas(shape.areas, `${path}.areas`),
+      takes: others(shape.takes, `${path}.takes`),
+      hides: others(shape.hides, `${path}.hides`),
+      ...(shape.instead === undefined ? {} : { instead: text(shape.instead, `${path}.instead`) }),
+      art: table<FigureArt | Likeness>(shape.art, `${path}.art`, MAXIMUM_LOOKS, (drawn, at) => {
+        if (!builds.has(at.slice(`${path}.art.`.length))) {
+          refuse(at, 'is not the build of any body');
+        }
+        return likeness(drawn, at) ?? art(drawn, at);
+      }),
+    };
+  });
+  const alike = (build: string, { like, path, sheets: other }: Likeness): FigureArt => {
+    const found = shapes.get(like)?.art.get(build);
+    if (found === undefined || 'like' in found) {
+      const lack = `names ${like}, which has no art of its own for ${build} in this file`;
+      refuse(`${path}.like`, lack);
+    }
+    const { frames, points, used } = found;
+    if (used.size !== other.size || [...used].some((sheet) => !other.has(sheet))) {
+      refuse(`${path}.sheets`, `must name a sheet for each that ${like} uses, and no other`);
+    }
+    return { frames, points, used: new Set(other.values()), sheets: other };
+  };
+  return new Map(
+    [...shapes].map(([name, shape]) => {
+      const drawn = [...shape.art].map(
+        ([build, one]) => [build, 'like' in one ? alike(build, one) : one] as const,
+      );
+      return [name, { ...shape, art: new Map(drawn) }];
+    }),
+  );
+}
+
+/** Reads and checks a parsed figure file; throws `invalid-figure`. */
+export function readFigureFile(json: unknown): FigureFile {
+  const file = fields(json, 'file', [
+    'format', 'pixels', 'frame', 'feet', 'sheets', 'actions', 'rest', 'places', 'bodies', 'shapes',
+    'parts',
+  ]);
+  if (file.format !== FORMAT) {
+    refuse('format', `must be ${FORMAT}`);
+  }
+  const pixels = whole(file.pixels ?? 1, 'pixels', 1, MAXIMUM_PIXELS);
+  const frame = size(file.frame, 'frame');
+  const [feetX, feetY] = list(file.feet, 'feet', 2, 2);
+  const feet: Point = [finite(feetX, 'feet'), finite(feetY, 'feet')];
+
+  const sheets = readSheets(file.sheets);
+  const actions = table(file.actions, 'actions', MAXIMUM_ACTIONS, (entry, path) => {
+    const action = fields(entry, path, ['millis', 'mode']);
+    const millis = list(action.millis, `${path}.millis`, 1, MAXIMUM_FRAMES).map((time) =>
+      whole(time, `${path}.millis`, 1, MAXIMUM_MILLIS),
+    );
+    holdable([millis.length * frame[0], frame[1]], `${path}.millis`);
+    return { millis, mode: choice(action.mode ?? 'loop', `${path}.mode`, MODES) };
+  });
+
+  const rest = text(file.rest, 'rest');
+  if (!actions.has(rest)) {
+    refuse('rest', `names an unknown action ${rest}`);
+  }
+
+  const places = list(file.places, 'places', 0, MAXIMUM_PLACES).map((entry, index) => {
+    const path = `places[${index}]`;
+    const place = fields(entry, path, ['name', 'lift', 'plain']);
+    const lifts = Array.isArray(place.lift)
+      ? list(place.lift, `${path}.lift`, FACINGS, FACINGS)
+      : Array<unknown>(FACINGS).fill(place.lift ?? 0);
+    return {
+      name: text(place.name, `${path}.name`),
+      lift: lifts.map((lift) => whole(lift, `${path}.lift`, -MAXIMUM_LIFT, MAXIMUM_LIFT)),
+      ...(place.plain === undefined ? {} : { plain: text(place.plain, `${path}.plain`) }),
+    };
+  });
+  if (new Set(places.map(({ name }) => name)).size !== places.length) {
+    refuse('places', 'name a place twice');
+  }
+  const placeAt = placeReader(places);
+
+  const art = artReader({ frame, actions, sheets });
   const bodies = table(file.bodies, 'bodies', MAXIMUM_LOOKS, (entry, path) => {
     const body = fields(entry, path, ['build', 'areas', 'wears', 'art']);
     const drawn = art(body.art, `${path}.art`);
@@ -350,28 +493,7 @@ export function readFigureFile(json: unknown): FigureFile {
     };
   });
   const builds = new Set([...bodies.values()].map(({ build }) => build));
-  const shapes = table(file.shapes, 'shapes', MAXIMUM_LOOKS, (entry, path) => {
-    const shape = fields(entry, path, ['place', 'areas', 'takes', 'hides', 'instead', 'art']);
-    const place = placeAt(shape.place, `${path}.place`);
-    const others = (value: unknown, at: string): number[] =>
-      list(value ?? [], at, 0, MAXIMUM_PLACES).map((name) => {
-        const other = placeAt(name, at);
-        return other === place ? refuse(at, 'names its own place') : other;
-      });
-    return {
-      place,
-      areas: areas(shape.areas, `${path}.areas`),
-      takes: others(shape.takes, `${path}.takes`),
-      hides: others(shape.hides, `${path}.hides`),
-      ...(shape.instead === undefined ? {} : { instead: text(shape.instead, `${path}.instead`) }),
-      art: table(shape.art, `${path}.art`, MAXIMUM_LOOKS, (drawn, at) => {
-        if (!builds.has(at.slice(`${path}.art.`.length))) {
-          refuse(at, 'is not the build of any body');
-        }
-        return art(drawn, at);
-      }),
-    };
-  });
+  const shapes = readShapes(file.shapes, { sheets, placeAt, builds, art });
   for (const [name, { instead }] of shapes) {
     if (instead !== undefined && !shapes.has(instead)) {
       refuse(`shapes.${name}.instead`, `names an unknown shape ${instead}`);
@@ -384,12 +506,84 @@ export function readFigureFile(json: unknown): FigureFile {
       }
     }
   }
+  const parts = new Map<string, FigurePartFile>();
+  table(file.parts ?? {}, 'parts', MAXIMUM_FILES, (entry, path) => {
+    const part = fields(entry, path, ['file', 'shapes']);
+    const listed = {
+      file: address(part.file, `${path}.file`),
+      shapes: table(part.shapes, `${path}.shapes`, MAXIMUM_LOOKS, placeAt),
+    };
+    for (const name of listed.shapes.keys()) {
+      if (shapes.has(name) || parts.has(name)) {
+        refuse(`${path}.shapes.${name}`, 'is in the file or another part already');
+      }
+      parts.set(name, listed);
+    }
+  });
+  if (shapes.size + parts.size > MAXIMUM_LOOKS) {
+    refuse('parts', `make more than ${MAXIMUM_LOOKS} shapes with those of the file`);
+  }
   places.forEach(({ plain }, index) => {
-    if (plain !== undefined && shapes.get(plain)?.place !== index) {
+    if (
+      plain !== undefined &&
+      (shapes.get(plain)?.place ?? parts.get(plain)?.shapes.get(plain)) !== index
+    ) {
       refuse(`places[${index}].plain`, `names ${plain}, which is no shape of that place`);
     }
   });
-  return { pixels, frame, feet, sheets, actions, rest, places, bodies, shapes };
+  return { pixels, frame, feet, sheets, actions, rest, places, bodies, shapes, parts };
+}
+
+/**
+ * Reads and checks a parsed part of a figure file, whose sheets count from
+ * `first`; throws `invalid-figure`. What other parts hold does not matter.
+ */
+export function readFigurePart(
+  json: unknown,
+  file: FigureFile,
+  listed: FigurePartFile,
+  first: number,
+): FigurePart {
+  const part = fields(json, 'part', ['format', 'pixels', 'frame', 'feet', 'sheets', 'shapes']);
+  if (part.format !== PART_FORMAT) {
+    refuse('format', `must be ${PART_FORMAT}`);
+  }
+  if ((part.pixels ?? 1) !== file.pixels) {
+    refuse('pixels', `must be ${file.pixels}, as in the figure file`);
+  }
+  for (const name of ['frame', 'feet'] as const) {
+    const [x, y] = list(part[name], name, 2, 2);
+    if (x !== file[name][0] || y !== file[name][1]) {
+      refuse(name, `must be ${file[name].join(', ')}, as in the figure file`);
+    }
+  }
+  const { frame, actions, places, bodies } = file;
+  const sheets = readSheets(part.sheets);
+  const shapes = readShapes(part.shapes, {
+    sheets,
+    first,
+    placeAt: placeReader(places),
+    builds: new Set([...bodies.values()].map(({ build }) => build)),
+    art: artReader({ frame, actions, sheets, first }),
+  });
+  for (const [name, { place, instead }] of shapes) {
+    if (listed.shapes.get(name) !== place) {
+      refuse(`shapes.${name}`, 'is not in the list of the figure file, or at another place there');
+    }
+    if (
+      instead !== undefined &&
+      !shapes.has(instead) &&
+      (file.parts.has(instead) || !file.shapes.has(instead))
+    ) {
+      refuse(`shapes.${name}.instead`, `names ${instead}, which is not in the part or its file`);
+    }
+  }
+  for (const name of listed.shapes.keys()) {
+    if (!shapes.has(name)) {
+      refuse('shapes', `lack ${name}, which the figure file lists`);
+    }
+  }
+  return { sheets, shapes };
 }
 
 /** Somebody's look, as a page is told it. */
@@ -434,8 +628,15 @@ function dyed(
   });
 }
 
-/** The layers of a look from the first drawn, or `undefined` for an unknown body. */
-export function resolveLook(file: FigureFile, look: LookInput): ResolvedLayer[] | undefined {
+/**
+ * The layers of a look from the first drawn, or `undefined` for an unknown body.
+ * A shape whose part is not read yet is left out, and its part goes to `lacks`.
+ */
+export function resolveLook(
+  file: FigureFile,
+  look: LookInput,
+  lacks?: Set<FigurePartFile>,
+): ResolvedLayer[] | undefined {
   const body = file.bodies.get(look.body);
   if (body === undefined) {
     return undefined;
@@ -449,18 +650,25 @@ export function resolveLook(file: FigureFile, look: LookInput): ResolvedLayer[] 
     const art = shape?.art.get(body.build);
     return name !== undefined && shape && art ? { name, shape, art } : undefined;
   };
+  /** The shape that a name leads to, or the part it is in while that is not read. */
+  const known = (name: string | undefined) =>
+    name === undefined || file.shapes.has(name) ? fitting(name) : file.parts.get(name);
   const bare = body.wears.flatMap((name) => {
     const found = fitting(name);
     return found ? [{ ...found, colors: look.dyes, bare: true }] : [];
   });
   const named = parts.flatMap(({ shape, place, dyes }) => {
     let name = NAME.test(shape) ? shape : '';
-    let found = fitting(name);
+    let found = known(name);
     while (!found && name.includes('_')) {
       name = name.slice(0, name.lastIndexOf('_'));
-      found = fitting(name);
+      found = known(name);
     }
-    found ??= fitting(file.places.find(({ name }) => name === place)?.plain);
+    found ??= known(file.places.find(({ name }) => name === place)?.plain);
+    if (found && 'file' in found) {
+      lacks?.add(found);
+      return [];
+    }
     return found ? [{ ...found, colors: dyes, bare: false }] : [];
   });
   const worn = [...bare, ...named];
