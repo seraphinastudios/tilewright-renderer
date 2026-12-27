@@ -1364,8 +1364,9 @@ export class World {
   /**
    * How much lies in each area that the land names, at most 8; none in those left
    * out. `null` takes all of it away. Growing it costs next to nothing, so it can
-   * change on every frame. It needs `setLighting`, and shows where `setCoverLand`
-   * says that something can lie, on objects that have a kind of `cover`.
+   * change on every frame. It shows where `setCoverLand` says that something
+   * can lie, on objects that have a kind of `cover`. The camera should stand on
+   * whole pixels, as `onWholePixels` puts it, or the pattern trembles as it moves.
    */
   setCover(amounts: readonly CoverAmountInput[] | null): this {
     return this.#setCover(this.#cover.withAmounts(amounts));

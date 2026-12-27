@@ -92,9 +92,6 @@ function common(area: TileArea, other: TileArea): TileArea {
 function beyond(area: TileArea, [x = 0, y = 0, width = 0, height = 0]: readonly number[]): TileArea[] {
   const both = common({ origin: [x, y], width, height }, area);
   const [[left, top], [first, from]] = [area.origin, both.origin];
-  if (tilesOf(both) === 0) {
-    return [area];
-  }
   const [right, end] = [first + both.width, from + both.height];
   return [
     { origin: [left, top], width: area.width, height: from - top },

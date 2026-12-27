@@ -114,7 +114,8 @@ surface. A quad without a kind, such as the front of a wall, stays as it is.
 
 The CPU reference and the GPU renderer draw it, and [ARCHITECTURE.md](ARCHITECTURE.md)
 says how. The world compiler makes it for ground and for objects with faces, such as
-roofs and walls; pictures that stand, and the browser package, are yet to come.
+roofs and walls, and the [browser package](WEB.md#snow-ash-and-sand) has calls for it;
+pictures that stand are yet to come.
 
 ### Where it lies
 

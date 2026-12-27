@@ -4,7 +4,7 @@
 // Headless Chromium smoke tests: the corpus atlas scene, built with the
 // TypeScript API, and world views kept in the renderer, rendered with WebGPU
 // and with WebGL2, against the CPU reference; the page helpers; lost WebGL2
-// contexts; traps; the poses of models; and cover. Both backends are required:
+// contexts; land under cover; traps; the poses of models; and cover. Both backends are required:
 // set TILEWRIGHT_REQUIRE_WEBGPU=0 to skip, rather than fail, WebGPU where the
 // browser offers no adapter. The last three need a full bundle built with
 // TILEWRIGHT_WEB_TEST_HOOKS=1, as tools/validate-web.sh builds it; with that
@@ -544,5 +544,30 @@ for (const backend of ['webgl2', 'webgpu']) {
     // While more falls, 16 bytes a frame, and nothing at rest.
     assert.deepEqual(result.uploads, { rest: 0, more: 16, moreAgain: 16, same: 0, none: 0 });
     assert.equal(result.again, 0);
+  });
+}
+
+for (const backend of ['webgl2', 'webgpu']) {
+  test(`${backend} covers a town that a page describes, and its window sends enough`, TIMEOUT, async (context) => {
+    const { result, messages } = await visit(`land.html?backend=${backend}`, 'landResult');
+    if (result.unavailable && backend === 'webgpu' && process.env.TILEWRIGHT_REQUIRE_WEBGPU === '0') {
+      context.skip(`no WebGPU adapter: ${result.error}`);
+      return;
+    }
+    assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
+    assert.equal(result.backend, backend);
+    const { without, ...pictures } = result.pictures;
+    for (const [name, found] of Object.entries(pictures)) {
+      context.diagnostic(`${name}: ${JSON.stringify(found)}`);
+      assert.ok(found.planes, `${name}: a plane differs`);
+      assert.ok(found.unmatched <= found.bare.unmatched + 12, `${name}: ${JSON.stringify(found)}`);
+      assert.ok(found.shifted <= found.bare.shifted + 50, `${name}: ${JSON.stringify(found)}`);
+      assert.ok(found.lies > 2_000, `${name}: ${JSON.stringify(found)}`);
+    }
+    assert.equal(without, 0, 'something lies without land');
+    assert.deepEqual(result.steps, result.steps.map(() => 0), 'a step looks other than if all had been sent');
+    assert.ok(result.moved >= 6, `the window moved ${result.moved} times`);
+    assert.deepEqual([result.refused, result.homeless], ['invalid-world', 'invalid-world']);
+    assert.equal(result.again, 0, 'after a refused submit');
   });
 }

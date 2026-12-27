@@ -60,6 +60,8 @@ test('objects carry the number of their kind', () => {
   assert.deepEqual(kind(), [1, 0, 3]);
   world.update(1, { cover: 'paving' });
   assert.deepEqual(kind(), [2]);
+  world.setCoverKinds({ yard: { holds: 9 }, wall: {} }).update(1, { cover: 'yard' }).update(2, { cover: 'wall' });
+  assert.deepEqual(kind(), [1, 4], 'a changed kind keeps its number');
   world.update(1, { cover: undefined });
   assert.deepEqual(kind(), [0]);
   for (const wrong of [

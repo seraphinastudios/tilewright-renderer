@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <link rel="icon" href="data:," />
+    <title>Tilewright renderer: what lies on a town</title>
+    <style>
+      body { margin: 0; background: #14151b; color: #dcdde4; font: 14px/1.4 system-ui, sans-serif; }
+      canvas { display: block; width: 100%; height: calc(100vh - 11rem); image-rendering: pixelated; }
+      form { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; padding: 0.75rem 1rem; }
+      label { display: grid; gap: 0.15rem; }
+      output { flex-basis: 100%; font-variant-numeric: tabular-nums; }
+      button[aria-pressed='true'] { outline: 2px solid #8fb4ff; }
+    </style>
+  </head>
+  <body>
+    <canvas id="target"></canvas>
+    <form id="controls">
+      <label>West <input type="range" id="west" min="0" max="255" value="110" /></label>
+      <label>East <input type="range" id="east" min="0" max="255" value="40" /></label>
+      <label>Zoom <input type="range" id="zoom" min="1" max="4" step="0.5" value="2" /></label>
+      <label>Night to day <input type="range" id="day" min="0" max="1" step="0.01" value="1" /></label>
+      <label>Roof <input type="range" id="roof" min="0" max="1" step="0.5" value="1" /></label>
+      <label><span>Tops of walls</span> <span><input type="checkbox" id="edged" /> in the colour of the rim</span></label>
+      <span role="group" aria-label="What lies">
+        <button type="button" data-look="snow" aria-pressed="true">Snow</button>
+        <button type="button" data-look="ash" aria-pressed="false">Ash</button>
+        <button type="button" data-look="sand" aria-pressed="false">Sand</button>
+      </span>
+      <span><button type="button" id="walk" aria-pressed="false">Walk</button></span>
+      <output id="numbers"></output>
+    </form>
+    <script type="module" src="./cover.js"></script>
+  </body>
+</html>
