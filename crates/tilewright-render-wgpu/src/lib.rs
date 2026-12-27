@@ -1351,6 +1351,11 @@ impl WgpuRenderer {
                 "graphics cards cannot draw solid scenes yet".to_owned(),
             ));
         }
+        if scene.cover().is_some() {
+            return Err(Error::BackendUnavailable(
+                "graphics cards cannot draw what lies on surfaces yet".to_owned(),
+            ));
+        }
         let required = u64::try_from(scene.quads().len())
             .ok()
             .and_then(|quads| quads.checked_mul(6 * std::mem::size_of::<Vertex>() as u64))
@@ -4680,6 +4685,7 @@ mod tests {
                 [8.0, 0.5, 0.0],
                 [0.0, 0.5, 0.0],
             ],
+            cover: tilewright_scene::QuadCover::NONE,
         });
         let scene = tilewright_scene::SceneBundle::from_lit_quads(
             1,
@@ -4743,6 +4749,7 @@ mod tests {
                         [ends[0], ends[1], 1.0],
                         [0.0, ends[1], 0.7],
                     ],
+                    cover: tilewright_scene::QuadCover::NONE,
                 }),
                 ..*plain.unwrap()
             }

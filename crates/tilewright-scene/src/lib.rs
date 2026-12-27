@@ -11,6 +11,7 @@
 //! [`SpriteSheet`] numbers the frames of a regular grid.
 
 mod bloom;
+mod cover;
 mod grade;
 mod light;
 mod overlay;
@@ -22,6 +23,11 @@ mod vignette;
 mod water;
 
 pub use bloom::{Bloom, MAXIMUM_BLOOM_RADIUS};
+pub use cover::{
+    COVER_AREAS, COVER_CELL_STEPS, COVER_CLOSED, CoverAmount, CoverJoints, CoverKind, CoverLand,
+    CoverLook, CoverTile, CoverWay, MAXIMUM_COVER_CELL, MAXIMUM_COVER_CORNER, MAXIMUM_COVER_KINDS,
+    MAXIMUM_COVER_LAYERS, MAXIMUM_COVER_TILES, QuadCover, SceneCover,
+};
 pub use grade::Grade;
 pub use light::{
     LIGHT_SQUARE, LIGHT_STEPS, LightField, LightSquare, MAXIMUM_LIGHT_LEVELS,
@@ -53,9 +59,9 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// Version 5 added spots, version 6 an optional [`Bloom`], version 7 water,
 /// version 8 an optional [`Grade`], version 9 [`Reveal`], version 10 an
 /// optional [`Vignette`], version 11 [`Particle`]s, version 12
-/// [`QuadRelief`], version 13 [`EdgeLine`] and [`Reveal::Aside`], and version 14
-/// an optional [`SolidScene`].
-pub const SCENE_BUNDLE_VERSION: u32 = 14;
+/// [`QuadRelief`], version 13 [`EdgeLine`] and [`Reveal::Aside`], version 14 an
+/// optional [`SolidScene`], and version 16 an optional [`SceneCover`].
+pub const SCENE_BUNDLE_VERSION: u32 = 16;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -436,6 +442,7 @@ pub struct SceneBundle {
     light: Option<Arc<LightField>>,
     reliefs: Vec<QuadRelief>,
     lines: Vec<EdgeLine>,
+    cover: Option<Arc<SceneCover>>,
     bloom: Option<Bloom>,
     grade: Option<Grade>,
     vignette: Option<Vignette>,
@@ -538,8 +545,8 @@ impl SceneBundle {
     ///
     /// # Errors
     /// As [`SceneBundle::from_lit_quads`], [`Error::InvalidValue`] for a
-    /// relief or line that is not valid, used or not, or a quad that names one
-    /// its list does not have, [`Error::LimitExceeded`] for more reliefs or
+    /// relief, line or cover that is not valid, used or not, or a quad that names
+    /// one the scene does not have, [`Error::LimitExceeded`] for more reliefs or
     /// lines than [`SceneLimits::maximum_quads`], and [`Error::TooManyLines`]
     /// for more than [`MAXIMUM_SCENE_LINES`] lines.
     pub fn from_tables(
@@ -555,6 +562,7 @@ impl SceneBundle {
             light,
             reliefs,
             lines,
+            cover,
         } = tables;
         if revision == 0
             || viewport.width == 0
@@ -578,6 +586,9 @@ impl SceneBundle {
             .iter()
             .all(|relief| relief.valid(limits.maximum_dimension))
             || !lines.iter().all(EdgeLine::valid)
+            || cover
+                .as_ref()
+                .is_some_and(|cover| !cover.valid(light.as_deref()))
         {
             return Err(Error::InvalidValue);
         }
@@ -596,7 +607,12 @@ impl SceneBundle {
             if quad.relief.is_some() && bent.is_none() || quad.line.is_some() && line.is_none() {
                 return Err(Error::InvalidValue);
             }
-            validate_quad(quad, light.as_deref(), limits.maximum_dimension)?;
+            validate_quad(
+                quad,
+                light.as_deref(),
+                cover.as_deref(),
+                limits.maximum_dimension,
+            )?;
             samples = samples.saturating_add(raster_samples(quad, line, viewport));
             let texture = quad.texture();
             if last != Some(texture) {
@@ -643,6 +659,7 @@ impl SceneBundle {
             light,
             reliefs,
             lines,
+            cover,
             bloom: None,
             grade: None,
             vignette: None,
@@ -718,6 +735,12 @@ impl SceneBundle {
         self.light.as_ref()
     }
 
+    /// What lies on the surfaces of the scene's world.
+    #[must_use]
+    pub const fn cover(&self) -> Option<&Arc<SceneCover>> {
+        self.cover.as_ref()
+    }
+
     /// The bloom over the scene's world.
     #[must_use]
     pub const fn bloom(&self) -> Option<Bloom> {
@@ -790,6 +813,7 @@ impl std::error::Error for Error {}
 fn validate_quad(
     quad: &Quad,
     light: Option<&LightField>,
+    cover: Option<&SceneCover>,
     maximum_dimension: u32,
 ) -> Result<(), Error> {
     let maximum = maximum_dimension as f32;
@@ -816,7 +840,15 @@ fn validate_quad(
     });
     let light_ok = quad
         .light
-        .is_none_or(|quad| light.is_some_and(|field| quad.fits(field)));
+        .is_none_or(|quad| light.is_some_and(|field| quad.fits(field)) && quad.cover_fits(cover));
+    let covered = quad
+        .light
+        .is_some_and(|light| light.cover != QuadCover::NONE);
+    let cover_ok = !covered
+        || (quad.water.is_none()
+            && !quad.spot
+            && quad.line.is_none()
+            && quad.layer != Layer::Interface);
     // A frame must fit the largest texture any renderer accepts; renderers
     // check it against the decoded texture itself.
     let frame_ok = quad
@@ -844,6 +876,7 @@ fn validate_quad(
         || !reveal_ok(quad)
         || !line_ok(quad)
         || !light_ok
+        || !cover_ok
         || !frame_ok
     {
         return Err(Error::InvalidValue);

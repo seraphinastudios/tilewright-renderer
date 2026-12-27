@@ -1,0 +1,579 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! What lies on ground, roofs and wall tops, such as snow, ash or sand.
+
+use crate::{Error, LightField, MAXIMUM_LIGHT_LEVELS, QuadLight};
+use std::sync::Arc;
+
+/// Areas a scene tells apart, each with an amount of its own.
+pub const COVER_AREAS: usize = 8;
+
+/// Most kinds of surface a scene may have.
+pub const MAXIMUM_COVER_KINDS: usize = 15;
+
+/// Most layers [`CoverLand`] may have: two for each level of light, but as many
+/// as a [`QuadCover`] can name.
+pub const MAXIMUM_COVER_LAYERS: u32 = MAXIMUM_LIGHT_LEVELS * 2;
+
+/// Most tiles of [`CoverLand`], over all its layers.
+pub const MAXIMUM_COVER_TILES: usize = 1 << 20;
+
+/// What the three shares of a [`CoverKind`] add up to. A surface that holds all
+/// that falls on it is closed as soon as more than this lies there, of 255.
+pub const COVER_CLOSED: u8 = 178;
+
+/// Steps a pixel has in [`SceneCover::cell`].
+pub const COVER_CELL_STEPS: u32 = 256;
+
+/// The largest [`SceneCover::cell`]: 64 pixels.
+pub const MAXIMUM_COVER_CELL: u32 = 64 * COVER_CELL_STEPS;
+
+/// The farthest [`SceneCover::corner`] may lie from 0 along each axis.
+pub const MAXIMUM_COVER_CORNER: i32 = 1 << 22;
+
+/// What lies on the scene's surfaces: how much, where, and what it looks like.
+///
+/// Amounts, shares and tones are whole numbers, and nothing here knows a clock.
+/// A scene says how much lies now, and the same scene always looks the same.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneCover {
+    /// Where it lies. More of it needs only other [`Self::amounts`], so scenes
+    /// can share the land.
+    pub land: Arc<CoverLand>,
+    /// How much lies in each area.
+    pub amounts: [CoverAmount; COVER_AREAS],
+    /// The kinds of surface that [`QuadCover::kind`] names by their place, at
+    /// most [`MAXIMUM_COVER_KINDS`].
+    pub kinds: Vec<CoverKind>,
+    pub look: CoverLook,
+    /// The world's whole pixel in the viewport's top left corner, at most
+    /// [`MAXIMUM_COVER_CORNER`] from 0. The pattern lies fast on the world if
+    /// this moves as the art does, so the camera must stand on whole pixels.
+    pub corner: [i32; 2],
+    /// The side of the squares that are covered as one, in
+    /// [`COVER_CELL_STEPS`] of a pixel: the size of an art pixel looks best. At
+    /// least one pixel and at most [`MAXIMUM_COVER_CELL`].
+    ///
+    /// The pattern repeats after 512 squares. That is twice as many whole pixels
+    /// as this number, so a corner may leave out any multiple of them.
+    pub cell: u32,
+}
+
+/// How much lies in an area, from 0 to 255: less in the open, more where it
+/// gathers, as [`CoverTile::place`] says. Raising both lets it close from there
+/// towards the open.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CoverAmount {
+    /// Where the place is 0.
+    pub least: u8,
+    /// Where the place is 255.
+    pub most: u8,
+}
+
+/// The colours of what lies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CoverLook {
+    /// Where little lies over the ground, such as at the edges of what lies.
+    pub rim: [u8; 3],
+    /// Everywhere else.
+    pub body: [u8; 3],
+    /// Where much lies.
+    pub deep: [u8; 3],
+    /// What [`Self::body`] turns into where it is trodden, as
+    /// [`CoverKind::trodden`] says. The other two change as much.
+    pub pressed: [u8; 3],
+}
+
+impl Default for CoverLook {
+    /// Snow.
+    fn default() -> Self {
+        Self {
+            rim: [198, 207, 219],
+            body: [211, 218, 228],
+            deep: [220, 226, 235],
+            pressed: [176, 176, 178],
+        }
+    }
+}
+
+/// How a kind of surface is covered.
+///
+/// Each point of a surface has a threshold, the sum of three parts: soft
+/// patches, the joints of the art, and a fine grain. What lies covers the point
+/// if there is more of it. The shares say how much each part counts, and must
+/// add up to [`COVER_CLOSED`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CoverKind {
+    /// How much of what lies stays on it: 255 for all. With less it is covered
+    /// later and never as thick. Below 179 it never closes.
+    pub holds: u8,
+    /// What fills first.
+    pub joints: CoverJoints,
+    pub patch_share: u8,
+    /// 0 with [`CoverJoints::None`].
+    pub joint_share: u8,
+    pub grain_share: u8,
+    /// How much must lie over a point's threshold before it loses the
+    /// [`CoverLook::rim`], which makes edges look soft. 0 has none.
+    pub soft: u8,
+    /// How trodden what lies there is: 0 for not at all, 255 for the colour
+    /// [`CoverLook::pressed`].
+    pub trodden: u8,
+}
+
+/// What a surface's art says about where cover lies first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoverJoints {
+    /// Nothing, for sand and other art without joints.
+    None,
+    /// The darker a texel, the sooner it is covered.
+    Dark,
+    /// The dark rows that run across the art, such as those between rows of roof
+    /// tiles, but not the short lines between the tiles of a row.
+    Rows,
+}
+
+/// How much lies where: layers of tiles, as large as the scene's
+/// [`LightField`] and from the same first corner.
+///
+/// Two surfaces over one tile, such as a floor and the deck or roof above it,
+/// need two layers.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoverLand {
+    size: [u32; 2],
+    layers: u32,
+    tiles: Vec<CoverTile>,
+}
+
+/// Each corner's number blends across the tile. Corners run from the tile's
+/// first one along x: (x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1).
+/// Neighbours only meet if they give their common corners the same numbers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CoverTile {
+    /// The two areas whose amounts mix here, below [`COVER_AREAS`].
+    pub areas: [u8; 2],
+    /// The second one's part at each corner, from 0 to 255.
+    pub second: [u8; 4],
+    /// Where each corner lies between the least amount of its areas, at 0, and
+    /// the most, at 255: beside walls more gathers than amid a street.
+    pub place: [u8; 4],
+    /// How far each corner lies under open sky, from 0 to 255.
+    pub open: [u8; 4],
+}
+
+impl CoverLand {
+    /// Layers of `width` × `height` tiles, row by row.
+    ///
+    /// # Errors
+    /// Returns [`Error::LimitExceeded`] past [`MAXIMUM_COVER_LAYERS`] or
+    /// [`MAXIMUM_COVER_TILES`], and [`Error::InvalidValue`] for an empty size, a
+    /// number of tiles that does not match it or an area that does not exist.
+    pub fn new(width: u32, height: u32, layers: u32, tiles: Vec<CoverTile>) -> Result<Self, Error> {
+        if width == 0 || height == 0 || layers == 0 {
+            return Err(Error::InvalidValue);
+        }
+        let count = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|count| count.checked_mul(u64::from(layers)))
+            .and_then(|count| usize::try_from(count).ok())
+            .filter(|count| layers <= MAXIMUM_COVER_LAYERS && *count <= MAXIMUM_COVER_TILES)
+            .ok_or(Error::LimitExceeded)?;
+        let area = |tile: &CoverTile| {
+            tile.areas
+                .iter()
+                .all(|area| usize::from(*area) < COVER_AREAS)
+        };
+        if tiles.len() != count || !tiles.iter().all(area) {
+            return Err(Error::InvalidValue);
+        }
+        Ok(Self {
+            size: [width, height],
+            layers,
+            tiles,
+        })
+    }
+
+    /// Tiles along x and y.
+    #[must_use]
+    pub const fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    #[must_use]
+    pub const fn layers(&self) -> u32 {
+        self.layers
+    }
+
+    /// All tiles: each layer's, row by row.
+    #[must_use]
+    pub fn tiles(&self) -> &[CoverTile] {
+        &self.tiles
+    }
+
+    /// One tile; one of no area's for a place past the last.
+    #[must_use]
+    pub fn tile(&self, layer: u32, [x, y]: [u32; 2]) -> CoverTile {
+        let [width, height] = self.size.map(|side| side as usize);
+        if layer >= self.layers || x >= self.size[0] || y >= self.size[1] {
+            return CoverTile::default();
+        }
+        self.tiles[(layer as usize * height + y as usize) * width + x as usize]
+    }
+}
+
+impl SceneCover {
+    /// `light` is the scene's.
+    pub(crate) fn valid(&self, light: Option<&LightField>) -> bool {
+        let kind = |kind: &CoverKind| {
+            let shares = [kind.patch_share, kind.joint_share, kind.grain_share];
+            shares.into_iter().map(u32::from).sum::<u32>() == u32::from(COVER_CLOSED)
+                && (kind.joints != CoverJoints::None || kind.joint_share == 0)
+        };
+        light.is_some_and(|field| field.size() == self.land.size)
+            && self.kinds.len() <= MAXIMUM_COVER_KINDS
+            && self.kinds.iter().all(kind)
+            && (COVER_CELL_STEPS..=MAXIMUM_COVER_CELL).contains(&self.cell)
+            && self
+                .corner
+                .iter()
+                .all(|at| at.unsigned_abs() <= MAXIMUM_COVER_CORNER.unsigned_abs())
+    }
+
+    /// The kind and the layer that a quad's light names, if it names any.
+    #[must_use]
+    pub fn kind_of(&self, light: &QuadLight) -> Option<&CoverKind> {
+        self.kinds.get(usize::from(light.cover.kind()?))
+    }
+}
+
+/// Which way the patches of what lies run on a quad.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum CoverWay {
+    /// As wide as high, for a view from straight above.
+    #[default]
+    Round,
+    /// Twice as wide as high, for the ground of an isometric view.
+    Flat,
+    /// Along lines that rise 1 to the right for each 2, for slopes there that
+    /// face the lower right.
+    Rising,
+    /// Along lines that fall 1 to the right for each 2, for slopes there that
+    /// face the lower left.
+    Falling,
+}
+
+/// What can lie on a quad that takes light. It is part of [`QuadLight`], whose
+/// tiles say where the quad lies.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct QuadCover {
+    layer: u8,
+    /// Bits 0 to 3: the kind and 1, or 0 for no cover. Bits 4 and 5: the way.
+    /// Bits 6 and 7: whether its own tile is the one before along x and y.
+    packed: u8,
+}
+
+impl QuadCover {
+    /// A quad on which nothing can lie, such as the front of a wall.
+    pub const NONE: Self = Self {
+        layer: 0,
+        packed: 0,
+    };
+
+    /// A quad of a kind of surface, by its place in [`SceneCover::kinds`], that
+    /// reads a layer of [`SceneCover::land`]. `None` from
+    /// [`MAXIMUM_COVER_KINDS`] on.
+    #[must_use]
+    pub const fn new(kind: u8, layer: u8, way: CoverWay) -> Option<Self> {
+        if kind as usize >= MAXIMUM_COVER_KINDS {
+            return None;
+        }
+        Some(Self {
+            layer,
+            packed: (kind + 1) | (way as u8) << 4,
+        })
+    }
+
+    /// The same for a quad that lies on the tile before
+    /// [`QuadLight::tiles`], along x or y or both: the top of a wall takes the
+    /// light in front of it, but what lies there is its own tile's.
+    #[must_use]
+    pub const fn behind(self, [x, y]: [bool; 2]) -> Self {
+        Self {
+            packed: self.packed & 0x3f | (x as u8) << 6 | (y as u8) << 7,
+            ..self
+        }
+    }
+
+    /// Its place in [`SceneCover::kinds`], or `None` if nothing can lie here.
+    #[must_use]
+    pub const fn kind(self) -> Option<u8> {
+        (self.packed & 15).checked_sub(1)
+    }
+
+    #[must_use]
+    pub const fn layer(self) -> u8 {
+        self.layer
+    }
+
+    #[must_use]
+    pub const fn way(self) -> CoverWay {
+        match self.packed >> 4 & 3 {
+            0 => CoverWay::Round,
+            1 => CoverWay::Flat,
+            2 => CoverWay::Rising,
+            _ => CoverWay::Falling,
+        }
+    }
+
+    /// How many tiles before [`QuadLight::tiles`] it lies along x and y.
+    #[must_use]
+    pub fn back(self) -> [u16; 2] {
+        [self.packed >> 6 & 1, self.packed >> 7].map(u16::from)
+    }
+}
+
+impl QuadLight {
+    /// Whether the quad's cover is one that `cover` has.
+    pub(crate) fn cover_fits(&self, cover: Option<&SceneCover>) -> bool {
+        let quad = self.cover;
+        quad.kind().is_none()
+            || cover.is_some_and(|cover| {
+                cover.kind_of(self).is_some()
+                    && u32::from(quad.layer()) < cover.land.layers
+                    && quad.back()[0] <= self.tiles[0]
+                    && quad.back()[1] <= self.tiles[1]
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Digest256, EdgeLine, Glow, Layer, LinePlace, Quad, QuadWater, ResourceId, Reveal, Sampling,
+        SceneBundle, SceneLimits, SceneTables, SemanticId, Sprite, Viewport,
+    };
+
+    const SAND: CoverKind = CoverKind {
+        holds: 255,
+        joints: CoverJoints::None,
+        patch_share: 100,
+        joint_share: 0,
+        grain_share: 78,
+        soft: 0,
+        trodden: 0,
+    };
+
+    fn land(width: u32, layers: u32) -> CoverLand {
+        let tiles = vec![CoverTile::default(); (width * 2 * layers) as usize];
+        CoverLand::new(width, 2, layers, tiles).unwrap()
+    }
+
+    fn cover() -> SceneCover {
+        SceneCover {
+            land: Arc::new(land(3, 2)),
+            amounts: [CoverAmount::default(); COVER_AREAS],
+            kinds: vec![SAND; 2],
+            look: CoverLook::default(),
+            corner: [0; 2],
+            cell: COVER_CELL_STEPS,
+        }
+    }
+
+    fn quad(cover: QuadCover) -> Quad {
+        Quad {
+            light: Some(QuadLight {
+                level: 0,
+                tiles: [1, 1, 2, 2],
+                at: [[1.0, 1.0, 0.0]; 4],
+                cover,
+            }),
+            pickable: false,
+            ..Quad::from(Sprite {
+                semantic_id: SemanticId(1),
+                resource_id: ResourceId(1),
+                resource_revision: 1,
+                resource_digest: Digest256([1; 32]),
+                frame: None,
+                x: 0.0,
+                y: 0.0,
+                width: 4.0,
+                height: 4.0,
+                depth: 0,
+                painter_order: 0,
+                color: [1.0; 4],
+                sampling: Sampling::Nearest,
+                layer: Layer::World,
+            })
+        }
+    }
+
+    fn scene(cover: Option<SceneCover>, quad: Quad) -> Result<SceneBundle, Error> {
+        let viewport = Viewport {
+            width: 4,
+            height: 4,
+            scale_milli: 1_000,
+        };
+        let light = LightField::new(3, 2, 1, 2, vec![[0; 4]; 48])?;
+        let tables = SceneTables {
+            light: Some(Arc::new(light)),
+            cover: cover.map(Arc::new),
+            lines: vec![EdgeLine {
+                color: [1.0; 4],
+                inner: [0.0; 4],
+                step_uv: [0.1; 2],
+                light: 0.0,
+            }],
+            ..SceneTables::default()
+        };
+        let limits = SceneLimits::default();
+        SceneBundle::from_tables(1, 0, viewport, [0.0; 4], tables, [quad], limits)
+    }
+
+    #[test]
+    fn a_quads_cover_says_what_it_was_made_of() {
+        assert_eq!(std::mem::size_of::<QuadCover>(), 2);
+        assert_eq!(std::mem::size_of::<QuadLight>(), 60);
+        let none = QuadCover::NONE;
+        assert_eq!((none.kind(), QuadCover::default()), (None, none));
+        assert_eq!(QuadCover::new(15, 0, CoverWay::Flat), None);
+        for kind in 0..15 {
+            for way in [
+                CoverWay::Round,
+                CoverWay::Flat,
+                CoverWay::Rising,
+                CoverWay::Falling,
+            ] {
+                for back in [[false, false], [true, false], [false, true], [true, true]] {
+                    let layer = kind * 17;
+                    let quad = QuadCover::new(kind, layer, way).unwrap().behind(back);
+                    assert_eq!((quad.kind(), quad.layer()), (Some(kind), layer));
+                    assert_eq!((quad.way(), quad.back()), (way, back.map(u16::from)));
+                    assert_eq!(quad.behind([false; 2]).back(), [0; 2]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cover_is_checked() {
+        let named = |kind, layer| quad(QuadCover::new(kind, layer, CoverWay::Round).unwrap());
+        let good = scene(Some(cover()), named(1, 1)).unwrap();
+        assert_eq!(good.version(), 16);
+        assert_eq!(**good.cover().unwrap(), cover());
+        let check = |cover, quad| assert_eq!(scene(cover, quad).err(), Some(Error::InvalidValue));
+        // Kinds, layers and tiles that are not there, or no cover at all.
+        check(Some(cover()), named(2, 0));
+        check(Some(cover()), named(0, 2));
+        check(None, named(0, 0));
+        let edge = |x, back| {
+            let mut quad = quad(QuadCover::new(0, 0, CoverWay::Flat).unwrap().behind(back));
+            quad.light.as_mut().unwrap().tiles = [x, 0, x + 1, 1];
+            quad
+        };
+        assert!(scene(Some(cover()), edge(1, [true, false])).is_ok());
+        check(Some(cover()), edge(0, [true, false]));
+        check(Some(cover()), edge(1, [false, true]));
+        // Values outside their ranges, whether a quad uses them or not.
+        let kinds = |change: fn(&mut CoverKind)| {
+            let mut kind = SAND;
+            change(&mut kind);
+            vec![SAND, kind]
+        };
+        for change in [
+            (|cover| cover.land = Arc::new(land(2, 2))) as fn(&mut SceneCover),
+            |cover| cover.kinds = vec![SAND; 16],
+            |cover| cover.cell = 255,
+            |cover| cover.cell = 16_385,
+            |cover| cover.corner = [0, 4_194_305],
+            |cover| cover.corner = [i32::MIN, 0],
+        ] {
+            let mut bad = cover();
+            change(&mut bad);
+            check(Some(bad), quad(QuadCover::NONE));
+        }
+        for bad in [
+            kinds(|kind| kind.patch_share = 101),
+            kinds(|kind| kind.grain_share = 77),
+            kinds(|kind| (kind.patch_share, kind.joint_share) = (90, 10)),
+        ] {
+            let bad = SceneCover {
+                kinds: bad,
+                ..cover()
+            };
+            check(Some(bad), quad(QuadCover::NONE));
+        }
+        let rows = kinds(|kind| {
+            (kind.patch_share, kind.joint_share) = (90, 10);
+            kind.joints = CoverJoints::Rows;
+        });
+        let rows = SceneCover {
+            kinds: rows,
+            ..cover()
+        };
+        assert!(scene(Some(rows), quad(QuadCover::NONE)).is_ok());
+    }
+
+    #[test]
+    fn only_art_of_the_world_is_covered() {
+        let glow = Glow {
+            color: [1.0; 4],
+            radius_uv: [0.0; 2],
+        };
+        let water = QuadWater {
+            at: [[0.0; 2]; 4],
+            time: 0.0,
+            ripple: 0.0,
+            glint: 0.0,
+        };
+        for change in [
+            Box::new(|quad: &mut Quad| quad.spot = true) as Box<dyn Fn(&mut Quad)>,
+            Box::new(|quad| quad.layer = Layer::Interface),
+            Box::new(move |quad| quad.water = Some(water)),
+            Box::new(|quad| {
+                quad.reveal = Reveal::Copy;
+                quad.line = LinePlace::new(0);
+            }),
+        ] {
+            for (kind, fits) in [(None, true), (QuadCover::new(0, 0, CoverWay::Flat), false)] {
+                let mut quad = quad(kind.unwrap_or(QuadCover::NONE));
+                change(&mut quad);
+                assert_eq!(scene(Some(cover()), quad).is_ok(), fits, "{quad:?}");
+            }
+        }
+        let mut halo = quad(QuadCover::NONE);
+        halo.glow = Some(glow);
+        // Halos take no light, so they have no place for cover.
+        assert!(scene(Some(cover()), halo).is_err());
+    }
+
+    #[test]
+    fn land_is_checked() {
+        let tile = CoverTile {
+            areas: [7, 0],
+            ..CoverTile::default()
+        };
+        let mut tiles = vec![CoverTile::default(); 12];
+        tiles[2 * 3 + 5] = tile;
+        let land = CoverLand::new(3, 2, 2, tiles.clone()).unwrap();
+        assert_eq!((land.size(), land.layers()), ([3, 2], 2));
+        assert_eq!((land.tile(1, [2, 1]), land.tiles()), (tile, &*tiles));
+        assert_eq!(land.tile(0, [2, 1]), CoverTile::default());
+        for (layer, at) in [(2, [0, 0]), (0, [3, 0]), (0, [0, 2])] {
+            assert_eq!(land.tile(layer, at), CoverTile::default());
+        }
+        let make = |width, height, layers, tiles| CoverLand::new(width, height, layers, tiles);
+        assert_eq!(make(3, 2, 1, tiles.clone()), Err(Error::InvalidValue));
+        assert_eq!(make(0, 2, 1, vec![]), Err(Error::InvalidValue));
+        assert_eq!(make(1, 1, 257, vec![]), Err(Error::LimitExceeded));
+        assert_eq!(make(1_024, 1_025, 1, vec![]), Err(Error::LimitExceeded));
+        assert_eq!(
+            make(u32::MAX, u32::MAX, 2, vec![]),
+            Err(Error::LimitExceeded)
+        );
+        tiles[0].areas[1] = 8;
+        assert_eq!(make(3, 2, 2, tiles), Err(Error::InvalidValue));
+    }
+}
