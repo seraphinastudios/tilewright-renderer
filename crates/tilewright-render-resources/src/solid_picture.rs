@@ -27,7 +27,9 @@ const SAMPLES: [f64; 4] = [-0.375, -0.125, 0.125, 0.375];
 /// The part of a picture that a pixel covers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot {
-    /// Its longer side, in texels.
+    /// The way along its longer side, in texels, and how far the samples of a calm
+    /// pixel reach: as far as the spot is longer than wide, which is nowhere for a
+    /// round one. A sample is as wide as the spot already.
     pub long: [f64; 2],
     /// How long that side is.
     pub length: f64,
@@ -38,8 +40,8 @@ pub struct Spot {
 impl Spot {
     /// The spot of a pixel for which the place in the picture changes by `right`
     /// texels from one pixel to the next and by `down` texels from one row to the
-    /// next. Its longer side is the true one, which turns with the surface and
-    /// never jumps.
+    /// next. Its longer side is the true one, which turns with the surface. A round
+    /// spot has none, and `long` gets short before it could jump.
     #[must_use]
     pub fn new(right: [f64; 2], down: [f64; 2]) -> Self {
         let across = right[0] * right[0] + down[0] * down[0];
@@ -55,10 +57,12 @@ impl Spot {
             [both, apart - half]
         };
         let size = (way[0] * way[0] + way[1] * way[1]).sqrt();
+        // Twice `apart` is the square of the length less that of the width.
+        let reach = (2.0 * apart).sqrt();
         let long = if size > 0.0 {
-            way.map(|part| part / size * length)
+            way.map(|part| part / size * reach)
         } else {
-            [length, 0.0]
+            [0.0; 2]
         };
         let area = (right[0] * down[1] - right[1] * down[0]).abs();
         let width = if length > 0.0 { area / length } else { 0.0 };
@@ -186,6 +190,14 @@ impl SolidPicture {
             f64::from(self.sizes[0].width),
             f64::from(self.sizes[0].height),
         ]
+    }
+
+    /// Its sizes, the whole picture first: width, height and texels, row by row. They
+    /// are the levels of a texture on a graphics card.
+    pub fn sizes(&self) -> impl ExactSizeIterator<Item = (u32, u32, &[[u8; 4]])> {
+        self.sizes
+            .iter()
+            .map(|size| (size.width, size.height, size.texels.as_slice()))
     }
 
     /// The bytes that all of its sizes take.

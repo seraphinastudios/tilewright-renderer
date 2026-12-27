@@ -1,0 +1,658 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+use super::{Frame, Instance, POINT_BYTES, SolidPasses, new_frame, shelf::Shelf};
+use crate::WgpuRenderer;
+use bytemuck::bytes_of;
+use std::{borrow::Cow, sync::Arc};
+use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
+use tilewright_render_resources::{MIDDLE_DEPTH, ResourceProvider, SolidView, turn_steps};
+use tilewright_render_testkit::{
+    ReferenceRenderer, SolidCase, SolidCases, SolidDifference, SolidStreet,
+    graded_bloom_world_scene, offscreen_target, seen_from, solid_scene, solid_world,
+    solid_world_provider, synthetic_scene, world_provider,
+};
+use tilewright_scene::{
+    Bloom, Grade, Layer, MAXIMUM_SCALE, MAXIMUM_TILT, Quad, SceneBundle, SceneLimits, SemanticId,
+    SolidCamera, SolidReading, SolidScene, SolidThing, Vignette,
+};
+
+const SIZE: [u32; 2] = [240, 160];
+
+/// The card and the reference side by side.
+struct Beside {
+    card: WgpuRenderer,
+    reference: ReferenceRenderer,
+}
+
+impl Beside {
+    /// `None` without a card.
+    fn new() -> Option<Self> {
+        let target = offscreen_target(SIZE[0], SIZE[1]);
+        let Ok(card) = WgpuRenderer::new(target) else {
+            eprintln!("skipping solid worlds: no supported adapter");
+            return None;
+        };
+        eprintln!("{:?}", card.adapter());
+        Some(Self {
+            card,
+            reference: ReferenceRenderer::new(target).unwrap(),
+        })
+    }
+
+    fn draw(
+        &mut self,
+        scene: &SceneBundle,
+        resources: Arc<impl ResourceProvider + 'static>,
+    ) -> [Result<FrameOutput, Error>; 2] {
+        let request = RenderRequest { scene, resources };
+        [
+            self.reference.render(request.clone()),
+            self.card.render(request),
+        ]
+    }
+
+    fn compare(
+        &mut self,
+        scene: &SceneBundle,
+        resources: Arc<impl ResourceProvider + 'static>,
+    ) -> SolidDifference {
+        let [truth, shown] = self.draw(scene, resources).map(Result::unwrap);
+        let mut found = SolidDifference::default();
+        found.add(&truth, &shown);
+        found
+    }
+}
+
+fn alone(solid: SolidScene) -> SceneBundle {
+    solid_scene(solid, SIZE[0], SIZE[1]).unwrap()
+}
+
+#[test]
+fn a_solid_world_is_that_of_the_reference() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let resources = solid_world_provider().unwrap();
+    for (name, calm, softness) in [("crisp", 0, 0), ("between", 128, 100), ("calm", 256, 0)] {
+        let mut all = SolidDifference::default();
+        for number in 0..200 {
+            let mut solid = seen_from(solid_world().unwrap(), number);
+            solid.reading = SolidReading { calm, softness };
+            all.join(&beside.compare(&alone(solid), resources.clone()));
+        }
+        eprintln!("{name}: {all}");
+        assert!(all.is_near() && all.tied == 0, "{name}: {all}");
+    }
+}
+
+#[test]
+fn scenes_made_by_chance_are_those_of_the_reference() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let street = SolidStreet::new().unwrap();
+    let mut all = SolidDifference::default();
+    for seed in 0..300 {
+        let found = beside.compare(&alone(street.by_chance(seed)), street.provider());
+        assert!(found.worst <= 2.0 && found.foreign == 0, "{seed}: {found}");
+        all.join(&found);
+    }
+    eprintln!("by chance: {all}");
+    assert!(all.is_near(), "{all}");
+}
+
+#[test]
+fn who_stands_before_whom_is_as_in_the_reference() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    for pictures in [true, false] {
+        let mut cases = SolidCases::new();
+        for case in SolidCase::all() {
+            let solid = cases.scene(&case, pictures).unwrap();
+            let mut all = SolidDifference::default();
+            for number in 0..64 {
+                let scene = alone(seen_from(solid.clone(), number));
+                all.join(&beside.compare(&scene, cases.provider()));
+            }
+            let what = format!("{}, pictures {pictures}: {all}", case.name);
+            eprintln!("{what}");
+            assert!(all.is_near() && all.tied == 0, "{what}");
+        }
+    }
+}
+
+/// Draws a dot for each point of each thing, whose value is what `corner` gives.
+const CORNERS: &str = "
+struct Dot {
+  @builtin(position) at: vec4<f32>,
+  @location(0) @interpolate(flat, either) corner: vec4<i32>,
+}
+
+@vertex
+fn vertex_dot(
+  @location(2) stands: vec3<i32>,
+  @location(3) turn: vec2<i32>,
+  @builtin(vertex_index) number: u32,
+  @builtin(instance_index) row: u32,
+) -> Dot {
+  let at = (vec2(f32(number), f32(row)) + 0.5) / 128.0 - 1.0;
+  let own = vec3<i32>(point_of(number).xyz);
+  return Dot(vec4(at.x, -at.y, 0.5, 1.0), corner(Thing(stands, turn), own));
+}
+
+@fragment
+fn fragment_dot(in: Dot) -> @location(0) vec4<i32> {
+  return in.corner;
+}
+";
+
+/// Points in one row and things in one picture.
+const DOTS: u32 = 256;
+
+#[allow(clippy::too_many_lines)] // One pipeline, from its shader to its picture.
+fn corners_of(
+    card: &WgpuRenderer,
+    passes: &SolidPasses,
+    frame: &Frame,
+    instances: &[Instance],
+) -> Vec<[i32; 4]> {
+    let source = include_str!("../solid.wgsl").to_owned() + CORNERS;
+    let shader = card
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(Cow::Owned(source)),
+        });
+    let format = wgpu::TextureFormat::Rgba32Sint;
+    let pipeline = card
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&passes.layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex_dot"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Instance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &Instance::ATTRIBUTES,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::PointList,
+                ..wgpu::PrimitiveState::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment_dot"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+    card.queue.write_buffer(&passes.view, 0, bytes_of(frame));
+    let buffer = |size, usage| {
+        card.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let sent = bytemuck::cast_slice(instances);
+    let vertices = buffer(
+        sent.len() as u64,
+        wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+    );
+    card.queue.write_buffer(&vertices, 0, sent);
+    let size = wgpu::Extent3d {
+        width: DOTS,
+        height: DOTS,
+        depth_or_array_layers: 1,
+    };
+    let target = super::create_target(&card.device, size, format, wgpu::TextureUsages::COPY_SRC);
+    let row = DOTS * 16;
+    let found = buffer(
+        u64::from(row * DOTS),
+        wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+    );
+    let mut encoder = card
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..wgpu::RenderPassDescriptor::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &passes.binding, &[]);
+        pass.set_bind_group(1, &passes.blank, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.draw(0..DOTS, 0..u32::try_from(instances.len()).unwrap());
+    }
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &found,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        size,
+    );
+    card.queue.submit([encoder.finish()]);
+    found
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, Result::unwrap);
+    card.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    let mapped = found.slice(..).get_mapped_range().unwrap();
+    let corners = bytemuck::pod_collect_to_vec::<u8, [i32; 4]>(&mapped);
+    drop(mapped);
+    corners
+}
+
+#[test]
+fn corners_are_those_of_the_reference_bit_by_bit() {
+    let Ok(card) = WgpuRenderer::new(offscreen_target(16, 16)) else {
+        eprintln!("skipping corners: no supported adapter");
+        return;
+    };
+    eprintln!("{:?}", card.adapter());
+    let passes = SolidPasses::new(&card.device);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut any = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        #[allow(clippy::cast_possible_truncation)]
+        let low = (state >> 16) as u32;
+        low
+    };
+    // From near to as far as a number can be, on both sides.
+    let mut spread = |most: u32| {
+        let value = any() >> (any() % 31).max(32 - most);
+        let value = i32::try_from(value).unwrap_or(i32::MAX);
+        if any() % 2 == 0 { value } else { -value }
+    };
+    let mut points: Vec<[i32; 3]> = (0..DOTS - 4)
+        .map(|_| [0; 3].map(|_: i32| spread(22)))
+        .collect();
+    // The largest that a posed point can be, and the smallest.
+    let most = 1 << 22;
+    points.extend([[most; 3], [-most; 3], [most, -most, most], [0; 3]]);
+    let packed: Vec<_> = points
+        .iter()
+        .map(|own| super::packed_point((*own, [0.0, 127.0, 0.0])))
+        .collect();
+    passes.write_points(&card.queue, 0, &packed);
+    let (mut same, mut left_out) = (0_u64, 0);
+    for round in 0..24_i32 {
+        let camera = SolidCamera {
+            middle: [0; 3].map(|_: i32| spread(31)),
+            turn: u16::try_from(spread(16).unsigned_abs()).unwrap(),
+            tilt: match round % 4 {
+                0 => 0,
+                1 => MAXIMUM_TILT,
+                _ => u16::try_from(spread(16).unsigned_abs()).unwrap() % MAXIMUM_TILT,
+            },
+            scale: match round % 3 {
+                0 => MAXIMUM_SCALE,
+                _ => (spread(31).unsigned_abs() % MAXIMUM_SCALE).max(1),
+            },
+        };
+        let size = [[1, 1], [1_920, 1_080], [8_191, 4_097]][usize::try_from(round % 3).unwrap()];
+        let view = SolidView::new(&camera, size[0], size[1]);
+        let solid = SolidScene {
+            camera,
+            ..solid_world().unwrap()
+        };
+        let things: Vec<_> = (0..DOTS)
+            .map(|number| {
+                let around = |axis: usize| camera.middle[axis];
+                let place = [0, 1, 2].map(|axis| {
+                    // Near the camera or anywhere.
+                    let far = if number % 4 == 0 { 31 } else { 18 };
+                    around(axis).saturating_add(spread(far))
+                });
+                (place, u16::try_from(spread(16).unsigned_abs()).unwrap())
+            })
+            .collect();
+        let instances: Vec<_> = things
+            .iter()
+            .map(|(place, turn)| Instance {
+                place: *place,
+                turn: turn_steps(*turn),
+                tint: [1.0; 3],
+                base: 0,
+                id: 0,
+                flags: 0,
+            })
+            .collect();
+        let found = corners_of(&card, &passes, &new_frame(&solid, &view, size), &instances);
+        for ((place, turn), found) in things.iter().zip(found.chunks(DOTS as usize)) {
+            let steps = view.steps(*place, *turn);
+            assert_eq!(steps.is_ok(), view.shows(*place));
+            let Ok(steps) = steps else {
+                left_out += 1;
+                continue;
+            };
+            for (own, found) in points.iter().zip(found) {
+                let truth = steps.corner(*own);
+                let depth = truth.depth.div_euclid(256) - MIDDLE_DEPTH;
+                assert_eq!(
+                    [truth.x, truth.y, depth, truth.depth.rem_euclid(256)],
+                    found.map(i64::from),
+                    "{place:?} {own:?} {camera:?}"
+                );
+                same += 1;
+            }
+        }
+    }
+    eprintln!("{same} corners are the same, {left_out} things are too far away");
+    assert!(same > 1_000_000 && left_out > 10, "{same} {left_out}");
+}
+
+#[test]
+fn things_far_away_are_left_out() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let mut solid = solid_world().unwrap();
+    solid.camera.middle = [0; 3];
+    let near = alone(solid.clone());
+    let [truth, shown] = beside
+        .draw(&near, solid_world_provider().unwrap())
+        .map(Result::unwrap);
+    // What is worked out with too few bits comes out near the middle of the world.
+    let ends = [i32::MIN, 0, i32::MAX];
+    for (part, at) in (0_u16..).zip(1..27) {
+        let place = [at / 9, at / 3 % 3, at % 3].map(|end| ends[end]);
+        if place != [0; 3] {
+            solid.things.push(SolidThing {
+                semantic_id: SemanticId(900),
+                part,
+                place,
+                ..solid.things[2]
+            });
+        }
+    }
+    let far = alone(solid);
+    let [truth_far, shown_far] = beside
+        .draw(&far, solid_world_provider().unwrap())
+        .map(Result::unwrap);
+    assert!(truth_far.semantic_ids == truth.semantic_ids);
+    assert!(shown_far.semantic_ids == shown.semantic_ids);
+    assert!(shown_far.rgba8 == shown.rgba8);
+}
+
+type Change<'a> = &'a dyn Fn(&mut SolidScene);
+
+#[test]
+fn what_the_reference_refuses_the_card_refuses_too() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    fn refused(
+        beside: &mut Beside,
+        solid: SolidScene,
+        resources: Arc<impl ResourceProvider + 'static>,
+    ) -> String {
+        let [truth, shown] = beside.draw(&alone(solid), resources);
+        let (Err(truth), Err(shown)) = (truth, shown) else {
+            panic!("drawn");
+        };
+        assert_eq!(truth, shown);
+        truth.to_string()
+    }
+    let cases: [(Change<'_>, &str); 10] = [
+        (&|solid| solid.things[0].pose = 1, "no poses"),
+        (&|solid| solid.things[0].body = Some(3), "only a piece"),
+        (&|solid| solid.things[4].body = Some(3), "only a piece"),
+        (&|solid| solid.things[4].pose = 13, "no such pose"),
+        (&|solid| solid.things[5].body = None, "needs a body"),
+        (&|solid| solid.things[5].body = Some(2), "wrong-skeleton"),
+        (&|solid| solid.models[2].textures.clear(), "one texture"),
+        (&|solid| solid.models[0].textures[0] = None, "no texture"),
+        (&|solid| solid.models[2].model.1 = 2, "NotFound"),
+        // The first thing that is wrong is the one that is told.
+        (
+            &|solid| {
+                solid.things[4].pose = 13;
+                solid.models[2].model.1 = 2;
+            },
+            "NotFound",
+        ),
+    ];
+    // What is on the card already makes no difference.
+    for _ in 0..2 {
+        for (change, expected) in cases {
+            let mut solid = solid_world().unwrap();
+            change(&mut solid);
+            let text = refused(&mut beside, solid, solid_world_provider().unwrap());
+            assert!(text.contains(expected), "{text}");
+        }
+        let scene = alone(solid_world().unwrap());
+        let drawn = beside.compare(&scene, solid_world_provider().unwrap());
+        assert!(drawn.is_near(), "{drawn}");
+    }
+    let mut cases = SolidCases::new();
+    let mut solid = cases.scene(&SolidCase::all()[0], true).unwrap();
+    solid.sprites[0].frame.x = 1;
+    refused(&mut beside, solid, cases.provider());
+    // More triangles than a scene may have: 3,024 each.
+    let street = SolidStreet::new().unwrap();
+    let camera = SolidStreet::camera(0);
+    let mut solid = street.scene(1, 0, camera);
+    let person = *solid.things.last().unwrap();
+    solid.things = (0..1_400)
+        .map(|part| SolidThing { part, ..person })
+        .collect();
+    let error = refused(&mut beside, solid, street.provider());
+    assert_eq!(error, Error::LimitExceeded.to_string());
+}
+
+#[test]
+fn only_what_changes_is_sent() {
+    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+        eprintln!("skipping what is sent: no supported adapter");
+        return;
+    };
+    let street = SolidStreet::new().unwrap();
+    let mut draw = |step, turn| {
+        let scene = alone(street.scene(20, step, SolidStreet::camera(turn)));
+        let request = RenderRequest {
+            scene: &scene,
+            resources: street.provider(),
+        };
+        let metrics = card.render(request).unwrap().metrics;
+        (metrics.uploaded_bytes, metrics.poses_made)
+    };
+    let view = size_of::<Frame>() as u64;
+    // The 60 stairs have two surfaces each.
+    let list = 340 * size_of::<Instance>() as u64;
+    // 64 rings of 24 points for each person, all in different poses.
+    let poses = 20 * 1_536 * u64::from(POINT_BYTES);
+    let (all, made) = draw(0, 0);
+    assert!(all > view + list + poses, "{all}");
+    assert_eq!(made, 24);
+    assert_eq!(draw(0, 0), (0, 0));
+    // Only the camera turns.
+    assert_eq!(draw(0, 9_000), (view, 0));
+    // Only people move. Poses that somebody had before are there.
+    let (sent, made) = draw(1, 9_000);
+    assert!(made > 0 && made <= 20, "{made}");
+    assert_eq!(sent, list + made * 1_536 * u64::from(POINT_BYTES));
+    for step in 2..64 {
+        draw(step, 9_000);
+    }
+    assert_eq!(draw(64, 9_000), (list, 0));
+}
+
+#[test]
+fn a_world_with_too_many_points_is_refused_before_anything_is_drawn() {
+    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+        eprintln!("skipping too many points: no supported adapter");
+        return;
+    };
+    let street = SolidStreet::new().unwrap();
+    let draw = |card: &mut WgpuRenderer, people| {
+        let scene = alone(street.scene(people, 0, SolidStreet::camera(0)));
+        card.render(RenderRequest {
+            scene: &scene,
+            resources: street.provider(),
+        })
+    };
+    let wide = draw(&mut card, 20).unwrap();
+    // Room for the street and four people.
+    card.solid.as_mut().unwrap().shelf = Shelf::new(7 * 1_024);
+    let Err(Error::Resource(text)) = draw(&mut card, 20) else {
+        panic!("drawn");
+    };
+    assert!(
+        text.contains("more points than the graphics card keeps"),
+        "{text}"
+    );
+    let few = draw(&mut card, 2).unwrap();
+    card.solid.as_mut().unwrap().shelf = Shelf::new(super::ROW * super::ROWS);
+    assert!(draw(&mut card, 2).unwrap().rgba8 == few.rgba8);
+    assert!(draw(&mut card, 20).unwrap().rgba8 == wide.rgba8);
+}
+
+/// A sign over a quarter of the picture.
+fn with_sign(scene: SceneBundle) -> SceneBundle {
+    let picture = scene.solid().unwrap().textures().next().unwrap();
+    let sign = Quad {
+        layer: Layer::Interface,
+        semantic_id: SemanticId(900),
+        depth: 7,
+        resource_id: picture.0,
+        resource_revision: picture.1,
+        resource_digest: picture.2,
+        ..synthetic_scene(SIZE[0], SIZE[1]).unwrap().quads()[0]
+    };
+    scene.with_overlay([sign], SceneLimits::default()).unwrap()
+}
+
+#[test]
+fn a_solid_world_is_finished_under_the_interface() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let bare = || alone(solid_world().unwrap());
+    let grade = Grade {
+        tint: [1.0, 0.6, 0.2],
+        contrast: 1.2,
+        saturation: 0.5,
+    };
+    let bloom = Bloom {
+        threshold: 0.4,
+        strength: 0.8,
+        radius: 12.0,
+    };
+    let vignette = Vignette {
+        center: [120.0, 80.0],
+        radius: [90.0, 60.0],
+        clear: 0.4,
+        tint: [0.2, 0.3, 0.6],
+        grayscale: 0.5,
+    };
+    let finished = || {
+        bare()
+            .with_grade(Some(grade))
+            .and_then(|scene| scene.with_bloom(Some(bloom)))
+            .and_then(|scene| scene.with_vignette(Some(vignette)))
+            .unwrap()
+    };
+    let scenes = [bare(), finished(), with_sign(bare()), with_sign(finished())];
+    for (number, scene) in scenes.iter().enumerate() {
+        let [truth, shown] = beside
+            .draw(scene, solid_world_provider().unwrap())
+            .map(Result::unwrap);
+        let mut found = SolidDifference::default();
+        found.add(&truth, &shown);
+        assert!(found.is_near() && found.tied == 0, "{number}: {found}");
+        assert_eq!(truth.depth, shown.depth, "{number}");
+        assert_eq!(truth.coverage, shown.coverage, "{number}");
+        assert_eq!(shown.semantic_ids.contains(&900), number > 1);
+    }
+}
+
+#[test]
+fn painted_and_solid_worlds_take_turns() {
+    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+        eprintln!("skipping turns: no supported adapter");
+        return;
+    };
+    let draw = |card: &mut WgpuRenderer, solid: bool, [width, height]: [u32; 2]| {
+        if solid {
+            let scene = solid_scene(solid_world().unwrap(), width, height).unwrap();
+            let resources = solid_world_provider().unwrap();
+            card.render(RenderRequest {
+                scene: &scene,
+                resources,
+            })
+        } else {
+            let scene = graded_bloom_world_scene(width, height).unwrap();
+            let resources = world_provider().unwrap();
+            card.render(RenderRequest {
+                scene: &scene,
+                resources,
+            })
+        }
+        .unwrap()
+    };
+    let [other_width, other_height] = [97, 211];
+    let painted = draw(&mut card, false, SIZE);
+    let solid = draw(&mut card, true, SIZE);
+    assert!(painted.solid.is_none() && solid.solid.is_some());
+    for smooth in [true, false] {
+        // Quads take more samples then, a solid world does not.
+        card.set_smooth_edges(smooth);
+        assert!(draw(&mut card, true, SIZE).rgba8 == solid.rgba8);
+        card.resize(other_width, other_height).unwrap();
+        draw(&mut card, true, [other_width, other_height]);
+        draw(&mut card, false, [other_width, other_height]);
+        card.resize(SIZE[0], SIZE[1]).unwrap();
+        assert!(draw(&mut card, true, SIZE).rgba8 == solid.rgba8);
+        let again = draw(&mut card, false, SIZE);
+        assert!(smooth || again.rgba8 == painted.rgba8);
+        assert!(again.solid.is_none() && again.semantic_ids == painted.semantic_ids);
+    }
+}
+
+#[test]
+fn a_solid_world_comes_back_after_a_lost_card() {
+    let Ok(mut card) = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])) else {
+        eprintln!("skipping a lost card: no supported adapter");
+        return;
+    };
+    let scene = alone(solid_world().unwrap());
+    let request = RenderRequest {
+        scene: &scene,
+        resources: solid_world_provider().unwrap(),
+    };
+    let before = card.render(request.clone()).unwrap();
+    card.device.destroy();
+    assert_eq!(card.render(request.clone()), Err(Error::DeviceLost));
+    let mut card = WgpuRenderer::new(offscreen_target(SIZE[0], SIZE[1])).unwrap();
+    assert!(card.render(request).unwrap().solid == before.solid);
+}

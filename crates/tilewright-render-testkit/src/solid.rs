@@ -10,12 +10,11 @@ use std::{
 };
 use tilewright_render_api::{Error as RenderError, FrameOutput, SolidPlanes};
 use tilewright_render_resources::{
-    BoneMatrix, Model, ModelKind, SolidCorner, SolidPart, SolidPicture, SolidPoint, SolidTriangle,
-    SolidView, Spot, level_triangles, picture_place, solid_parts, surface_rgb, surface_tint,
+    BoneMatrix, Model, SolidCorner, SolidPart, SolidPicture, SolidPoint, SolidTriangle, SolidView,
+    Spot, SurfacePicture, check_surfaces, level_triangles, picture_place, solid_parts,
+    surface_picture, surface_rgb, surface_tint, thing_pose,
 };
-use tilewright_scene::{
-    MAXIMUM_SOLID_TRIANGLES, SolidModel, SolidScene, SolidSprite, SolidThing, TextureIdentity,
-};
+use tilewright_scene::{MAXIMUM_SOLID_TRIANGLES, SolidModel, SolidScene, SolidSprite, SolidThing};
 
 /// How many points of a thing are kept while its triangles are drawn.
 const RECENT: usize = 256;
@@ -31,12 +30,7 @@ struct Loaded {
     pictures: Vec<Option<Arc<SolidPicture>>>,
 }
 
-/// A thing that is not what its model is for.
-fn unfit(what: &str) -> RenderError {
-    RenderError::Resource(format!("solid scene: {what}"))
-}
-
-type Pictures = HashMap<(TextureIdentity, bool, bool), Arc<SolidPicture>>;
+type Pictures = HashMap<SurfacePicture, Arc<SolidPicture>>;
 
 fn load(
     named: &SolidModel,
@@ -44,29 +38,17 @@ fn load(
     pictures: &mut Pictures,
 ) -> Result<Loaded, RenderError> {
     let model = images.model(named.model)?;
-    if model.surfaces().len() != named.textures.len() {
-        return Err(unfit("a model needs one texture for each surface"));
-    }
+    check_surfaces(&model, named).map_err(RenderError::Resource)?;
     let mut own = Vec::new();
     for (surface, texture) in model.surfaces().iter().zip(&named.textures) {
-        let picture = match (&surface.picture, texture) {
-            (None, None) => None,
-            (Some(_), Some(texture)) => {
-                let key = (*texture, surface.cut_out, surface.repeat > 1);
-                let picture = match pictures.entry(key) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
-                        let image = images.get(*texture)?;
-                        let picture = SolidPicture::new(image.as_ref(), key.1, key.2);
-                        entry.insert(Arc::new(picture))
-                    }
-                };
-                Some(picture.clone())
-            }
-            _ => {
-                return Err(unfit(
-                    "a surface has a picture and no texture, or no picture and one",
-                ));
+        let key = surface_picture(surface, *texture).map_err(RenderError::Resource)?;
+        let picture = match key.map(|key| (key, pictures.entry(key))) {
+            None => None,
+            Some((_, Entry::Occupied(entry))) => Some(entry.get().clone()),
+            Some(((texture, cut_out, repeats), Entry::Vacant(entry))) => {
+                let image = images.get(texture)?;
+                let picture = SolidPicture::new(image.as_ref(), cut_out, repeats);
+                Some(entry.insert(Arc::new(picture)).clone())
             }
         };
         own.push(picture);
@@ -79,28 +61,6 @@ fn load(
 
 /// A body and one of its poses. `None` for a still thing.
 type Pose = Option<(u32, u16)>;
-
-/// The body that holds a thing, and its pose.
-fn pose(thing: &SolidThing, models: &[Loaded]) -> Result<Pose, RenderError> {
-    let model = &models[thing.model as usize].model;
-    let body = match (model.kind(), thing.body) {
-        (ModelKind::Still, None) if thing.pose == 0 => return Ok(None),
-        (ModelKind::Still, None) => return Err(unfit("a still thing has no poses")),
-        (ModelKind::Body, None) => thing.model,
-        (ModelKind::Piece, Some(body)) => {
-            model
-                .fits(&models[body as usize].model)
-                .map_err(|error| unfit(&error.to_string()))?;
-            body
-        }
-        (ModelKind::Piece, None) => return Err(unfit("a piece needs a body")),
-        _ => return Err(unfit("only a piece hangs on a body")),
-    };
-    if usize::from(thing.pose) >= models[body as usize].model.pose_count() {
-        return Err(unfit("the body has no such pose"));
-    }
-    Ok(Some((body, thing.pose)))
-}
 
 /// Its triangles may look at `most` pixels together.
 pub fn draw(
@@ -136,8 +96,13 @@ pub fn draw(
         output,
         left: most,
     };
-    let poses = scene.things.iter().map(|thing| pose(thing, &models));
-    let poses = poses.collect::<Result<Vec<_>, _>>()?;
+    let poses = scene
+        .things
+        .iter()
+        .map(|thing| thing_pose(thing, |at| &models[at].model));
+    let poses = poses
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(RenderError::Resource)?;
     let mut matrices: HashMap<Pose, Vec<BoneMatrix>> = HashMap::new();
     for part in solid_parts(scene, |at| &models[at].model) {
         let pose = poses[part.thing];
@@ -156,7 +121,10 @@ pub fn draw(
             Entry::Vacant(entry) => {
                 let image = images.get(sprite.texture)?;
                 let picture = SolidPicture::of_frame(image.as_ref(), sprite.frame);
-                entry.insert(picture.map_err(|error| unfit(&error.to_string()))?)
+                entry.insert(
+                    picture
+                        .map_err(|error| RenderError::Resource(format!("solid scene: {error}")))?,
+                )
             }
         };
         frame.draw_sprite(sprite, picture)?;
@@ -382,7 +350,7 @@ mod tests {
 
     /// The digest of the pictures of a solid world. The browser test
     /// (`packages/tilewright-render/test/smoke.test.mjs`) expects the same.
-    const PROBE: &str = "8a816002a70e62d77c4fb870b64e97c341a7840bf2a672c12e77534287c2c20a";
+    const PROBE: &str = "710da8c602a8734d918ffd3e645087586a7e81b0f09ac0f923c9ea9da06ca0e4";
 
     #[test]
     fn a_solid_world_is_the_same_everywhere() {

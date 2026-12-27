@@ -494,7 +494,7 @@ for (const point of ['submit', 'readback', 'create']) {
 const MODEL_PROBE = 'bab792e6ef6df6288120d0deb1c015a59562d40c5ee241cf1d307d0b52a8e87f';
 // The same for `a_solid_world_is_the_same_everywhere` in
 // crates/tilewright-render-testkit/src/solid.rs.
-const SOLID_PROBE = '8a816002a70e62d77c4fb870b64e97c341a7840bf2a672c12e77534287c2c20a';
+const SOLID_PROBE = '710da8c602a8734d918ffd3e645087586a7e81b0f09ac0f923c9ea9da06ca0e4';
 // The same for `the_rule_is_the_same_everywhere` in
 // crates/tilewright-render-testkit/src/cover.rs.
 const COVER_PROBE = '1af4169a08f536c56021af27033404e2939b5987f907d0bc3f50ba7c610a3f6b';

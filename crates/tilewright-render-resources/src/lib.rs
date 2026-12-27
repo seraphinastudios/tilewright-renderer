@@ -19,6 +19,7 @@ mod relief;
 mod smooth;
 mod solid;
 mod solid_color;
+mod solid_fit;
 mod solid_picture;
 mod solid_sprite;
 #[cfg(test)]
@@ -57,10 +58,12 @@ pub use smooth::{
     CoveredSamples, MAXIMUM_SAMPLES, SMOOTH_SAMPLES, for_each_smooth_pixel, holds_uvs, shade_bounds,
 };
 pub use solid::{
-    DEPTH_STEPS, MIDDLE_DEPTH, OutsidePicture, SolidCorner, SolidPart, SolidPixel, SolidPoint,
-    SolidSteps, SolidTriangle, SolidView, level_triangles, picture_place, shown_level, solid_parts,
+    CameraSteps, DEPTH_STEPS, MIDDLE_DEPTH, OutsidePicture, SolidCorner, SolidPart, SolidPixel,
+    SolidPoint, SolidSteps, SolidTriangle, SolidView, level_points, level_triangles, picture_place,
+    posed_point, shown_level, solid_parts, turn_steps,
 };
 pub use solid_color::{light_of, stored_light, surface_rgb, surface_tint};
+pub use solid_fit::{SurfacePicture, check_surfaces, surface_picture, thing_pose};
 pub use solid_picture::{SolidPicture, Spot};
 pub use solid_sprite::{SolidBoard, place_on_sprite};
 use std::fmt;
