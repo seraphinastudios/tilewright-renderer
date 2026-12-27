@@ -11,6 +11,8 @@ const PILLAR = 103;
 const ORB = 104;
 const MEADOW = 105;
 const STONE = 106;
+const TURF = 107;
+const PAVING = 108;
 
 function image(id, width, height, texel) {
   const rgba = new Uint8Array(width * height * 4);
@@ -53,6 +55,17 @@ export function worldTextures() {
     ),
     square(MEADOW, [90, 160, 70], [70, 130, 60]),
     square(STONE, [130, 130, 140], [100, 100, 110]),
+    image(TURF, 384, 192, (x, y) => {
+      if ((x + 2 * y) % 48 < 3) return [60, 120, 55];
+      return (5 * x + 11 * y) % 64 < 6 ? [120, 180, 80] : [80, 150, 65];
+    }),
+    image(PAVING, 96, 48, (x, y) => {
+      const along = [x + 2 * y, x + 96 - 2 * y];
+      if (along.some((value) => value % 24 < 2)) return [90, 85, 80];
+      const [first, second] = along.map((value) => Math.floor(value / 24));
+      const shade = ((first + 3 * second) % 4) * 8;
+      return [150 + shade, 140 + shade, 125 + shade];
+    }),
   ];
 }
 
@@ -456,6 +469,45 @@ export function surfacesWorld(renderer, textures) {
   world.put(standing(202, [2, 4], pillar, { contact }));
   world.put(standing(203, [4, 5], pillar, { contact }));
   world.put(standing(204, [1, 6], textures.get(ORB), { contact }));
+  return world;
+}
+
+/** Testkit's `pictures_world_scene`: ground that shows parts of larger pictures. */
+export function picturesWorld(renderer, textures) {
+  const world = renderer.world({
+    projection: { kind: 'isometric', tileWidth: 48, tileHeight: 24 },
+    camera: { center: [4.5, 4.5] },
+    clearColor: [0.05, 0.05, 0.08, 1],
+    groundRanks: 2,
+    stretch: { cliffThreshold: 12, linkedCorners: true },
+    slopeLight: { strength: 0.75 },
+  });
+  const turf = { texture: textures.get(TURF), tile: [96, 48] };
+  world.setGroundPicture(0, turf);
+  world.setGroundPicture(1, { ...turf, tint: [1.5, 1, 0.75], mirrored: true });
+  world.setGroundPicture(2, { texture: textures.get(PAVING), tile: [48, 24] });
+  const cliff = { texture: textures.get(STONE) };
+  const values = [];
+  for (let y = 0; y < 10; y += 1) {
+    for (let x = 0; x < 10; x += 1) {
+      const block = x >= 3 && x < 5 && y < 2 ? 32 : 0;
+      values.push(24 - 8 * Math.min(3, Math.max(Math.abs(x - 6), Math.abs(y - 3))) + block);
+      const water = x >= 4 && y >= 6 ? {} : undefined;
+      const picture = x > y + 1 ? 0 : 1;
+      world.put({ id: values.length, tile: [x, y], rank: 1, anchor: 'ground', picture, cliff, water });
+    }
+  }
+  world.setHeights({ origin: [0, 0], width: 10, height: 10, values });
+  const rises = [0, 10, 20, 30, 20, 10, 0].flatMap((height) => [height, height]);
+  world.setSurface(0, 1, { origin: [1, 3], width: 2, height: 7, values: rises });
+  for (let index = 0; index < 14; index += 1) {
+    const tile = [1 + (index % 2), 3 + Math.floor(index / 2)];
+    world.put({ id: 201 + index, tile, surface: 1, rank: 1, anchor: 'ground', picture: 2, cliff });
+  }
+  const contact = { radius: 0.4, strength: 0.75 };
+  world.put(standing(300, [1, 6], textures.get(PILLAR), { surface: 1, contact }));
+  world.put(standing(301, [6, 3], textures.get(PILLAR), { contact }));
+  world.put(standing(302, [4, 4], textures.get(ORB), { contact }));
   return world;
 }
 

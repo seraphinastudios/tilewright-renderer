@@ -163,16 +163,17 @@ them does not count. So it is if very wide ground or floors of very many tiles
 are among them, if a level or a further surface comes or goes, even one without
 any ground, if a level is raised, if a further surface gets its first ground or
 loses its last, on whatever tile, as art draws twice only under none, if heights
-change in a view from above, or if the projection, zoom, viewport size or one of
-the settings that the order follows changes. What an object cut into pieces
-counts towards the limits is kept until more than its looks change, or the
-floors that cut it, or the heights within two tiles of it on its own surface, or
-a level or surface comes, goes, is raised or gets its first ground or loses its
-last, or the stretch, slope light, ground ranks, projection, zoom or viewport
-size change, or light begins or ends. Heights that are sent again are compared
-tile by tile of the world, wherever the field that holds them begins
-(`differences.rs`). Objects count as listed in ascending semantic ID, so a scene
-never depends on the order of earlier updates.
+change in a view from above, if a ground picture is set, exchanged or removed,
+or if the projection, zoom, viewport size or one of the settings that the order
+follows changes. What an object cut into pieces counts towards the limits is
+kept until more than its looks change, or the floors that cut it, or the heights
+within two tiles of it on its own surface, or a level or surface comes, goes, is
+raised or gets its first ground or loses its last, or the stretch, slope light,
+ground ranks, ground pictures, projection, zoom or viewport size change, or
+light begins or ends. Heights that are sent again are compared tile by tile of
+the world, wherever the field that holds them begins (`differences.rs`). Objects
+count as listed in ascending semantic ID, so a scene never depends on the order
+of earlier updates.
 
 A camera on a whole pixel moves all it sees by whole pixels. For such a camera
 quads are made around their object's tile and then placed (`kept.rs`), by
@@ -185,7 +186,8 @@ it comes, goes or moves, or the sky begins, ends or gets another wall height.
 Heights elsewhere, other objects, the rest of the sky, lights, effects and the
 clock leave them alone; water and glows only get their new time. The projection,
 zoom, view size, stretch, slope light, smooth edges, light that begins or ends,
-and its fade height and facing drop them all. A frame begins to keep only so many
+and its fade height and facing drop them all. A ground picture that is exchanged
+drops those of the ground that shows it. A frame begins to keep only so many
 quads, so that one that is all new does not take much longer for it. The light
 field, the draw order and the checks of the scene are as for any camera. A camera
 between pixels has its quads made for that frame alone.
@@ -296,6 +298,45 @@ between pixels has its quads made for that frame alone.
   wider than twice the seam bleed, and tile coordinates and the camera centre
   stay within ±2⁴⁰; a view whose projected corners overflow is rejected rather
   than culled.
+- **Ground pictures.** Ground can show its part of one picture that lies over many
+  tiles, instead of art of its own: `WorldView::ground_pictures` holds such pictures by
+  number, and an object names one with `picture` (`pictures.rs`). The part follows from
+  the object's tile alone, so the pattern runs on over tiles, levels and surfaces
+  wherever their ground shows the same picture.
+  - *Place.* The picture is drawn as level ground looks on the screen. The back
+    corner of isometric tile (0, 0) lies at its top left corner, and tile (x, y)
+    starts `(x − y) · w/2` to the right of it and `(x + y) · h/2` below, where w × h
+    is one tile in the picture, both taken around the picture's size. Top-down tiles
+    step by w and h. Its size must be a whole number of tiles, or the view is
+    refused. A picture drawn at several pixels to an art pixel shows them where the
+    zoom does; it is not made smaller well, so exchange it for a smaller one below
+    that zoom. That sends no object again.
+  - *Shape.* A tile's art of its own ends in pixel steps and overlaps its
+    neighbours. A picture is cut exactly along the tile instead: one quad, whose
+    corners neighbours share down to the last bit, so that every pixel belongs to
+    one tile at any zoom, with smooth edges too. The corners move as the ground does,
+    1/16 pixel left and up, which keeps the middle of every pixel off the edges and,
+    at whole zooms, off the borders of texels. For bent ground, where a border can
+    still run through the middle of a row of pixels, the picture lies a few
+    thousandths of a texel further that way. Beside isometric art of its own, single
+    pixels between that art's steps and the picture's edge show what lies behind both,
+    unless ground with a picture lies under that art.
+  - *The picture's edge.* A diamond over the left or right edge of the picture
+    takes two quads, and so does one over its upper or lower edge. In a picture of
+    8 × 8 tiles one tile in eight does, 1.125 quads a tile. Quads never blend over that
+    edge with linear sampling, which a soft pattern can show as a fine line there.
+  - *Slopes.* A bent tile takes the same 4 × 4 mesh as other ground, 16 quads, or 20
+    where the picture's edge runs through it. It does not reach past its tile, as
+    neighbours meet exactly. The sides of cliff faces under ground with a picture reach
+    out to its edge or to the pixel edge where those of other ground end, whichever is
+    further, so faces of both kinds meet. A floor with a picture cuts art below it along
+    its edge.
+  - *Look.* A picture has a tint, whose factors go to 2 and which the slope light
+    multiplies up to that limit, and can be mirrored: one picture then serves
+    several kinds of ground, with lines that run two ways. The object's own tint,
+    greyscale, alpha, water, cliff, fog and light work as on other ground.
+  - *Kept worlds.* A new picture under a number makes only the quads of its own
+    ground anew.
 - **Slope light.** An optional light shades ground by how its slope faces it,
   as a brightness of each corner of its quads. Level ground keeps its
   brightness, slopes towards the light gain and slopes away lose, up to the
@@ -800,7 +841,9 @@ between pixels has its quads made for that frame alone.
   edge to stay closed. So does standing art meant to abut its neighbours, such
   as walls built from segments.
 - **Validation.** Every quad the objects and their double-draw repeats will
-  emit (16 for a bent or unevenly shaded isometric tile, 2 for a glowing
+  emit (16 for a bent or unevenly shaded isometric tile and 4 more where the edge
+  of its ground picture runs through it, 2 for a level or evenly sloping one there, 1
+  for each repeat of such a picture under a top-down footprint, 2 for a glowing
   object, 1 more for a contact shadow, up to 65 for a cliff face, 1 for each of an
   object's faces, at most 1,024, the most pieces that the strips of large art and
   cuts under floors may take, and all of an

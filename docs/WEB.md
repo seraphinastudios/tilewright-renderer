@@ -23,16 +23,16 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,553 KB | 574 KB |
-| `full` | WebGPU and WebGL2 | 3,764 KB | 1,351 KB |
+| `webgpu` | WebGPU | 1,750 KB | 640 KB |
+| `full` | WebGPU and WebGL2 | 3,965 KB | 1,419 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 59 KB gzipped) behind `renderReference`; 38 of
 them draw [solid worlds](SCENE.md#solid-worlds), which pages cannot make yet. The
-world compiler takes about 257 KB gzipped of each, 17 of them for `shapes` and 42
-for effects. The sizes are for the `web` Cargo profile (size-optimised except the
+world compiler takes about 300 KB gzipped of each, 17 of them for `shapes`, 15 for
+ground pictures and 42 for effects. The sizes are for the `web` Cargo profile (size-optimised except the
 world compiler, the scene and wgpu crates and the crate that puts figures
 together, link-time optimisation, one codegen unit) without a separate `wasm-opt`
 pass; `tools/build-web.sh` prints them for every build.
@@ -655,6 +655,60 @@ away from the light turn black at strength 1. A ground object's `cliff` art
 covers the drops in front of its tile; standing objects and ground of several
 tiles cannot have any.
 
+### Ground pictures
+
+One large picture can lie over many tiles of ground, such as grass over 8 × 8
+tiles, and repeat. Each tile shows its own part, by its place in the world, so
+the pattern runs on without a visible border.
+
+```ts
+// Waves over 8 × 8 tiles of 96 × 48 texels each. Whole waves fit both ways, so it repeats.
+const [width, height] = [768, 384];
+const rgba = new Uint8Array(width * height * 4);
+for (let y = 0; y < height; y += 1) {
+  for (let x = 0; x < width; x += 1) {
+    const [across, down] = [(x / width) * 2 * Math.PI, (y / height) * 2 * Math.PI];
+    const wave = Math.sin(5 * across + 3 * down) + Math.sin(2 * across - 7 * down) + Math.sin(9 * down);
+    const shade = wave > 0.8 ? 1.15 : wave < -0.8 ? 0.85 : 1;
+    rgba.set([80 * shade, 145 * shade, 65 * shade, 255], (y * width + x) * 4);
+  }
+}
+const texture = renderer.uploadTexture({ id: 40, width, height, rgba });
+world.setGroundPicture(1, { texture, tile: [96, 48] });
+// Dry, with waves the other way.
+world.setGroundPicture(2, { texture, tile: [96, 48], tint: [1.6, 1.1, 0.8], mirrored: true });
+world.put({ id: 1, tile: [0, 0], anchor: 'ground', picture: 1 });
+world.put({ id: 2, tile: [1, 0], anchor: 'ground', picture: 2 });
+```
+
+- Draw the picture as level ground looks on the screen. In an isometric world,
+  tile (0, 0) is the diamond whose back corner is the picture's top left corner,
+  so its left half lies at the picture's right edge; tile (x, y) starts
+  `(x - y) * tile[0] / 2` to the right of it and `(x + y) * tile[1] / 2` below. In a
+  top-down world, tile (x, y) starts at `x * tile[0]` and `y * tile[1]`. All of it goes on at
+  the opposite edge, and tiles below 0 follow the same rule.
+- `tile` is the size of one tile in the picture's own pixels. The picture's
+  width and height must be whole numbers of tiles, else `submitWorld` fails with
+  `invalid-world`. `frame` takes the picture from a larger texture.
+- Every tile is cut exactly along its edges, so tiles meet without a gap at any
+  zoom, on slopes and on [bridges](#bridges-and-other-surfaces) too. Isometric art of its
+  own ends in pixel steps instead. Where such ground lies next to a picture, single
+  pixels along the border show that art over the picture, or what lies behind both.
+  Put a picture under it to close them: a second ground object on the same tile, with a
+  lower `rank` and `picture`.
+- The object takes no `frame`, `pivot` or animation. Its `tint`, `cliff`, `water`
+  and all else work as on other ground.
+- Setting another picture under the same number changes all of its ground,
+  without sending a tile again. For a picture with twice the detail, set one at
+  half the size while the zoom is 1 or less: a renderer does not make pictures
+  smaller well.
+- In an isometric world, level and evenly sloping ground takes one quad a tile and
+  one more where the picture's edge runs through it: 1.125 on average for 8 × 8
+  tiles. Bent or unevenly shaded ground takes 16, or 20 at that edge.
+- In a top-down world, an object takes one quad for each repeat of the picture
+  under its footprint. Above 28,672 `submitWorld` fails with `limit-exceeded`: use a
+  picture over more tiles, or several objects.
+
 ### Light
 
 ```ts
@@ -1023,7 +1077,7 @@ use `tilewright_render_web::world::encode_object`.
 | Word | Field |
 | --- | --- |
 | 0 | semantic ID (`u32`) |
-| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots, bit 13 underfoot, bit 14 hidden line, bit 15 does not count as a cover |
+| 1 | flags: bit 0 pickable, bit 1 double draw, bit 2 glow, bit 3 standing; bits 4–5 animation mode (0 loop, 1 ping-pong, 2 once), bit 6 overhead, bit 7 cliff art, bit 8 emissive, bit 9 shadow, bit 10 contact shadow, bit 11 water, bit 12 pivots, bit 13 underfoot, bit 14 hidden line, bit 15 does not count as a cover, bit 16 ground picture |
 | 2 | layer rank (`u16`, low half) and sub-layer (`i16`, high half) |
 | 3 | footprint width and height (`u16` each) |
 | 4 | z (`i32`) |
@@ -1034,7 +1088,7 @@ use `tilewright_render_web::world::encode_object`.
 | 14–15 | rotation in degrees, alpha (`f32`) |
 | 16–19 | tint (`f32` RGB), greyscale (`f32`) |
 | 20–25 | glow colour (`f32` RGBA), radius (`f32`), pulse in milliseconds (`u32`); zero without the glow flag |
-| 26 | number of frames (`u32`) |
+| 26 | number of frames (`u32`); with the picture flag, the number of the ground picture instead, and no frames follow |
 | 27 | level (`i16`, low half) and surface (`u16`, high half) |
 | 28–30 | shadow height, radius and strength (`f32`); zero without the shadow flag |
 | 31–32 | contact shadow radius and strength (`f32`); zero without the contact flag |

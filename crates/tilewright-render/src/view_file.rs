@@ -1077,6 +1077,7 @@ pub(crate) fn load_within(
             hidden_line: None,
             hides: true,
             faces: Vec::new(),
+            picture: None,
             cliff: None,
         });
     }
@@ -1113,6 +1114,7 @@ pub(crate) fn load_within(
             ambient: std::collections::BTreeMap::new(),
             effects: std::collections::BTreeMap::new(),
             effect_style: tilewright_render_world::EffectStyle::default(),
+            ground_pictures: std::collections::BTreeMap::new(),
             slope_light: tilewright_render_world::SlopeLight::default(),
             objects,
         },

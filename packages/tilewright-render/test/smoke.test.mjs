@@ -143,7 +143,7 @@ for (const backend of ['webgl2', 'webgpu']) {
       return;
     }
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
-    const { iso, flat, changed, resized, levels, open, terrain, surfaces, cut } = result;
+    const { iso, flat, changed, resized, levels, open, terrain, surfaces, pictures, cut } = result;
     const { effects, art } = result;
     const { lit, storeys, sky, skyless, contact, water, lake, relit, unlit } = result;
     const { bloom, dull, covered, badBloom } = result;
@@ -178,6 +178,17 @@ for (const backend of ['webgl2', 'webgpu']) {
     const [apart, linked] = result.joined.map(({ cracks }) => cracks);
     assert.ok(apart > 0 && linked === 0, `${apart} pixels open without links, ${linked} with them`);
     assert.deepEqual(surfaces.digests, corpusCase('world-surfaces').digests);
+    // So is ground that shows parts of larger pictures.
+    assert.deepEqual(pictures.digests, corpusCase('world-ground-pictures').digests);
+    const { flat: flatPictures } = pictures;
+    assert.ok(flatPictures.rgbaDifference <= 1, `RGBA differs by ${flatPictures.rgbaDifference}`);
+    assert.ok(flatPictures.semanticEqual && flatPictures.depthEqual && flatPictures.coverageEqual);
+    assert.equal(pictures.picks.wrong, 0);
+    assert.ok(pictures.picks.ground > 100);
+    assert.notEqual(pictures.changed.digests.rgba8, pictures.digests.rgba8);
+    assert.equal(pictures.changed.digests.semantic_u32le, pictures.digests.semantic_u32le);
+    assert.deepEqual(pictures.refused, ['invalid-world', 'invalid-world', 'invalid-world']);
+    assert.deepEqual(pictures.kept, pictures.changed.digests);
     // The same particles as in native code, to the bit.
     assert.deepEqual(effects.digests, corpusCase('world-effects').digests);
     assert.equal(effects.presented, true);
@@ -338,9 +349,9 @@ for (const backend of ['webgl2', 'webgpu']) {
     }
     // Shadows and slope light change across this road, so a neighbouring texel
     // can come out in a colour of its own.
-    for (const [name, road] of Object.entries({ surfaces, effects, art })) {
+    for (const [name, road] of Object.entries({ surfaces, pictures, changedPictures: pictures.changed, effects, art })) {
       assert.ok(road.semanticEqual && road.depthEqual && road.coverageEqual, name);
-      context.diagnostic(`${name}: ${road.unmatched} pixels match nothing near them`);
+      context.diagnostic(`${name}: ${road.unmatched} of ${road.shifted} pixels match nothing near them`);
       assert.ok(road.unmatched <= 32, `${name}: ${road.unmatched} pixels`);
     }
     // Only bent ground may shift by a texel, and only where a sample lies

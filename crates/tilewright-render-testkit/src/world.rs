@@ -26,6 +26,8 @@ pub(crate) const PILLAR: u64 = 103;
 pub(crate) const ORB: u64 = 104;
 pub(crate) const MEADOW: u64 = 105;
 pub(crate) const STONE: u64 = 106;
+pub(crate) const TURF: u64 = 107;
+pub(crate) const PAVING: u64 = 108;
 const GROUND_GRID: u64 = 201;
 
 fn atx1(width: u32, height: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
@@ -86,44 +88,67 @@ fn square(primary: [u8; 4], border: [u8; 4]) -> Vec<u8> {
     atx1(16, 16, &pixels)
 }
 
-fn textures() -> [(u64, u32, u32, Vec<u8>); 6] {
-    [
-        (
-            GRASS,
-            48,
-            23,
-            diamond([70, 150, 60, 255], [60, 130, 55, 255]),
-        ),
-        (
-            SAND,
-            48,
-            23,
-            diamond([210, 190, 120, 255], [190, 170, 105, 255]),
-        ),
-        (PILLAR, 16, 40, pillar()),
-        (ORB, 10, 10, orb()),
-        (
-            MEADOW,
-            16,
-            16,
-            square([90, 160, 70, 255], [70, 130, 60, 255]),
-        ),
-        (
-            STONE,
-            16,
-            16,
-            square([130, 130, 140, 255], [100, 100, 110, 255]),
-        ),
-    ]
+/// Grass over 4 × 4 tiles in double detail: tufts, and lines that run on from
+/// tile to tile and from one edge to the other.
+fn turf() -> Vec<u8> {
+    let texel = |x: usize, y: usize| {
+        if (x + 2 * y) % 48 < 3 {
+            [60, 120, 55, 255]
+        } else if (5 * x + 11 * y) % 64 < 6 {
+            [120, 180, 80, 255]
+        } else {
+            [80, 150, 65, 255]
+        }
+    };
+    let pixels: Vec<_> = (0..192)
+        .flat_map(|y| (0..384).map(move |x| texel(x, y)))
+        .collect();
+    atx1(384, 192, &pixels)
+}
+
+/// Slabs over 2 × 2 tiles, four to a tile, with joints along its sides.
+fn paving() -> Vec<u8> {
+    let texel = |x: usize, y: usize| {
+        let along = [x + 2 * y, x + 96 - 2 * y];
+        if along.iter().any(|along| along % 24 < 2) {
+            [90, 85, 80, 255]
+        } else {
+            let slab = along.map(|along| along / 24);
+            let shade = u8::try_from((slab[0] + 3 * slab[1]) % 4 * 8).unwrap_or(0);
+            [150 + shade, 140 + shade, 125 + shade, 255]
+        }
+    };
+    let pixels: Vec<_> = (0..48)
+        .flat_map(|y| (0..96).map(move |x| texel(x, y)))
+        .collect();
+    atx1(96, 48, &pixels)
+}
+
+/// Every corpus world texture.
+const TEXTURES: [u64; 8] = [GRASS, SAND, PILLAR, ORB, MEADOW, STONE, TURF, PAVING];
+
+/// The size of a corpus world texture and its bytes; one texel and none for
+/// any other ID.
+fn texture(id: u64) -> (u32, u32, Vec<u8>) {
+    let grass = || diamond([70, 150, 60, 255], [60, 130, 55, 255]);
+    let sand = || diamond([210, 190, 120, 255], [190, 170, 105, 255]);
+    match id {
+        GRASS => (48, 23, grass()),
+        SAND => (48, 23, sand()),
+        PILLAR => (16, 40, pillar()),
+        ORB => (10, 10, orb()),
+        MEADOW => (16, 16, square([90, 160, 70, 255], [70, 130, 60, 255])),
+        STONE => (16, 16, square([130, 130, 140, 255], [100, 100, 110, 255])),
+        TURF => (384, 192, turf()),
+        PAVING => (96, 48, paving()),
+        _ => (1, 1, Vec::new()),
+    }
 }
 
 /// The texture identity of a corpus world texture.
 #[must_use]
 pub fn world_texture(id: u64) -> TextureRef {
-    let (_, width, height, bytes) = textures()
-        .into_iter()
-        .find(|texture| texture.0 == id)
-        .unwrap_or_else(|| (0, 1, 1, Vec::new()));
+    let (width, height, bytes) = texture(id);
     TextureRef {
         id: ResourceId(id),
         revision: 1,
@@ -139,8 +164,8 @@ pub fn world_texture(id: u64) -> TextureRef {
 /// Returns a provider availability error if its internal lock is poisoned.
 pub fn world_provider() -> Result<Arc<FakeResourceProvider>, ResourceError> {
     let provider = Arc::new(FakeResourceProvider::default());
-    for (id, _, _, bytes) in textures() {
-        provider.insert(ResourceId(id), 1, bytes)?;
+    for id in TEXTURES {
+        provider.insert(ResourceId(id), 1, texture(id).2)?;
     }
     Ok(provider)
 }
@@ -148,7 +173,7 @@ pub fn world_provider() -> Result<Arc<FakeResourceProvider>, ResourceError> {
 pub(crate) fn compiled(view: &WorldView) -> Result<SceneBundle, tilewright_scene::Error> {
     compile(view, SceneLimits::default()).map_err(|error| match error {
         tilewright_render_world::Error::Scene(error) => error,
-        tilewright_render_world::Error::InvalidValue => tilewright_scene::Error::InvalidValue,
+        _ => tilewright_scene::Error::InvalidValue,
     })
 }
 
@@ -393,6 +418,7 @@ pub(crate) fn iso_world_view(width: u32, height: u32) -> WorldView {
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }
@@ -484,6 +510,7 @@ pub fn top_down_world_scene(
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
@@ -637,6 +664,7 @@ pub(crate) fn levels_world_view(width: u32, height: u32) -> WorldView {
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     }
@@ -738,6 +766,7 @@ pub fn terrain_world_scene(
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: SlopeLight {
             strength: 0.75,
             ..SlopeLight::default()
@@ -1325,6 +1354,7 @@ pub(crate) fn lit_world_view(width: u32, height: u32) -> WorldView {
     WorldView {
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         revision: 1,
         clock_millis: 700,
         camera: Camera {
@@ -1591,6 +1621,7 @@ pub fn ground_grid_view(
         ambient: BTreeMap::new(),
         effects: BTreeMap::new(),
         effect_style: tilewright_render_world::EffectStyle::default(),
+        ground_pictures: std::collections::BTreeMap::new(),
         slope_light: tilewright_render_world::SlopeLight::default(),
         objects,
     })
