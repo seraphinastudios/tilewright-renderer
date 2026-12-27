@@ -994,7 +994,6 @@ impl<'a> Tracing<'a> {
         })
     }
 
-    /// Works out what of a chunk is stale.
     /// Makes room for a chunk's rays, if they are kept and it has none yet. Gives
     /// whether it did.
     fn keep_rays(&self, kept: &mut Kept, rays: Rays) -> bool {
@@ -1006,6 +1005,7 @@ impl<'a> Tracing<'a> {
         makes
     }
 
+    /// Works out what of a chunk is stale.
     fn trace(&self, key: ChunkKey, kept: &mut Kept) {
         if kept.done() {
             return;
@@ -1098,7 +1098,7 @@ impl Passed<'_> {
         };
         let mut all = 0;
         if let Some(own) = self.own {
-            all |= any(own, [[0; 2]; 2], 0) | any(own, [[0; 2]; 2], 1) & solid;
+            all |= any(own, [[0; 2]; 2], 0);
         }
         if solid != 0 {
             for (walls, area, _) in &near {
