@@ -6,6 +6,7 @@
  * changed: every change of walls, heights or fog works out light again.
  */
 
+import type { LandLists } from './cover.js';
 import { TilewrightError } from './errors.js';
 import { type Point, integer } from './scene.js';
 import type { World } from './world.js';
@@ -63,6 +64,46 @@ interface Sent {
   readonly lists: readonly (readonly (number | null)[] | undefined)[];
 }
 
+/** The lists of the land, and how many numbers a tile has in each. */
+const LAND = [
+  ['open', 1],
+  ['openAbove', 1],
+  ['areas', 2],
+  ['second', 4],
+  ['place', 4],
+  ['placeAbove', 4],
+] as const;
+
+const tilesOf = ({ width, height }: TileArea): number => width * height;
+
+/** The part of an area that lies inside another. */
+function common(area: TileArea, other: TileArea): TileArea {
+  const x = integer(area.origin[0], 'area x', -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+  const y = integer(area.origin[1], 'area y', -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+  const width = integer(area.width, 'area width', 0, Number.MAX_SAFE_INTEGER);
+  const height = integer(area.height, 'area height', 0, Number.MAX_SAFE_INTEGER);
+  const within = (at: number, from: number, side: number) => Math.max(from, Math.min(from + side, at));
+  const [left, right] = [x, x + width].map((at) => within(at, other.origin[0], other.width)) as [number, number];
+  const [top, bottom] = [y, y + height].map((at) => within(at, other.origin[1], other.height)) as [number, number];
+  return { origin: [left, top], width: right - left, height: bottom - top };
+}
+
+/** The tiles of an area outside an old one, as whole rows above and below it and what is left beside it. */
+function beyond(area: TileArea, [x = 0, y = 0, width = 0, height = 0]: readonly number[]): TileArea[] {
+  const both = common({ origin: [x, y], width, height }, area);
+  const [[left, top], [first, from]] = [area.origin, both.origin];
+  if (tilesOf(both) === 0) {
+    return [area];
+  }
+  const [right, end] = [first + both.width, from + both.height];
+  return [
+    { origin: [left, top], width: area.width, height: from - top },
+    { origin: [left, end], width: area.width, height: top + area.height - end },
+    { origin: [left, from], width: first - left, height: both.height },
+    { origin: [right, from], width: left + area.width - right, height: both.height },
+  ];
+}
+
 function finitePoint([x, y]: Point): Point {
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     throw new TilewrightError('invalid-argument', 'center must be two finite numbers');
@@ -77,9 +118,10 @@ function finitePoint([x, y]: Point): Point {
  * Its setters are those of `World`, for lists that cover the window row by row:
  * `index` finds a tile's place in them. Each returns whether it sent anything,
  * which it does only if the values, or where they belong, differ from what it
- * sent last. It keeps copies, so lists can be filled again. An `area` sends only
- * that part of the window, for levels that have few tiles; what lies outside is
- * then as `World` describes it, for example visible for fog.
+ * sent last; `setCoverLand` is told what differs. It keeps copies, so lists can
+ * be filled again. An `area` sends only that part of the window, for levels that
+ * have few tiles; what lies outside is then as `World` describes it, for example
+ * visible for fog.
  *
  * Set these things through the window only. If a submit is refused, the world
  * drops what it was sent: call `forget` and send everything again. Do the same for
@@ -205,6 +247,45 @@ export class TileWindow {
   }
 
   /**
+   * Where something can lie on a level, as in `LandLists`; `null` for nowhere.
+   *
+   * The land has too many numbers to compare on every step, so say which tiles are
+   * other than when you sent it last: `changed` lists where they are on the map, and
+   * the window adds those that came into it. `[]` stands for none. Without `changed`
+   * all of the land is sent.
+   */
+  setCoverLand(level: number, land: LandLists | null, changed?: readonly TileArea[], area?: TileArea): boolean {
+    const name = `land ${level}`;
+    const none = () => this.#world.setCoverLand(level, null);
+    if (land === null) {
+      return this.#remove(name, none);
+    }
+    const lists = LAND.map(([list, each]) => ({ name: list, values: land[list], each }));
+    this.#sized(lists);
+    const inside = this.#inside(area ?? { origin: this.origin, width: this.width, height: this.height });
+    const cut = (part: TileArea) => {
+      const cuts = lists.flatMap((list) => (list.values ? [[list.name, this.#cut(list, part)]] : []));
+      return { ...part, ...(Object.fromEntries(cuts) as LandLists) };
+    };
+    const last = this.#sent.get(name)?.place;
+    const place = [...inside.origin, inside.width, inside.height, 0];
+    const parts = last && changed && [...beyond(inside, last), ...changed.map((tiles) => common(tiles, inside))].filter(tilesOf);
+    if (parts?.length === 0 && place.every((value, at) => value === last?.[at])) {
+      return false;
+    }
+    if (parts && parts.reduce((sum, part) => sum + tilesOf(part), 0) < tilesOf(inside)) {
+      // Without new tiles, the land still has another area.
+      const sent = parts.length > 0 ? parts : [{ ...inside, width: 0, height: 0 }];
+      for (const part of sent.map(cut)) this.#world.setCoverPart(level, { ...part, area: inside });
+    } else {
+      this.#world.setCoverLand(level, cut(inside));
+    }
+    this.#sent.set(name, { place, lists: [] });
+    this.#removals.set(name, none);
+    return true;
+  }
+
+  /**
    * Starts anew, after a refused submit or for another map: takes away all that
    * the window ever sent, so that nothing of it stays unless it is sent again
    * before the next submit. Objects on levels that go have to go too.
@@ -234,14 +315,15 @@ export class TileWindow {
 
   /** The part of an area inside the window. */
   #inside(area: TileArea): TileArea {
-    const x = integer(area.origin[0], 'area x', -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
-    const y = integer(area.origin[1], 'area y', -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
-    const width = integer(area.width, 'area width', 0, Number.MAX_SAFE_INTEGER);
-    const height = integer(area.height, 'area height', 0, Number.MAX_SAFE_INTEGER);
-    const within = (at: number, from: number, side: number) => Math.max(from, Math.min(from + side, at));
-    const [left, right] = [x, x + width].map((at) => within(at, this.#left, this.width)) as [number, number];
-    const [top, bottom] = [y, y + height].map((at) => within(at, this.#top, this.height)) as [number, number];
-    return { origin: [left, top], width: right - left, height: bottom - top };
+    return common(area, { origin: this.origin, width: this.width, height: this.height });
+  }
+
+  #sized(lists: readonly List[]): void {
+    for (const { name: list, values, each } of lists) {
+      if (values && values.length !== this.size * each) {
+        throw new TilewrightError('invalid-argument', `${list} must hold ${this.size * each} entries, for the whole window`);
+      }
+    }
   }
 
   #send(
@@ -252,11 +334,7 @@ export class TileWindow {
     lists: readonly List[],
     apply: (place: TileArea, lists: readonly (Values | undefined)[]) => unknown,
   ): boolean {
-    for (const { name: list, values, each } of lists) {
-      if (values && values.length !== this.size * each) {
-        throw new TilewrightError('invalid-argument', `${list} must hold ${this.size * each} entries, for the whole window`);
-      }
-    }
+    this.#sized(lists);
     // Without any values there is no place for them, and nothing to send when the window moves.
     const inside = lists.every(({ values }) => !values)
       ? NOWHERE

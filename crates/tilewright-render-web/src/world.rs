@@ -15,8 +15,8 @@ use tilewright_render_world::{
 };
 use tilewright_scene::{Digest256, ResourceId, SceneLimits, SemanticId, TextureRect};
 
-/// Bytes of one object's head: 52 words.
-pub const OBJECT_HEAD_BYTES: usize = 208;
+/// Bytes of one object's head: 53 words.
+pub const OBJECT_HEAD_BYTES: usize = 212;
 /// Bytes of one face: 38 words and a frame.
 pub const OBJECT_FACE_BYTES: usize = 152 + OBJECT_FRAME_BYTES;
 /// Bytes of one animation frame: 9 words and the texture's digest.
@@ -120,7 +120,7 @@ impl Words<'_> {
     clippy::cast_precision_loss,
     clippy::float_cmp
 )]
-fn tile_coordinate(value: f64) -> Option<i64> {
+pub(crate) fn tile_coordinate(value: f64) -> Option<i64> {
     let bound = MAXIMUM_TILE_COORDINATE as f64;
     (value.trunc() == value && value.abs() <= bound).then_some(value as i64)
 }
@@ -296,10 +296,14 @@ fn decode_object(head: &Words<'_>, frames: Vec<AnimationFrame>) -> Result<WorldO
         tile_coordinate(f64::from_bits(head.long(index)))
             .ok_or_else(|| malformed("tile coordinates must be whole and in range"))
     };
+    let cover = match head.word(52) {
+        0 => None,
+        kind => Some(u8::try_from(kind - 1).map_err(|_| malformed("unknown kind of cover"))?),
+    };
     let [level, surface] = head.halves(27);
     let [rank, sub_layer] = head.halves(2);
     Ok(WorldObject {
-        cover: None,
+        cover,
         semantic_id: SemanticId(head.word(0)),
         tile: [coordinate(6)?, coordinate(8)?],
         footprint: head.halves(3),
@@ -525,7 +529,7 @@ pub fn decode_sky(open: [f32; 3], wall_height: f32, lights: &[f32]) -> Result<Sk
 }
 
 /// The origin of a field of `N` bytes a tile, checked against its size.
-fn byte_field<const N: usize>(
+pub(crate) fn byte_field<const N: usize>(
     origin: [f64; 2],
     width: u32,
     height: u32,
@@ -712,6 +716,7 @@ pub fn encode_object(object: &WorldObject) -> Vec<u8> {
     for value in line {
         word(value.to_bits());
     }
+    word(object.cover.map_or(0, |kind| u32::from(kind) + 1));
     let cliff = object.cliff.map(|art| AnimationFrame {
         texture: art.texture,
         rect: art.rect,
@@ -807,7 +812,7 @@ mod tests {
             AnimationFrame::part(texture, rect, millis)
         };
         WorldObject {
-            cover: None,
+            cover: Some(14),
             semantic_id: SemanticId(9),
             tile: [-(1 << 40), 12],
             footprint: [2, 3],
@@ -1031,6 +1036,7 @@ mod tests {
             let refused = decode(&bytes, &textures).unwrap_err();
             assert!(refused.contains("line values without"), "{word}: {refused}");
         }
+        assert!(with_word(52, 257).contains("unknown kind of cover"));
         // The count is checked before frames are read or allocated.
         assert!(with_word(26, u32::MAX).starts_with("limit-exceeded"));
         let tile = |value: f64| {

@@ -8,6 +8,15 @@
  */
 
 import {
+  type CoverAmountInput,
+  type CoverKindInput,
+  type CoverLandInput,
+  type CoverLookInput,
+  type CoverPartInput,
+  CoverState,
+  packLand,
+} from './cover.js';
+import {
   type EffectMoveInput,
   type EffectStyleInput,
   type PlacedEffectInput,
@@ -265,6 +274,13 @@ export interface WorldObjectInput {
    * have the same rules.
    */
   readonly shapes?: readonly ShapeInput[];
+  /**
+   * The kind of surface this is for what lies on the world, a name given to
+   * `World.setCoverKinds` before; bare by default. Only for ground without `water`,
+   * and for objects with `faces` or `shapes`, that take light. Of those faces,
+   * upright ones and those that look down stay bare.
+   */
+  readonly cover?: string;
 }
 
 /** The lines that `WorldObjectInput.hiddenLine` shows. */
@@ -505,7 +521,7 @@ export interface WorldOptions {
   readonly cutAtFloors?: boolean;
 }
 
-const HEAD_WORDS = 52;
+const HEAD_WORDS = 53;
 const FRAME_WORDS = 17;
 const FACE_WORDS = 38 + FRAME_WORDS;
 const MAXIMUM_FACES = 1_024;
@@ -644,8 +660,8 @@ function writePivot(floats: Float32Array, base: number, pivot: Point | undefined
   }
 }
 
-/** Packs one object; `docs/WEB.md` documents the record. */
-function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
+/** Packs one object with the number of its kind of cover; `docs/WEB.md` documents the record. */
+function encode(object: WorldObjectInput, projection: Projection, cover: number): Uint8Array {
   const { animation, glow, faces = [], shapes = [] } = object;
   // Faces are drawn instead of a texture, but the record always names one.
   const solid = shapeTexture(shapes[0]) ?? faces[0]?.texture;
@@ -690,6 +706,14 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   }
   if (hiddenLine && faces.length + shapes.length > 0) {
     throw new TilewrightError('invalid-argument', 'an object with shapes or faces takes no hiddenLine');
+  }
+  if (cover > 0) {
+    if (object.anchor === 'standing' && faces.length + shapes.length === 0) {
+      throw new TilewrightError('invalid-argument', 'a standing object takes cover only with shapes or faces');
+    }
+    if (object.water || object.emissive) {
+      throw new TilewrightError('invalid-argument', `an object takes cover or ${object.water ? 'water' : 'emissive'}, not both`);
+    }
   }
   const pivots = frames.some((frame) => frame.pivot !== undefined) ? frames : [];
   if (pivots.length > 0 && object.anchor === 'ground' && projection.kind === 'top-down') {
@@ -772,6 +796,7 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   words[40] = faces.length;
   words[41] = shapes.length;
   if (hiddenLine) writeLine(floats, 42, hiddenLine);
+  words[52] = cover;
   records.forEach((frame, index) => writeFrame(words, HEAD_WORDS + index * FRAME_WORDS, frame));
   pivots.forEach((frame, index) => writePivot(floats, pivotBase + index * PIVOT_WORDS, frame.pivot));
   faces.forEach((face, index) => {
@@ -809,6 +834,14 @@ interface Changed {
   readonly record: Uint8Array;
 }
 
+/** New tiles of a level's land, on their way. */
+interface LandPart {
+  readonly level: number;
+  /** Where the level's land and the tiles are. */
+  readonly places: readonly number[];
+  readonly tiles: Uint8Array;
+}
+
 function fogStyleValues(style: FogStyleInput): [number, number, number, number] {
   const [red, green, blue] = style.tint ?? [0.5, 0.5, 0.55];
   return [finite(red, 'tint'), finite(green, 'tint'), finite(blue, 'tint'), finite(style.grayscale ?? 0.6, 'grayscale')];
@@ -839,7 +872,11 @@ export class World {
   #ends = new Map<number, number>();
   /** The settings the world was made with, until a submit has sent them. */
   #initial: ReadonlyMap<string, (world: WebWorld) => void>;
-  #sent: { camera: Required<CameraInput>; projection: Projection };
+  /** What lies, on what and how it looks. */
+  #cover = CoverState.none;
+  /** Parts of land, in the order in which they lie over what the levels have. */
+  #landParts: LandPart[] = [];
+  #sent: { camera: Required<CameraInput>; projection: Projection; cover: CoverState };
 
   /** Stands for the renderer that made it. */
   #maker: object | undefined;
@@ -849,7 +886,7 @@ export class World {
     this.#projection = options.projection;
     this.setProjection(options.projection);
     this.setCamera(options.camera ?? { center: ORIGIN });
-    this.#sent = { camera: this.#camera, projection: this.#projection };
+    this.#sent = { camera: this.#camera, projection: this.#projection, cover: this.#cover };
     if (options.clearColor !== undefined) {
       this.setClearColor(options.clearColor);
     }
@@ -900,7 +937,7 @@ export class World {
   /** Adds an object, or replaces the one with its ID. Do not change its arrays afterwards. */
   put(object: WorldObjectInput): this {
     const input = Object.freeze({ ...object });
-    const record = encode(input, this.#projection);
+    const record = encode(input, this.#projection, this.#cover.kind(input.cover));
     if (this.get(input.id) === undefined) {
       if (this.#size >= MAXIMUM_QUADS) {
         throw new TilewrightError('limit-exceeded', `a world holds at most ${MAXIMUM_QUADS} objects`);
@@ -1311,6 +1348,71 @@ export class World {
     return this;
   }
 
+  /**
+   * Names kinds of surface for `WorldObjectInput.cover`, or changes those that have
+   * these names; the others stay. A world has at most 15, and keeps them.
+   */
+  setCoverKinds(kinds: Readonly<Record<string, CoverKindInput>>): this {
+    return this.#setCover(this.#cover.withKinds(kinds));
+  }
+
+  /** The colours of what lies: snow, by default. */
+  setCoverLook(look: CoverLookInput): this {
+    return this.#setCover(this.#cover.withLook(look));
+  }
+
+  /**
+   * How much lies in each area that the land names, at most 8; none in those left
+   * out. `null` takes all of it away. Growing it costs next to nothing, so it can
+   * change on every frame. It needs `setLighting`, and shows where `setCoverLand`
+   * says that something can lie, on objects that have a kind of `cover`.
+   */
+  setCover(amounts: readonly CoverAmountInput[] | null): this {
+    return this.#setCover(this.#cover.withAmounts(amounts));
+  }
+
+  #setCover(cover: CoverState): this {
+    this.#cover = cover;
+    const packed = cover.packed();
+    this.#settings.set('cover', (world) => (packed ? world.setCover(packed) : world.removeCover()));
+    return this;
+  }
+
+  /** Sets where something can lie on a level; nowhere with `null`. */
+  setCoverLand(level: number, land: CoverLandInput | null): this {
+    levelNumber(level);
+    let send = (world: WebWorld): void => world.removeCoverLand(level);
+    if (land !== null) {
+      const place = rectangle(land, land.width * land.height, 'the land');
+      const tiles = packLand(land, place[2] * place[3]);
+      send = (world) => world.setCoverLand(level, ...place, tiles);
+    }
+    this.#settings.set(`land ${level}`, send);
+    // They lay over what it had before.
+    this.#landParts = this.#landParts.filter((part) => part.level !== level);
+    return this;
+  }
+
+  /**
+   * Lays new tiles over the land that a level has, which takes as long as the part
+   * is large: for an edge that comes into view, or a door that opens. Parts of one
+   * submit lie one over another in their order. A refused submit drops them, so a
+   * page then has to send the whole land again.
+   */
+  setCoverPart(level: number, part: CoverPartInput): this {
+    levelNumber(level);
+    const { area } = part;
+    const all = rectangle(area, area.width * area.height, 'the area');
+    const place = rectangle(part, part.width * part.height, 'the part');
+    const [x, y, width, height] = place;
+    const inside = x >= all[0] && y >= all[1] && x + width <= all[0] + all[2] && y + height <= all[1] + all[3];
+    if (!inside && width * height > 0) {
+      throw new TilewrightError('invalid-argument', 'a part of the land must lie within its area');
+    }
+    this.#landParts.push({ level, places: [...all, ...place], tiles: packLand(part, width * height) });
+    return this;
+  }
+
   setStretch(stretch: StretchInput): this {
     const rule = choice(RULES, stretch.rule ?? 'mean', 'corner rule');
     const cliff =
@@ -1395,14 +1497,20 @@ export class World {
     const settings = self.#settings;
     const moves = self.#moves;
     const ends = self.#ends;
+    const landParts = self.#landParts;
     self.#changes = new Map();
     self.#cleared = false;
     self.#settings = new Map();
     self.#moves = new Map();
     self.#ends = new Map();
+    self.#landParts = [];
     const send = (): void => {
       for (const apply of settings.values()) {
         apply(world);
+      }
+      // One call for all of them, after the whole lands that they lie over.
+      if (landParts.length > 0) {
+        world.setCoverParts(...packedParts(landParts));
       }
       // One call for all of them, as for objects.
       if (moves.size > 0) {
@@ -1443,10 +1551,12 @@ export class World {
         self.#settings = settings;
         self.#moves = moves;
         self.#ends = ends;
+        self.#landParts = landParts;
       } else {
         self.#settings = new Map(self.#initial);
         self.#camera = self.#sent.camera;
         self.#projection = self.#sent.projection;
+        self.#cover = self.#sent.cover;
         self.#size = self.#objects.size;
       }
       // After a trap nothing can be called, and the first error is the one
@@ -1456,7 +1566,7 @@ export class World {
       }
       throw error;
     }
-    self.#sent = { camera: self.#camera, projection: self.#projection };
+    self.#sent = { camera: self.#camera, projection: self.#projection, cover: self.#cover };
     self.#initial = new Map();
     if (cleared) {
       self.#objects.clear();
@@ -1469,6 +1579,18 @@ export class World {
       }
     }
   }
+}
+
+/** What stands before all parts, and the tiles of all of them in one buffer. */
+function packedParts(parts: readonly LandPart[]): [Float64Array, Uint8Array] {
+  const heads = Float64Array.from(parts.flatMap(({ level, places }) => [level, ...places]));
+  const tiles = new Uint8Array(parts.reduce((length, part) => length + part.tiles.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    tiles.set(part.tiles, offset);
+    offset += part.tiles.length;
+  }
+  return [heads, tiles];
 }
 
 /** The changed objects' records in one buffer, and the removed IDs. */
