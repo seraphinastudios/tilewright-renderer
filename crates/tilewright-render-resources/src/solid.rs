@@ -28,8 +28,9 @@ const TAU: i128 = 7_244_019_458_077_122_842;
 /// What [`SolidView::project`] keeps of a depth step, so that slanted surfaces
 /// round only once.
 pub(crate) const DEPTH_PARTS: i64 = 256;
-/// Corners further away than this, in subpixels, belong to triangles that no
-/// picture shows.
+/// Corners further away than this, in subpixels, belong to triangles that are left out.
+/// No picture shows such a one of a model. Only sprites whose art has very few texels
+/// for a tile side can reach so far and still be in the picture.
 const FAR: i64 = 1 << 29;
 
 /// Sine and cosine of an angle in [`TURN`]ths, in steps of 2 to the power of -30.
@@ -249,8 +250,14 @@ impl SolidView {
     /// Where a place in the world shows. It is in steps of 1/65,536 tile side.
     #[must_use]
     pub fn project(&self, place: [i64; 3]) -> SolidCorner {
+        self.project_finer(place, 0)
+    }
+
+    /// The same for a place with so many more bits below a step.
+    pub(crate) fn project_finer(&self, place: [i64; 3], bits: u32) -> SolidCorner {
         let [x, y, depth] = std::array::from_fn(|axis| {
-            let at = (sum(self.ways[axis], place) - self.middle[axis]) >> FINE[axis];
+            let from = self.middle[axis] << bits;
+            let at = (sum(self.ways[axis], place) - from) >> (FINE[axis] + bits);
             // Any place of a scene is far within this, and what is not lies beyond
             // `FAR`.
             i64::try_from(at.clamp(-NOWHERE, NOWHERE)).unwrap_or(0)

@@ -486,8 +486,9 @@ tile side.
   and shows through a thin wall there. Upright and facing the viewer, that is 1/256 of a
   tile side for each rank and one more, times the cosine of the tilt: at a tilt of 30
   degrees 0.003 of a tile side at rank 0, and 0.22 at rank 63. A `Flat` one covers the feet
-  of whoever stands on it or before it, up to 0.125 of a tile side high at rank 63. So
-  begin at 0 in each place, count on by 1, and leave no large gaps.
+  of whoever stands on it or before it, as high as that times the sine of the tilt: at
+  rank 63 0.125 of a tile side at 30 degrees, and 0.22 at 60. So begin at 0 in each place,
+  count on by 1, and leave no large gaps.
 - **Stepping back** (`back`) puts a sprite behind whoever stands in the same place, such
   as a chest. 0.3 of a tile side is enough for a person. More can reach into a wall at the
   edge of the tile, and half a tile side is refused. The sprite never sinks into the
@@ -532,14 +533,19 @@ sizes side by side.
 
 A crisp pixel shows the texel at its place plus 1/1,024 of a texel, rounded down. A
 place on the border of two texels then shows the second one, however it was rounded: the
-numbers of cards are off by some 10,000ths of a texel. A picture that repeats may
-begin anew in the last 1,024th of a texel before its far edge. Others end with their
-last texel.
+numbers of cards are off by some 10,000ths of a texel. That holds for up to 4,096 texels
+across all repeats of a surface. With more, a card may show the first one. A picture that
+repeats may begin anew in the last 1,024th of a texel before its far edge. Others end with
+their last texel.
 
 `SolidView::steps` gives nine factors of 32 bits and three starts of 64 for each thing.
 Each corner is a sum of three products and a start, rounded down once by a shift.
-A card can do that in whole numbers and gets the same corners. For a thing so far away
-that no picture shows any of it, the result is `OutsidePicture`, and it is left out.
+A card can do that in whole numbers and gets the same corners. Their places in the picture
+fit in 32 bits, but their depth may not: a card that drops the upper bits before it looks
+at them shows things that are 1,024 tile sides away as if they were near. For a thing so
+far away that no picture shows any of it, the result is `OutsidePicture`, and it is left
+out. So is each triangle of a sprite with a corner more than 2,097,152 pixels from the
+picture's top left one, which takes art with very few texels for a tile side.
 
 It must also hold the camera's middle on a whole pixel and on a whole step of
 `FrameOutput::solid`'s depth. Otherwise surfaces that lie in one plane change their

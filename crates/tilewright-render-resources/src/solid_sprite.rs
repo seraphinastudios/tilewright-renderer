@@ -54,8 +54,13 @@ struct ArtView {
     scale: i128,
 }
 
-/// Steps of the world that a texel has at a scale of 1.
-const TEXEL: i128 = WORLD as i128 * SCALE_STEPS as i128;
+/// Bits below a step of the world in the corners of boards. At the largest scale such a
+/// step is 2 subpixels, and rounding to whole ones would push the corners out of a plane
+/// that stands slanted.
+const FINER: u32 = 4;
+
+/// Finer steps of the world that a texel has at a scale of 1.
+const TEXEL: i128 = (WORLD as i128 * SCALE_STEPS as i128) << FINER;
 
 impl ArtView {
     fn new(art: SolidArt) -> Self {
@@ -145,7 +150,7 @@ struct Placed<'a> {
     nearer: i64,
 }
 
-/// A board and how far above the foot each of its corners is.
+/// A board and how far above the foot each of its corners is, in finer steps.
 type Raised = (SolidBoard, [i64; 4]);
 
 const UP: [f64; 3] = [0.0, 1.0, 0.0];
@@ -173,12 +178,12 @@ impl Placed<'_> {
         ];
         let places = texels.map(|[x, y]| place(x, y));
         let in_world = |place: [i64; 3]| -> [i64; 3] {
-            std::array::from_fn(|axis| self.stands[axis] + place[axis])
+            std::array::from_fn(|axis| (self.stands[axis] << FINER) + place[axis])
         };
         let height = (self.top - self.bottom) as f64;
         let [high, low] = [high, low].map(|row| (self.top - row) as f64 / height);
         let board = SolidBoard {
-            corners: places.map(|place| self.camera.project(in_world(place))),
+            corners: places.map(|place| self.camera.project_finer(in_world(place), FINER)),
             texture: [[0.0, low], [1.0, low], [1.0, high], [0.0, high]],
             facing,
             both_sides: true,
@@ -202,7 +207,7 @@ impl Placed<'_> {
         if down == 0 {
             return None;
         }
-        let parts = i128::from(DEPTH_STEPS * DEPTH_PARTS / WORLD) << ONE;
+        let parts = i128::from(DEPTH_STEPS * DEPTH_PARTS / WORLD) << (ONE - FINER);
         for (corner, height) in board.corners.iter_mut().zip(heights) {
             corner.depth += self.nearer - divided(i128::from(height) * parts, down);
         }

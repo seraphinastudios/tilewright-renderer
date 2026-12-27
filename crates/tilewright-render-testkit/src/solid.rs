@@ -382,7 +382,7 @@ mod tests {
 
     /// The digest of the pictures of a solid world. The browser test
     /// (`packages/tilewright-render/test/smoke.test.mjs`) expects the same.
-    const PROBE: &str = "e3cf31af4f6534443b9039754d60d3b9483f9488122bf10cb1d252a9b453ebb9";
+    const PROBE: &str = "8a816002a70e62d77c4fb870b64e97c341a7840bf2a672c12e77534287c2c20a";
 
     #[test]
     fn a_solid_world_is_the_same_everywhere() {
@@ -629,12 +629,14 @@ mod tests {
     #[test]
     fn surfaces_of_one_model_come_together() {
         let mut solid = solid_world().unwrap();
-        // One arm more, and one arm and one flight of stairs with fewer details.
-        let more = [(20, 3, 0), (21, 3, 9), (22, 1, 9)];
+        // One arm and one flight of stairs more, and one of each with fewer details, of
+        // which the stairs come before the others.
+        let more = [(20, 3, 0), (21, 3, 9), (22, 1, 0), (1, 1, 9)];
         for (id, model, level) in more {
             let like = solid.things.iter().find(|thing| thing.model == model);
             let more = SolidThing {
                 semantic_id: SemanticId(id),
+                part: 1,
                 level,
                 ..*like.unwrap()
             };
@@ -658,8 +660,10 @@ mod tests {
         let expected = [
             (0, 0, 0, 1),
             (1, 0, 0, 2),
+            (1, 0, 0, 22),
             (1, 0, 1, 2),
-            (1, 1, 0, 22),
+            (1, 0, 1, 22),
+            (1, 1, 0, 1),
             (2, 0, 0, 3),
             (2, 0, 0, 5),
             (2, 0, 0, 7),
@@ -1053,13 +1057,42 @@ mod tests {
     }
 
     #[test]
+    fn ranks_hold_in_a_slanted_plane_seen_nearly_edge_on() {
+        // A tile of the plane is 2.1 pixels wide where it is narrowest.
+        let mut world = World::new(SolidCamera {
+            middle: [0; 3],
+            turn: 34_878,
+            tilt: 1_328,
+            scale: MAXIMUM_SCALE,
+        });
+        let picture = world.picture(400, |_, _| [255; 4]);
+        let along = Stands::Along {
+            side: 18_451,
+            back: 0,
+        };
+        for (rank, [width, height], foot) in [(1, [128, 48], [1, 25]), (0, [222, 369], [21, 358])] {
+            world.stand(picture, TextureRect::whole(width, height), along);
+            let sprite = world.solid.sprites.last_mut().unwrap();
+            (sprite.rank, sprite.foot, sprite.place) = (rank, foot, [111, -287, -255]);
+        }
+        let upper = |world: &World| {
+            let ids = world.render().unwrap().semantic_ids;
+            ids.iter().filter(|id| **id == 20_000).count()
+        };
+        let both = upper(&world);
+        world.solid.sprites.pop();
+        assert_eq!(both, upper(&world));
+        assert!(both > 400);
+    }
+
+    #[test]
     fn a_rank_covers_what_is_a_little_in_front() {
         // How many rows of a wall show that stands so many hundredths of a tile side
-        // before the foot of a sprite. The wall is 87 pixels high.
-        let shown = |stands, rank, front: i32| {
+        // before the foot of a sprite. The wall is 87 pixels high at a tilt of 30 degrees.
+        let shown = |stands, rank, front: i32, tilt| {
             let mut world = World::new(SolidCamera {
                 scale: 100 << 22,
-                tilt: 3_000,
+                tilt,
                 ..FROM_SOUTH
             });
             let picture = world.picture(400, |_, _| [255; 4]);
@@ -1077,14 +1110,21 @@ mod tests {
         // As far as the documentation says: 1/256 of a tile side for each rank and one
         // more, times the cosine of the tilt.
         for (rank, last) in [(0, 0), (9, 3), (MAXIMUM_RANK, 21)] {
-            assert_eq!(shown(ALONG_SOUTH, rank, last), 0, "{rank}");
-            assert!(shown(ALONG_SOUTH, rank, last + 1) > 70, "{rank}");
+            assert_eq!(shown(ALONG_SOUTH, rank, last, 3_000), 0, "{rank}");
+            assert!(shown(ALONG_SOUTH, rank, last + 1, 3_000) > 70, "{rank}");
         }
-        // What lies covers feet, however far behind them it goes on: up to an eighth of a
-        // tile side high, which is 11 pixels here.
-        for front in [5, 20, 60] {
-            let feet = shown(Stands::Flat, 0, front) - shown(Stands::Flat, MAXIMUM_RANK, front);
-            assert!((10..=11).contains(&feet), "{front}: {feet}");
+        // What lies covers feet, however far behind them it goes on: at rank 63 a quarter
+        // of a tile side high, times the sine of the tilt. Of that the cosine shows.
+        for (tilt, pixels) in [(1_500, 6), (3_000, 11), (4_500, 12), (6_000, 11)] {
+            for front in [5, 20, 60] {
+                let [low, high] =
+                    [0, MAXIMUM_RANK].map(|rank| shown(Stands::Flat, rank, front, tilt));
+                let feet = low - high;
+                assert!(
+                    (pixels - 1..=pixels).contains(&feet),
+                    "{tilt} {front}: {feet}"
+                );
+            }
         }
     }
 
