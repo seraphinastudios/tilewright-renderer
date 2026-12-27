@@ -3,13 +3,13 @@
 
 use crate::solid::{sine_cosine, turned};
 use crate::{
-    MIDDLE_DEPTH, Rgba8Image, SolidCorner, SolidPicture, SolidTriangle, SolidView, Spot,
-    place_on_sprite,
+    MIDDLE_DEPTH, OutsidePicture, Rgba8Image, SolidCorner, SolidPicture, SolidTriangle, SolidView,
+    Spot, place_on_sprite,
 };
 use sha2::{Digest, Sha256};
 use tilewright_scene::{
-    Digest256, MAXIMUM_SCALE, ResourceId, SCALE_STEPS, SemanticId, SolidArt, SolidCamera,
-    SolidReading, SolidSprite, Stands, TextureRect,
+    Digest256, MAXIMUM_RANK, MAXIMUM_SCALE, ResourceId, SCALE_STEPS, SemanticId, SolidArt,
+    SolidCamera, SolidReading, SolidSprite, Stands, TextureRect,
 };
 
 const TILE: i64 = 65_536;
@@ -124,6 +124,116 @@ fn a_moving_camera_keeps_every_pixel() {
         let moved = way(one, first[0]);
         assert_eq!(moved, moved.map(|by| by / 256 * 256), "{x}");
         assert_eq!(way(other, first[1]), moved);
+    }
+}
+
+/// Where a place shows, worked out with numbers that cannot overflow.
+fn exactly(steps: &crate::SolidSteps, own: [i32; 3]) -> [i128; 3] {
+    std::array::from_fn(|axis| {
+        let along = steps.ways[axis].iter().zip(own);
+        let sum: i128 = along
+            .map(|(way, own)| i128::from(*way) * i128::from(own))
+            .sum();
+        (i128::from(steps.start[axis]) + sum) >> [28, 28, 24][axis]
+    })
+}
+
+#[test]
+fn things_at_the_limits_of_a_scene_lie_where_they_should() {
+    // The farthest place, the largest scale, and a point as far out as the coarsest
+    // grid allows.
+    let far = [i32::MIN, 0, i32::MAX];
+    let reach = 128 * 65_536;
+    let points = [-reach, 0, reach - 1];
+    let every =
+        |parts: [i32; 3]| (0..27).map(move |at| [parts[at % 3], parts[at / 3 % 3], parts[at / 9]]);
+    let mut seen = 0;
+    for turn in [0, 5_000, 8_192, 16_384, 57_344] {
+        for (tilt, scale) in [(0, MAXIMUM_SCALE), (3_000, u32::MAX), (9_000, 1)] {
+            for middle in every(far) {
+                let view = SolidView::new(
+                    &SolidCamera {
+                        middle,
+                        turn,
+                        tilt,
+                        scale,
+                    },
+                    8_192,
+                    8_192,
+                );
+                // Beside the camera everything shows, wherever that is.
+                let near = middle.map(|part| part.saturating_add(9).saturating_sub(18));
+                let steps = view.steps(near, turn.wrapping_mul(3)).unwrap();
+                for own in every(points) {
+                    let corner = steps.corner(own);
+                    let depth = corner.depth - MIDDLE_DEPTH * 256;
+                    let found = [corner.x, corner.y, depth].map(i128::from);
+                    assert_eq!(found, exactly(&steps, own));
+                    // Within reach of a card's 32 bits, and of what is drawn.
+                    assert!(found.iter().all(|part| part.abs() < 1 << 30));
+                }
+                // The other end of the world is not in the picture.
+                let other = middle.map(|part| if part < 0 { i32::MAX } else { i32::MIN });
+                if scale > 1 {
+                    assert_eq!(view.steps(other, 0), Err(OutsidePicture));
+                }
+                seen += 1;
+            }
+        }
+    }
+    assert_eq!(seen, 5 * 3 * 27);
+}
+
+#[test]
+fn a_corner_between_two_subpixels_goes_right_and_down() {
+    // A step of a place is half a subpixel here.
+    let camera = SolidCamera {
+        turn: 0,
+        tilt: 0,
+        scale: 128 * SCALE_STEPS,
+        ..ISOMETRIC
+    };
+    let steps = SolidView::new(&camera, 0, 0).steps([0; 3], 0).unwrap();
+    let halves = [(-3, -1), (-2, -1), (-1, 0), (0, 0), (1, 1), (2, 1), (3, 2)];
+    for (half, whole) in halves {
+        assert_eq!(steps.corner([half, 0, 0]).x, whole);
+        assert_eq!(steps.corner([0, -half, 0]).y, whole);
+    }
+}
+
+#[test]
+fn a_thing_is_outside_only_where_nothing_of_it_shows() {
+    let camera = SolidCamera {
+        turn: 0,
+        tilt: 0,
+        scale: MAXIMUM_SCALE,
+        ..ISOMETRIC
+    };
+    let view = SolidView::new(&camera, 0, 0);
+    // From here on `steps` gives nothing: 2 to the power of 30 subpixels to the right,
+    // or 4,096 tile sides of depth. Points reach 128 tile sides from there.
+    for (axis, last) in [(0, 8_192 * 4_096 - 4), (2, 4_096 * 4_096 - 1)] {
+        for way in [-1, 1] {
+            let mut place = [0; 3];
+            place[axis] = way * last;
+            let steps = view.steps(place, 0).unwrap();
+            for own in [-128 * 65_536, 128 * 65_536] {
+                let corner = steps.corner([own, 0, own]);
+                if axis == 0 {
+                    let beside = [corner, SolidCorner { y: 9, ..corner }];
+                    let first = SolidCorner {
+                        x: 0,
+                        y: 0,
+                        ..corner
+                    };
+                    assert!(SolidTriangle::new([beside[0], beside[1], first]).is_none());
+                } else {
+                    assert!(!(1..2 * MIDDLE_DEPTH * 256).contains(&corner.depth));
+                }
+            }
+            place[axis] = way * (last + 8);
+            assert_eq!(view.steps(place, 0), Err(OutsidePicture));
+        }
     }
 }
 
@@ -282,7 +392,15 @@ fn crisp_pixels_show_one_texel_of_the_nearest_size() {
         assert_eq!(red(&ends, [border, 0.0], 1.0), 20);
         assert_eq!(red(&ends, [0.0, border], 1.0), 80);
     }
-    assert_eq!(red(&repeats, [65_535.0 / 65_536.0, 0.0], 1.0), 30);
+    // One that repeats begins anew there, and not a hundredth of a texel before.
+    let last = 65_535.0 / 65_536.0;
+    assert_eq!(red(&ends, [last, 0.0], 1.0), 30);
+    assert_eq!(red(&repeats, [last, 0.0], 1.0), 0);
+    assert_eq!(red(&repeats, [1.0 - 0.01 / 4.0, 0.0], 1.0), 30);
+    // Numbers as coarse as a graphics card's make no difference.
+    for off in [-0.000_9, 0.0, 0.000_9] {
+        assert_eq!(red(&ends, [(2.0 + off) / 4.0, 0.0], 1.0), 20);
+    }
 }
 
 #[test]
@@ -482,7 +600,7 @@ fn the_ends_of_all_ranges_have_room() {
                         foot,
                         place: places[at / 4],
                         stands: *stands,
-                        rank: 255,
+                        rank: MAXIMUM_RANK,
                     };
                     // Whatever has no room stops this test here.
                     for board in SolidView::new(&camera, 64, 64).boards(&sprite, art) {
@@ -515,7 +633,7 @@ fn ranks_and_steps_back_are_depth_alone() {
         view.boards(&sprite(stands, rank), SolidArt::ISOMETRIC)
             .collect()
     };
-    let rank = 16 * 256;
+    let rank = 64 * 256;
     for stands in [
         Stands::Free { back: 0 },
         Stands::Along {

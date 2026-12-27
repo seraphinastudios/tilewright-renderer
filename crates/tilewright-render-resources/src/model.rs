@@ -49,6 +49,7 @@ const POINT: usize = 16;
 const WEIGHTS: usize = 8;
 const BOTH_SIDES: u8 = 1;
 const CUT_OUT: u8 = 2;
+const KEEPS_FACING: u8 = 4;
 /// The squared length of a turn that was rounded to whole numbers.
 const TURN_SQUARED: std::ops::RangeInclusive<i64> = 32_766 * 32_766..=32_768 * 32_768;
 
@@ -254,6 +255,10 @@ pub struct ModelSurface {
     pub area: u8,
     pub finish: Finish,
     pub both_sides: bool,
+    /// Its directions count from behind as well, as leaves want it whose directions
+    /// point out of the crown. Otherwise the back faces the other way. Only with
+    /// `both_sides`.
+    pub keeps_facing: bool,
     /// Nothing shows where the picture covers less than half.
     pub cut_out: bool,
     /// How many times the picture fits into the reach of
@@ -992,10 +997,12 @@ fn read_surfaces(bytes: &[u8], block: &Range<usize>) -> Result<Vec<ModelSurface>
             area: bytes[at + 46],
             finish: *Finish::ALL.get(usize::from(bytes[at + 47]))?,
             both_sides: flags & BOTH_SIDES != 0,
+            keeps_facing: flags & KEEPS_FACING != 0,
             cut_out: flags & CUT_OUT != 0,
             repeat: bytes[at + 49],
         };
-        (flags & !(BOTH_SIDES | CUT_OUT) == 0
+        (flags & !(BOTH_SIDES | CUT_OUT | KEEPS_FACING) == 0
+            && (surface.both_sides || !surface.keeps_facing)
             && usize::from(surface.area) <= crate::DYE_AREAS
             && !surface.level.contains(&0)
             && surface.repeat > 0
@@ -1147,7 +1154,12 @@ fn encode_records(parts: &ModelParts, file: &mut Vec<u8>) -> Result<(), ModelErr
         file.extend([surface.area, surface.finish.number()]);
         let both = if surface.both_sides { BOTH_SIDES } else { 0 };
         let cut = if surface.cut_out { CUT_OUT } else { 0 };
-        file.extend([both | cut, surface.repeat, 0, 0]);
+        let keeps = if surface.keeps_facing {
+            KEEPS_FACING
+        } else {
+            0
+        };
+        file.extend([both | cut | keeps, surface.repeat, 0, 0]);
     }
     for level in &parts.levels {
         if level.corners.len() != parts.surfaces.len() {

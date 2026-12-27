@@ -149,15 +149,30 @@ between frames instead: each `frame` applies a `WorldUpdate` (objects put or
 removed by semantic ID, heights, settings) and returns exactly the scene
 `compile` gives for the resulting view. An update applies whole or not at all.
 Draw order is kept while only the camera centre, sampling, clear colour,
-cutaway, fog, light, effects and clock change. When besides only a few standing
-objects change, and each keeps its footprint, level and surface, as people who
-walk do, the kept order is repaired: their draws, and those of ground beside
-their old and new places, are taken out and put in anew (`repair.rs`). Any other
-change works the whole order out again. What an object cut into pieces counts
-towards the limits is kept until it or the floors that cut it change, or the
-heights, levels, surfaces, stretch, slope light, ground ranks, projection, zoom
-or viewport size, or light begins or ends. Objects count as listed in ascending
-semantic ID, so a scene never depends on the order of earlier updates.
+cutaway, fog, light, effects and clock change. It is kept too when objects of
+any kind, however many, change only their looks where they are, such as land
+that fades in: their opacity, tint, greyscale, shadow or water, whether they
+hide others or can be picked, or how strongly they show through. An object that
+is put as it was has not changed. When other objects come, go, move or stand on
+ground whose heights changed, land and roofs included, the kept order is
+repaired (`repair.rs`): their draws are taken out and put in anew, with those of
+what stands under floors that are not what they were, and of ground that now
+draws elsewhere. A new order is made if more than half of all objects, and more
+than 64, come, go, move or stand on such ground; what is made again because of
+them does not count. So it is if very wide ground or floors of very many tiles
+are among them, if a level or a further surface comes or goes, even one without
+any ground, if a level is raised, if a further surface gets its first ground or
+loses its last, on whatever tile, as art draws twice only under none, if heights
+change in a view from above, or if the projection, zoom, viewport size or one of
+the settings that the order follows changes. What an object cut into pieces
+counts towards the limits is kept until more than its looks change, or the
+floors that cut it, or the heights within two tiles of it on its own surface, or
+a level or surface comes, goes, is raised or gets its first ground or loses its
+last, or the stretch, slope light, ground ranks, projection, zoom or viewport
+size change, or light begins or ends. Heights that are sent again are compared
+tile by tile of the world, wherever the field that holds them begins
+(`differences.rs`). Objects count as listed in ascending semantic ID, so a scene
+never depends on the order of earlier updates.
 
 A camera on a whole pixel moves all it sees by whole pixels. For such a camera
 quads are made around their object's tile and then placed (`kept.rs`), by
@@ -426,8 +441,10 @@ between pixels has its quads made for that frame alone.
     shadows on the storeys nearer the light alone. The field covers the
     tiles in view, in steps of 4. When a light, its flicker, a wall, the fog or
     the ambient light changes, or other tiles show, a kept world writes only the
-    squares of 4 × 4 tiles which that can reach and shares the others with
-    its last field, bit for bit what a fresh view gives. Light is only worked out
+    tiles which that can reach, and shares all squares of 4 × 4 tiles without
+    any with its last field, bit for bit what a fresh view gives. Tiles that
+    fog shows as never seen are dark whatever light they get, so lamps do not
+    look for ways there until they are seen. Light is only worked out
     for the squares of 4 × 4 tiles that a quad takes light from: an isometric
     view shows about half the tiles of its rectangle, and upper levels mostly
     a few roofs. The field has no other squares: light there is 0. A view
@@ -437,7 +454,12 @@ between pixels has its quads made for that frame alone.
     samples together; between storeys, each further level in reach counts
     twice. The sky's light is kept too, and when walls change or a level comes
     or goes, just the tiles are worked out again whose ways to a sun or up to
-    the open sky pass a changed one. Ways to a sun end after 32 tiles, and with more than
+    the open sky pass a changed one, and of their ways only those that do:
+    whether nothing or everything gets down each of the others is kept. That
+    takes 2.5 kB for each square of 4 × 4 tiles near walls and 1.7 kB for each
+    place of a sun, and goes with its level or once it is out of view. Views of
+    more than 65,536 tiles, counted over their levels, do without it and
+    follow all ways of such tiles. Ways to a sun end after 32 tiles, and with more than
     2,097,152 samples in view, counted over all of the view's levels, its
     shadows are worked out at the tiles' corners only. Objects that move with
     their shadows cost only those shadows and the encoding of the field, as a

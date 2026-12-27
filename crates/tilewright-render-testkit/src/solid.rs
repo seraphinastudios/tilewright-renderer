@@ -10,8 +10,8 @@ use std::{
 };
 use tilewright_render_api::{Error as RenderError, FrameOutput, SolidPlanes};
 use tilewright_render_resources::{
-    BoneMatrix, Model, ModelKind, SolidCorner, SolidPicture, SolidPoint, SolidTriangle, SolidView,
-    Spot, level_triangles, picture_place, surface_rgb, surface_tint,
+    BoneMatrix, Model, ModelKind, SolidCorner, SolidPart, SolidPicture, SolidPoint, SolidTriangle,
+    SolidView, Spot, level_triangles, picture_place, solid_parts, surface_rgb, surface_tint,
 };
 use tilewright_scene::{
     MAXIMUM_SOLID_TRIANGLES, SolidModel, SolidScene, SolidSprite, SolidThing, TextureIdentity,
@@ -77,25 +77,29 @@ fn load(
     })
 }
 
-/// The matrices of the body that holds a thing.
-fn pose(thing: &SolidThing, models: &[Loaded]) -> Result<Vec<BoneMatrix>, RenderError> {
+/// A body and one of its poses. `None` for a still thing.
+type Pose = Option<(u32, u16)>;
+
+/// The body that holds a thing, and its pose.
+fn pose(thing: &SolidThing, models: &[Loaded]) -> Result<Pose, RenderError> {
     let model = &models[thing.model as usize].model;
     let body = match (model.kind(), thing.body) {
-        (ModelKind::Still, None) if thing.pose == 0 => return Ok(Vec::new()),
+        (ModelKind::Still, None) if thing.pose == 0 => return Ok(None),
         (ModelKind::Still, None) => return Err(unfit("a still thing has no poses")),
-        (ModelKind::Body, None) => model,
+        (ModelKind::Body, None) => thing.model,
         (ModelKind::Piece, Some(body)) => {
-            let body = &models[body as usize].model;
             model
-                .fits(body)
+                .fits(&models[body as usize].model)
                 .map_err(|error| unfit(&error.to_string()))?;
             body
         }
         (ModelKind::Piece, None) => return Err(unfit("a piece needs a body")),
         _ => return Err(unfit("only a piece hangs on a body")),
     };
-    body.matrices(usize::from(thing.pose))
-        .ok_or_else(|| unfit("the body has no such pose"))
+    if usize::from(thing.pose) >= models[body as usize].model.pose_count() {
+        return Err(unfit("the body has no such pose"));
+    }
+    Ok(Some((body, thing.pose)))
 }
 
 /// Its triangles may look at `most` pixels together.
@@ -132,9 +136,18 @@ pub fn draw(
         output,
         left: most,
     };
-    for thing in &scene.things {
-        let matrices = pose(thing, &models)?;
-        frame.draw(thing, &models[thing.model as usize], &matrices)?;
+    let poses = scene.things.iter().map(|thing| pose(thing, &models));
+    let poses = poses.collect::<Result<Vec<_>, _>>()?;
+    let mut matrices: HashMap<Pose, Vec<BoneMatrix>> = HashMap::new();
+    for part in solid_parts(scene, |at| &models[at].model) {
+        let pose = poses[part.thing];
+        let matrices = matrices.entry(pose).or_insert_with(|| {
+            let matrices =
+                pose.and_then(|(body, pose)| models[body as usize].model.matrices(pose.into()));
+            matrices.unwrap_or_default()
+        });
+        let thing = &scene.things[part.thing];
+        frame.draw(thing, &part, &models[thing.model as usize], matrices)?;
     }
     for sprite in &scene.sprites {
         let key = (sprite.texture, sprite.frame);
@@ -166,26 +179,28 @@ impl Frame<'_> {
     fn draw(
         &mut self,
         thing: &SolidThing,
+        part: &SolidPart,
         loaded: &Loaded,
         matrices: &[BoneMatrix],
     ) -> Result<(), RenderError> {
+        let Ok(steps) = self.view.steps(thing.place, thing.turn) else {
+            return Ok(());
+        };
         let model = &loaded.model;
-        let tints: Vec<_> = model
-            .surfaces()
-            .iter()
-            .map(|surface| surface_tint(surface, &thing.dyes))
-            .collect();
-        // Not all points of the model: other levels have some, and a file may hold
-        // many that no triangle uses. Neighbours share points, and those of a body
-        // that moves take the most work, so the last ones are kept.
+        let surface = &model.surfaces()[part.surface];
+        let picture = loaded.pictures[part.surface].as_deref();
+        let tint = surface_tint(surface, &thing.dyes);
+        // Not all points of the model: other surfaces and levels have some, and a file
+        // may hold many that no triangle uses. Neighbours share points, and those of a
+        // body that moves take the most work, so the last ones are kept.
         let mut recent: [Option<(usize, Option<SolidPoint>)>; RECENT] = [None; RECENT];
-        for corners in level_triangles(model, thing.level) {
+        for corners in part.triangles(model) {
             let place = |corner: usize| {
                 let slot = &mut recent[corner % RECENT];
                 match slot {
                     Some((number, point)) if *number == corner => *point,
                     _ => {
-                        let point = self.view.point(thing, model, matrices, corner);
+                        let point = steps.point(model, matrices, corner);
                         *slot = Some((corner, point));
                         point
                     }
@@ -199,18 +214,15 @@ impl Frame<'_> {
             else {
                 continue;
             };
-            let number = usize::from(first.surface);
-            let surface = &model.surfaces()[number];
-            let picture = loaded.pictures[number].as_deref();
             let places = [first, second, third].map(|point| picture_place(point.texture, surface));
             self.triangle(&Paint {
                 corners: [a, b, c].map(|point| point.corner),
                 picture: picture.map(|picture| (picture, places)),
                 shades: [first, second, third].map(|point| f64::from(point.shade) / 255.0),
                 facings: [a, b, c].map(|point| point.facing),
-                tint: tints[number],
+                tint,
                 both_sides: surface.both_sides,
-                turns: true,
+                turns: !surface.keeps_facing,
                 semantic_id: thing.semantic_id.0,
             })?;
         }
@@ -338,11 +350,12 @@ mod tests {
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_resources::{
         Finish, MIDDLE_DEPTH, Model, ModelKind, ModelLevel, ModelParts, level_triangles,
+        solid_parts,
     };
     use tilewright_scene::{
-        Grade, Layer, Quad, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidArt,
-        SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite, SolidThing, Stands,
-        TextureIdentity, TextureRect,
+        Grade, Layer, MAXIMUM_RANK, MAXIMUM_SCALE, Quad, ResourceId, SceneBundle, SceneLimits,
+        SemanticId, SolidArt, SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite,
+        SolidThing, Stands, TextureIdentity, TextureRect,
     };
 
     const WIDTH: u32 = 240;
@@ -369,7 +382,7 @@ mod tests {
 
     /// The digest of the pictures of a solid world. The browser test
     /// (`packages/tilewright-render/test/smoke.test.mjs`) expects the same.
-    const PROBE: &str = "58be6d01e958b42596c14021e114a09f467042718bb3e1376ddbe53c30611ee8";
+    const PROBE: &str = "8a816002a70e62d77c4fb870b64e97c341a7840bf2a672c12e77534287c2c20a";
 
     #[test]
     fn a_solid_world_is_the_same_everywhere() {
@@ -542,6 +555,168 @@ mod tests {
         let mut surface = surface(Finish::Plain, [255; 3]);
         surface.picture = picture.then(|| "picture".to_owned());
         shapes.into_parts(ModelKind::Still, vec![surface])
+    }
+
+    #[test]
+    fn at_equal_depth_the_list_of_models_does_not_matter() {
+        // Tiles that lie in one plane, a quarter further each time. One file is
+        // there with two pictures, and one model has two things.
+        let mut world = World::new(isometric_camera([0; 3]));
+        let pictures = [[250, 0, 0, 255], [0, 250, 0, 255]];
+        let pictures =
+            pictures.map(|color| world.picture(4, |x, _| if x < 9 { color } else { [0; 4] }));
+        for (at, picture) in [(0, Some(1)), (1, None), (2, Some(0)), (3, Some(1))] {
+            let mut parts = tile(false, picture.is_some());
+            if at == 3 {
+                parts.points[0].shade = 200;
+            }
+            let picture = picture.map(|at: usize| pictures[at]);
+            let mut places = vec![[at * 1_024, 0, at * 512]];
+            if at == 1 {
+                places.push([-1_024, 0, 700]);
+            }
+            world.add(&parts, picture, &places);
+        }
+        world.solid.models[0].model = world.solid.models[2].model;
+        let first = world.render().unwrap();
+        let mut ids = first.semantic_ids.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids, [0, 1, 2, 3, 4, 5]);
+
+        // Turned round, and with others between them that no thing uses, or twice.
+        let named = std::mem::take(&mut world.solid.models);
+        let lists: [&[usize]; 4] = [
+            &[3, 2, 1, 0],
+            &[1, 1, 0, 3, 0, 2],
+            &[2, 0, 3, 1],
+            &[0, 1, 2, 3],
+        ];
+        let things = world.solid.things.clone();
+        for list in lists {
+            world.solid.models = list.iter().map(|at| named[*at].clone()).collect();
+            let more = tile(true, false);
+            world.add(&more, None, &[]);
+            for (thing, before) in world.solid.things.iter_mut().zip(&things) {
+                // The last one of two.
+                let at = list.iter().rposition(|at| *at == before.model as usize);
+                thing.model = u32::try_from(at.unwrap()).unwrap();
+            }
+            let again = world.render().unwrap();
+            assert_eq!(again.semantic_ids, first.semantic_ids, "{list:?}");
+            assert_eq!(again.rgba8, first.rgba8, "{list:?}");
+            assert_eq!(again.solid, first.solid, "{list:?}");
+        }
+        // A model that is there twice counts as one: of its things the later shows.
+        world.solid.models = [&named[..], &named[1..2]].concat();
+        world.solid.things.clone_from(&things);
+        for model in [1, 4] {
+            world.solid.things[1].model = model;
+            assert_eq!(world.render().unwrap().semantic_ids, first.semantic_ids);
+        }
+        // Of one model the later thing shows, whatever its place.
+        let count =
+            |frame: &FrameOutput, id| frame.semantic_ids.iter().filter(|own| **own == id).count();
+        world.solid.things = vec![things[1], things[2]];
+        let later = count(&world.render().unwrap(), 3);
+        world.solid.things[0].semantic_id = SemanticId(3);
+        world.solid.things[1].semantic_id = SemanticId(2);
+        assert_eq!(count(&world.render().unwrap(), 3), later);
+        world.solid.things[1].semantic_id = SemanticId(4);
+        assert!(count(&world.render().unwrap(), 3) < later);
+    }
+
+    #[test]
+    fn surfaces_of_one_model_come_together() {
+        let mut solid = solid_world().unwrap();
+        // One arm and one flight of stairs more, and one of each with fewer details, of
+        // which the stairs come before the others.
+        let more = [(20, 3, 0), (21, 3, 9), (22, 1, 0), (1, 1, 9)];
+        for (id, model, level) in more {
+            let like = solid.things.iter().find(|thing| thing.model == model);
+            let more = SolidThing {
+                semantic_id: SemanticId(id),
+                part: 1,
+                level,
+                ..*like.unwrap()
+            };
+            solid.things.push(more);
+        }
+        let scene = scene(0).with_solid(Some(solid)).unwrap();
+        let solid = scene.solid().unwrap();
+        let provider = solid_world_provider().unwrap();
+        let mut images = Images::new(provider.as_ref());
+        let models: Vec<_> = (solid.models.iter())
+            .map(|named| images.model(named.model).unwrap())
+            .collect();
+        let shown: Vec<_> = solid_parts(solid, |at| &models[at])
+            .iter()
+            .map(|part| {
+                let thing = &solid.things[part.thing];
+                (thing.model, part.level, part.surface, thing.semantic_id.0)
+            })
+            .collect();
+        // The numbers of these models rise as their names do.
+        let expected = [
+            (0, 0, 0, 1),
+            (1, 0, 0, 2),
+            (1, 0, 0, 22),
+            (1, 0, 1, 2),
+            (1, 0, 1, 22),
+            (1, 1, 0, 1),
+            (2, 0, 0, 3),
+            (2, 0, 0, 5),
+            (2, 0, 0, 7),
+            (3, 0, 0, 4),
+            (3, 0, 0, 20),
+            (3, 1, 0, 21),
+            (4, 0, 0, 4),
+            (4, 0, 1, 4),
+            (5, 0, 0, 6),
+        ];
+        assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn leaves_keep_their_directions_from_behind() {
+        for (keeps, south) in [(false, 127), (true, -127)] {
+            let mut leaf = tile(true, false);
+            leaf.surfaces[0].both_sides = true;
+            leaf.surfaces[0].keeps_facing = keeps;
+            // It points away from whoever sees its front, as in a crown.
+            for point in &mut leaf.points {
+                point.facing = [0, 0, -127];
+            }
+            let mut world = World::new(FROM_SOUTH);
+            world.add(&leaf, None, &[[0; 3]]);
+            for (turn, expected) in [(0, -127), (32_768, south)] {
+                world.solid.camera.turn = turn;
+                let solid = world.render().unwrap().solid.unwrap();
+                let mut seen = solid.facing.iter().filter(|facing| **facing != [0; 3]);
+                assert!(seen.clone().count() > 500);
+                assert!(
+                    seen.all(|facing| *facing == [0, 0, expected]),
+                    "{keeps} {turn}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn things_far_away_are_left_out() {
+        let mut world = World::new(FROM_SOUTH);
+        world.add(&tile(true, false), None, &[[0; 3]]);
+        let alone = world.render().unwrap().semantic_ids;
+        let places = [[i32::MAX, 0, 0], [0, i32::MIN, 0], [i32::MIN, 0, i32::MAX]];
+        for (part, place) in (1..).zip(places) {
+            let far = SolidThing {
+                part,
+                place,
+                ..world.solid.things[0]
+            };
+            world.solid.things.push(far);
+        }
+        assert_eq!(world.render().unwrap().semantic_ids, alone);
     }
 
     /// Level and from the south, 32 pixels for a tile side.
@@ -852,28 +1027,104 @@ mod tests {
 
     #[test]
     fn neighbouring_ranks_are_told_apart() {
-        // A tile side is 16 pixels wide and 8 high, the least for which that holds.
+        // A tile side is 4 pixels wide and 2 high, the least for which that holds, or
+        // as large as a scene may ask for.
+        for scale in [4 << 22, 48 << 22, MAXIMUM_SCALE] {
+            let mut world = World::new(SolidCamera {
+                scale,
+                ..isometric_camera([0; 3])
+            });
+            let picture = world.picture(200, |_, _| [255; 4]);
+            world.stand(picture, TextureRect::whole(140, 150), Stands::Flat);
+            world.stand(picture, TextureRect::whole(200, 200), Stands::Flat);
+            // The lower one comes later.
+            world.solid.sprites[0].rank = 1;
+            world.solid.sprites[0].foot = [70, 77];
+            world.solid.sprites[0].place = [137, 0, 59];
+            for turn in (0..32).map(|step| step * 2_048 + 11) {
+                world.solid.camera.turn = turn;
+                let upper = |world: &World| {
+                    let ids = world.render().unwrap().semantic_ids;
+                    ids.iter().filter(|id| **id == 20_000).count()
+                };
+                let both = upper(&world);
+                assert!(both > 0);
+                let lower = world.solid.sprites.pop().unwrap();
+                assert_eq!(both, upper(&world), "{scale} {turn}");
+                world.solid.sprites.push(lower);
+            }
+        }
+    }
+
+    #[test]
+    fn ranks_hold_in_a_slanted_plane_seen_nearly_edge_on() {
+        // A tile of the plane is 2.1 pixels wide where it is narrowest.
         let mut world = World::new(SolidCamera {
-            scale: 16 << 22,
-            ..isometric_camera([0; 3])
+            middle: [0; 3],
+            turn: 34_878,
+            tilt: 1_328,
+            scale: MAXIMUM_SCALE,
         });
-        let picture = world.picture(200, |_, _| [255; 4]);
-        world.stand(picture, TextureRect::whole(140, 150), Stands::Flat);
-        world.stand(picture, TextureRect::whole(200, 200), Stands::Flat);
-        // The lower one comes later.
-        world.solid.sprites[0].rank = 1;
-        world.solid.sprites[0].foot = [70, 77];
-        world.solid.sprites[0].place = [137, 0, 59];
-        for turn in (0..32).map(|step| step * 2_048 + 11) {
-            world.solid.camera.turn = turn;
-            let upper = |world: &World| {
-                let ids = world.render().unwrap().semantic_ids;
-                ids.iter().filter(|id| **id == 20_000).count()
-            };
-            let both = upper(&world);
-            let lower = world.solid.sprites.pop().unwrap();
-            assert_eq!(both, upper(&world), "{turn}");
-            world.solid.sprites.push(lower);
+        let picture = world.picture(400, |_, _| [255; 4]);
+        let along = Stands::Along {
+            side: 18_451,
+            back: 0,
+        };
+        for (rank, [width, height], foot) in [(1, [128, 48], [1, 25]), (0, [222, 369], [21, 358])] {
+            world.stand(picture, TextureRect::whole(width, height), along);
+            let sprite = world.solid.sprites.last_mut().unwrap();
+            (sprite.rank, sprite.foot, sprite.place) = (rank, foot, [111, -287, -255]);
+        }
+        let upper = |world: &World| {
+            let ids = world.render().unwrap().semantic_ids;
+            ids.iter().filter(|id| **id == 20_000).count()
+        };
+        let both = upper(&world);
+        world.solid.sprites.pop();
+        assert_eq!(both, upper(&world));
+        assert!(both > 400);
+    }
+
+    #[test]
+    fn a_rank_covers_what_is_a_little_in_front() {
+        // How many rows of a wall show that stands so many hundredths of a tile side
+        // before the foot of a sprite. The wall is 87 pixels high at a tilt of 30 degrees.
+        let shown = |stands, rank, front: i32, tilt| {
+            let mut world = World::new(SolidCamera {
+                scale: 100 << 22,
+                tilt,
+                ..FROM_SOUTH
+            });
+            let picture = world.picture(400, |_, _| [255; 4]);
+            world.add(
+                &tile(true, false),
+                None,
+                &[[-2_048, 0, front * 4_096 / 100]],
+            );
+            world.stand(picture, TextureRect::whole(400, 400), stands);
+            world.solid.sprites[0].rank = rank;
+            let ids = world.render().unwrap().semantic_ids;
+            let middle = ids.iter().skip(WIDTH as usize / 2).step_by(WIDTH as usize);
+            middle.filter(|id| **id == 1).count()
+        };
+        // As far as the documentation says: 1/256 of a tile side for each rank and one
+        // more, times the cosine of the tilt.
+        for (rank, last) in [(0, 0), (9, 3), (MAXIMUM_RANK, 21)] {
+            assert_eq!(shown(ALONG_SOUTH, rank, last, 3_000), 0, "{rank}");
+            assert!(shown(ALONG_SOUTH, rank, last + 1, 3_000) > 70, "{rank}");
+        }
+        // What lies covers feet, however far behind them it goes on: at rank 63 a quarter
+        // of a tile side high, times the sine of the tilt. Of that the cosine shows.
+        for (tilt, pixels) in [(1_500, 6), (3_000, 11), (4_500, 12), (6_000, 11)] {
+            for front in [5, 20, 60] {
+                let [low, high] =
+                    [0, MAXIMUM_RANK].map(|rank| shown(Stands::Flat, rank, front, tilt));
+                let feet = low - high;
+                assert!(
+                    (pixels - 1..=pixels).contains(&feet),
+                    "{tilt} {front}: {feet}"
+                );
+            }
         }
     }
 

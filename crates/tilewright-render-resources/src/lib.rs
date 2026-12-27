@@ -58,8 +58,8 @@ pub use smooth::{
     CoveredSamples, MAXIMUM_SAMPLES, SMOOTH_SAMPLES, for_each_smooth_pixel, holds_uvs, shade_bounds,
 };
 pub use solid::{
-    DEPTH_STEPS, MIDDLE_DEPTH, SolidCorner, SolidPixel, SolidPoint, SolidTriangle, SolidView,
-    level_triangles, picture_place,
+    DEPTH_STEPS, MIDDLE_DEPTH, OutsidePicture, SolidCorner, SolidPart, SolidPixel, SolidPoint,
+    SolidSteps, SolidTriangle, SolidView, level_triangles, picture_place, shown_level, solid_parts,
 };
 pub use solid_color::{light_of, stored_light, surface_rgb, surface_tint};
 pub use solid_picture::{SolidPicture, Spot};
