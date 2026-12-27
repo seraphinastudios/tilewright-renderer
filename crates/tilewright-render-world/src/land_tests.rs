@@ -1162,10 +1162,10 @@ fn covers_and_lands_are_checked_out_of_view_too() {
     }
 }
 
-/// Without lighting, only ground that something can lie on takes any light, so
-/// that no other quad looks otherwise than without cover.
+/// Without lighting, only ground and faces that something can lie on take any
+/// light, so that no other quad looks otherwise than without cover.
 #[test]
-fn cover_brings_light_to_its_own_ground_only() {
+fn cover_brings_light_to_what_it_lies_on_only() {
     let (world, _) = snowed(false);
     let mut view = world.view();
     view.lighting = None;
@@ -1200,7 +1200,18 @@ fn cover_brings_light_to_its_own_ground_only() {
             ..WorldObject::new(id, tile, 0, Anchor::Standing, art)
         });
     }
+    let pictures = view.objects;
     for projection in [ISOMETRIC, Projection::TopDown { tile_size: 24 }] {
+        view.objects = pictures.clone();
+        view.objects.retain(|object| object.faces.is_empty());
+        // Walls, roofs and rock, half of them of no kind.
+        for tile in tiles_of(rect([0, 0], 18, 18)) {
+            view.objects
+                .extend(building(projection, tile).map(|object| WorldObject {
+                    cover: object.cover.filter(|_| tile[1] % 4 < 2),
+                    ..object
+                }));
+        }
         view.camera = camera(projection, [8, 8]);
         let with = compile(&view, SceneLimits::default()).unwrap();
         let bare = WorldView {
@@ -1213,15 +1224,24 @@ fn cover_brings_light_to_its_own_ground_only() {
             .iter()
             .map(|object| (object.semantic_id, object))
             .collect();
-        let mut count = [0; 3];
+        let mut count = [0; 6];
         assert_eq!(with.quads().len(), without.quads().len());
         for (with, without) in with.quads().iter().zip(without.quads()) {
             let object = objects[&with.semantic_id];
             // Cliffs below ground are none.
             let cliff = object.cliff.is_some() && with.part < FACE_PARTS;
-            let covered = object.cover.is_some() && !cliff;
-            count[usize::from(covered) + 2 * usize::from(cliff)] += 1;
+            // Nor are upright faces.
+            let face = object.faces.get(usize::from(with.part));
+            assert_eq!(face.is_some(), !object.faces.is_empty());
+            let upright = face.is_some_and(|face| face.normals[0][2] < 0.3);
+            let covered = object.cover.is_some() && !cliff && !upright;
+            let what = if face.is_some() { 3 } else { 0 };
+            count[what + usize::from(covered) + 2 * usize::from(cliff || upright)] += 1;
             assert_eq!(with.light.is_some(), covered);
+            assert_eq!(
+                with.light.is_some_and(|light| light.cover.kind().is_some()),
+                covered
+            );
             assert!(covered || with == without);
         }
         assert!(count.iter().all(|count| *count > 2), "{count:?}");

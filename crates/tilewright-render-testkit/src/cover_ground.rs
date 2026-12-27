@@ -197,6 +197,10 @@ const PROJECTIONS: [Projection; 2] = [
     Projection::TopDown { tile_size: 24 },
 ];
 
+fn fog_of(projection: Projection) -> BTreeMap<i16, Arc<FogField>> {
+    view(projection, None).fog
+}
+
 #[test]
 fn cover_that_is_not_there_changes_no_pixel() {
     for projection in PROJECTIONS {
@@ -222,6 +226,19 @@ fn cover_that_is_not_there_changes_no_pixel() {
             };
             // The view with cover takes plain light, the other none.
             assert!(show(None) == show(Some(0)), "{projection:?} {smooth}");
+            for roof in [Roof::None, Roof::Half, Roof::Whole] {
+                let mut view = street(projection, 0, roof);
+                view.smooth_edges = smooth;
+                view.fog = fog_of(projection);
+                let with = picture(&view).0;
+                view.cover = None;
+                let count = with
+                    .chunks(4)
+                    .zip(picture(&view).0.chunks(4))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(count, 0, "{projection:?} {smooth} {roof:?}");
+            }
         }
     }
 }

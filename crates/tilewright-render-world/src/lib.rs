@@ -3148,12 +3148,7 @@ impl Projector {
             // without any. All else there keeps its own.
             let covered = cover.kind().is_some();
             let base = if covered {
-                let clear = Sight {
-                    tint: [1.0; 3],
-                    grayscale: 0.0,
-                    ..sight
-                };
-                self.base_quad(object, frame, painter_order, repeat, clear)
+                self.base_quad(object, frame, painter_order, repeat, sight.clear())
             } else {
                 base
             };
@@ -3908,6 +3903,15 @@ impl Sight {
             opacity: 1.0,
             tint: [1.0; 3],
             grayscale: 0.0,
+        }
+    }
+
+    /// The same without its fog, for what takes that with its light.
+    fn clear(self) -> Self {
+        Self {
+            cut: self.cut,
+            opacity: self.opacity,
+            ..Self::plain()
         }
     }
 
