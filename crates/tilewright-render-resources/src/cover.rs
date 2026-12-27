@@ -95,24 +95,36 @@ fn grain() -> Vec<u32> {
                 .flat_map(|down| [SIDE - 1, 0, 1].map(|across| [across, down]))
                 .map(|[across, down]| mixed((x + across) % SIDE, (y + down) % SIDE, 3) >> 16)
                 .sum();
-            // 9 times itself less the sum, above 0.
-            values.push((mixed(x, y, 3) >> 16) * 9 + (1 << 20) - around);
+            // 9 times itself less the sum, above 0, in steps of 8.
+            values.push(((mixed(x, y, 3) >> 16) * 9 + (1 << 19) - around) / 8);
         }
     }
     values
 }
 
+/// Values of the noises stay below this.
+const NOISE_END: usize = 1 << 18;
+
 /// The rank of each value among all of them, as 256 steps of equal size. Of two
-/// equal values the first is the lower one.
+/// equal values the first is the lower one. It counts instead of sorting, which
+/// takes far less code.
 #[allow(clippy::cast_possible_truncation)] // A rank below 256.
 fn ranked(values: &[u32]) -> Vec<u8> {
-    let mut order: Vec<usize> = (0..values.len()).collect();
-    order.sort_unstable_by_key(|index| (values[*index], *index));
-    let mut ranks = vec![0; values.len()];
-    for (rank, index) in order.into_iter().enumerate() {
-        ranks[index] = (rank * 256 / values.len()) as u8;
+    let mut lower = vec![0_u32; NOISE_END + 1];
+    for value in values {
+        lower[*value as usize + 1] += 1;
     }
-    ranks
+    let mut sum = 0;
+    for count in &mut lower {
+        sum += *count;
+        *count = sum;
+    }
+    let ranked = values.iter().map(|value| {
+        let rank = &mut lower[*value as usize];
+        *rank += 1;
+        ((*rank as usize - 1) * 256 / values.len()) as u8
+    });
+    ranked.collect()
 }
 
 /// How bright a texel is, from 0 to 255.
@@ -420,7 +432,7 @@ mod tests {
     }
 
     /// The digest that every renderer's copy of the pattern must have.
-    const PATTERN: &str = "a31a2499148f50356e4dc6a9c753ee6f44cf279480c9e77dabb6ae45438039ce";
+    const PATTERN: &str = "82161a4dbe0ba60e7225974bf39b76f6976fb53057ada6283b2bc24e2884eebc";
 
     #[test]
     fn the_pattern_is_the_same_everywhere() {

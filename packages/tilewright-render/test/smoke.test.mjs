@@ -497,7 +497,7 @@ const MODEL_PROBE = 'bab792e6ef6df6288120d0deb1c015a59562d40c5ee241cf1d307d0b52a
 const SOLID_PROBE = '17f1659accaec42c19e958aaba3d2621f47599d66123f1284b168cf6d617ae0a';
 // The same for `the_rule_is_the_same_everywhere` in
 // crates/tilewright-render-testkit/src/cover.rs.
-const COVER_PROBE = '5909d6e25a80887b7c475ba27313ce00e695a00dc2d3b8e9ec650114a1bf391e';
+const COVER_PROBE = '6a6089f354aa4f2613804e026bfde27bf4b06c8173e751478cc017fc7f48cdfe';
 
 test('models, solid pictures and cover are the same as natively, bit by bit', TIMEOUT, async (context) => {
   const { result, messages } = await visit('models.html', 'modelsResult');

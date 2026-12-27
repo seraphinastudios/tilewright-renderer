@@ -650,7 +650,7 @@ mod tests {
     use super::*;
     use crate::{ReferenceRenderer, offscreen_target};
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
-    use tilewright_render_resources::for_each_relief_pixel;
+    use tilewright_render_resources::{cover_cell, cover_here, cover_joint, for_each_relief_pixel};
 
     fn draw(scene: &SceneBundle, smooth: bool) -> FrameOutput {
         let viewport = scene.viewport();
@@ -689,7 +689,7 @@ mod tests {
 
     /// The digest of [`cover_probe_digest`]. The browser test
     /// (`packages/tilewright-render/test/smoke.test.mjs`) expects the same.
-    const PROBE: &str = "5909d6e25a80887b7c475ba27313ce00e695a00dc2d3b8e9ec650114a1bf391e";
+    const PROBE: &str = "6a6089f354aa4f2613804e026bfde27bf4b06c8173e751478cc017fc7f48cdfe";
 
     #[test]
     fn the_rule_is_the_same_everywhere() {
@@ -765,6 +765,149 @@ mod tests {
             counts[usize::from(can) + usize::from(dry)] += 1;
         }
         assert!(counts.iter().all(|count| *count > 500), "{counts:?}");
+    }
+
+    /// One quad that shows a part of the art texel by pixel, at a place where the
+    /// rule can be followed by hand.
+    #[test]
+    #[allow(clippy::too_many_lines)] // One scene, made and followed.
+    fn random_quads_show_what_the_rule_says() {
+        let mut step = 0;
+        let mut below = |end: i32| {
+            step += 1;
+            (chance(step, end, 20) * 256 + chance(step, end, 21)) % end
+        };
+        let byte = |value: i32| u8::try_from(value).unwrap();
+        let arts = arts();
+        let mut seen = [0_u32; 2];
+        for _ in 0..300 {
+            let art = usize::try_from(below(6)).unwrap();
+            let (width, height, bytes) = &arts[art];
+            let image = &bytes[12..];
+            let own = |x: u32, y: u32| (y * width + x) as usize;
+            let rows = {
+                let resources = cover_provider().unwrap();
+                let mut images = crate::Images::new(resources.as_ref());
+                let id = ResourceId(FIRST_ART + art as u64);
+                cover_rows(images.get((id, 1, digest_of(bytes))).unwrap().as_ref())
+            };
+            let patch_share = byte(below(100));
+            let joint_share = byte(below(79));
+            let joints = [CoverJoints::Dark, CoverJoints::Rows][usize::try_from(below(2)).unwrap()];
+            let kind = CoverKind {
+                holds: byte(200 + below(56)),
+                joints,
+                patch_share,
+                joint_share,
+                grain_share: 178 - patch_share - joint_share,
+                soft: byte(below(60)),
+                trodden: byte(below(256)),
+            };
+            let mut four = || [0; 4].map(|_| byte(below(256)));
+            let tile = CoverTile {
+                areas: [5, 6],
+                second: four(),
+                place: four(),
+                open: four().map(|open| open | 128),
+            };
+            let mut amounts = [CoverAmount::default(); COVER_AREAS];
+            for amount in &mut amounts[5..7] {
+                let [least, most, ..] = four();
+                *amount = CoverAmount { least, most };
+            }
+            let way = [
+                CoverWay::Round,
+                CoverWay::Flat,
+                CoverWay::Rising,
+                CoverWay::Falling,
+            ][usize::try_from(below(4)).unwrap()];
+            let cover = SceneCover {
+                land: Arc::new(CoverLand::new(1, 1, 1, vec![tile]).unwrap()),
+                amounts,
+                kinds: vec![CoverKind { soft: 0, ..kind }, kind],
+                look: CoverLook::default(),
+                corner: [below(40_000) - 20_000, below(40_000) - 20_000],
+                cell: u32::try_from(256 + below(700)).unwrap(),
+            };
+            let [left, top] = [
+                u32::try_from(below(20)).unwrap(),
+                u32::try_from(below(10)).unwrap(),
+            ];
+            let light = QuadLight {
+                level: 0,
+                tiles: [0, 0, 1, 1],
+                at: [
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ],
+                cover: quad_cover(1, 0, way),
+            };
+            let quad = Quad {
+                light: Some(light),
+                ..Quad::from(tilewright_scene::Sprite {
+                    semantic_id: SemanticId(1),
+                    resource_id: ResourceId(FIRST_ART + art as u64),
+                    resource_revision: 1,
+                    resource_digest: digest_of(bytes),
+                    frame: Some(tilewright_scene::TextureRect {
+                        x: left,
+                        y: top,
+                        width: width - left,
+                        height: height - top,
+                    }),
+                    x: 3.0,
+                    y: 2.0,
+                    #[allow(clippy::cast_precision_loss)]
+                    width: (width - left) as f32,
+                    #[allow(clippy::cast_precision_loss)]
+                    height: (height - top) as f32,
+                    depth: 0,
+                    painter_order: 0,
+                    color: [1.0; 4],
+                    sampling: Sampling::Nearest,
+                    layer: tilewright_scene::Layer::World,
+                })
+            };
+            let field = LightField::new(1, 1, 1, 2, vec![[32_767, 32_767, 32_767, 0]; 8]);
+            let tables = SceneTables {
+                light: Some(Arc::new(field.unwrap())),
+                cover: Some(Arc::new(cover.clone())),
+                ..SceneTables::default()
+            };
+            let viewport = tilewright_scene::Viewport {
+                width: 64,
+                height: 40,
+                scale_milli: 1_000,
+            };
+            let limits = SceneLimits::default();
+            let scene = SceneBundle::from_tables(1, 0, viewport, [0.0; 4], tables, [quad], limits);
+            let frame = draw(&scene.unwrap(), false);
+            for (y, x) in (top..*height).flat_map(|y| (left..*width).map(move |x| (y, x))) {
+                let texel: [u8; 4] = image[own(x, y) * 4..][..4].try_into().unwrap();
+                let pixel = [x - left + 3, y - top + 2];
+                #[allow(clippy::cast_precision_loss)]
+                let at = [
+                    ((x - left) as f32 + 0.5) / (width - left) as f32,
+                    ((y - top) as f32 + 0.5) / (height - top) as f32,
+                    0.0,
+                ];
+                let here = cover_here(&cover, &light, at);
+                let joint = if joints == CoverJoints::Rows {
+                    rows[own(x, y)]
+                } else {
+                    cover_joint(texel)
+                };
+                let cell = cover_cell(&cover, pixel);
+                let color = covered(joint, cell, way, 255, here, &kind, &cover.look);
+                let expected = color.map_or(texel, |[red, green, blue]| [red, green, blue, 255]);
+                let index = (pixel[1] * 64 + pixel[0]) as usize * 4;
+                assert_eq!(frame.rgba8[index..index + 4], expected, "{x} {y} {kind:?}");
+                seen[usize::from(color.is_some())] += 1;
+            }
+        }
+        assert!(seen.iter().all(|count| *count > 50_000), "{seen:?}");
     }
 
     #[test]
