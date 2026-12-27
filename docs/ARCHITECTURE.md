@@ -426,8 +426,10 @@ between pixels has its quads made for that frame alone.
     shadows on the storeys nearer the light alone. The field covers the
     tiles in view, in steps of 4. When a light, its flicker, a wall, the fog or
     the ambient light changes, or other tiles show, a kept world writes only the
-    squares of 4 × 4 tiles which that can reach and shares the others with
-    its last field, bit for bit what a fresh view gives. Light is only worked out
+    tiles which that can reach, and shares all squares of 4 × 4 tiles without
+    any with its last field, bit for bit what a fresh view gives. Tiles that
+    fog shows as never seen are dark whatever light they get, so lamps do not
+    look for ways there until they are seen. Light is only worked out
     for the squares of 4 × 4 tiles that a quad takes light from: an isometric
     view shows about half the tiles of its rectangle, and upper levels mostly
     a few roofs. The field has no other squares: light there is 0. A view
