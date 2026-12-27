@@ -15,9 +15,11 @@ const NEAREST: f64 = 1.45;
 
 /// Added to the texel that a crisp pixel shows, before it is rounded down. Where
 /// the border of two texels runs just through the middles of pixels, all of them
-/// then show the same one. It is less than any step in which a model can say a
-/// place, so no pixel at the far edge of a picture goes on to the next texel.
-const BORDER: f64 = 1.0 / 1_048_576.0;
+/// then show the same one. The numbers of graphics cards are off by up to some
+/// 10,000ths of a texel, and this is more, for up to 4,096 texels across all repeats.
+/// Nobody sees so small a step, though a picture that repeats may begin anew just
+/// before its far edge.
+const BORDER: f64 = 1.0 / 1_024.0;
 
 /// How many samples a calm pixel takes along the longer side of its spot.
 const SAMPLES: [f64; 4] = [-0.375, -0.125, 0.125, 0.375];

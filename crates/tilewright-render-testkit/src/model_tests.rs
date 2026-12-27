@@ -318,10 +318,18 @@ fn faults() -> Vec<Change> {
             let surface = at(file, |at| at.surfaces);
             file[surface + 47] = 6;
         }),
-        ("a third flag", F::BadSurface, |file| {
+        ("a fourth flag", F::BadSurface, |file| {
             let surface = at(file, |at| at.surfaces);
-            file[surface + 48] = 4;
+            file[surface + 48] = 8;
         }),
+        (
+            "directions from behind of one side",
+            F::BadSurface,
+            |file| {
+                let surface = at(file, |at| at.surfaces);
+                file[surface + 48] = 4;
+            },
+        ),
         ("cut out by nothing", F::BadSurface, |file| {
             let surface = at(file, |at| at.surfaces);
             file[surface + 48] = 2;
@@ -656,6 +664,33 @@ fn a_file_of_exactly_4_mib_is_not_too_large() {
     let mut file = arm();
     file.resize(MAXIMUM_MODEL_BYTES, 0);
     assert_eq!(fault_of(&file), Some(ModelFault::WrongLength));
+}
+
+#[test]
+fn surfaces_keep_their_flags() {
+    let mut parts = blades_model().expect("blades").parts();
+    let offset = Model::make(&parts)
+        .expect("blades")
+        .bytes()
+        .windows(11)
+        .position(|bytes| bytes == b"grass_blade")
+        .map(|at| at + 48);
+    for (flags, [both, cut, keeps]) in [
+        (0, [false; 3]),
+        (1, [true, false, false]),
+        (2, [false, true, false]),
+        (5, [true, false, true]),
+        (7, [true; 3]),
+    ] {
+        let surface = &mut parts.surfaces[0];
+        (surface.both_sides, surface.cut_out, surface.keeps_facing) = (both, cut, keeps);
+        let model = Model::make(&parts).expect("a model");
+        assert_eq!(model.surfaces(), parts.surfaces);
+        assert_eq!(offset.map(|at| model.bytes()[at]), Some(flags));
+    }
+    parts.surfaces[0].both_sides = false;
+    let fault = Model::make(&parts).expect_err("one side").fault;
+    assert_eq!(fault, ModelFault::BadSurface);
 }
 
 #[test]

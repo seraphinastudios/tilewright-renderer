@@ -180,7 +180,8 @@ fn still_recipe() -> Value {
         "author": "Somebody", "source": "chest.blend", "scale": 0.5, "looks": "-z",
         "levels": [["Chest"]],
         "surfaces": [{"material": "Oak", "picture": "oak-wood", "color": "#c98f2B",
-            "finish": "wood", "both_sides": true, "cut_out": true, "repeat": 2}],
+            "finish": "wood", "both_sides": true, "keeps_facing": true,
+            "cut_out": true, "repeat": 2}],
         "named_points": [{"name": "lid", "place": [0, 2, 1]}],
     })
 }
@@ -287,7 +288,11 @@ fn a_still_thing_is_made_as_the_recipe_says() {
     assert_eq!(oak.picture.as_deref(), Some("oak-wood"));
     assert_eq!((oak.color, oak.level), ([0xc9, 0x8f, 0x2b], [255; 3]));
     assert_eq!((oak.area, oak.finish, oak.repeat), (0, Finish::Wood, 2));
-    assert!(oak.both_sides && oak.cut_out);
+    assert!(oak.both_sides && oak.keeps_facing && oak.cut_out);
+    let mut recipe = still_recipe();
+    recipe["surfaces"][0]["keeps_facing"] = json!(false);
+    let plain = made(&recipe, &still_file(), None).expect("the chest");
+    assert!(!plain.surfaces()[0].keeps_facing);
     assert_eq!(chest.named_place(&[], "lid"), Some([0.0, 1.0, 0.5]));
 
     // Turned round, and on a coarser grid.
@@ -446,7 +451,7 @@ type Break = (&'static str, fn(&mut Value));
 
 #[test]
 fn a_recipe_is_strict() {
-    let cases: [Break; 27] = [
+    let cases: [Break; 28] = [
         ("\"format\" must be", |r| {
             r["format"] = json!("tilewright.model-recipe/2");
         }),
@@ -491,6 +496,9 @@ fn a_recipe_is_strict() {
         }),
         ("\"finish\" must be", |r| {
             r["surfaces"][0]["finish"] = json!("gold");
+        }),
+        ("needs \"both_sides\"", |r| {
+            r["surfaces"][0]["keeps_facing"] = json!(true);
         }),
         ("needs a \"picture\"", |r| {
             r["surfaces"][0]["cut_out"] = json!(true);
