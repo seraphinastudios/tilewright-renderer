@@ -16,7 +16,7 @@ use super::{
     tests::{field, texture},
 };
 use crate::{
-    repair::{MOST, REPAIRED},
+    repair::{MOST, REPAIRED, keeps_place},
     storeys::Charges,
 };
 use std::sync::Arc;
@@ -1993,6 +1993,7 @@ fn the_order_after_steps_is_a_new_one() {
                 let known = &people[numbers.below(people.len() as u32) as usize];
                 update.put(step(&mut numbers, start.camera.projection, known));
             }
+            frames += usize::from(!only_looks(&world, &update));
             let mut camera = start.camera;
             camera.center = [0; 2].map(|_| f64::from(numbers.below(7_000)) / 1_000.0);
             let what = format!("{town}, {frame}");
@@ -2000,12 +2001,219 @@ fn the_order_after_steps_is_a_new_one() {
             let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
             assert!(scene == fresh, "{what}");
             world.assert_order(&what);
-            frames += 1;
         }
     }
-    // Every one of them.
+    // Every one of them that puts somebody elsewhere.
     assert!(frames > 50 * 60, "{frames}");
     assert_eq!(REPAIRED.get() - before, frames);
+}
+
+/// Whether an update leaves every draw of a kept world where it is.
+fn only_looks(world: &RetainedWorld, update: &WorldUpdate) -> bool {
+    update.objects.iter().all(|(id, next)| {
+        let pair = world.object(*id).zip(next.as_ref());
+        pair.is_some_and(|(before, next)| keeps_place(before, next))
+    })
+}
+
+/// Anything with other looks where it is, such as ground that fades in.
+fn looks(numbers: &mut Numbers, projection: Projection, known: &WorldObject) -> WorldObject {
+    let share = |numbers: &mut Numbers| numbers.below(5) as f32 / 4.0;
+    let mut next = known.clone();
+    match numbers.below(8) {
+        0..=2 => next.alpha = share(numbers),
+        3 => next.tint = [0; 3].map(|_| share(numbers)),
+        4 => next.grayscale = share(numbers),
+        5 => {
+            next.hides = numbers.one_in(2);
+            next.pickable = numbers.one_in(2);
+        }
+        6 => {
+            next.shadow = numbers.one_in(2).then(|| super::Shadow {
+                height: 10.0 + share(numbers),
+                radius: 0.4,
+                strength: share(numbers),
+            });
+            next.water = numbers.one_in(2).then(super::Water::default);
+        }
+        _ => {
+            if next.show_through > 0.0 {
+                next.show_through = 0.25 + share(numbers) / 2.0;
+            }
+            if let Some(line) = &mut next.hidden_line {
+                line.inner[3] = share(numbers);
+                line.width = 1.0 + share(numbers);
+            }
+        }
+    }
+    // Not all of it goes with everything.
+    if super::object_ok(&next, projection, SceneLimits::default()) {
+        next
+    } else {
+        looks(numbers, projection, known)
+    }
+}
+
+#[test]
+fn other_looks_keep_the_order() {
+    let mut numbers = Numbers(37);
+    let [mut kept, mut repaired] = [0, 0];
+    for town in 0..60 {
+        let mut start = crowd(&mut numbers, town % 3 == 2, town % 5 == 4);
+        if town % 2 == 0 {
+            start.lighting = Some(Lighting {
+                ambient: [0.5; 3],
+                ..Lighting::default()
+            });
+        }
+        if town % 4 == 1 {
+            start.cutaway = Some(Cutaway {
+                tile: [2, 2],
+                level: 0,
+                opacity: 0.6,
+            });
+        }
+        let mut camera = start.camera;
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        let mut first = all_of(&start);
+        first.lighting = Some(start.lighting);
+        first.cutaway = Some(start.cutaway);
+        world.frame(first, camera, 0).unwrap();
+        for frame in 0..60 {
+            let mut update = WorldUpdate::default();
+            let one_in = [1, 2, 9, 40][numbers.below(4) as usize];
+            for known in &world.view().objects {
+                if !numbers.one_in(one_in) {
+                    continue;
+                }
+                update.put(if numbers.one_in(5) {
+                    known.clone()
+                } else {
+                    looks(&mut numbers, camera.projection, known)
+                });
+            }
+            // Nobody leaves who is not here.
+            update.remove(SemanticId(9_000));
+            let people = walkers(&world);
+            let walks = numbers.one_in(4) && !people.is_empty();
+            if walks {
+                let known = &people[numbers.below(people.len() as u32) as usize];
+                update.put(step(&mut numbers, camera.projection, known));
+            }
+            update.objects.remove(&SemanticId(9_000));
+            let moves = !only_looks(&world, &update);
+            update.remove(SemanticId(9_000));
+            if numbers.one_in(3) {
+                camera.center = [0; 2].map(|_| f64::from(numbers.below(7_000)) / 1_000.0);
+            }
+            let (before, place) = (REPAIRED.get(), world.order_place());
+            let what = format!("{town}, {frame}");
+            let scene = world.frame(update, camera, frame * 37).unwrap();
+            let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+            assert!(scene == fresh, "{what}");
+            world.assert_order(&what);
+            assert_eq!(REPAIRED.get() - before, usize::from(moves), "{what}");
+            assert!(moves || world.order_place() == place, "{what}");
+            *(if moves { &mut repaired } else { &mut kept }) += 1;
+            if frame % 8 == 0 {
+                assert_charged_afresh(&world, &what);
+            }
+        }
+    }
+    assert!(kept > 2_000 && repaired > 300, "{kept}, {repaired}");
+}
+
+/// Ground, floors and roofs that fade cut and hide more or less of others,
+/// which counts towards the limits.
+#[test]
+fn other_looks_are_refused_like_a_new_world() {
+    let mut numbers = Numbers(41);
+    let mut refused = [0; 2];
+    for town in 0..60 {
+        let start = crowd(&mut numbers, false, false);
+        let limits = SceneLimits {
+            maximum_quads: least_quads(&start),
+            ..SceneLimits::default()
+        };
+        let mut world = RetainedWorld::new(start.camera, limits);
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        for frame in 0..30 {
+            let mut view = world.view();
+            view.revision += 1;
+            let mut update = WorldUpdate::default();
+            for object in &mut view.objects {
+                if numbers.one_in(4) {
+                    *object = looks(&mut numbers, start.camera.projection, object);
+                    update.put(object.clone());
+                }
+            }
+            let place = world.order_place();
+            let kept = world.frame(update, start.camera, 0);
+            let fresh = compile(&view, limits);
+            refused[usize::from(fresh.is_err())] += 1;
+            let what = format!("{town}, {frame}");
+            assert!(kept == fresh.map_err(UpdateError::World), "{what}");
+            if kept.is_ok() {
+                world.assert_order(&what);
+                assert!(place.is_none() || world.order_place() == place, "{what}");
+            }
+        }
+    }
+    assert!(refused.iter().all(|count| *count > 30), "{refused:?}");
+}
+
+/// What a draw's place, its cuts or the limits go by is no matter of looks.
+#[test]
+fn all_that_places_a_draw_changes_the_order() {
+    type Change = fn(&mut WorldObject);
+    let known = WorldObject {
+        show_through: 0.5,
+        ..art(20, 40)
+    };
+    let cases: [(&str, Change); 21] = [
+        ("tile", |o| o.tile[0] += 1),
+        ("footprint", |o| o.footprint = [2, 1]),
+        ("layer", |o| o.layer_rank += 1),
+        ("sub-layer", |o| o.sub_layer += 1),
+        ("anchor", |o| o.anchor = Anchor::Ground),
+        ("frames", |o| {
+            o.animation.frames = vec![AnimationFrame::whole(texture(31, 20, 41), 100)];
+        }),
+        ("offset", |o| o.offset_px[0] += 1.0),
+        ("z", |o| o.z += 1),
+        ("scale", |o| o.scale[1] = 2.0),
+        ("rotation", |o| o.rotation_degrees = 5.0),
+        ("glow", |o| {
+            o.glow = Some(GlowEffect {
+                color: [1.0; 4],
+                radius_px: 2.0,
+                pulse_millis: 0,
+            });
+        }),
+        ("double draw", |o| o.double_draw = true),
+        ("level", |o| o.level = 1),
+        ("surface", |o| o.surface = 1),
+        ("overhead", |o| o.overhead = true),
+        ("underfoot", |o| o.underfoot = true),
+        ("emissive", |o| o.emissive = true),
+        ("contact", |o| {
+            o.contact = Some(ContactShadow {
+                radius: 0.4,
+                strength: 0.5,
+            });
+        }),
+        ("no copy", |o| o.show_through = 0.0),
+        ("lines", |o| {
+            o.hidden_line = Some(super::HiddenLine::default());
+        }),
+        ("faces", |o| o.faces = vec![south(1.0)]),
+    ];
+    for (what, change) in cases {
+        let mut next = known.clone();
+        change(&mut next);
+        assert!(!keeps_place(&known, &next), "{what}");
+        assert!(!keeps_place(&next, &known), "{what}");
+    }
 }
 
 #[test]
@@ -2077,7 +2285,15 @@ fn only_plain_steps_are_repaired() {
         semantic_id: SemanticId(id),
         ..somebody.clone()
     });
-    crowd.clone().for_each(|object| many.put(object));
+    let [mut fading, mut same] = [many.clone(), many.clone()];
+    for object in crowd.clone() {
+        same.put(object.clone());
+        fading.put(WorldObject {
+            alpha: 0.5,
+            ..object.clone()
+        });
+        many.put(WorldObject { z: 1, ..object });
+    }
     let raised = WorldUpdate {
         heights: Some(HeightField::empty()),
         ..step(|next| next.tile = [3, 3])
@@ -2096,6 +2312,8 @@ fn only_plain_steps_are_repaired() {
         ("somebody leaves", leaves, false),
         ("somebody comes", comes, false),
         ("too many", many, false),
+        ("a step while many others fade", fading, true),
+        ("a step while others are put again", same, true),
         ("other heights", raised, false),
         ("all others leave", alone, false),
     ];

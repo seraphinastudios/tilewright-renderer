@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! Repairs the draw order of a kept world in which only a few things that stand
-//! have changed, such as people who walk, instead of working it out anew.
+//! have changed, such as people who walk, instead of working it out anew, and
+//! says which changes leave it as it is, such as those of things that fade.
 
 use crate::{
     Anchor, Cut, Entry, Order, Projector, WorldObject, WorldView, by_place, counted,
@@ -34,6 +35,76 @@ pub(crate) fn repairable(before: &WorldObject, after: &WorldObject) -> bool {
         && plain(after)
         && before.footprint == after.footprint
         && (before.level, before.surface) == (after.level, after.surface)
+}
+
+/// Whether every draw stays where it is after `before` became `after`, and so do
+/// the cuts, the floors, the textures and what counts towards the limits: only
+/// the looks of its quads may differ, what light and shadow do with it, and what
+/// it hides.
+#[allow(clippy::float_cmp)] // Any other bits may draw elsewhere.
+pub(crate) fn keeps_place(before: &WorldObject, after: &WorldObject) -> bool {
+    // Every field is named, so that a new one has to be thought of.
+    let WorldObject {
+        semantic_id,
+        tile,
+        footprint,
+        layer_rank,
+        sub_layer,
+        anchor,
+        animation,
+        offset_px,
+        z,
+        scale,
+        rotation_degrees,
+        alpha: _,
+        tint: _,
+        grayscale: _,
+        glow,
+        double_draw,
+        pickable: _,
+        level,
+        surface,
+        overhead,
+        underfoot,
+        cliff,
+        emissive,
+        shadow: _,
+        contact,
+        water: _,
+        show_through: _,
+        hidden_line,
+        hides: _,
+        faces,
+    } = before;
+    *semantic_id == after.semantic_id
+        && *tile == after.tile
+        && *footprint == after.footprint
+        && (*level, *surface) == (after.level, after.surface)
+        && (*layer_rank, *sub_layer) == (after.layer_rank, after.sub_layer)
+        && *anchor == after.anchor
+        && *z == after.z
+        && *offset_px == after.offset_px
+        && (*scale, *rotation_degrees) == (after.scale, after.rotation_degrees)
+        && [*double_draw, *overhead, *underfoot, *emissive]
+            == [
+                after.double_draw,
+                after.overhead,
+                after.underfoot,
+                after.emissive,
+            ]
+        && before.shows_covered() == after.shows_covered()
+        && hidden_line.is_some() == after.hidden_line.is_some()
+        && *glow == after.glow
+        && *contact == after.contact
+        && *cliff == after.cliff
+        && *animation == after.animation
+        && *faces == after.faces
+}
+
+/// Whether its [`Charges`](crate::storeys::Charges) hold as well.
+pub(crate) fn keeps_charge(before: &WorldObject, after: &WorldObject) -> bool {
+    let shows = |object: &WorldObject| (object.show_through > 0.0, object.hidden_line);
+    keeps_place(before, after) && shows(before) == shows(after)
 }
 
 /// The diagonals of a level whose ground may draw before or after an object:

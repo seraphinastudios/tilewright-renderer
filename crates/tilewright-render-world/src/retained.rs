@@ -4,7 +4,7 @@
 //! A world kept between frames, so a frame costs only what changed.
 
 use crate::kept::Kept;
-use crate::repair::{Changed, MOST, repairable};
+use crate::repair::{Changed, MOST, keeps_charge, keeps_place, repairable};
 use crate::{
     AmbientField, Anchor, Camera, Charges, Cutaway, EffectMove, EffectStyle, Error, FogField,
     FogStyle, HeightField, Level, Light, LightCache, Lighting, Order, PlacedEffect, Projector,
@@ -121,9 +121,10 @@ impl std::error::Error for UpdateError {}
 /// [`compile`](crate::compile) gives for [`Self::view`], bit for bit. When
 /// nothing but the camera centre, the clock, the cutaway, the fog, the
 /// round fog, the light, the bloom, the grade or the effects changed, the kept
-/// draw order is reused and objects are only projected again. When besides a
-/// few standing objects changed, but not their footprint, level or surface, it
-/// is repaired.
+/// draw order is reused and objects are only projected again. So it is however
+/// many objects change only their looks, such as those that fade in, or are put
+/// as they were. When besides a few standing objects changed, but not their
+/// footprint, level or surface, it is repaired.
 ///
 /// For a camera on whole pixels, see [`Camera::on_whole_pixels`], the quads of
 /// what did not change are kept too and only placed again, which takes much
@@ -287,6 +288,12 @@ impl RetainedWorld {
                 return Err(UpdateError::Object(*id));
             }
         }
+        if !update.clear {
+            // Those put as they are, and those removed that are not here.
+            update
+                .objects
+                .retain(|id, object| self.object(*id) != object.as_ref());
+        }
         let keeps_settings = self.keeps_settings(&update, camera);
         let keeps_order = keeps_settings && !update.clear && update.objects.is_empty();
         let changed = (keeps_settings && !update.clear)
@@ -298,7 +305,13 @@ impl RetainedWorld {
         if !keeps_settings {
             charges = Charges::default();
         } else if !update.objects.is_empty() {
-            charges.forget(|id| update.objects.contains_key(&id));
+            charges.forget(|id| {
+                let kept = |after: &Option<WorldObject>| {
+                    let pair = self.object(id).zip(after.as_ref());
+                    pair.is_some_and(|(before, after)| keeps_charge(before, after))
+                };
+                update.objects.get(&id).is_some_and(|after| !kept(after))
+            });
         }
         let changes_fog = !update.fog.is_empty();
         let objects = (update.clear || !update.objects.is_empty())
@@ -334,7 +347,9 @@ impl RetainedWorld {
             objects: Vec::new(),
         };
         let opens = |view: &WorldView| view.cutaway.map(|cutaway| (cutaway.tile, cutaway.level));
-        let keeps_cut = keeps_order && opens(&settings) == opens(&self.settings);
+        // Neither do the looks of an object say what the cutaway opens.
+        let in_place = changed.as_ref().is_some_and(Vec::is_empty);
+        let keeps_cut = in_place && opens(&settings) == opens(&self.settings);
         // Which floors are drawn decides what they cut, and what that costs.
         let keeps_cost = keeps_cut && !changes_fog;
         // The kept field is lent to the new settings, not copied, and handed
@@ -380,7 +395,7 @@ impl RetainedWorld {
                 &list,
                 &mut order,
                 changed.as_deref(),
-                [keeps_cut, keeps_cost],
+                [keeps_order, keeps_cut, keeps_cost],
                 &mut charges,
                 &mut light,
                 &mut quads,
@@ -470,7 +485,7 @@ impl RetainedWorld {
         objects: &[&WorldObject],
         order: &mut Option<Order>,
         changed: Option<&[Changed]>,
-        [keeps_cut, keeps_cost]: [bool; 2],
+        [keeps_objects, keeps_cut, keeps_cost]: [bool; 3],
         charges: &mut Charges,
         light: &mut LightCache,
         quads: &mut Kept,
@@ -497,7 +512,7 @@ impl RetainedWorld {
         };
         let empty = Order::default();
         let order = order.as_ref().unwrap_or(&empty);
-        let same = kept && changed.is_some_and(<[_]>::is_empty);
+        let same = kept && keeps_objects;
         let check = !(same && (keeps_cost || order.cuts.is_empty()));
         let scene = emit_scene(
             view,
@@ -539,20 +554,23 @@ impl RetainedWorld {
         assert!(kept.textures.is_superset(&new.textures), "{what}");
     }
 
-    /// Which objects these changes put in the place of others, with those, or
+    /// Which objects these changes draw elsewhere, with what they were, or
     /// `None` if the draw order cannot be repaired after them.
     fn changed(&self, changes: &BTreeMap<SemanticId, Option<WorldObject>>) -> Option<Vec<Changed>> {
-        if changes.len() > MOST {
-            return None;
-        }
-        let place = |(id, next): (&SemanticId, &Option<WorldObject>)| {
+        let mut moved = Vec::new();
+        for (id, next) in changes {
             let known = |object: &Arc<WorldObject>| object.semantic_id;
             let at = self.objects.binary_search_by_key(id, known).ok()?;
-            let before = &self.objects[at];
-            let same = repairable(before, next.as_ref()?);
-            same.then_some((u32::try_from(at).ok()?, Arc::clone(before)))
-        };
-        changes.iter().map(place).collect()
+            let (before, next) = (&self.objects[at], next.as_ref()?);
+            if keeps_place(before, next) {
+                continue;
+            }
+            if moved.len() == MOST || !repairable(before, next) {
+                return None;
+            }
+            moved.push((u32::try_from(at).ok()?, Arc::clone(before)));
+        }
+        Some(moved)
     }
 
     /// Whether the kept draw order, and the checks made with it, still hold
