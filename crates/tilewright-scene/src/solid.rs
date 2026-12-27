@@ -534,9 +534,11 @@ mod tests {
         };
         assert_eq!(named(4_094), Ok(()));
         assert_eq!(named(4_095), Err(Error::LimitExceeded));
-        // Four frames have as many texels as they may, however often they are shown.
-        let framed = |frames: u32| {
+        // Four frames have as many texels as they may, however often they are shown. The
+        // same frame of another texture is another one.
+        let framed = |frames: u32, textures: u32| {
             let sprites = (0..8).map(|id| SolidSprite {
+                texture: name(u64::from(id % textures) + 9),
                 frame: TextureRect {
                     x: id % frames,
                     ..TextureRect::whole(4_096, 4_096)
@@ -546,8 +548,9 @@ mod tests {
             let sprites: Vec<_> = sprites.collect();
             with(&|solid| solid.sprites.clone_from(&sprites)).map(|_| ())
         };
-        assert_eq!(framed(4), Ok(()));
-        assert_eq!(framed(5), Err(Error::LimitExceeded));
+        assert_eq!([framed(4, 1), framed(1, 4)], [Ok(()); 2]);
+        let refused = Err(Error::LimitExceeded);
+        assert_eq!([framed(5, 1), framed(1, 5)], [refused; 2]);
         let under = quad(3, Layer::Interface);
         let over = whole.with_overlay([Quad { part: 2, ..under }], SceneLimits::default());
         assert_eq!(over, Err(Error::DuplicateSemanticId));

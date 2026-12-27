@@ -343,9 +343,10 @@ tile side.
 - **Rank** orders sprites in one plane: the higher shows. A rank is 1/1,024 of a tile
   side nearer, and rank 0 is that much nearer than the surface of a model there. A
   sprite that stands on a `Flat` one needs a higher rank than that one, or the `Flat` one
-  covers its lower part. Neighbouring ranks are safe while a tile side of the ground and
-  of their plane is at least 8 pixels long in the picture, both ways. Leave gaps between
-  ranks for views that are nearly level or from further away.
+  covers its lower part. Neighbouring ranks are safe while a tile of the ground and one
+  of their plane are at least 8 pixels across in the picture where they are narrowest,
+  at up to 256 pixels for a tile side. Leave gaps between ranks for views in which either
+  is seen nearly edge-on, such as upright planes from high above, or from further away.
 - **Stepping back** (`back`) puts a sprite behind whoever stands in the same place, such
   as a chest. 0.3 of a tile side is enough for a person. More can reach into a wall at the
   edge of the tile, and half a tile side is refused. The sprite never sinks into the
@@ -395,8 +396,10 @@ pixels while the view scrolls.
 
 The smaller sizes of a sprite's art are made for each frame by itself, as if the frame
 were a texture. Neighbouring frames of a sheet must not mix in them, and reading holds at
-the edges of the frame. Alpha shows from 127.5 of 255 on: texels of 128, added up by
-their weights, can come out a little below 128. `SolidView::boards` gives the pieces of a
+the edges of the frame. On sprites and on surfaces that are cut out, alpha shows from
+127.7 of 255 on. Calm reading gives 127.5 on the border of an opaque and a clear texel,
+128 for texels of 128, and even mixes of the two, each a little off by rounding. A limit
+on one of these values would leave specks. `SolidView::boards` gives the pieces of a
 sprite. They cover the same pixels with the same texels where they overlap, so drawing
 them all with a depth test is enough.
 

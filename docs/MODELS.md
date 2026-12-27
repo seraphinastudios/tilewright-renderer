@@ -313,8 +313,9 @@ A finish changes the look only. It is not a dye's
 
 - **Both sides.** Without this flag only the front of a triangle shows. With it the
   back shows too, and there the surface faces the other way.
-- **Cut out.** Where the picture's alpha is below 128, nothing shows. Elsewhere the
-  surface is solid. This is for leaves, fences and webs. It needs a picture.
+- **Cut out.** Where the picture covers less than half, nothing shows. Elsewhere the
+  surface is solid. [SCENE.md](SCENE.md#for-a-renderer-on-the-gpu) has the exact limit.
+  This is for leaves, fences and webs. It needs a picture.
 
 Without the second flag the picture's alpha does not count. Nothing in a model is
 half clear.

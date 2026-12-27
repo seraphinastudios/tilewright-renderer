@@ -20,9 +20,10 @@ use tilewright_scene::{
 /// How many points of a thing are kept while its triangles are drawn.
 const RECENT: usize = 256;
 
-/// The least alpha of a picture that shows: half of 255. Texels of 128 that are read
-/// calmly add up to a little less than 128.
-const HALF: f64 = 127.5;
+/// The least alpha of a picture that shows. Calm reading rounds, and gives 127.5 on
+/// the border of an opaque and a clear texel, 128 for texels of 128, and even mixes of
+/// the two. This lies between them, so rounding never decides.
+const HALF: f64 = 127.7;
 
 /// A model of the scene with its pictures, one for each surface.
 struct Loaded {
@@ -801,6 +802,50 @@ mod tests {
                 assert!(whole > 1_000);
                 assert_eq!(count(128, turn, calm), whole, "{turn} {calm}");
                 assert_eq!(count(127, turn, calm), 0, "{turn} {calm}");
+            }
+        }
+    }
+
+    #[test]
+    fn surfaces_that_are_cut_out_show_half_covered_texels_too() {
+        let mut world = World::new(isometric_camera([0; 3]));
+        world.solid.reading.calm = 1;
+        let mut wall = tile(true, true);
+        wall.surfaces[0].cut_out = true;
+        let mut count = |alpha| {
+            let picture = world.picture(48, |_, _| [200, 0, 0, alpha]);
+            world.solid.models.clear();
+            world.solid.things.clear();
+            world.add(&wall, Some(picture), &[[0; 3]]);
+            let ids = world.render().unwrap().semantic_ids;
+            ids.iter().filter(|id| **id != 0).count()
+        };
+        let whole = count(255);
+        assert!(whole > 500);
+        assert_eq!([count(128), count(127)], [whole, 0]);
+    }
+
+    #[test]
+    fn outlines_have_no_specks() {
+        let mut world = World::new(isometric_camera([0; 3]));
+        world.solid.reading.calm = 256;
+        // With bars of one texel, the next smaller size is 128 all over.
+        for (bar, softness) in [(5, 0), (1, 128)] {
+            let texel = |x: u32, _| [200, 0, 0, if x / bar % 2 == 1 { 255 } else { 0 }];
+            let picture = world.picture(48, texel);
+            world.solid.reading.softness = softness;
+            // Quarters of a pixel to the right, so that borders lie on middles of pixels.
+            for step in 0..8 {
+                world.solid.sprites.clear();
+                let frame = TextureRect::whole(48, 48);
+                world.stand(picture, frame, Stands::Free { back: 0 });
+                world.solid.sprites[0].place = [step * 64 / 3, 0, -step * 64 / 3];
+                let ids = world.render().unwrap().semantic_ids;
+                for column in 0..WIDTH as usize {
+                    let shown = ids.iter().skip(column).step_by(WIDTH as usize);
+                    let shown = shown.filter(|id| **id != 0).count();
+                    assert!([0, 48].contains(&shown), "{bar} {step}: {shown}");
+                }
             }
         }
     }
