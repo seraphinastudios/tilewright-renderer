@@ -6,7 +6,7 @@
 //! A game that follows somebody sends a field again when they walk on: the
 //! rectangle lies elsewhere, but says the same of nearly all tiles.
 
-use crate::{HeightField, WorldObject, surfaces::SurfaceKey};
+use crate::{HeightField, WorldObject, levels::heights_ok, surfaces::SurfaceKey};
 use std::collections::BTreeMap;
 
 /// How far around its footprint an object depends on the ground.
@@ -41,11 +41,19 @@ pub(crate) struct Differences {
     first: [i64; 2],
     width: usize,
     tiles: Vec<bool>,
-    /// The fields lie too far apart to compare.
+    /// The fields cannot be compared, so every tile may differ.
     all: bool,
 }
 
 impl Differences {
+    /// Every tile there is.
+    fn everywhere() -> Self {
+        Self {
+            all: true,
+            ..Self::default()
+        }
+    }
+
     /// Compares two fields tile by tile of the world. `differ` gets the place
     /// of a tile's cell in the one and in the other, or `None` for a tile that
     /// a field does not cover, and is not asked where neither does.
@@ -71,10 +79,7 @@ impl Differences {
         let most = (cells(&before) + cells(&after)).saturating_mul(4);
         let across = size[0].saturating_mul(size[1]);
         if u64::try_from(across).is_ok_and(|across| across > most) {
-            return Self {
-                all: true,
-                ..Self::default()
-            };
+            return Self::everywhere();
         }
         let mut tiles = Vec::with_capacity(across);
         // How far the columns of either begin after the first.
@@ -147,6 +152,10 @@ impl GroundChanges {
                 .map(|(key, before, after)| {
                     let get =
                         |field: &'a HeightField, cell: Option<usize>| field.heights.get(cell?);
+                    // Its size may not be true. The view is refused later.
+                    if heights_ok(after).is_err() {
+                        return (key, Differences::everywhere());
+                    }
                     // Outside a field is not the same as a hole in it.
                     let found = Differences::between(area(before), area(after), |was, is| {
                         get(before, was) != get(after, is)

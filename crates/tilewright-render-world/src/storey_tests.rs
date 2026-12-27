@@ -2203,6 +2203,48 @@ fn ground_that_changes_leaves_the_charges_elsewhere() {
     assert!(charged > 1_000 && charged * 2 < all, "{charged} of {all}");
 }
 
+/// Fields are compared before the view is checked, so one that says it is
+/// larger than it is must not be taken at its word.
+#[test]
+fn a_field_that_lies_about_its_size_is_refused() {
+    let start = view(vec![art(20, 40)]);
+    let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+    world.frame(all_of(&start), start.camera, 0).unwrap();
+    for [width, height] in [[u32::MAX; 2], [1 << 20, 1 << 20], [0, 1], [7, 6]] {
+        let wrong = HeightField {
+            width,
+            height,
+            heights: vec![Some(0); 5],
+            ..start.heights.clone()
+        };
+        let level = Level {
+            elevation: STOREY,
+            heights: wrong.clone(),
+        };
+        let updates = [
+            WorldUpdate {
+                levels: [(1, Some(Arc::new(level)))].into(),
+                ..WorldUpdate::default()
+            },
+            WorldUpdate {
+                surfaces: [((0, 1), Some(Arc::new(wrong.clone())))].into(),
+                ..WorldUpdate::default()
+            },
+            WorldUpdate {
+                heights: Some(wrong),
+                ..WorldUpdate::default()
+            },
+        ];
+        for update in updates {
+            let refused = world.frame(update, start.camera, 0).unwrap_err();
+            assert_eq!(refused, UpdateError::World(Error::InvalidValue));
+        }
+    }
+    let same = world.frame(WorldUpdate::default(), start.camera, 0);
+    let fresh = compile(&world.view(), SceneLimits::default());
+    assert!(same.unwrap() == fresh.unwrap(), "nothing of them stays");
+}
+
 /// Art draws twice only where no level or surface lies above its own.
 #[test]
 fn a_storey_that_comes_or_goes_charges_art_that_draws_twice() {
