@@ -36,7 +36,8 @@ is `Renderer validation`.
 
 ```sh
 cargo build --locked --workspace
-cargo test --locked --workspace --all-targets
+TILEWRIGHT_UNICODE_FONT_ROOT="$PWD/assets/unicode" CARGO_PROFILE_TEST_OPT_LEVEL=1 \
+  cargo test --locked --workspace --all-targets
 cargo run --locked --package tilewright-render -- --version
 cargo run --locked --package tilewright-render -- probe
 cargo run --locked --package tilewright-render -- corpus
@@ -52,9 +53,16 @@ build, SBOM creation, a release dry run, and the browser package's build and
 headless Chromium WebGPU/WebGL2 tests. The SDL bridge is an explicit
 `sdl3` feature so the default proof CLI remains portable to the native Windows
 toolchain while Linux validation exercises a real window under Xvfb.
-With no argument it runs everything; `tools/validate.sh native` and
-`tools/validate.sh web-and-release` run its two independent parts, which CI
-runs as parallel jobs before the required `Renderer validation` check.
+With no argument it runs everything. Its three independent parts are
+`tools/validate.sh native-checks`, `tools/validate.sh native-tests` and
+`tools/validate.sh web-and-release`; CI runs them as parallel jobs before the
+required `Renderer validation` check. `tools/validate.sh native` runs the first
+two.
+
+The tests draw many pictures on the processor, which takes over half an hour in
+an unoptimised build. `CARGO_PROFILE_TEST_OPT_LEVEL=1` above builds them with a
+little optimisation, as `tools/validate.sh` does; debug assertions and overflow
+checks stay on.
 
 ## Offscreen proof
 

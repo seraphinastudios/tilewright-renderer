@@ -98,7 +98,7 @@ export interface AnimationInput {
   readonly phaseMillis?: number;
 }
 
-/** One object of a world, drawing a `texture`, an `animation`, or `shapes` and `faces`. */
+/** One object of a world, drawing a `texture`, an `animation`, a `picture`, or `shapes` and `faces`. */
 export interface WorldObjectInput {
   /** Picking identity, 1 to 2³² − 1, unique in the world. */
   readonly id: number;
@@ -129,6 +129,11 @@ export interface WorldObjectInput {
    */
   readonly pivot?: Point | undefined;
   readonly animation?: AnimationInput;
+  /**
+   * The number of a picture set with `setGroundPicture`: the object is ground
+   * that shows the part of it at its tile. It takes no `frame` or `pivot`.
+   */
+  readonly picture?: number;
   /** Layer order within a tile, 0 (the default) to 65,535; higher draws later. */
   readonly rank?: number;
   /** Order within a rank, −32,768 to 32,767. */
@@ -454,6 +459,35 @@ export interface LevelInput {
   readonly heights?: HeightsInput;
 }
 
+/**
+ * One picture that lies over many tiles of ground and repeats both ways, so
+ * that its pattern runs on from tile to tile.
+ *
+ * It is drawn as the ground looks on screen. In an isometric world, tile (0, 0)
+ * is the diamond with its back corner at the picture's top left corner, half
+ * of it therefore over the left edge, where the picture goes on at its right
+ * one. In a top-down world, its square starts there. The picture's width and
+ * height must be whole numbers of tiles.
+ */
+export interface GroundPictureInput {
+  readonly texture: TextureIdentity;
+  /** The part of the texture that is the picture; all of it when absent. */
+  readonly frame?: TextureRect;
+  /**
+   * The width and height of one tile in the picture's own pixels: those of the
+   * projection's for art at its size, twice those for art with twice the
+   * detail. Draw that with `linear` sampling or at zooms from 2.
+   */
+  readonly tile: Point;
+  /** Factors for red, green and blue, 0 to 2; 1 by default. The brightest stays at white. */
+  readonly tint?: readonly [number, number, number];
+  /**
+   * Turns the picture left to right, so that lines in it run the other way, and
+   * tile (0, 0) starts at its top right corner; false by default.
+   */
+  readonly mirrored?: boolean;
+}
+
 /** What the viewer knows of a rectangle of tiles. Tiles outside it are visible. */
 export interface FogInput {
   readonly origin: Point;
@@ -525,6 +559,7 @@ const FLAG_WATER = 1 << 11;
 const FLAG_PIVOTS = 1 << 12;
 const FLAG_HIDDEN_LINE = 1 << 14;
 const FLAG_HIDES_NOTHING = 1 << 15;
+const FLAG_PICTURE = 1 << 16;
 const PIVOT_WORDS = 2;
 const MAXIMUM_PIVOT = 16_384;
 const MAXIMUM_LINE_WIDTH = 16;
@@ -650,9 +685,16 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
   // Faces are drawn instead of a texture, but the record always names one.
   const solid = shapeTexture(shapes[0]) ?? faces[0]?.texture;
   const texture = object.texture ?? (animation ? undefined : solid);
-  const named = [object.texture, animation, solid].filter((art) => art !== undefined);
+  const { picture } = object;
+  const named = [object.texture, animation, picture, solid].filter((art) => art !== undefined);
   if (named.length !== 1) {
-    throw new TilewrightError('invalid-argument', 'an object needs one of a texture, an animation, or shapes or faces');
+    throw new TilewrightError(
+      'invalid-argument',
+      'an object needs one of a texture, an animation, a picture, or shapes or faces',
+    );
+  }
+  if (picture !== undefined && object.anchor !== 'ground') {
+    throw new TilewrightError('invalid-argument', 'only ground takes a picture');
   }
   if (object.texture === undefined && object.frame !== undefined) {
     throw new TilewrightError('invalid-argument', 'only a texture takes a frame here');
@@ -663,15 +705,12 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
       'only a texture takes a pivot here; the frames of an animation have their own',
     );
   }
-  const frames: readonly FrameInput[] =
-    animation?.frames ??
-    [
-      {
-        texture: texture as TextureIdentity,
-        ...(object.frame && { frame: object.frame }),
-        pivot: object.pivot,
-      },
-    ];
+  const own = {
+    texture: texture as TextureIdentity,
+    ...(object.frame && { frame: object.frame }),
+    pivot: object.pivot,
+  };
+  const frames: readonly FrameInput[] = picture === undefined ? (animation?.frames ?? [own]) : [];
   if (frames.length > MAXIMUM_FRAMES) {
     throw new TilewrightError('limit-exceeded', `an animation holds at most ${MAXIMUM_FRAMES} frames`);
   }
@@ -726,6 +765,7 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     (pivots.length > 0 ? FLAG_PIVOTS : 0) |
     (hiddenLine ? FLAG_HIDDEN_LINE : 0) |
     (hides ? 0 : FLAG_HIDES_NOTHING) |
+    (picture === undefined ? 0 : FLAG_PICTURE) |
     choice(MODES, animation?.mode ?? 'loop', 'animation mode');
   const subLayer = integer(object.subLayer ?? 0, 'subLayer', -0x8000, 0x7fff);
   words[2] = integer(object.rank ?? 0, 'rank', 0, 0xffff) | (subLayer << 16);
@@ -748,7 +788,7 @@ function encode(object: WorldObjectInput, projection: Projection): Uint8Array {
     floats[24] = finite(glow.radius, 'glow radius');
     words[25] = integer(glow.pulseMillis ?? 0, 'pulseMillis', 0, U32_MAX);
   }
-  words[26] = frames.length;
+  words[26] = picture === undefined ? frames.length : integer(picture, 'picture', 0, 0xffff);
   const surface = integer(object.surface ?? 0, 'surface', 0, 0xffff);
   words[27] = (levelNumber(object.level ?? 0) & 0xffff) | (surface << 16);
   if (object.shadow) {
@@ -1055,6 +1095,34 @@ export class World {
     }
     const values = heightsArguments(heights);
     this.#settings.set(key, (world) => world.setSurface(level, surface, ...values));
+    return this;
+  }
+
+  /**
+   * Adds or replaces a picture that ground shows by its `picture`, or removes
+   * it with `null`. A new picture under the same number changes all of its
+   * ground at once, without sending any of it again: the same art at half the
+   * size when the camera moves away, say. The pictures that ground names must
+   * exist when the changes are submitted.
+   */
+  setGroundPicture(number: number, picture: GroundPictureInput | null): this {
+    integer(number, 'picture', 0, 0xffff);
+    const key = `picture ${number}`;
+    if (picture === null) {
+      this.#settings.set(key, (world) => world.removeGroundPicture(number));
+      return this;
+    }
+    const { texture, frame, mirrored = false } = picture;
+    if (typeof mirrored !== 'boolean') {
+      throw new TilewrightError('invalid-argument', 'mirrored must be a boolean');
+    }
+    const words = new Uint32Array(FRAME_WORDS);
+    writeFrame(words, 0, { texture, ...(frame && { frame }) });
+    const record = new Uint8Array(words.buffer);
+    const width = integer(picture.tile[0], 'tile width', 1, U32_MAX);
+    const height = integer(picture.tile[1], 'tile height', 1, U32_MAX);
+    const tint = triple(picture.tint ?? NO_TINT, 'tint');
+    this.#settings.set(key, (world) => world.setGroundPicture(number, record, width, height, ...tint, mirrored));
     return this;
   }
 

@@ -10,10 +10,14 @@
 //! same way, so kept ones have the same bits.
 
 use crate::{
-    Camera, Draw, Lighting, Projection, Projector, Sight, SlopeLight, Stretch, WorldObject,
-    WorldView, collapsed, differences::GroundChanges, large::Part, snap, storeys::Edge,
+    Camera, Draw, GroundPicture, Lighting, Projection, Projector, Sight, SlopeLight, Stretch,
+    WorldObject, WorldView, collapsed,
+    differences::GroundChanges,
+    large::Part,
+    snap,
+    storeys::{Edge, Rim},
 };
-use std::{cell::RefCell, sync::Arc};
+use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 use tilewright_scene::{Quad, SemanticId};
 
 /// How far from a whole pixel rounding may leave a camera on one that is near
@@ -195,7 +199,7 @@ impl Name {
 }
 
 /// A floor that cuts an object, and where: see [`Edge`].
-type Cutting = Option<(SemanticId, [f64; 2])>;
+type Cutting = Option<(SemanticId, Rim)>;
 
 /// The level of an object, as far as its quads follow from it. Levels come and
 /// go with where a camera is; those that stay keep their quads.
@@ -240,7 +244,7 @@ impl Cause {
         sides: impl Iterator<Item = &'a Option<Edge>>,
     ) -> Self {
         let cutting = |edge: &Option<Edge>| {
-            edge.map(|(floor, ends)| (objects[floor as usize].semantic_id, ends))
+            edge.map(|(floor, rim)| (objects[floor as usize].semantic_id, rim))
         };
         Self {
             frame,
@@ -349,6 +353,21 @@ impl Kept {
                 if changes.under(object) {
                     kept.clear();
                 }
+            }
+        }
+    }
+
+    /// Forgets the draws of these objects that show a picture that changed.
+    pub fn follow_pictures<'a>(
+        &mut self,
+        before: &BTreeMap<u16, GroundPicture>,
+        after: &BTreeMap<u16, GroundPicture>,
+        objects: impl Iterator<Item = &'a WorldObject>,
+    ) {
+        for (kept, object) in self.objects.iter_mut().zip(objects) {
+            let number = object.picture;
+            if number.is_some_and(|number| before.get(&number) != after.get(&number)) {
+                kept.clear();
             }
         }
     }

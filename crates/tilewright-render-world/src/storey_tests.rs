@@ -10,8 +10,9 @@
 
 use super::{
     Anchor, AnimationFrame, Camera, CliffArt, ContactShadow, Cutaway, EffectStyle, Error, FogField,
-    FogStyle, GlowEffect, HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection,
-    RetainedWorld, UpdateError, Visibility, WorldObject, WorldUpdate, WorldView, compile,
+    FogStyle, GlowEffect, GroundPicture, GroundPictureError, HeightField, Level, Lighting,
+    MAXIMUM_OBJECT_FACES, Projection, RetainedWorld, UpdateError, Visibility, WorldObject,
+    WorldUpdate, WorldView, compile,
     face_tests::south,
     tests::{field, texture},
 };
@@ -19,7 +20,7 @@ use crate::{
     repair::{MOST_NEAR, REPAIRED, keeps_place},
     storeys::{CHARGED, Charges},
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tilewright_scene::{MAXIMUM_SCENE_TEXTURES, Quad, Sampling, SceneLimits, SemanticId};
 
 const LIMIT: Error = Error::Scene(tilewright_scene::Error::LimitExceeded);
@@ -472,8 +473,22 @@ fn update(view: &WorldView) -> WorldUpdate {
         objects: objects
             .map(|object| (object.semantic_id, Some(object.clone())))
             .collect(),
+        slope_light: Some(view.slope_light),
+        ground_pictures: pictures_towards(&BTreeMap::new(), &view.ground_pictures),
         ..WorldUpdate::default()
     }
+}
+
+/// Every number whose picture is another one, or none any more.
+fn pictures_towards(
+    last: &BTreeMap<u16, GroundPicture>,
+    next: &BTreeMap<u16, GroundPicture>,
+) -> BTreeMap<u16, Option<GroundPicture>> {
+    let numbers = last.keys().chain(next.keys());
+    numbers
+        .filter(|number| last.get(number) != next.get(number))
+        .map(|number| (*number, next.get(number).copied()))
+        .collect()
 }
 
 /// Opens or closes what covers the art.
@@ -2453,7 +2468,7 @@ fn all_that_places_a_draw_changes_the_order() {
         show_through: 0.5,
         ..art(20, 40)
     };
-    let cases: [(&str, Change); 22] = [
+    let cases: [(&str, Change); 23] = [
         ("tile", |o| o.tile[0] += 1),
         ("footprint", |o| o.footprint = [2, 1]),
         ("layer", |o| o.layer_rank += 1),
@@ -2496,6 +2511,7 @@ fn all_that_places_a_draw_changes_the_order() {
             o.hidden_line = Some(super::HiddenLine::default());
         }),
         ("faces", |o| o.faces = vec![south(1.0)]),
+        ("picture", |o| o.picture = Some(1)),
     ];
     for (what, change) in cases {
         let mut next = known.clone();
@@ -2587,9 +2603,10 @@ fn towards(last: &WorldView, next: &WorldView) -> WorldUpdate {
         surfaces: (next.surfaces.iter())
             .map(|(at, heights)| (*at, Some(heights.clone())))
             .collect(),
+        ground_pictures: pictures_towards(&last.ground_pictures, &next.ground_pictures),
         ..WorldUpdate::default()
     };
-    let ids = |view: &WorldView| -> std::collections::BTreeMap<SemanticId, WorldObject> {
+    let ids = |view: &WorldView| -> BTreeMap<SemanticId, WorldObject> {
         let objects = view.objects.iter();
         objects.map(|o| (o.semantic_id, o.clone())).collect()
     };
@@ -2725,6 +2742,247 @@ fn the_order_follows_land_that_comes_and_goes() {
     }
     let numbers = [repaired, cut, holes];
     assert!(repaired > 120 && cut > 300 && holes > 30, "{numbers:?}");
+}
+
+/// The numbers of the pictures in [`pictured_town`].
+const PICTURES: u32 = 5;
+
+/// A picture that lies over a few tiles.
+fn any_picture(numbers: &mut Numbers, projection: Projection) -> GroundPicture {
+    let tile = match projection {
+        Projection::Isometric {
+            tile_width,
+            tile_height,
+        } => [tile_width, tile_height],
+        Projection::TopDown { tile_size } => [tile_size; 2],
+    };
+    let [across, down] = [0; 2].map(|_| 1 + numbers.below(4));
+    let id = 1_000 + 100 * numbers.below(3) + 10 * across + down;
+    let art = texture(id.into(), tile[0] * across, tile[1] * down);
+    GroundPicture {
+        mirrored: numbers.one_in(2),
+        ..GroundPicture::new(art, tile)
+    }
+}
+
+/// Lets ground show this picture, or art of its own.
+fn show(ground: &mut WorldObject, picture: Option<u16>) {
+    ground.picture = picture;
+    ground.animation.frames = match picture {
+        Some(_) => Vec::new(),
+        None => floor(1, [0, 0]).animation.frames,
+    };
+}
+
+/// A town with level, evenly sloping and bent ground, which shows pictures: `all` of it
+/// or much.
+fn pictured_town(numbers: &mut Numbers, side: u32, projection: Projection, all: bool) -> WorldView {
+    let mut town = view(Vec::new());
+    town.camera.projection = projection;
+    let hills = |numbers: &mut Numbers, base: u32| {
+        let heights: Vec<_> = (0..side * side)
+            .map(|at| {
+                let [x, y] = [at % side, at / side];
+                let height = if x + y < side {
+                    0
+                } else if x > y {
+                    x * 3
+                } else {
+                    numbers.below(3) * 6
+                };
+                Some((base + height).cast_signed())
+            })
+            .collect();
+        field([0, 0], side, side, &heights)
+    };
+    town.heights = hills(numbers, 0);
+    let heights = hills(numbers, 0);
+    let elevation = STOREY;
+    town.levels
+        .insert(1, Arc::new(Level { elevation, heights }));
+    let heights = hills(numbers, 0);
+    let elevation = 2 * STOREY;
+    town.levels
+        .insert(2, Arc::new(Level { elevation, heights }));
+    town.surfaces.insert((0, 1), Arc::new(hills(numbers, 30)));
+    for number in 0..PICTURES as u16 - 1 {
+        let picture = any_picture(numbers, projection);
+        town.ground_pictures.insert(number, picture);
+    }
+    // The ground, and all else in no order of its own.
+    let mut ids: Vec<u32> = (1..2_000).collect();
+    for at in (1..ids.len()).rev() {
+        ids.swap(at, numbers.below(at as u32 + 1) as usize);
+    }
+    let mut ids = ids.into_iter();
+    for at in 0..side * side {
+        town.objects.push(WorldObject {
+            level: 0,
+            ..floor(ids.next().unwrap(), [at % side, at / side].map(i64::from))
+        });
+    }
+    for id in ids.take(500) {
+        let object = anything(numbers, id);
+        let tile = [0; 2].map(|_| i64::from(numbers.below(side - 3)));
+        town.objects.push(WorldObject { tile, ..object });
+    }
+    let above = matches!(projection, Projection::TopDown { .. });
+    // Faces are for the other projection.
+    town.objects
+        .retain(|object| !above || object.faces.is_empty());
+    for object in &mut town.objects {
+        if object.anchor == Anchor::Ground && (all || !numbers.one_in(3)) {
+            show(object, Some(numbers.below(PICTURES - 1) as u16));
+            if above && numbers.one_in(4) {
+                object.footprint = [0; 2].map(|_| 1 + numbers.below(4) as u16);
+            }
+        }
+    }
+    town
+}
+
+/// As [`the_order_follows_land_that_comes_and_goes`], where ground shows pictures,
+/// and these are set, exchanged and removed under their numbers at any step, with
+/// land that comes and goes and without.
+#[test]
+#[allow(clippy::too_many_lines)] // One step after another.
+fn pictures_come_and_go_on_a_walk_as_in_a_new_world() {
+    const SIDE: u32 = 20;
+    const SEEN: u32 = 13;
+    let mut numbers = Numbers(59);
+    let [mut repaired, mut turned, mut changed, mut refused] = [[0; 2]; 4];
+    let mut cut = 0;
+    for walk in 0_u32..12 {
+        let above = usize::from(walk % 3 == 2);
+        let projection = match above {
+            0 => camera([0.0; 2]).projection,
+            _ => Projection::TopDown { tile_size: 48 },
+        };
+        // How far ground reaches then follows from pictures alone.
+        let all = walk % 4 == 1;
+        let mut town = pictured_town(&mut numbers, SIDE, projection, all);
+        town.lighting = (walk % 2 == 0).then(|| Lighting {
+            ambient: [0.5; 3],
+            ..Lighting::default()
+        });
+        town.slope_light.strength = [0.0, 0.6][numbers.below(2) as usize];
+        let part = |town: &WorldView, at: [i64; 2]| {
+            let mut part = part_of(town, at, SEEN);
+            if above == 1 {
+                // Heights that change make a new order there.
+                part.heights.clone_from(&town.heights);
+                part.levels.clone_from(&town.levels);
+                part.surfaces.clone_from(&town.surfaces);
+            }
+            part
+        };
+        let mut camera = town.camera;
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        let mut at = [3, 3];
+        let mut last = part(&town, at);
+        let mut first = all_of(&last);
+        first.lighting = Some(last.lighting);
+        world.frame(first, camera, 0).unwrap();
+        for frame in 0..40_u32 {
+            if !numbers.one_in(3) {
+                at = at.map(|side: i64| (side + i64::from(numbers.below(3)) - 1).clamp(0, 6));
+            }
+            camera.center = at.map(|side| side as f64 + 6.0);
+            let what = format!("{walk}, {frame}");
+            for _ in 0..numbers.below(4) {
+                let one = numbers.below(town.objects.len() as u32) as usize;
+                let known = &mut town.objects[one];
+                if known.anchor == Anchor::Standing {
+                    *known = step(&mut numbers, projection, known);
+                }
+            }
+            if numbers.one_in(6) {
+                let one = numbers.below(SIDE * SIDE) as usize;
+                town.heights.heights[one] = Some(numbers.below(3).cast_signed() * 6);
+            }
+            // Ground of the same place shows something else.
+            let there: Vec<u16> = town.ground_pictures.keys().copied().collect();
+            let any = |numbers: &mut Numbers, there: &[u16]| {
+                let end = if all { there.len() as u32 } else { PICTURES };
+                there.get(numbers.below(end) as usize).copied()
+            };
+            let mut turns = 0;
+            for _ in 0..numbers.below(16) {
+                let one = numbers.below(town.objects.len() as u32) as usize;
+                let known = &mut town.objects[one];
+                if known.anchor == Anchor::Ground {
+                    let next = any(&mut numbers, &there);
+                    turns += usize::from(known.picture != next);
+                    show(known, next);
+                }
+            }
+            if numbers.one_in(4) {
+                let number = numbers.below(PICTURES) as u16;
+                if numbers.one_in(3) && there.len() > 2 {
+                    // Its ground shows something else from now on.
+                    town.ground_pictures.remove(&number);
+                    let there: Vec<u16> = town.ground_pictures.keys().copied().collect();
+                    for known in &mut town.objects {
+                        if known.picture == Some(number) {
+                            show(known, any(&mut numbers, &there));
+                        }
+                    }
+                } else {
+                    let picture = any_picture(&mut numbers, projection);
+                    town.ground_pictures.insert(number, picture);
+                }
+            }
+            let next = part(&town, at);
+            // Ground that shows a picture that is not there: then nothing of it
+            // stays, whether the picture goes or the ground comes.
+            if numbers.one_in(5) {
+                let mut wrong = next.clone();
+                wrong.camera = camera;
+                let number = if numbers.one_in(2) {
+                    let ground = wrong.objects.iter_mut();
+                    let mut ground = ground.filter(|object| object.anchor == Anchor::Ground);
+                    show(ground.nth(numbers.below(40) as usize).unwrap(), Some(99));
+                    99
+                } else {
+                    let number = numbers.below(PICTURES) as u16;
+                    wrong.ground_pictures.remove(&number);
+                    number
+                };
+                if wrong.objects.iter().any(|o| o.picture == Some(number)) {
+                    let missing = Error::GroundPicture(number, GroundPictureError::Missing);
+                    assert_eq!(compile(&wrong, SceneLimits::default()), Err(missing));
+                    let update = towards(&last, &wrong);
+                    let kept = world.frame(update, camera, 0);
+                    assert_eq!(kept, Err(UpdateError::World(missing)), "{what}");
+                    refused[above] += 1;
+                }
+            }
+            let update = towards(&last, &next);
+            let sets = !update.ground_pictures.is_empty();
+            let before = REPAIRED.get();
+            let scene = world.frame(update, camera, u64::from(frame) * 37).unwrap();
+            let repairs = REPAIRED.get() - before;
+            // The numbers say how many quads all of their ground takes.
+            assert!(!sets || repairs == 0, "{what}");
+            repaired[above] += repairs;
+            turned[above] += repairs * turns;
+            changed[above] += usize::from(sets);
+            let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+            assert!(scene == fresh, "{what}");
+            world.assert_order(&what);
+            assert_charged_afresh(&world, &what);
+            cut += usize::from(scene.quads() != uncut(&world.view()));
+            last = next;
+        }
+    }
+    assert!(cut > 200, "{cut}");
+    let counts = [repaired, turned, changed, refused];
+    let least = [[60, 30], [30, 15], [40, 20], [20, 10]];
+    let enough = counts.as_flattened().iter().zip(least.as_flattened());
+    assert!(
+        enough.into_iter().all(|(count, least)| count >= least),
+        "{counts:?}"
+    );
 }
 
 #[test]
