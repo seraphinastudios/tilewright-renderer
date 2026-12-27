@@ -37,6 +37,7 @@ function subject(options = {}, bundle = 'world') {
       'setGroundPicture',
       'setGroundRanks',
       'setHeights',
+      'setLevel',
       'setLighting',
       'setStretch',
       'setSurface',
@@ -164,6 +165,7 @@ test('ground names a picture, which is sent once', () => {
   world.setGroundPicture(0, { texture, tile: [96, 48] });
   world.setGroundPicture(65_535, { ...cliff, tile: [48, 24], tint: [2, 1, 0.5], mirrored: true });
   world.setGroundPicture(4, null);
+  world.setLevel(4, { elevation: 40 });
   world.put({ ...ground, id: 1, picture: 0 }).put({ ...ground, id: 2, picture: 65_535, cliff });
   const calls = submit(0);
   const frame = (name, at = 0) => {
@@ -227,8 +229,6 @@ test('wrong ground pictures are refused before they are staged', () => {
   );
 });
 
-test('a contact shadow has a default size and strength', () => {
-  const { world, submit } = subject();
 test('art that is not there is refused before it is staged', () => {
   const { world } = subject();
   world.put(tree(1));
@@ -242,6 +242,8 @@ test('art that is not there is refused before it is staged', () => {
   assert.equal(world.get(1).texture, texture);
 });
 
+test('a contact shadow has a default size and strength', () => {
+  const { world, submit } = subject();
   world.put(tree(1, { contact: {} })).put(tree(2)).put(tree(3, { contact: { radius: 0.2, strength: 1 } }));
   const records = submit(0).find(([name]) => name === 'change')[1].slice();
   const size = HEAD + FRAME;

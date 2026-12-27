@@ -129,6 +129,10 @@ fn a_slope_is_one_quad_and_bent_ground_a_mesh() {
     // The picture's edge runs through these two.
     assert_eq!(alone(grass(), [0, 0], hill([0, 0])).len(), 20);
     assert_eq!(alone(grass(), [8, 7], hill([8, 7])).len(), 20);
+    // Seen without its height it is even.
+    let mut view = world(grass(), &[[1, 0]], hill([1, 0]));
+    view.stretch.pixels_per_unit = 0.0;
+    assert_eq!(quads_of(&view, 1).len(), 1);
     // Light from the side shades the corners of an even tile differently.
     let mut view = world(grass(), &[[2, 1]], hill([1, 0]));
     view.camera.center = [2.5, 1.5];
@@ -141,6 +145,15 @@ fn a_slope_is_one_quad_and_bent_ground_a_mesh() {
     let shades = quads.iter().flat_map(|quad| quad.shade);
     assert!(shades.clone().any(|shade| shade < 0.99), "{quads:?}");
     assert!(shades.clone().any(|shade| shade > 1.01), "{quads:?}");
+    // The brightest tint is as bright as a shade goes, towards the light too.
+    let bright = GroundPicture {
+        tint: [2.0; 3],
+        ..grass()
+    };
+    view.ground_pictures.insert(3, bright);
+    let shades: Vec<_> = quads_of(&view, 1).iter().flat_map(|q| q.shade).collect();
+    assert!(shades.contains(&2.0), "{shades:?}");
+    assert!(shades.iter().any(|shade| *shade < 1.98), "{shades:?}");
 }
 
 #[test]
@@ -451,28 +464,15 @@ fn from_above_a_picture_covers_each_footprint() {
     view.camera.width = 200;
     view.camera.height = 200;
     let quads = quads_of(&view, 2);
-    assert_eq!(quads.len(), 4);
+    let projector = Projector::new(&view, SceneLimits::default());
+    let counted = projector.quads_per_draw(&view, &view.objects[1]);
+    assert_eq!((quads.len(), counted), (4, 4));
     let sides = quads.iter().map(|quad| {
         let [first, last] = [quad.positions[0], quad.positions[2]];
         [last[0] - first[0], last[1] - first[1]]
     });
     let wide = [[48.0, 16.0], [32.0, 16.0], [48.0, 48.0], [32.0, 48.0]];
     assert_eq!(sides.collect::<Vec<_>>(), wide);
-    // A footprint that needs more quads than a scene or an object has.
-    let small = GroundPicture::new(texture(7, 32, 32), [32, 32]);
-    view.ground_pictures.insert(3, small);
-    view.objects[1].footprint = [u16::MAX; 2];
-    let refused = Error::Scene(tilewright_scene::Error::LimitExceeded);
-    assert_eq!(error(&view), refused);
-    let limits = SceneLimits {
-        maximum_quads: usize::MAX,
-        ..SceneLimits::default()
-    };
-    assert_eq!(compile(&view, limits).unwrap_err(), refused);
-}
-
-#[test]
-fn bad_pictures_are_refused_with_their_number() {
     // At the end of a wide one, as exactly as elsewhere: 1/16 of a pixel is
     // 1/24 of a texel here.
     let wide = GroundPicture::new(texture(7, 4_096, 64), [64, 64]);
@@ -488,6 +488,119 @@ fn bad_pictures_are_refused_with_their_number() {
         assert!((made - wanted).abs() < 1.0e-3, "{ends:?}");
     }
     view.camera.zoom = 1.0;
+    // A footprint that needs more quads than a scene or an object has.
+    let small = GroundPicture::new(texture(7, 32, 32), [32, 32]);
+    view.ground_pictures.insert(3, small);
+    view.objects[1].footprint = [u16::MAX; 2];
+    let refused = Error::Scene(tilewright_scene::Error::LimitExceeded);
+    assert_eq!(error(&view), refused);
+    view.objects[1].footprint = [128, 225];
+    assert_eq!(error(&view), refused);
+    view.objects[1].footprint = [128, 224];
+    assert!(compile(&view, SceneLimits::default()).is_ok());
+}
+
+/// Light, waves and the shade of a slope run on over a picture's edge, as over
+/// ground that one quad of its own art covers.
+#[test]
+fn from_above_a_footprint_looks_whole() {
+    let picture = GroundPicture::new(texture(7, 64, 64), [32, 32]);
+    let heights: Vec<_> = (0..100).map(|at| Some((at * at) % 23)).collect();
+    let mut view = world(picture, &[[1, 1]], field([-2, -2], 10, 10, &heights));
+    view.camera.projection = Projection::TopDown { tile_size: 32 };
+    view.camera.center = [3.0, 3.0];
+    [view.camera.width, view.camera.height] = [400, 400];
+    view.lighting = Some(Lighting::default());
+    view.slope_light = SlopeLight {
+        strength: 1.0,
+        ..SlopeLight::default()
+    };
+    view.objects[0].footprint = [4, 3];
+    view.objects[0].water = Some(Water::default());
+    let cut = quads_of(&view, 1);
+    assert_eq!(cut.len(), 6);
+    view.objects[0].picture = None;
+    view.objects[0].animation = ground(1, [0, 0]).animation;
+    let [whole] = quads_of(&view, 1)[..] else {
+        panic!("one quad");
+    };
+    let shades = whole.shade;
+    assert!(
+        shades[0].to_bits() != shades[1].to_bits() && shades[0].to_bits() != shades[3].to_bits()
+    );
+    let laid = |quad: &Quad, corner: usize| {
+        let light = quad.light.unwrap().at[corner];
+        let water = quad.water.unwrap().at[corner];
+        [light[0], light[1], water[0], water[1], quad.shade[corner]]
+    };
+    let corners: [_; 4] = std::array::from_fn(|corner| laid(&whole, corner));
+    let [first, last] = [whole.positions[0], whole.positions[2]];
+    for quad in &cut {
+        for (corner, at) in quad.positions.iter().enumerate() {
+            let [east, south] =
+                [0, 1].map(|axis| (at[axis] - first[axis]) / (last[axis] - first[axis]));
+            for (axis, made) in laid(quad, corner).into_iter().enumerate() {
+                let [back, right, front, left] = corners.map(|corner| corner[axis]);
+                let above = back + (right - back) * east;
+                let below = left + (front - left) * east;
+                let wanted = above + (below - above) * south;
+                assert!((made - wanted).abs() < 0.01, "{axis}: {made} {wanted}");
+            }
+        }
+    }
+}
+
+/// Which ground draws first follows from how far it reaches: as far as art of
+/// its own that fills its tile.
+#[test]
+fn it_draws_in_the_order_of_other_ground() {
+    let heights: Vec<_> = (0..64).map(|at| Some(at * 7 % 4 * 4)).collect();
+    let tiles: Vec<_> = (0..8).flat_map(|x| (0..8).map(move |y| [x, y])).collect();
+    for width in (4..160).step_by(6) {
+        let mut view = world(grass(), &tiles, field([0, 0], 8, 8, &heights));
+        for (id, tile) in [(100, [1, 1]), (101, [4, 3]), (102, [2, 5])] {
+            let art = texture(2, width, 90);
+            let tall = WorldObject::new(SemanticId(id), tile, 3, Anchor::Standing, art);
+            view.objects.push(tall);
+        }
+        let first = |view: &WorldView| {
+            let objects: Vec<_> = view.objects.iter().collect();
+            Projector::new(view, SceneLimits::default()).ground_first(view, &objects)
+        };
+        let made = first(&view);
+        for object in &mut view.objects[..64] {
+            object.picture = None;
+            object.animation = ground(1, [0, 0]).animation;
+        }
+        assert_eq!(made, first(&view), "{width}");
+    }
+}
+
+#[test]
+fn the_textures_of_pictures_count() {
+    let view = |count: u16| {
+        let objects = (0..count).map(|number| {
+            // Out of view.
+            let id = SemanticId(u32::from(number) + 1);
+            WorldObject::pictured(id, [i64::from(number), 900], 1, number)
+        });
+        WorldView {
+            ground_pictures: (0..count)
+                .map(|number| {
+                    let art = texture(u64::from(number) + 1, 48, 24);
+                    (number, GroundPicture::new(art, [48, 24]))
+                })
+                .collect(),
+            ..iso_view(objects.collect(), HeightField::empty())
+        }
+    };
+    assert!(compile(&view(4_096), SceneLimits::default()).is_ok());
+    let refused = Error::Scene(tilewright_scene::Error::LimitExceeded);
+    assert_eq!(error(&view(4_097)), refused);
+}
+
+#[test]
+fn bad_pictures_are_refused_with_their_number() {
     let refused = |picture: GroundPicture| {
         // Shown or not.
         let mut view = world(grass(), &[[0, 0]], HeightField::empty());
@@ -592,13 +705,28 @@ fn a_kind_of_ground_changes_without_its_tiles() {
             compile(&kept.view(), SceneLimits::default()).unwrap()
         );
     }
-    // One that is shown stays, and so does everything else.
-    let mut update = WorldUpdate::default();
-    update.ground_pictures.insert(3, None);
-    update.put(pictured(9, [1, 1]));
-    let before = kept.view();
-    let missing = Error::GroundPicture(3, GroundPictureError::Missing);
-    let refused = kept.frame(update, view.camera, 0).unwrap_err();
-    assert_eq!(refused, UpdateError::World(missing));
-    assert_eq!(kept.view(), before);
+    // One that is shown stays, and so does everything else, whether or not
+    // anything else changes.
+    let bad = GroundPicture {
+        tint: [f32::NAN; 3],
+        ..grass()
+    };
+    for (picture, error) in [
+        (None, GroundPictureError::Missing),
+        (Some(bad), GroundPictureError::Tint),
+    ] {
+        for more in [false, true] {
+            // Order and limits are those of the frame before.
+            kept.frame(WorldUpdate::default(), view.camera, 0).unwrap();
+            let before = kept.view();
+            let mut update = WorldUpdate::default();
+            update.ground_pictures.insert(3, picture);
+            if more {
+                update.put(pictured(9, [1, 1]));
+            }
+            let refused = kept.frame(update, view.camera, 0).unwrap_err();
+            assert_eq!(refused, UpdateError::World(Error::GroundPicture(3, error)));
+            assert_eq!(kept.view(), before);
+        }
+    }
 }
