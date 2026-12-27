@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod bloom;
+mod cover;
 mod figure;
 #[cfg(test)]
 mod figure_art;
@@ -25,6 +26,10 @@ mod vignette;
 mod water;
 
 pub use bloom::{BLOOM_BLOCK, BloomKernel, MAXIMUM_BLOOM_REACH, bloom_rgba8};
+pub use cover::{
+    COVER_DEEP, COVER_LEVEL, COVER_PATTERN_SIDE, COVER_ROW_REACH, COVER_TILE_STEPS, cover_cell,
+    cover_here, cover_joint, cover_pattern, cover_quad_rgba8, cover_row_index, cover_rows, covered,
+};
 pub use figure::{
     ComposedFigure, DYE_AREAS, Dye, DyeMaterial, FEET_DEPTH, Figure, FigureError, FigureLayer,
     FigurePart, MAXIMUM_FIGURE_LAYERS, MAXIMUM_LAYER_LIFT, NO_LAYER, OUTLINE_LAYER, Outline,
@@ -633,6 +638,18 @@ pub fn sample_rgba8(image: &Rgba8Image, u: f32, v: f32, sampling: Sampling) -> [
     )
 }
 
+/// The texel of a frame, from its first one, that nearest sampling reads.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+pub(crate) fn nearest_texel(frame: TextureRect, u: f32, v: f32) -> [u32; 2] {
+    let x = (u.clamp(0.0, 1.0 - f32::EPSILON) * frame.width as f32).floor() as u32;
+    let y = (v.clamp(0.0, 1.0 - f32::EPSILON) * frame.height as f32).floor() as u32;
+    [x.min(frame.width - 1), y.min(frame.height - 1)]
+}
+
 /// Samples one frame of an image at a texture coordinate relative to the
 /// frame, clamped to the frame's edges: linear filtering never blends in a
 /// texel outside the frame. Texels outside the image read as transparent.
@@ -663,9 +680,8 @@ pub fn sample_frame_rgba8(
     };
     match sampling {
         Sampling::Nearest => {
-            let x = (u.clamp(0.0, 1.0 - f32::EPSILON) * frame.width as f32).floor() as u32;
-            let y = (v.clamp(0.0, 1.0 - f32::EPSILON) * frame.height as f32).floor() as u32;
-            at(x.min(frame.width - 1), y.min(frame.height - 1))
+            let [x, y] = nearest_texel(frame, u, v);
+            at(x, y)
         }
         Sampling::Linear => {
             let x = u.mul_add(frame.width as f32, -0.5);
@@ -796,14 +812,20 @@ pub fn shade_quad_rgba8(texel: [f32; 4], quad: &Quad, shade: f32, clock_millis: 
     for channel in channels.iter_mut().take(3) {
         *channel *= shade;
     }
+    finished(channels, quad.grayscale, quad.layer, clock_millis)
+}
+
+/// Greyscale, whole numbers and the layer's effect.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn finished(mut channels: [f32; 4], grayscale: f32, layer: Layer, clock_millis: u64) -> [u8; 4] {
     let gray = channels[0] * GRAYSCALE_WEIGHTS[0]
         + channels[1] * GRAYSCALE_WEIGHTS[1]
         + channels[2] * GRAYSCALE_WEIGHTS[2];
     for channel in channels.iter_mut().take(3) {
-        *channel += (gray - *channel) * quad.grayscale;
+        *channel += (gray - *channel) * grayscale;
     }
     let shaded = channels.map(|channel| channel.round().clamp(0.0, 255.0) as u8);
-    shade_rgba8(shaded, [1.0; 4], quad.layer, clock_millis)
+    shade_rgba8(shaded, [1.0; 4], layer, clock_millis)
 }
 
 /// [`shade_quad_rgba8`] with the scene's light, as [`sample_light`] gives it,
@@ -822,15 +844,8 @@ pub fn light_quad_rgba8(
     for (channel, light) in channels.iter_mut().zip(&light[..3]) {
         *channel = *channel * shade * light;
     }
-    let gray = channels[0] * GRAYSCALE_WEIGHTS[0]
-        + channels[1] * GRAYSCALE_WEIGHTS[1]
-        + channels[2] * GRAYSCALE_WEIGHTS[2];
     let grayscale = quad.grayscale.max(light[3]);
-    for channel in channels.iter_mut().take(3) {
-        *channel += (gray - *channel) * grayscale;
-    }
-    let shaded = channels.map(|channel| channel.round().clamp(0.0, 255.0) as u8);
-    shade_rgba8(shaded, [1.0; 4], quad.layer, clock_millis)
+    finished(channels, grayscale, quad.layer, clock_millis)
 }
 
 /// A point this close below a tile's edge already shows the tile past it, so
