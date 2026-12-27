@@ -59,7 +59,7 @@ const apply = {
   zoom: begin,
   day: () => town.setDaylight(value('day')),
   roof: () => town.setRoof(value('roof'), at),
-  edged: () => town.world.setCoverKinds({ wall: { ...KINDS.wall, ...(element('edged').checked && { soft: 255 }) } }),
+  edged: () => town.world.setCoverKinds({ wall: { ...KINDS.wall, ...(!element('edged').checked && { soft: 24 }) } }),
 };
 for (const [id, change] of Object.entries(apply)) element(id).addEventListener('input', change);
 for (const button of document.querySelectorAll('[data-look]')) {

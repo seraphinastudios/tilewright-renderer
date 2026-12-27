@@ -849,6 +849,9 @@ world.setCover([{ least: 31, most: 204 }]);
 - Objects take a `cover` if they are ground without `water`, or stand and have `shapes` or
   `faces`. Pictures that stand take none, nor do `emissive` objects. The upright sides of
   walls stay bare.
+- Give walls a kind of their own with `soft: 255`: `wall: { soft: 255 }`. What lies on their
+  tops then keeps the colour of the rim, a tone darker, and a garden wall in front of
+  snowy ground still reads as a wall.
 - `setCover` says how much lies in up to 8 areas: the `least` amid a street and the `most`
   beside walls, 0 to 255. From 179 on every surface that `holds` all is closed. It sends a
   few bytes and may change on every frame. `null` turns it off. So does `[]`, but then the
@@ -866,6 +869,10 @@ world.setCover([{ least: 31, most: 204 }]);
   `submitWorld` refuses the changes, its parts are gone too: send the whole land again.
 - Keep the camera on whole pixels with `onWholePixels`, or the pattern trembles as it moves.
 - A world without `setLighting` takes light that changes nothing, as cover needs some.
+- With cover on, light may be worked out from another first tile. Some colours then round
+  one step of 255 otherwise than without cover, even where nothing lies.
+- Put a roof on the level above its house, and give that level land of its own. A roof on
+  level 0 under a level that has only `floors` lies in the shade of those floors.
 
 `setCoverLook` gives other colours, as `#rrggbb`. This is ash on sand, half of which the
 wind takes away again:

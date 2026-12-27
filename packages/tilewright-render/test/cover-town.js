@@ -75,7 +75,8 @@ export const KINDS = {
   sand: { patchShare: 118, grainShare: 60 },
   roof: { joints: 'rows' },
   plank: { joints: 'rows', holds: 235 },
-  wall: { patchShare: 60, grainShare: 118 },
+  // All of it in the colour of the rim, so that a wall stands out from the ground.
+  wall: { patchShare: 60, grainShare: 118, soft: 255 },
 };
 
 const within = (at, side) => ((at % side) + side) % side;
