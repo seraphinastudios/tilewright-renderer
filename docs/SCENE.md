@@ -409,9 +409,9 @@ the quads', and reject art outside its texture with `FrameOutOfBounds`.
 A scene shows its world in one of two ways and never mixes them: painted, with
 quads and particles in the order above, or solid, with models and pictures that stand in
 real space. `SceneBundle::with_solid` gives a scene a solid world. All of its quads must
-then be `Layer::Interface`, and it can have no particles. None of its quads can have a
-`line`, as only copies have one and the interface has no copies. Bloom, the vignette and
-grading cover a solid world as they do a painted one.
+then be `Layer::Interface`, and it can have no particles and no `cover`. None of its
+quads can have a `line`, as only copies have one and the interface has no copies. Bloom,
+the vignette and grading cover a solid world as they do a painted one.
 
 **Only the CPU reference draws solid worlds yet.** The GPU renderer refuses them
 with `BackendUnavailable`. They have no light, no finishes and one sample a pixel.
