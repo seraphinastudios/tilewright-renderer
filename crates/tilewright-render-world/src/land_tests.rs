@@ -12,9 +12,10 @@
 )]
 
 use crate::{
-    Anchor, Camera, Cover, Error, FogField, FogStyle, HeightField, LandField, LandPart, LandTile,
-    Level, Lighting, Projection, RetainedWorld, TileRect, UpdateError, Visibility, Wall, WallField,
-    Water, WorldObject, WorldUpdate, WorldView, compile, land::SQUARES, light_tests::texture,
+    Anchor, Camera, CliffArt, Cover, Error, FACE_PARTS, FogField, FogStyle, HeightField, LandField,
+    LandPart, LandTile, Level, Lighting, Projection, RetainedWorld, TileRect, UpdateError,
+    Visibility, Wall, WallField, Water, WorldObject, WorldUpdate, WorldView, compile,
+    land::SQUARES, light_tests::texture,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -775,6 +776,229 @@ fn fields_and_parts_are_checked() {
     );
     // What was forgotten does not come back.
     assert_eq!(few.with(area, &none).unwrap().get([1, 1]), None);
+}
+
+/// A world of 12 x 12 tiles, three squares a side, that is all in view and lies on
+/// a wider land.
+fn small(dice: &mut Dice, around: TileRect) -> (RetainedWorld, Camera) {
+    let mut camera = camera(ISOMETRIC, [6, 6]);
+    (camera.width, camera.height) = (480, 260);
+    let mut world = RetainedWorld::new(camera, SceneLimits::default());
+    let mut update = WorldUpdate {
+        cover: Some(Some(dice.cover())),
+        ..WorldUpdate::default()
+    };
+    let land = field(around, |_| dice.tile());
+    update.land.insert(0, Some(Arc::new(land)));
+    for tile in tiles_of(rect([0, 0], 12, 12)) {
+        update.put(ground(tile, 0, 0, Some(0)));
+    }
+    world.frame(update, camera, 0).unwrap();
+    (world, camera)
+}
+
+/// One side of a wall, one tile or one edge of a field changes at a time, and
+/// nothing else hides that a square beside it was not worked out anew.
+#[test]
+fn one_small_change_shows_wherever_it_is() {
+    let around = rect([-3, -3], 18, 18);
+    for seed in 1..=3 {
+        let mut dice = Dice(seed * 0x9e37_79b9);
+        let (mut world, camera) = small(&mut dice, around);
+        let mut unseen = BTreeSet::new();
+        let mut built = BTreeMap::<_, Wall>::new();
+        let mut areas = [around; 2];
+        let [mut changed, mut squares] = [0; 2];
+        let mut last = None;
+        for step in 0..300 {
+            // The tiles beside the ground count too.
+            let tile = [0; 2].map(|_| dice.roll(14) as i64 - 1);
+            let wall = built.entry(tile).or_default();
+            match dice.roll(8) {
+                0 | 1 => wall.sides[dice.roll(4) as usize] ^= 255,
+                2 => wall.body ^= 255,
+                3 | 4 => {
+                    if !unseen.remove(&tile) {
+                        unseen.insert(tile);
+                    }
+                }
+                _ => {
+                    let first = [0; 2].map(|_| dice.roll(5) as i64 - 3);
+                    let size = [0; 2].map(|_| dice.roll(5) as i64 + 10);
+                    areas[dice.roll(2) as usize] = rect(first, size[0], size[1]);
+                }
+            }
+            let mut update = WorldUpdate::default();
+            let seen = |tile| {
+                if unseen.contains(&tile) {
+                    Visibility::Unseen
+                } else {
+                    Visibility::Visible
+                }
+            };
+            let wall = |tile| built.get(&tile).copied().unwrap_or_default();
+            update.fog.insert(0, Some(fog(areas[0], seen)));
+            update.walls.insert(0, Some(walls(areas[1], wall)));
+            SQUARES.set(0);
+            let kept = world.frame(update, camera, step).unwrap();
+            squares += SQUARES.get();
+            let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+            assert!(kept == fresh, "{seed}, {step}");
+            let land = kept.cover().map(|cover| Arc::clone(&cover.land));
+            changed += usize::from(last.replace(land.clone()) != Some(land));
+        }
+        // Of 9 squares.
+        assert!(changed > 100 && squares < 300 * 4, "{changed} {squares}");
+    }
+}
+
+/// Whether an update is taken never depends on what is in view.
+#[test]
+fn covers_and_lands_are_checked_out_of_view_too() {
+    let (mut world, camera) = snowed(false);
+    let far = Camera {
+        center: [900.0, 900.0],
+        ..camera
+    };
+    let cover = world.view().cover.unwrap();
+    let limit = Error::Scene(tilewright_scene::Error::LimitExceeded);
+    let half = TileRect {
+        origin: [0, 0],
+        width: 1 << 10,
+        height: 1 << 11,
+    };
+    let half = Arc::new(
+        LandField::default()
+            .with(half, &LandField::default())
+            .unwrap(),
+    );
+    for camera in [far, camera] {
+        world.frame(WorldUpdate::default(), camera, 0).unwrap();
+        let before = world.view();
+        let refused = |world: &mut RetainedWorld, update, error: Error| {
+            assert_eq!(
+                world.frame(update, camera, 0),
+                Err(UpdateError::World(error))
+            );
+            assert_eq!(world.view(), before);
+        };
+        for wrong in [
+            CoverKind {
+                patch_share: 1,
+                ..KIND
+            },
+            CoverKind {
+                patch_share: 90,
+                joint_share: 10,
+                ..KIND
+            },
+        ] {
+            let cover = Cover {
+                kinds: vec![KIND, KIND, KIND, wrong],
+                ..cover.clone()
+            };
+            let mut update = WorldUpdate {
+                cover: Some(Some(cover.clone())),
+                ..WorldUpdate::default()
+            };
+            refused(&mut world, update.clone(), Error::InvalidValue);
+            // A new order is checked elsewhere.
+            update.put(ground([1, 1], 0, 0, None));
+            refused(&mut world, update, Error::InvalidValue);
+            let view = WorldView {
+                cover: Some(cover),
+                ..before.clone()
+            };
+            assert_eq!(
+                compile(&view, SceneLimits::default()).err(),
+                Some(Error::InvalidValue)
+            );
+        }
+        // One of them is not too large.
+        let mut update = WorldUpdate::default();
+        for level in LEVELS {
+            update.land.insert(level, Some(Arc::clone(&half)));
+        }
+        refused(&mut world, update.clone(), limit);
+        update.put(ground([1, 1], 0, 0, None));
+        refused(&mut world, update.clone(), limit);
+        update.land = BTreeMap::from([(0, Some(Arc::clone(&half)))]);
+        world.frame(update, camera, 0).unwrap();
+        let back = before.land.iter();
+        let back = WorldUpdate {
+            land: back
+                .map(|(level, land)| (*level, Some(Arc::clone(land))))
+                .collect(),
+            ..WorldUpdate::default()
+        };
+        world.frame(back, camera, 0).unwrap();
+    }
+}
+
+/// Without lighting, only ground that something can lie on takes any light, so
+/// that no other quad looks otherwise than without cover.
+#[test]
+fn cover_brings_light_to_its_own_ground_only() {
+    let (world, _) = snowed(false);
+    let mut view = world.view();
+    view.lighting = None;
+    // A step in the ground, for its cliffs.
+    let step = tiles_of(rect([0, 0], 20, 20)).map(|[x, y]| Some(if x + y < 14 { 12 } else { 0 }));
+    view.heights = HeightField {
+        origin: [0, 0],
+        width: 20,
+        height: 20,
+        heights: step.collect(),
+    };
+    view.stretch.cliff_threshold = Some(5);
+    let ground = view.objects.iter_mut();
+    for object in ground.filter(|object| object.level == 0 && object.surface == 0) {
+        object.cliff = Some(CliffArt {
+            texture: texture(48, 16),
+            rect: None,
+        });
+    }
+    let area = rect([-4, -4], 40, 40);
+    let known = |[x, y]: [i64; 2]| match (x + y).rem_euclid(5) {
+        0 => Visibility::Unseen,
+        1 => Visibility::Remembered,
+        _ => Visibility::Visible,
+    };
+    view.fog.insert(0, fog(area, known));
+    for (id, tile) in (900_000..).zip([[4, 4], [7, 6], [9, 9]]) {
+        let id = SemanticId(id);
+        let art = texture(96, 80);
+        view.objects.push(WorldObject {
+            footprint: [3, 3],
+            ..WorldObject::new(id, tile, 0, Anchor::Standing, art)
+        });
+    }
+    for projection in [ISOMETRIC, Projection::TopDown { tile_size: 24 }] {
+        view.camera = camera(projection, [8, 8]);
+        let with = compile(&view, SceneLimits::default()).unwrap();
+        let bare = WorldView {
+            cover: None,
+            ..view.clone()
+        };
+        let without = compile(&bare, SceneLimits::default()).unwrap();
+        let objects: BTreeMap<_, _> = view
+            .objects
+            .iter()
+            .map(|object| (object.semantic_id, object))
+            .collect();
+        let mut count = [0; 3];
+        assert_eq!(with.quads().len(), without.quads().len());
+        for (with, without) in with.quads().iter().zip(without.quads()) {
+            let object = objects[&with.semantic_id];
+            // Cliffs below ground are none.
+            let cliff = object.cliff.is_some() && with.part < FACE_PARTS;
+            let covered = object.cover.is_some() && !cliff;
+            count[usize::from(covered) + 2 * usize::from(cliff)] += 1;
+            assert_eq!(with.light.is_some(), covered);
+            assert!(covered || with == without);
+        }
+        assert!(count.iter().all(|count| *count > 2), "{count:?}");
+    }
 }
 
 fn alone(object: WorldObject, projection: Projection) -> Result<SceneBundle, Error> {

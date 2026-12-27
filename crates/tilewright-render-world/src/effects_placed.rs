@@ -16,7 +16,6 @@ use crate::{
     holds_back,
     large::{self, Part, Strips},
     levels::tiles,
-    light::lighting,
     storeys,
     surfaces::Terrain,
 };
@@ -404,9 +403,10 @@ impl Particles {
         }
 
         let first = quads.len();
-        let lighting = lighting(view);
-        let high = lighting.map_or(1.0, |lighting| f64::from(lighting.fade_height).max(1.0));
-        let probe = lighting.map(|_| probe());
+        let high = view
+            .lighting
+            .map_or(1.0, |lighting| f64::from(lighting.fade_height).max(1.0));
+        let probe = view.lighting.map(|_| probe());
         let mut probes = HashMap::new();
         // First how far the particles over each tile reach together, so that
         // they go equally far in the order.

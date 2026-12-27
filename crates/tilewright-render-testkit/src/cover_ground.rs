@@ -8,9 +8,9 @@ use crate::{ReferenceRenderer, cover_provider, cover_textures, offscreen_target}
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_api::{RenderRequest, Renderer};
 use tilewright_render_world::{
-    Anchor, Camera, Cover, FogField, FogStyle, HeightField, LandField, LandTile, Lighting,
-    Projection, RetainedWorld, TextureRef, TileRect, Visibility, Wall, WallField, WorldObject,
-    WorldUpdate, WorldView, compile,
+    AmbientField, Anchor, Camera, Cover, FogField, FogStyle, HeightField, LandField, LandTile,
+    Light, Lighting, Projection, RetainedWorld, Sky, TextureRef, TileRect, Visibility, Wall,
+    WallField, WorldObject, WorldUpdate, WorldView, compile,
 };
 use tilewright_scene::{CoverAmount, CoverJoints, CoverKind, CoverLook, SceneLimits, SemanticId};
 
@@ -91,6 +91,15 @@ fn view(projection: Projection, amount: Option<u8>) -> WorldView {
     }
     for x in 9..18 {
         put([x, 15], 1, "cover-paving", Some(0));
+    }
+    // Large things at the edge of what is seen, and of what is in sight.
+    for (id, tile) in (10_000..).zip([[2, 2], [15, 6]]) {
+        let id = SemanticId(id);
+        update.put(WorldObject {
+            footprint: [3, 3],
+            scale: [2.0; 2],
+            ..WorldObject::new(id, tile, 0, Anchor::Standing, art("cover-blocks"))
+        });
     }
     let bridge = HeightField {
         origin: [9, 15],
@@ -194,6 +203,20 @@ fn cover_that_is_not_there_changes_no_pixel() {
             let show = |amount| {
                 let mut view = view(projection, amount);
                 view.smooth_edges = smooth;
+                // None of these counts without lighting.
+                let lamp = Light::new([12.5, 9.5], 4.0, [1.0, 0.5, 0.2]);
+                view.lights.insert(1, lamp);
+                view.sky = Some(Sky {
+                    open: [0.5; 3],
+                    ..Sky::default()
+                });
+                let dim = AmbientField {
+                    origin: [0, 0],
+                    width: 20,
+                    height: 20,
+                    tiles: vec![[90; 3]; 400],
+                };
+                view.ambient.insert(0, Arc::new(dim));
                 picture(&view).0
             };
             // The view with cover takes plain light, the other none.

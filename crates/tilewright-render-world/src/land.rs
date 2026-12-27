@@ -268,8 +268,10 @@ impl LandField {
     }
 }
 
-/// A part of a level's land, for a [`WorldUpdate`](crate::WorldUpdate). It takes
-/// as long as the part is large, so a walk can send each edge that comes in.
+/// A part of a level's land, for a [`WorldUpdate`](crate::WorldUpdate), so that a
+/// walk can send each edge that comes in. Besides its tiles it takes a little for
+/// each square of 4 × 4 tiles of the land, so keep lands about as large as what is
+/// in view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LandPart {
     /// A level that has land.
@@ -300,11 +302,11 @@ pub(crate) fn land_ok(view: &WorldView) -> Result<(), Error> {
     if all > MAXIMUM_HEIGHT_FIELD_CELLS as u64 {
         return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
     }
-    let many = |cover: &Cover| cover.kinds.len() > MAXIMUM_COVER_KINDS;
-    if view.cover.as_ref().is_some_and(many) {
-        return Err(Error::InvalidValue);
-    }
-    Ok(())
+    // Also those of ground that is not in view.
+    let kinds_ok = view.cover.as_ref().is_none_or(|cover| {
+        cover.kinds.len() <= MAXIMUM_COVER_KINDS && cover.kinds.iter().all(CoverKind::valid)
+    });
+    kinds_ok.then_some(()).ok_or(Error::InvalidValue)
 }
 
 /// Whether the view's cover has all kinds that objects name. Without cover they
