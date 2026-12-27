@@ -23,6 +23,7 @@ use std::{
     cell::{Cell, OnceCell},
     cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
+    hash::Hash,
     ops::Bound,
     sync::Arc,
 };
@@ -57,6 +58,10 @@ pub struct PlacedEffect {
     /// before and the others after.
     pub layer_rank: u16,
     pub sub_layer: i16,
+    /// Shows in front of everything in the world, for rain and snow: see
+    /// `docs/EFFECTS.md`. Rank and sub-layer then only order it among other such
+    /// effects. As nothing has to find places between things for it, it costs less.
+    pub over: bool,
     /// The clock at which it starts.
     pub start_millis: u64,
     /// The clock from which nothing more is born; what is there lives out.
@@ -85,6 +90,7 @@ impl PlacedEffect {
             overhead: false,
             layer_rank: 0,
             sub_layer: 0,
+            over: false,
             start_millis: 0,
             end_millis: None,
             seed: 0,
@@ -218,6 +224,10 @@ fn order(draw: u32, stands: bool, effect: u16, index: u16) -> u64 {
 /// Where the draws are in [`order`].
 const DRAW_SHIFT: u32 = 33;
 
+/// More draws than a view can have, with the copies that show through, which are
+/// numbered after them: the place of what is in front of everything.
+const OVER: u32 = u32::MAX >> (DRAW_SHIFT - 32);
+
 /// An effect that shows, with what all of its particles share.
 struct Active<'view> {
     placed: &'view PlacedEffect,
@@ -330,12 +340,20 @@ impl Particles {
                 .then(one.away.total_cmp(&other.away))
                 .then(one.id.cmp(&other.id))
         });
+        let places = from_back(&active, projector.projection);
         // Moving them to a larger place again and again takes long.
-        let most = active.iter().fold(0_usize, |most, active| {
-            most.saturating_add(active.placed.effect.most_particles() as usize)
-        });
-        let mut found = Vec::with_capacity(most.min(MAXIMUM_SCENE_PARTICLES));
-        let mut pictures = Vec::new();
+        let room = |over: bool| {
+            let its = active.iter().filter(|active| active.placed.over == over);
+            let most = its.fold(0_usize, |most, active| {
+                most.saturating_add(active.placed.effect.most_particles() as usize)
+            });
+            most.min(MAXIMUM_SCENE_PARTICLES)
+        };
+        let mut found = Vec::with_capacity(room(false));
+        let mut particles = Self::default();
+        particles.drawn.reserve(room(true));
+        particles.order.reserve(room(true));
+        let mut probes = Probes::new(view, quads.len());
         let mut left = MAXIMUM_SCENE_PARTICLES;
         for (rank, active) in (0_u32..).zip(&mut active) {
             // An effect that asks for more than there is room for gets thinner.
@@ -349,25 +367,46 @@ impl Particles {
             if active.moment.amount <= 0.0 {
                 break;
             }
-            let before = found.len();
-            active.find(view, projector, pictures.len(), |mut one| {
-                if found.len() - before < left {
-                    one.rank = rank;
+            let mut shown = 0;
+            active.find(view, projector, particles.pictures.len(), |mut one| {
+                if shown == left {
+                    return;
+                }
+                shown += 1;
+                one.rank = rank;
+                if active.placed.over {
+                    let probe = one.lit.then(|| probes.of(projector, quads, &one));
+                    let light = probe.flatten().map(|probe| probes.point(probe, &one));
+                    particles.take((OVER, places[rank as usize]), &one, light);
+                } else {
                     found.push(one);
                 }
             });
-            left -= found.len() - before;
-            pictures.extend(active.pictures());
+            left -= shown;
+            particles.pictures.extend(active.pictures());
         }
-        let mut particles = Self {
-            pictures,
-            ..Self::default()
-        };
         if !found.is_empty() {
             let around = Around::new((view, objects), projector, order, cut, &found);
-            particles.place(&around, quads, &active, &found);
+            particles.place(&around, quads, (&active, &places), &found, &mut probes);
         }
+        particles.order.sort_unstable();
+        particles.probes = quads.len() - probes.first;
         particles
+    }
+
+    /// Takes a particle to its place: how many draws come before it, and its
+    /// effect's place from back to front. `light` is as [`Probes::point`] has it.
+    fn take(&mut self, (draw, effect): (u32, u16), one: &Found, light: Option<(usize, [f64; 3])>) {
+        let index = self.drawn.len();
+        let number = u16::try_from(index).unwrap_or(u16::MAX);
+        self.order.push(order(draw, !one.flat, effect, number));
+        self.drawn.push(Drawn {
+            particle: one.particle,
+            picture: one.picture,
+            rank: one.rank,
+        });
+        self.lit
+            .extend(light.map(|(probe, point)| (index, probe, point)));
     }
 
     /// Finds the particles' places in the order.
@@ -375,65 +414,24 @@ impl Particles {
         &mut self,
         around: &Around<'_>,
         quads: &mut Vec<Quad>,
-        active: &[Active<'_>],
+        (active, places): (&[Active<'_>], &[u16]),
         found: &[Found],
+        probes: &mut Probes,
     ) {
-        let (view, projector) = (around.view, around.projector);
-        // Effects draw whole, from the back to the front, wherever nothing
-        // lies between their particles. On one tile they go by rank, as if
-        // somebody stood between them.
-        let mut from_back: Vec<_> = (0_u32..).zip(active).collect();
-        from_back.sort_by(|(_, one), (_, other)| {
-            let [one_place, other_place] = [one, other].map(|active| {
-                let [x, y] = active.now.stand.place.at.tile;
-                let (row, depth) = match projector.projection {
-                    Projection::Isometric { .. } => (tile_of(x) + tile_of(y), x + y),
-                    Projection::TopDown { .. } => (tile_of(y), y),
-                };
-                let rank = (active.placed.layer_rank, active.placed.sub_layer);
-                ((row, rank), depth)
-            });
-            (one_place.0.cmp(&other_place.0))
-                .then(one_place.1.total_cmp(&other_place.1))
-                .then(one.id.cmp(&other.id))
-        });
-        let mut places = vec![0; active.len()];
-        for (place, (rank, _)) in (0_u16..).zip(from_back) {
-            places[rank as usize] = place;
-        }
-
-        let first = quads.len();
-        let high = view
-            .lighting
-            .map_or(1.0, |lighting| f64::from(lighting.fade_height).max(1.0));
-        let probe = view.lighting.map(|_| probe());
-        let mut probes = HashMap::new();
+        let projector = around.projector;
         // First how far the particles over each tile reach together, so that
         // they go equally far in the order.
         let mut tiles: Vec<Tile> = Vec::new();
-        let mut numbers = HashMap::new();
-        // An effect's particles are over few tiles, so the last ones are
-        // looked at first.
-        let mut last: Vec<(TileKey, usize)> = Vec::new();
-        let mut over = Vec::with_capacity(found.len());
+        let mut numbers = Numbers::default();
+        let mut tile_of_each = Vec::with_capacity(found.len());
         for one in found {
             let key = (one.level, one.surface, one.tile);
-            let recent = last.iter().find(|(same, _)| *same == key);
-            let number = if let Some((_, number)) = recent {
-                *number
-            } else {
-                let number = *numbers.entry(key).or_insert_with(|| {
-                    tiles.push(around.tile(key));
-                    tiles.len() - 1
-                });
-                if last.len() == RECENT {
-                    last.clear();
-                }
-                last.push((key, number));
-                number
-            };
+            let number = numbers.of(key, || {
+                tiles.push(around.tile(key));
+                tiles.len() - 1
+            });
             tiles[number].take(one);
-            over.push(number);
+            tile_of_each.push(number);
         }
         for tile in &mut tiles {
             tile.rises = around.rises(tile);
@@ -441,40 +439,20 @@ impl Particles {
 
         self.drawn.reserve(found.len());
         self.order.reserve(found.len());
-        for (one, number) in found.iter().zip(over) {
+        for (one, number) in found.iter().zip(tile_of_each) {
             let tile = &mut tiles[number];
             let rank = SpotRank::new(projector.projection, &active[one.rank as usize], one);
             let spot = tile.spot(around, rank);
-            let inside = one.at.map(|value| value - value.floor());
-            let Some(draw) = tile.draw(around, spot, inside, one) else {
+            let Some(draw) = tile.draw(around, spot, one.inside(), one) else {
                 continue;
             };
-            let index = self.drawn.len();
-            let number = u16::try_from(index).unwrap_or(u16::MAX);
-            self.order
-                .push(order(draw, !one.flat, places[one.rank as usize], number));
-            self.drawn.push(Drawn {
-                particle: one.particle,
-                picture: one.picture,
-                rank: one.rank,
-            });
-            let Some(probe) = probe.filter(|_| one.lit) else {
-                continue;
-            };
-            let at = tile.probe.unwrap_or_else(|| {
-                // Another surface over the tile may have it.
-                *probes.entry((one.level, one.tile)).or_insert_with(|| {
-                    let light = projector.light_at(one.tile, [1, 1], one.level, false, PROBE);
-                    quads.push(Quad { light, ..probe });
-                    quads.len() - 1 - first
-                })
-            });
-            tile.probe = Some(at);
-            self.lit
-                .push((index, at, [inside[0], inside[1], one.above / high]));
+            if one.lit && tile.probe.is_none() {
+                tile.probe = probes.of(projector, quads, one);
+            }
+            let probe = tile.probe.filter(|_| one.lit);
+            let light = probe.map(|probe| probes.point(probe, one));
+            self.take((draw, places[one.rank as usize]), one, light);
         }
-        self.order.sort_unstable();
-        self.probes = quads.len() - first;
     }
 
     /// Takes the probes out of `quads` again, once they know their light, and
@@ -591,8 +569,111 @@ impl Particles {
     }
 }
 
+/// The place of each effect from the back to the front. They draw whole in this
+/// order wherever nothing lies between their particles, and on one tile by rank,
+/// as if somebody stood between them. Nothing ever lies between those in front of
+/// everything, so they go by rank before all else.
+fn from_back(active: &[Active<'_>], projection: Projection) -> Vec<u16> {
+    let mut from_back: Vec<_> = active.iter().enumerate().collect();
+    from_back.sort_by(|(_, one), (_, other)| {
+        let [one_place, other_place] = [one, other].map(|active| {
+            let [x, y] = active.now.stand.place.at.tile;
+            let (row, depth) = match projection {
+                Projection::Isometric { .. } => (tile_of(x) + tile_of(y), x + y),
+                Projection::TopDown { .. } => (tile_of(y), y),
+            };
+            let rank = (active.placed.layer_rank, active.placed.sub_layer);
+            ((active.placed.over.then_some(rank), row, rank), depth)
+        });
+        (one_place.0.cmp(&other_place.0))
+            .then(one_place.1.total_cmp(&other_place.1))
+            .then(one.id.cmp(&other.id))
+    });
+    let mut places = vec![0; active.len()];
+    for (place, (rank, _)) in (0_u16..).zip(from_back) {
+        places[rank] = place;
+    }
+    places
+}
+
 /// How many of the last tiles are kept at hand.
 const RECENT: usize = 16;
+
+/// Numbers for the tiles under particles. An effect's particles are over few of
+/// them, so the last ones are looked at first.
+struct Numbers<Key> {
+    last: Vec<(Key, usize)>,
+    all: HashMap<Key, usize>,
+}
+
+impl<Key> Default for Numbers<Key> {
+    fn default() -> Self {
+        Self {
+            last: Vec::new(),
+            all: HashMap::new(),
+        }
+    }
+}
+
+impl<Key: Copy + Eq + Hash> Numbers<Key> {
+    /// The number of a tile, which `new` gives if it has none.
+    fn of(&mut self, key: Key, new: impl FnOnce() -> usize) -> usize {
+        if let Some((_, number)) = self.last.iter().find(|(same, _)| *same == key) {
+            return *number;
+        }
+        let number = *self.all.entry(key).or_insert_with(new);
+        if self.last.len() == RECENT {
+            self.last.clear();
+        }
+        self.last.push((key, number));
+        number
+    }
+}
+
+/// Pictures at the end of the quads that learn the light of the tiles under lit
+/// particles.
+struct Probes {
+    /// None without light.
+    quad: Option<Quad>,
+    /// How high art takes no light of the ground any more, in art pixels.
+    high: f64,
+    /// How many quads come before them.
+    first: usize,
+    /// Effects on other surfaces share those of a tile.
+    numbers: Numbers<(i16, [i64; 2])>,
+}
+
+impl Probes {
+    fn new(view: &WorldView, first: usize) -> Self {
+        let high = view
+            .lighting
+            .map_or(1.0, |lighting| f64::from(lighting.fade_height).max(1.0));
+        Self {
+            quad: view.lighting.map(|_| probe()),
+            high,
+            first,
+            numbers: Numbers::default(),
+        }
+    }
+
+    /// The one of the tile that a particle is over.
+    fn of(&mut self, projector: &Projector, quads: &mut Vec<Quad>, one: &Found) -> Option<usize> {
+        let probe = self.quad?;
+        let first = self.first;
+        Some(self.numbers.of((one.level, one.tile), || {
+            let light = projector.light_at(one.tile, [1, 1], one.level, false, PROBE);
+            quads.push(Quad { light, ..probe });
+            quads.len() - 1 - first
+        }))
+    }
+
+    /// What [`Particles::lit`] needs of a particle: its probe, and where in the
+    /// tile it is.
+    fn point(&self, probe: usize, one: &Found) -> (usize, [f64; 3]) {
+        let [x, y] = one.inside();
+        (probe, [x, y, one.above / self.high])
+    }
+}
 
 /// A particle in sight, before its place in the order is known.
 struct Found {
@@ -620,6 +701,13 @@ struct Found {
     sides: [f64; 2],
     lit: bool,
     flat: bool,
+}
+
+impl Found {
+    /// Where in its tile it is.
+    fn inside(&self) -> [f64; 2] {
+        self.at.map(|value| value - value.floor())
+    }
 }
 
 impl<'view> Active<'view> {
@@ -1011,11 +1099,10 @@ impl SpotRank {
             Projection::Isometric { .. } => at[0] + at[1],
             Projection::TopDown { .. } => at[1] + 0.5,
         };
-        let inside = one.at.map(|value| value - value.floor());
         let mut rank = Self {
             layer_rank: active.placed.layer_rank,
             sub_layer: active.placed.sub_layer,
-            front: depth(inside) >= 1.0,
+            front: depth(one.inside()) >= 1.0,
             ahead: 0,
         };
         let Stand {
@@ -1068,6 +1155,8 @@ thread_local! {
     /// Searches for every tile and looks at all ground in front, which takes
     /// longer and has to come to the same.
     pub(crate) static LOOK_AT_ALL: Cell<bool> = const { Cell::new(false) };
+    /// How often places between things were looked for.
+    pub(crate) static SEARCHES: Cell<u32> = const { Cell::new(0) };
 }
 
 /// The tiles around the particles, numbered along y and then along x, so that
@@ -1273,6 +1362,8 @@ impl<'view> Around<'view> {
         cut: &'view [bool],
         found: &[Found],
     ) -> Self {
+        #[cfg(test)]
+        SEARCHES.set(SEARCHES.get() + 1);
         let mut first = [i64::MAX; 2];
         let mut last = [i64::MIN; 2];
         for one in found {
@@ -1798,7 +1889,7 @@ impl Tile {
         };
         let [from, to] = self.sides;
         self.sides = [from.min(one.sides[0]), to.max(one.sides[1])];
-        let [x, y] = one.at.map(|value| value - value.floor());
+        let [x, y] = one.inside();
         let floor = self.floor.map(|floor| blend(&floor, [x, y]));
         let height = floor.map_or(one.height, |floor| one.height.max(floor));
         self.lowest = self.lowest.min(height);

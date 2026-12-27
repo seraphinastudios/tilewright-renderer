@@ -9,15 +9,15 @@
 )]
 
 use super::{
-    Anchor, AnimationFrame, Camera, ContactShadow, Cutaway, EffectStyle, Error, FogField, FogStyle,
-    GlowEffect, HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection, RetainedWorld,
-    UpdateError, Visibility, WorldObject, WorldUpdate, WorldView, compile,
+    Anchor, AnimationFrame, Camera, CliffArt, ContactShadow, Cutaway, EffectStyle, Error, FogField,
+    FogStyle, GlowEffect, HeightField, Level, Lighting, MAXIMUM_OBJECT_FACES, Projection,
+    RetainedWorld, UpdateError, Visibility, WorldObject, WorldUpdate, WorldView, compile,
     face_tests::south,
     tests::{field, texture},
 };
 use crate::{
-    repair::{MOST, REPAIRED},
-    storeys::Charges,
+    repair::{MOST_NEAR, REPAIRED, keeps_place},
+    storeys::{CHARGED, Charges},
 };
 use std::sync::Arc;
 use tilewright_scene::{MAXIMUM_SCENE_TEXTURES, Quad, Sampling, SceneLimits, SemanticId};
@@ -1993,6 +1993,7 @@ fn the_order_after_steps_is_a_new_one() {
                 let known = &people[numbers.below(people.len() as u32) as usize];
                 update.put(step(&mut numbers, start.camera.projection, known));
             }
+            frames += usize::from(!only_looks(&world, &update));
             let mut camera = start.camera;
             camera.center = [0; 2].map(|_| f64::from(numbers.below(7_000)) / 1_000.0);
             let what = format!("{town}, {frame}");
@@ -2000,12 +2001,508 @@ fn the_order_after_steps_is_a_new_one() {
             let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
             assert!(scene == fresh, "{what}");
             world.assert_order(&what);
-            frames += 1;
         }
     }
-    // Every one of them.
+    // Every one of them that puts somebody elsewhere.
     assert!(frames > 50 * 60, "{frames}");
     assert_eq!(REPAIRED.get() - before, frames);
+}
+
+/// Whether an update leaves every draw of a kept world where it is.
+fn only_looks(world: &RetainedWorld, update: &WorldUpdate) -> bool {
+    update.objects.iter().all(|(id, next)| {
+        let pair = world.object(*id).zip(next.as_ref());
+        pair.is_some_and(|(before, next)| keeps_place(before, next))
+    })
+}
+
+/// Anything with other looks where it is, such as ground that fades in.
+fn looks(numbers: &mut Numbers, projection: Projection, known: &WorldObject) -> WorldObject {
+    let share = |numbers: &mut Numbers| numbers.below(5) as f32 / 4.0;
+    let mut next = known.clone();
+    match numbers.below(8) {
+        0..=2 => next.alpha = share(numbers),
+        3 => next.tint = [0; 3].map(|_| share(numbers)),
+        4 => next.grayscale = share(numbers),
+        5 => {
+            next.hides = numbers.one_in(2);
+            next.pickable = numbers.one_in(2);
+        }
+        6 => {
+            next.shadow = numbers.one_in(2).then(|| super::Shadow {
+                height: 10.0 + share(numbers),
+                radius: 0.4,
+                strength: share(numbers),
+            });
+            next.water = numbers.one_in(2).then(super::Water::default);
+        }
+        _ => {
+            if next.show_through > 0.0 {
+                next.show_through = 0.25 + share(numbers) / 2.0;
+            }
+            if let Some(line) = &mut next.hidden_line {
+                line.inner[3] = share(numbers);
+                line.width = 1.0 + share(numbers);
+            }
+        }
+    }
+    // Not all of it goes with everything.
+    if super::object_ok(&next, projection, SceneLimits::default()) {
+        next
+    } else {
+        looks(numbers, projection, known)
+    }
+}
+
+#[test]
+fn other_looks_keep_the_order() {
+    let mut numbers = Numbers(37);
+    let [mut kept, mut repaired] = [0, 0];
+    for town in 0..60 {
+        let mut start = crowd(&mut numbers, town % 3 == 2, town % 5 == 4);
+        if town % 2 == 0 {
+            start.lighting = Some(Lighting {
+                ambient: [0.5; 3],
+                ..Lighting::default()
+            });
+        }
+        if town % 4 == 1 {
+            start.cutaway = Some(Cutaway {
+                tile: [2, 2],
+                level: 0,
+                opacity: 0.6,
+            });
+        }
+        let mut camera = start.camera;
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        let mut first = all_of(&start);
+        first.lighting = Some(start.lighting);
+        first.cutaway = Some(start.cutaway);
+        world.frame(first, camera, 0).unwrap();
+        for frame in 0..60 {
+            let mut update = WorldUpdate::default();
+            let one_in = [1, 2, 9, 40][numbers.below(4) as usize];
+            for known in &world.view().objects {
+                if !numbers.one_in(one_in) {
+                    continue;
+                }
+                update.put(if numbers.one_in(5) {
+                    known.clone()
+                } else {
+                    looks(&mut numbers, camera.projection, known)
+                });
+            }
+            // Nobody leaves who is not here.
+            update.remove(SemanticId(9_000));
+            let people = walkers(&world);
+            let walks = numbers.one_in(4) && !people.is_empty();
+            if walks {
+                let known = &people[numbers.below(people.len() as u32) as usize];
+                update.put(step(&mut numbers, camera.projection, known));
+            }
+            update.objects.remove(&SemanticId(9_000));
+            let moves = !only_looks(&world, &update);
+            update.remove(SemanticId(9_000));
+            if numbers.one_in(3) {
+                camera.center = [0; 2].map(|_| f64::from(numbers.below(7_000)) / 1_000.0);
+            }
+            let (before, place) = (REPAIRED.get(), world.order_place());
+            let what = format!("{town}, {frame}");
+            let scene = world.frame(update, camera, frame * 37).unwrap();
+            let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+            assert!(scene == fresh, "{what}");
+            world.assert_order(&what);
+            assert_eq!(REPAIRED.get() - before, usize::from(moves), "{what}");
+            assert!(moves || world.order_place() == place, "{what}");
+            *(if moves { &mut repaired } else { &mut kept }) += 1;
+            if frame % 8 == 0 {
+                assert_charged_afresh(&world, &what);
+            }
+        }
+    }
+    assert!(kept > 2_000 && repaired > 300, "{kept}, {repaired}");
+}
+
+/// The same ground in another window of the world, with a few new heights in
+/// it. It covers all that [`crowd`] puts on it.
+fn window(numbers: &mut Numbers, last: &HeightField, step: i32) -> HeightField {
+    let mut near = |from: i64| from + i64::from(numbers.below(4));
+    let (first, end) = ([near(-3), near(-3)], [near(7), near(7)]);
+    let size = [0, 1].map(|axis| u32::try_from(end[axis] - first[axis]).unwrap());
+    let tiles = (first[1]..end[1]).flat_map(|y| (first[0]..end[0]).map(move |x| [x, y]));
+    let heights: Vec<_> = tiles
+        .map(|[x, y]| {
+            let edge = last.get(x, y).is_none();
+            // Where nothing lies there may be holes.
+            let bare = ![x, y].iter().all(|side| (0..7).contains(side));
+            if bare && edge && numbers.one_in(3) {
+                return None;
+            }
+            let other = edge || numbers.one_in(40);
+            let height = last.get(x, y).filter(|_| !other);
+            Some(height.unwrap_or(step * i32::try_from(numbers.below(5)).unwrap()))
+        })
+        .collect();
+    field(first, size[0], size[1], &heights)
+}
+
+#[test]
+fn ground_that_changes_leaves_the_charges_elsewhere() {
+    let mut numbers = Numbers(43);
+    let [mut charged, mut all] = [0, 0];
+    for town in 0..40 {
+        let mut start = crowd(&mut numbers, false, false);
+        start.stretch.linked_corners = town % 2 == 0;
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        let mut first = all_of(&start);
+        first.stretch = Some(start.stretch);
+        world.frame(first, start.camera, 0).unwrap();
+        for frame in 0..60 {
+            let mut update = WorldUpdate::default();
+            let view = world.view();
+            if numbers.one_in(2) {
+                update.heights = Some(window(&mut numbers, &view.heights, 5));
+            }
+            if numbers.one_in(2) {
+                let deck = window(&mut numbers, &view.surfaces[&(0, 1)], 3);
+                update.surfaces.insert((0, 1), Some(Arc::new(deck)));
+            }
+            let level = &view.levels[&1];
+            // Now and then the storey itself moves.
+            let raised = i32::from(numbers.one_in(30));
+            if raised > 0 || numbers.one_in(3) {
+                let next = Level {
+                    elevation: level.elevation + raised,
+                    heights: window(&mut numbers, &level.heights, 4),
+                };
+                update.levels.insert(1, Some(Arc::new(next)));
+            }
+            let known = &view.objects[numbers.below(view.objects.len() as u32) as usize];
+            if numbers.one_in(3) {
+                update.remove(known.semantic_id);
+            } else if known.anchor == Anchor::Standing {
+                update.put(step(&mut numbers, start.camera.projection, known));
+            }
+            let what = format!("{town}, {frame}");
+            let before = CHARGED.get();
+            let scene = world.frame(update, start.camera, 0).unwrap();
+            if raised == 0 {
+                charged += CHARGED.get() - before;
+            }
+            let before = CHARGED.get();
+            let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+            if raised == 0 {
+                all += CHARGED.get() - before;
+            }
+            assert!(scene == fresh, "{what}");
+            assert_charged_afresh(&world, &what);
+        }
+    }
+    assert!(charged > 1_000 && charged * 2 < all, "{charged} of {all}");
+}
+
+/// Fields are compared before the view is checked, so one that says it is
+/// larger than it is must not be taken at its word.
+#[test]
+fn a_field_that_lies_about_its_size_is_refused() {
+    let start = view(vec![art(20, 40)]);
+    let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+    world.frame(all_of(&start), start.camera, 0).unwrap();
+    for [width, height] in [[u32::MAX; 2], [1 << 20, 1 << 20], [0, 1], [7, 6]] {
+        let wrong = HeightField {
+            width,
+            height,
+            heights: vec![Some(0); 5],
+            ..start.heights.clone()
+        };
+        let level = Level {
+            elevation: STOREY,
+            heights: wrong.clone(),
+        };
+        let updates = [
+            WorldUpdate {
+                levels: [(1, Some(Arc::new(level)))].into(),
+                ..WorldUpdate::default()
+            },
+            WorldUpdate {
+                surfaces: [((0, 1), Some(Arc::new(wrong.clone())))].into(),
+                ..WorldUpdate::default()
+            },
+            WorldUpdate {
+                heights: Some(wrong),
+                ..WorldUpdate::default()
+            },
+        ];
+        for update in updates {
+            let refused = world.frame(update, start.camera, 0).unwrap_err();
+            assert_eq!(refused, UpdateError::World(Error::InvalidValue));
+        }
+    }
+    let same = world.frame(WorldUpdate::default(), start.camera, 0);
+    let fresh = compile(&world.view(), SceneLimits::default());
+    assert!(same.unwrap() == fresh.unwrap(), "nothing of them stays");
+}
+
+/// A surface that lies nowhere counts for no art, but something may stand on it.
+/// Without it, that is refused, whatever was kept.
+#[test]
+fn a_surface_of_holes_that_goes_takes_its_objects_along() {
+    let standing = WorldObject {
+        level: 1,
+        surface: 1,
+        ..art(20, 40)
+    };
+    let ground = WorldObject {
+        surface: 1,
+        ..floor(2, [1, 1])
+    };
+    let holes = Arc::new(field([20, 20], 1, 1, &[None]));
+    let level = view(Vec::new()).levels[&1].clone();
+    let gone = [
+        WorldUpdate {
+            surfaces: [((1, 1), None)].into(),
+            ..WorldUpdate::default()
+        },
+        WorldUpdate {
+            levels: [(1, None)].into(),
+            ..WorldUpdate::default()
+        },
+    ];
+    let come = [
+        WorldUpdate {
+            surfaces: [((1, 1), Some(holes.clone()))].into(),
+            ..WorldUpdate::default()
+        },
+        WorldUpdate {
+            levels: [(1, Some(level))].into(),
+            ..WorldUpdate::default()
+        },
+    ];
+    for (gone, come) in gone.into_iter().zip(come) {
+        let mut start = view(vec![standing.clone()]);
+        start.surfaces.insert((1, 1), holes.clone());
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        // Ground cannot lie on holes.
+        let mut laid = WorldUpdate::default();
+        laid.put(ground.clone());
+        assert!(world.frame(laid, start.camera, 0).is_err());
+        world
+            .frame(WorldUpdate::default(), start.camera, 0)
+            .unwrap();
+        assert!(world.frame(gone.clone(), start.camera, 0).is_err());
+        world
+            .frame(WorldUpdate::default(), start.camera, 0)
+            .unwrap();
+        // It may go together with who stands there, and come back.
+        let mut both = gone;
+        both.remove(standing.semantic_id);
+        world.frame(both, start.camera, 0).unwrap();
+        world.assert_order("gone");
+        let mut again = come;
+        again.put(standing.clone());
+        let scene = world.frame(again, start.camera, 0).unwrap();
+        let fresh = compile(&world.view(), SceneLimits::default());
+        assert!(scene == fresh.unwrap(), "back");
+        world.assert_order("back");
+    }
+}
+
+/// Where ground draws depends on what stands on other surfaces of its level.
+#[test]
+fn a_deck_that_rises_under_somebody_moves_the_ground_beside_it() {
+    let mut numbers = Numbers(53);
+    let mut moved = 0;
+    for _ in 0..40 {
+        let mut objects: Vec<_> = (0..49)
+            .map(|at| WorldObject {
+                level: 0,
+                ..floor(100 + at, [at % 7, at / 7].map(i64::from))
+            })
+            .collect();
+        objects.push(WorldObject {
+            surface: 1,
+            tile: [0; 2].map(|_| 1 + i64::from(numbers.below(4))),
+            ..art(60, 90)
+        });
+        let mut start = view(objects);
+        let hills: Vec<_> = (0..49)
+            .map(|_| Some(i32::try_from(numbers.below(4)).unwrap() * 12))
+            .collect();
+        start.heights = field([0, 0], 7, 7, &hills);
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        for step in 0..8 {
+            let height = i32::try_from(numbers.below(4)).unwrap() * 12;
+            let deck = field([0, 0], 7, 7, &[Some(height); 49]);
+            let update = WorldUpdate {
+                surfaces: [((0, 1), Some(Arc::new(deck)))].into(),
+                ..WorldUpdate::default()
+            };
+            let before = world.ground_places();
+            let scene = world.frame(update, start.camera, 0).unwrap();
+            let fresh = compile(&world.view(), SceneLimits::default());
+            assert!(scene == fresh.unwrap(), "{step}");
+            world.assert_order(&format!("{step}"));
+            moved += usize::from(world.ground_places() != before);
+        }
+    }
+    assert!(moved > 40, "{moved}");
+}
+
+/// Art draws twice only where no level or surface lies above its own. A surface
+/// of holes only lies nowhere, and one tile of it anywhere is enough.
+#[test]
+fn a_storey_that_comes_or_goes_charges_art_that_draws_twice() {
+    let wide = WorldObject {
+        double_draw: true,
+        footprint: [3, 2],
+        ..art(200, 100)
+    };
+    let mut view = view(vec![wide]);
+    let (level, surface) = (view.levels[&1].clone(), view.surfaces[&(0, 1)].clone());
+    view.levels.clear();
+    view.surfaces.clear();
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    world.frame(all_of(&view), view.camera, 0).unwrap();
+    let alone = world.charges().clone();
+    let far = |height| Some(Arc::new(field([20, 20], 1, 1, &[height])));
+    let [tile, holes] = [far(Some(40)), far(None)];
+    let there = [&Some(surface), &None, &tile, &holes, &tile, &None];
+    let changes = there.map(|surface| WorldUpdate {
+        surfaces: [((0, 1), surface.clone())].into(),
+        ..WorldUpdate::default()
+    });
+    let raised = |on: bool| on.then(|| level.clone());
+    let levels = [true, false].map(|on| WorldUpdate {
+        levels: [(1, raised(on))].into(),
+        ..WorldUpdate::default()
+    });
+    for (step, update) in changes.into_iter().chain(levels).enumerate() {
+        let scene = world.frame(update, view.camera, 0).unwrap();
+        let fresh = compile(&world.view(), SceneLimits::default()).unwrap();
+        assert!(scene == fresh, "{step}");
+        assert_charged_afresh(&world, &format!("{step}"));
+        assert_eq!(*world.charges() == alone, step % 2 == 1, "{step}");
+    }
+}
+
+/// What a world is cleared of is no longer there, however it is put again.
+#[test]
+fn a_cleared_world_takes_the_same_objects_again() {
+    let mut numbers = Numbers(47);
+    let start = crowd(&mut numbers, false, false);
+    let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+    world.frame(all_of(&start), start.camera, 0).unwrap();
+    let mut again = WorldUpdate {
+        clear: true,
+        ..WorldUpdate::default()
+    };
+    let kept = start.objects.iter().step_by(2);
+    kept.clone().for_each(|object| again.put(object.clone()));
+    let scene = world.frame(again, start.camera, 0).unwrap();
+    assert_eq!(world.view().objects.len(), kept.len());
+    let fresh = compile(&world.view(), SceneLimits::default());
+    assert!(scene == fresh.unwrap(), "the same objects");
+}
+
+/// Ground, floors and roofs that fade cut and hide more or less of others,
+/// which counts towards the limits.
+#[test]
+fn other_looks_are_refused_like_a_new_world() {
+    let mut numbers = Numbers(41);
+    let mut refused = [0; 2];
+    for town in 0..60 {
+        let start = crowd(&mut numbers, false, false);
+        let limits = SceneLimits {
+            maximum_quads: least_quads(&start),
+            ..SceneLimits::default()
+        };
+        let mut world = RetainedWorld::new(start.camera, limits);
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        for frame in 0..30 {
+            let mut view = world.view();
+            view.revision += 1;
+            let mut update = WorldUpdate::default();
+            for object in &mut view.objects {
+                if numbers.one_in(4) {
+                    *object = looks(&mut numbers, start.camera.projection, object);
+                    update.put(object.clone());
+                }
+            }
+            let place = world.order_place();
+            let kept = world.frame(update, start.camera, 0);
+            let fresh = compile(&view, limits);
+            refused[usize::from(fresh.is_err())] += 1;
+            let what = format!("{town}, {frame}");
+            assert!(kept == fresh.map_err(UpdateError::World), "{what}");
+            if kept.is_ok() {
+                world.assert_order(&what);
+                assert!(place.is_none() || world.order_place() == place, "{what}");
+            }
+        }
+    }
+    assert!(refused.iter().all(|count| *count > 30), "{refused:?}");
+}
+
+/// What a draw's place, its cuts or the limits go by is no matter of looks.
+#[test]
+fn all_that_places_a_draw_changes_the_order() {
+    type Change = fn(&mut WorldObject);
+    let known = WorldObject {
+        show_through: 0.5,
+        ..art(20, 40)
+    };
+    let cases: [(&str, Change); 22] = [
+        ("tile", |o| o.tile[0] += 1),
+        ("footprint", |o| o.footprint = [2, 1]),
+        ("layer", |o| o.layer_rank += 1),
+        ("sub-layer", |o| o.sub_layer += 1),
+        ("anchor", |o| o.anchor = Anchor::Ground),
+        ("frames", |o| {
+            o.animation.frames = vec![AnimationFrame::whole(texture(31, 20, 41), 100)];
+        }),
+        ("offset", |o| o.offset_px[0] += 1.0),
+        ("z", |o| o.z += 1),
+        ("scale", |o| o.scale[1] = 2.0),
+        ("rotation", |o| o.rotation_degrees = 5.0),
+        ("glow", |o| {
+            o.glow = Some(GlowEffect {
+                color: [1.0; 4],
+                radius_px: 2.0,
+                pulse_millis: 0,
+            });
+        }),
+        ("double draw", |o| o.double_draw = true),
+        ("level", |o| o.level = 1),
+        ("surface", |o| o.surface = 1),
+        ("overhead", |o| o.overhead = true),
+        ("underfoot", |o| o.underfoot = true),
+        ("cliff", |o| {
+            o.cliff = Some(CliffArt {
+                texture: texture(32, 48, 24),
+                rect: None,
+            });
+        }),
+        ("emissive", |o| o.emissive = true),
+        ("contact", |o| {
+            o.contact = Some(ContactShadow {
+                radius: 0.4,
+                strength: 0.5,
+            });
+        }),
+        ("no copy", |o| o.show_through = 0.0),
+        ("lines", |o| {
+            o.hidden_line = Some(super::HiddenLine::default());
+        }),
+        ("faces", |o| o.faces = vec![south(1.0)]),
+    ];
+    for (what, change) in cases {
+        let mut next = known.clone();
+        change(&mut next);
+        assert!(!keeps_place(&known, &next), "{what}");
+        assert!(!keeps_place(&next, &known), "{what}");
+    }
 }
 
 #[test]
@@ -2050,8 +2547,188 @@ fn steps_are_refused_like_a_new_world() {
     assert!(refused.iter().all(|count| *count > 300), "{refused:?}");
 }
 
+/// What of a town shows around a tile: what lies there, and the heights.
+fn part_of(town: &WorldView, [left, top]: [i64; 2], side: u32) -> WorldView {
+    let inside = |[x, y]: [i64; 2]| {
+        let there = |at: i64, from: i64| (from..from + i64::from(side)).contains(&at);
+        there(x, left) && there(y, top)
+    };
+    let cut = |heights: &HeightField| {
+        let tiles = (0..side).flat_map(|y| (0..side).map(move |x| [x, y].map(i64::from)));
+        let heights: Vec<_> = tiles.map(|[x, y]| heights.get(left + x, top + y)).collect();
+        field([left, top], side, side, &heights)
+    };
+    let mut part = town.clone();
+    // Ground lies only where all of it has heights.
+    part.objects.retain(|object| {
+        let [x, y] = object.tile;
+        let [across, down] = object.footprint.map(i64::from);
+        inside(object.tile) && inside([x + across - 1, y + down - 1])
+    });
+    part.heights = cut(&town.heights);
+    for level in part.levels.values_mut() {
+        let heights = cut(&level.heights);
+        *level = Arc::new(Level { heights, ..**level });
+    }
+    for heights in part.surfaces.values_mut() {
+        *heights = Arc::new(cut(heights));
+    }
+    part
+}
+
+/// What makes a kept world that shows one view show another, with all heights
+/// sent again.
+fn towards(last: &WorldView, next: &WorldView) -> WorldUpdate {
+    let mut update = WorldUpdate {
+        heights: Some(next.heights.clone()),
+        levels: (next.levels.iter())
+            .map(|(level, field)| (*level, Some(field.clone())))
+            .collect(),
+        surfaces: (next.surfaces.iter())
+            .map(|(at, heights)| (*at, Some(heights.clone())))
+            .collect(),
+        ..WorldUpdate::default()
+    };
+    let ids = |view: &WorldView| -> std::collections::BTreeMap<SemanticId, WorldObject> {
+        let objects = view.objects.iter();
+        objects.map(|o| (o.semantic_id, o.clone())).collect()
+    };
+    let (before, after) = (ids(last), ids(next));
+    before
+        .keys()
+        .filter(|id| !after.contains_key(id))
+        .for_each(|id| update.remove(*id));
+    after
+        .iter()
+        .filter(|(id, object)| before.get(id) != Some(object))
+        .for_each(|(_, object)| update.put(object.clone()));
+    update
+}
+
+/// Somebody walks through a town of which only the part around them is there:
+/// land, walls and roofs come at one edge and go at the other, and all heights
+/// are sent again with a new corner.
 #[test]
-fn only_plain_steps_are_repaired() {
+#[allow(clippy::too_many_lines)] // The town, and one step after another.
+fn the_order_follows_land_that_comes_and_goes() {
+    const SIDE: u32 = 28;
+    let mut numbers = Numbers(47);
+    let (mut repaired, mut cut, mut holes) = (0, 0, 0);
+    for walk in 0_u32..10 {
+        let mut town = view(Vec::new());
+        let hills = |numbers: &mut Numbers| {
+            let heights: Vec<_> = (0..SIDE * SIDE)
+                .map(|_| Some(i32::try_from(numbers.below(3)).unwrap() * 6))
+                .collect();
+            field([0, 0], SIDE, SIDE, &heights)
+        };
+        town.heights = hills(&mut numbers);
+        let heights = hills(&mut numbers);
+        let second = Level {
+            elevation: 2 * STOREY,
+            heights: hills(&mut numbers),
+        };
+        town.levels.insert(2, Arc::new(second));
+        let elevation = STOREY;
+        town.levels
+            .insert(1, Arc::new(Level { elevation, heights }));
+        for surface in town.surfaces.values_mut() {
+            *surface = Arc::new(hills(&mut numbers));
+        }
+        // The ground, and all else in no order of its own.
+        let mut ids: Vec<u32> = (1..3_000).collect();
+        for at in (1..ids.len()).rev() {
+            ids.swap(at, numbers.below(at as u32 + 1) as usize);
+        }
+        let mut ids = ids.into_iter();
+        for at in 0..SIDE * SIDE {
+            town.objects.push(WorldObject {
+                level: 0,
+                ..floor(ids.next().unwrap(), [at % SIDE, at / SIDE].map(i64::from))
+            });
+        }
+        for id in ids.take(1_200) {
+            let object = anything(&mut numbers, id);
+            let tile = [0; 2].map(|_| i64::from(numbers.below(SIDE - 2)));
+            town.objects.push(WorldObject { tile, ..object });
+        }
+        let mut camera = town.camera;
+        camera.zoom = [1.0, 2.0][walk as usize % 2];
+        if walk % 5 == 4 {
+            camera.projection = Projection::TopDown { tile_size: 48 };
+        }
+        let mut world = RetainedWorld::new(camera, SceneLimits::default());
+        let mut at = [4, 4];
+        let mut last = part_of(&town, at, 20);
+        world.frame(all_of(&last), camera, 0).unwrap();
+        for frame in 0..40_u32 {
+            at = at.map(|side: i64| (side + i64::from(numbers.below(3)) - 1).clamp(0, 8));
+            for _ in 0..numbers.below(4) {
+                let one = numbers.below(town.objects.len() as u32) as usize;
+                let known = &mut town.objects[one];
+                if known.anchor == Anchor::Standing {
+                    *known = step(&mut numbers, camera.projection, known);
+                }
+            }
+            if numbers.one_in(6) {
+                let one = numbers.below(SIDE * SIDE) as usize;
+                let other = Some(i32::try_from(numbers.below(3)).unwrap() * 6);
+                match numbers.below(3) {
+                    0 => town.heights.heights[one] = other,
+                    1 => {
+                        let level = town.levels.get_mut(&1).unwrap();
+                        Arc::make_mut(level).heights.heights[one] = other;
+                    }
+                    _ => {
+                        let surface = town.surfaces.get_mut(&(0, 1)).unwrap();
+                        Arc::make_mut(surface).heights[one] = other;
+                    }
+                }
+            }
+            let next = part_of(&town, at, 20);
+            camera.center = at.map(|side| side as f64 + 9.0);
+            // A hole may open under something: then nothing of it stays.
+            let mut wrong = next.clone();
+            let hole = numbers.below(400) as usize;
+            match numbers.below(3) {
+                0 => wrong.heights.heights[hole] = None,
+                1 => {
+                    let level = wrong.levels.get_mut(&1).unwrap();
+                    Arc::make_mut(level).heights.heights[hole] = None;
+                }
+                _ => {
+                    let surface = wrong.surfaces.get_mut(&(0, 1)).unwrap();
+                    Arc::make_mut(surface).heights[hole] = None;
+                }
+            }
+            wrong.camera = camera;
+            if numbers.one_in(4)
+                && let Err(error) = compile(&wrong, SceneLimits::default())
+            {
+                let refused = world.frame(towards(&last, &wrong), camera, 0);
+                assert_eq!(refused.unwrap_err(), UpdateError::World(error));
+                holes += 1;
+            }
+            let update = towards(&last, &next);
+            let before = REPAIRED.get();
+            let what = format!("{walk}, {frame}");
+            let scene = world.frame(update, camera, u64::from(frame) * 37).unwrap();
+            repaired += REPAIRED.get() - before;
+            let view = world.view();
+            let fresh = compile(&view, SceneLimits::default()).unwrap();
+            assert!(scene == fresh, "{what}");
+            world.assert_order(&what);
+            assert_charged_afresh(&world, &what);
+            cut += usize::from(scene.quads() != uncut(&view));
+            last = next;
+        }
+    }
+    let numbers = [repaired, cut, holes];
+    assert!(repaired > 120 && cut > 300 && holes > 30, "{numbers:?}");
+}
+
+#[test]
+fn what_is_repaired() {
     let mut numbers = Numbers(31);
     let start = crowd(&mut numbers, false, false);
     let somebody = WorldObject {
@@ -2073,11 +2750,19 @@ fn only_plain_steps_are_repaired() {
         ..somebody.clone()
     });
     let mut many = step(|next| next.tile = [3, 3]);
-    let crowd = (600..600 + MOST as u32).map(|id| WorldObject {
+    let crowd = (600..600 + MOST_NEAR as u32).map(|id| WorldObject {
         semantic_id: SemanticId(id),
         ..somebody.clone()
     });
-    crowd.clone().for_each(|object| many.put(object));
+    let [mut fading, mut same] = [many.clone(), many.clone()];
+    for object in crowd.clone() {
+        same.put(object.clone());
+        fading.put(WorldObject {
+            alpha: 0.5,
+            ..object.clone()
+        });
+        many.put(WorldObject { z: 1, ..object });
+    }
     let raised = WorldUpdate {
         heights: Some(HeightField::empty()),
         ..step(|next| next.tile = [3, 3])
@@ -2088,14 +2773,16 @@ fn only_plain_steps_are_repaired() {
     };
     let cases = [
         ("a step", step(|next| next.tile = [3, 3]), true),
-        ("a wider place", step(|next| next.footprint = [2, 1]), false),
-        ("another level", step(|next| next.level = 1), false),
-        ("another surface", step(|next| next.surface = 1), false),
-        ("overhead", step(|next| next.overhead = true), false),
-        ("ground", step(|next| next.anchor = Anchor::Ground), false),
-        ("somebody leaves", leaves, false),
-        ("somebody comes", comes, false),
-        ("too many", many, false),
+        ("a wider place", step(|next| next.footprint = [2, 1]), true),
+        ("another level", step(|next| next.level = 1), true),
+        ("another surface", step(|next| next.surface = 1), true),
+        ("overhead", step(|next| next.overhead = true), true),
+        ("ground", step(|next| next.anchor = Anchor::Ground), true),
+        ("somebody leaves", leaves, true),
+        ("somebody comes", comes, true),
+        ("many", many, true),
+        ("a step while many others fade", fading, true),
+        ("a step while others are put again", same, true),
         ("other heights", raised, false),
         ("all others leave", alone, false),
     ];
@@ -2110,6 +2797,335 @@ fn only_plain_steps_are_repaired() {
         assert_eq!(REPAIRED.get() - before, usize::from(repaired), "{what}");
         world.assert_order(what);
     }
+}
+
+/// Applies an update to a kept world, and to its view as a new world has it.
+/// Both give the same scene, or refuse it for the same reason.
+fn frame_like_new(
+    world: &mut RetainedWorld,
+    view: &WorldView,
+    update: WorldUpdate,
+    what: &str,
+) -> bool {
+    let fresh = compile(view, SceneLimits::default());
+    let kept = world.frame(update, view.camera, 0);
+    assert!(kept == fresh.map_err(UpdateError::World), "{what}");
+    if kept.is_ok() {
+        world.assert_order(what);
+        assert_charged_afresh(world, what);
+    }
+    kept.is_ok()
+}
+
+/// Whether art draws twice depends on a surface above it that has ground on any
+/// tile, however far off.
+#[test]
+fn the_first_and_last_ground_of_a_surface_change_art_that_draws_twice() {
+    let twice = |id: u32, object: WorldObject| WorldObject {
+        semantic_id: SemanticId(id),
+        level: 0,
+        double_draw: true,
+        ..object
+    };
+    let mut wide = twice(3, art(200, 100));
+    wide.footprint = [3, 2];
+    let objects = vec![
+        twice(1, floor(1, [4, 4])),
+        twice(2, art(20, 40)),
+        wide,
+        WorldObject {
+            level: 0,
+            ..floor(4, [3, 3])
+        },
+    ];
+    let mut view = view(objects);
+    view.levels.clear();
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    world.frame(all_of(&view), view.camera, 0).unwrap();
+    for (step, height) in [None, Some(30), None].into_iter().enumerate() {
+        let mut heights = [None; 25];
+        // Nobody is near it.
+        heights[0] = height;
+        let deck = Arc::new(field([-20, -20], 5, 5, &heights));
+        view.surfaces.insert((0, 1), Arc::clone(&deck));
+        view.revision = world.view().revision + 1;
+        let update = WorldUpdate {
+            surfaces: [((0, 1), Some(deck))].into(),
+            ..WorldUpdate::default()
+        };
+        assert!(frame_like_new(&mut world, &view, update, &step.to_string()));
+    }
+}
+
+#[test]
+fn an_order_is_repaired_only_with_what_a_new_one_takes() {
+    let other = |id: u32| WorldObject {
+        semantic_id: SemanticId(id),
+        ..art(20, 40)
+    };
+    let mut start = view(vec![floor(1, [2, 2]), other(2), other(3), other(4)]);
+    start.objects.push(WorldObject {
+        level: 1,
+        ..other(5)
+    });
+    let on = |level: i16, surface: u16| WorldObject {
+        level,
+        surface,
+        ..other(2)
+    };
+    let wide = |id: u32| WorldObject {
+        footprint: [u16::MAX; 2],
+        ..other(id)
+    };
+    // One after another. Of three as wide, the sides are too many tiles.
+    let cases = [
+        ("no such level", on(9, 0), false),
+        ("no such surface", on(0, 9), false),
+        ("wide", wide(2), true),
+        ("two wide", wide(3), true),
+        ("three wide", wide(4), false),
+    ];
+    let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+    world.frame(all_of(&start), start.camera, 0).unwrap();
+    for (what, object, fits) in cases {
+        // After a refused frame there is no order to repair until the next.
+        let again = world.frame(WorldUpdate::default(), start.camera, 0);
+        assert!(again.is_ok(), "{what}");
+        let mut view = world.view();
+        view.revision += 1;
+        let at = view
+            .objects
+            .iter()
+            .position(|o| o.semantic_id == object.semantic_id);
+        view.objects[at.unwrap()] = object.clone();
+        let mut update = WorldUpdate::default();
+        update.put(object);
+        assert_eq!(
+            frame_like_new(&mut world, &view, update, what),
+            fits,
+            "{what}"
+        );
+    }
+}
+
+/// A floor on the lowest level on which anything stands cuts nothing.
+#[test]
+fn a_floor_cuts_who_steps_below_it() {
+    let mut view = view(vec![floor(1, [2, 2]), art(20, 90)]);
+    view.objects[1].level = 1;
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    world.frame(all_of(&view), view.camera, 0).unwrap();
+    for level in [0, 1, 0] {
+        view.objects[1].level = level;
+        view.revision = world.view().revision + 1;
+        let mut update = WorldUpdate::default();
+        update.put(view.objects[1].clone());
+        let before = REPAIRED.get();
+        assert!(frame_like_new(
+            &mut world,
+            &view,
+            update,
+            &level.to_string()
+        ));
+        assert_eq!(REPAIRED.get() - before, 1, "{level}");
+        assert_eq!(quads(&view) != uncut(&view), level == 0, "{level}");
+    }
+    // Whom it cut is whole again when it comes down itself, though nothing else
+    // about them changed.
+    for level in [0, 1] {
+        view.objects[0].level = level;
+        view.revision += 1;
+        let mut update = WorldUpdate::default();
+        update.put(view.objects[0].clone());
+        let before = REPAIRED.get();
+        let what = format!("the floor on {level}");
+        assert!(frame_like_new(&mut world, &view, update, &what));
+        assert_eq!(REPAIRED.get() - before, 1, "{what}");
+    }
+}
+
+/// So many tiles of roofs are looked at for what is under them, and no more.
+#[test]
+fn many_wide_roofs_that_move_make_a_new_order() {
+    let roof = |id: u32, by: i64| WorldObject {
+        footprint: [64; 2],
+        overhead: true,
+        semantic_id: SemanticId(id),
+        tile: [i64::from(id) + by, 0],
+        level: 1,
+        ..art(20, 40)
+    };
+    let mut start = view((1..9).map(|id| roof(id, 0)).collect());
+    start.objects.push(art(20, 90));
+    for (floors, moved, repaired) in [(true, 2, 1), (true, 3, 0), (false, 3, 1)] {
+        start.cut_at_floors = floors;
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        let mut view = world.view();
+        view.revision += 1;
+        let mut update = WorldUpdate::default();
+        for id in 1..=moved {
+            view.objects[id as usize - 1] = roof(id, 1);
+            update.put(roof(id, 1));
+        }
+        let before = REPAIRED.get();
+        let what = format!("{floors}, {moved}");
+        assert!(frame_like_new(&mut world, &view, update, &what));
+        assert_eq!(REPAIRED.get() - before, repaired, "{what}");
+    }
+}
+
+/// Floors limit how wide what stands under them may be. Without the last one
+/// anything as wide may come in the same step, and nothing is cut any more.
+#[test]
+fn the_last_roof_goes_as_wide_things_come() {
+    let mut view = view(vec![floor(1, [2, 2]), art(20, 90)]);
+    view.objects[1].level = 0;
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    world.frame(all_of(&view), view.camera, 0).unwrap();
+    assert_ne!(quads(&view), uncut(&view));
+    let mut update = WorldUpdate::default();
+    for id in 2..6 {
+        let wide = WorldObject {
+            semantic_id: SemanticId(id),
+            footprint: [u16::MAX; 2],
+            ..art(20, 40)
+        };
+        view.objects.push(wide.clone());
+        update.put(wide);
+    }
+    let roof = view.objects.remove(0);
+    view.revision = world.view().revision + 1;
+    let before = REPAIRED.get();
+    // With the roof they do not fit.
+    assert!(world.frame(update.clone(), view.camera, 0).is_err());
+    let again = world.frame(WorldUpdate::default(), view.camera, 0);
+    assert!(again.is_ok());
+    view.revision += 1;
+    update.remove(roof.semantic_id);
+    assert!(frame_like_new(&mut world, &view, update, "without it"));
+    assert_eq!(REPAIRED.get() - before, 1);
+}
+
+/// Many changes at once, of which each has a rule of its own: a level and a
+/// surface of holes only that come and go, one that gets ground, few and many
+/// roofs that move, who stands on what goes, and settings. What is refused is
+/// sent again, whole or in part.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn changes_with_rules_of_their_own_come_together() {
+    let mut numbers = Numbers(71);
+    let holes = |height| Arc::new(field([20, 20], 1, 1, &[height]));
+    let roof = |id: u32, by: u32| WorldObject {
+        footprint: [64; 2],
+        overhead: true,
+        semantic_id: SemanticId(id),
+        tile: [i64::from(id) + i64::from(by) - 8, 0],
+        level: 1,
+        ..art(20, 40)
+    };
+    let mut start = view((1..9).map(|id| roof(id, 0)).collect());
+    let wide = WorldObject {
+        semantic_id: SemanticId(50),
+        footprint: [3, 2],
+        double_draw: true,
+        ..art(200, 100)
+    };
+    start.objects.extend([art(20, 90), wide]);
+    start.objects.sort_by_key(|object| object.semantic_id);
+    start.surfaces.clear();
+    let level = Arc::clone(&start.levels[&1]);
+    let [mut taken, mut refused, mut repaired, mut anew] = [0; 4];
+    for _ in 0..12 {
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        for step in 0..60 {
+            let last = world.view();
+            let mut next = last.clone();
+            next.revision += 1;
+            let mut update = WorldUpdate::default();
+            if numbers.one_in(3) {
+                let there = [None, Some(holes(None)), Some(holes(Some(40)))];
+                let there = there[numbers.below(3) as usize].clone();
+                let key = [(0, 1), (1, 1)][numbers.below(2) as usize];
+                next.surfaces.remove(&key);
+                next.surfaces
+                    .extend(there.clone().map(|surface| (key, surface)));
+                update.surfaces.insert(key, there);
+            }
+            if numbers.one_in(6) {
+                let there = numbers.one_in(2).then(|| level.clone());
+                next.levels.remove(&2);
+                next.levels.extend(there.clone().map(|level| (2, level)));
+                update.levels.insert(2, there);
+            }
+            if numbers.one_in(12) {
+                next.lighting = last.lighting.is_none().then(Lighting::default);
+                update.lighting = Some(next.lighting);
+            }
+            // Three pass the limit on tiles of roofs, two do not.
+            let mut puts: Vec<_> = (0..numbers.below(5))
+                .map(|_| roof(1 + numbers.below(8), numbers.below(4)))
+                .collect();
+            if numbers.one_in(3) {
+                // Somewhere that may not be there, or go in this very update.
+                let [level, surface] = [(0, 0), (0, 1), (1, 1), (2, 0)]
+                    .map(|(level, surface)| [level, surface])[numbers.below(4) as usize];
+                puts.push(WorldObject {
+                    semantic_id: SemanticId(40),
+                    level: i16::try_from(level).unwrap(),
+                    surface: u16::try_from(surface).unwrap(),
+                    ..art(30, 60)
+                });
+            }
+            for object in puts {
+                next.objects
+                    .retain(|other| other.semantic_id != object.semantic_id);
+                next.objects.push(object.clone());
+                update.put(object);
+            }
+            next.objects.sort_by_key(|object| object.semantic_id);
+            let before = REPAIRED.get();
+            if frame_like_new(&mut world, &next, update.clone(), &format!("{step}")) {
+                taken += 1;
+                let changes = !update.objects.is_empty();
+                let mended = REPAIRED.get() > before;
+                repaired += usize::from(mended);
+                anew += usize::from(changes && !mended);
+                continue;
+            }
+            refused += 1;
+            assert!(world.view() == last, "{step}");
+            // Now and then a frame lies between, so that there is an order.
+            if numbers.one_in(2) {
+                let mut same = last.clone();
+                same.revision += 1;
+                assert!(frame_like_new(
+                    &mut world,
+                    &same,
+                    WorldUpdate::default(),
+                    "the same"
+                ));
+            }
+            // The part that fits: only the things, without the land.
+            let mut part = world.view();
+            part.revision += 1;
+            let roofs = |id: &SemanticId| id.0 < 9;
+            update.objects.retain(|id, _| roofs(id));
+            for object in update.objects.values().flatten() {
+                let id = object.semantic_id;
+                let at = part.objects.iter().position(|o| o.semantic_id == id);
+                part.objects[at.unwrap()] = object.clone();
+            }
+            let update = WorldUpdate {
+                objects: update.objects,
+                ..WorldUpdate::default()
+            };
+            assert!(frame_like_new(&mut world, &part, update, "in part"));
+        }
+    }
+    let counts = [taken, refused, repaired, anew];
+    assert!(counts.iter().all(|count| *count > 50), "{counts:?}");
 }
 
 #[test]
@@ -2519,4 +3535,89 @@ fn quads_kept_around_their_objects_are_those_of_a_fresh_view() {
     crate::effects_placed_tests::a_kept_world_with_effects_is_a_fresh_one_bit_for_bit();
     whole.set(false);
     assert!(found.get() - before > 10_000, "{}", found.get() - before);
+}
+
+/// What is too short for the last floor over it forgets that floor as well.
+#[test]
+fn what_was_too_short_for_the_last_floor_forgets_it() {
+    let low = |id: u32| WorldObject {
+        semantic_id: SemanticId(id),
+        level: 0,
+        ..art(20, 10)
+    };
+    let mut view = view(vec![floor(1, [2, 2]), low(2), low(3), low(4)]);
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    world.frame(all_of(&view), view.camera, 0).unwrap();
+    for gone in [1, 3] {
+        view.objects.retain(|object| object.semantic_id.0 != gone);
+        view.revision = world.view().revision + 1;
+        let mut update = WorldUpdate::default();
+        update.remove(SemanticId(gone));
+        assert!(frame_like_new(
+            &mut world,
+            &view,
+            update,
+            &format!("{gone}")
+        ));
+    }
+}
+
+/// Whichever tile of a surface has ground, art below it draws once.
+#[test]
+fn one_tile_of_a_surface_is_enough_wherever_it_is() {
+    let twice = WorldObject {
+        level: 0,
+        double_draw: true,
+        ..art(20, 40)
+    };
+    let mut view = view(vec![twice]);
+    view.levels.clear();
+    for (heights, count) in [([None; 2], 2), ([Some(30), None], 1), ([None, Some(30)], 1)] {
+        let deck = Arc::new(field([20, 20], 2, 1, &heights));
+        view.surfaces.insert((0, 1), deck);
+        assert_eq!(quads(&view).len(), count, "{heights:?}");
+    }
+}
+
+/// Wide ground is left to a new order, which finds the holes under it.
+#[test]
+fn wide_ground_over_a_hole_is_refused_like_in_a_new_world() {
+    let ground = |id: u32, side: u16| WorldObject {
+        level: 0,
+        footprint: [side, 16],
+        ..floor(id, [0, 0])
+    };
+    let mut start = view((1..5).map(|id| ground(id, 1)).collect());
+    start.camera.projection = Projection::TopDown { tile_size: 4 };
+    let mut heights = vec![Some(0); 32 * 16];
+    heights[15] = None;
+    start.heights = field([0, 0], 32, 16, &heights);
+    for side in [16, 17] {
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        let mut view = world.view();
+        view.revision += 1;
+        view.objects[1] = ground(2, side);
+        let mut update = WorldUpdate::default();
+        update.put(ground(2, side));
+        assert!(!frame_like_new(
+            &mut world,
+            &view,
+            update,
+            &side.to_string()
+        ));
+    }
+}
+
+/// Art on as many tiles as there may be along a side is cut like any other.
+#[test]
+fn the_widest_art_under_a_floor_is_cut() {
+    for side in [0, 1] {
+        let mut wide = art(20, 90);
+        wide.level = 0;
+        wide.footprint[side] = u16::MAX;
+        wide.tile[side] -= i64::from(u16::MAX) - 1;
+        let view = view(vec![floor(1, [2, 2]), wide]);
+        assert_ne!(quads(&view), uncut(&view), "{side}");
+    }
 }
