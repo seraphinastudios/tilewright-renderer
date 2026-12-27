@@ -13,7 +13,7 @@
 
 use crate::{
     FakeResourceProvider, ReferenceRenderer, offscreen_target, texture_envelope,
-    world::{STONE, TURF},
+    world::{PAVING, STONE, TURF},
     world_provider, world_texture,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -571,6 +571,55 @@ fn ground_stands_still_while_the_camera_moves() {
             assert!(compared > 4_000, "{compared}");
         }
     }
+}
+
+/// Where the border of two texels runs through the middle of a pixel, each
+/// backend may show another one.
+#[test]
+fn no_texel_ends_in_the_middle_of_a_pixel() {
+    let scene = crate::pictures_world_scene(256, 192).unwrap();
+    let sizes = [(TURF, [384.0, 192.0]), (PAVING, [96.0, 48.0])];
+    let mut samples = 0;
+    for quad in scene.quads() {
+        let size = sizes
+            .iter()
+            .find(|size| ResourceId(size.0) == quad.resource_id);
+        let Some((_, size)) = size else { continue };
+        for corners in [[0, 1, 2], [0, 2, 3]] {
+            let at = corners.map(|corner| quad.positions[corner].map(f64::from));
+            let uvs = corners.map(|corner| quad.uvs[corner].map(f64::from));
+            let [low, high] = [f64::min, f64::max]
+                .map(|most| [0, 1].map(|axis| at.iter().map(|at| at[axis]).reduce(most).unwrap()));
+            for y in low[1].floor() as i64..high[1].ceil() as i64 {
+                for x in low[0].floor() as i64..high[0].ceil() as i64 {
+                    let pixel = [x as f64 + 0.5, y as f64 + 0.5];
+                    let area = |from: [f64; 2], to: [f64; 2], at: [f64; 2]| {
+                        (to[0] - from[0]) * (at[1] - from[1])
+                            - (to[1] - from[1]) * (at[0] - from[0])
+                    };
+                    let whole = area(at[0], at[1], at[2]);
+                    let share = [0, 1, 2].map(|corner| {
+                        area(at[(corner + 1) % 3], at[(corner + 2) % 3], pixel) / whole
+                    });
+                    if whole == 0.0 || share.iter().any(|share| *share < 0.0) {
+                        continue;
+                    }
+                    samples += 1;
+                    for axis in [0, 1] {
+                        let uv: f64 = share
+                            .iter()
+                            .zip(uvs)
+                            .map(|(share, uv)| share * uv[axis])
+                            .sum();
+                        let texel = uv * size[axis];
+                        let off = (texel - texel.round()).abs();
+                        assert!(off > 2.0e-5, "{:?} at {pixel:?}: {texel}", quad.semantic_id);
+                    }
+                }
+            }
+        }
+    }
+    assert!(samples > 40_000, "{samples}");
 }
 
 /// Cliffs hang from the ground above them and reach the one below.

@@ -155,6 +155,12 @@ pub(crate) fn pictures_ok(
 /// every pixel's centre and of every sample that smooth edges take.
 const TIE_OFFSET_PX: f64 = 1.0 / 16.0;
 
+/// How far a picture lies up and to the left within a diamond, in half tiles:
+/// a few thousandths of a texel. On bent ground the border of two texels can
+/// still run right through the centres of a row of pixels, and backends would
+/// round to one or the other. This way all take the later one.
+const TIE_OFFSET_TILES: f64 = 1.0 / 16_384.0;
+
 /// Parts of a pixel on which the corners of a tile lie. Renderers draw on
 /// 1/256 px, so the quarters of an edge lie on it to the last bit: a tile that
 /// is one quad and a bent one of several meet along all of it.
@@ -241,7 +247,8 @@ impl Place {
         let [across, down] = self.back[half];
         let across = (across + east - south) / self.size[0];
         let down = (down + east + south) / self.size[1];
-        inside([if mirrored { 1.0 - across } else { across }, down])
+        let at = [if mirrored { 1.0 - across } else { across }, down];
+        inside([0, 1].map(|axis| at[axis] + TIE_OFFSET_TILES / self.size[axis]))
     }
 }
 

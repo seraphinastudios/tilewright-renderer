@@ -211,7 +211,8 @@ fn a_mirrored_picture_turns_left_to_right() {
             for (quad, turned) in quads.iter().zip(&turned) {
                 assert_eq!(quad.positions, turned.positions);
                 for ([u, v], [turned, same]) in quad.uvs.iter().zip(&turned.uvs) {
-                    assert!((1.0 - u - turned).abs() < 1.0e-6, "{u} {turned}");
+                    // Both keep off the borders of texels to the same side.
+                    assert!((1.0 - u - turned).abs() < 1.0e-5, "{u} {turned}");
                     assert_eq!(v.to_bits(), same.to_bits());
                 }
             }

@@ -299,7 +299,9 @@ between pixels has its quads made for that frame alone.
     corners neighbours share down to the last bit, so that every pixel belongs to
     one tile at any zoom, with smooth edges too. The corners move as the ground does,
     1/16 pixel left and up, which keeps the middle of every pixel off the edges and,
-    at whole zooms, off the borders of texels.
+    at whole zooms, off the borders of texels. For bent ground, where a border can
+    still run through the middle of a row of pixels, the picture lies a few
+    thousandths of a texel further that way.
   - *The picture's edge.* A diamond over the left or right edge of the picture
     takes two quads, and so does one over its upper or lower edge. In a picture of
     8 × 8 tiles one tile in eight does, 1.125 quads a tile. Quads never blend over that
