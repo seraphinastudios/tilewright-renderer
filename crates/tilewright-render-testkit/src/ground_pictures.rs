@@ -72,6 +72,9 @@ pub fn covered_pictures_world_scene(
 
 pub(crate) fn covered_pictures_view(width: u32, height: u32, most: u8) -> WorldView {
     let mut view = lit_pictures_view(width, height);
+    // So bright that light and shade have to come before it is cut off at white.
+    let dry = view.ground_pictures.get_mut(&DRY).expect("a picture");
+    dry.tint = [2.0, 2.0, 1.5];
     for ground in &mut view.objects {
         if ground.picture.is_some() && ground.water.is_none() {
             ground.cover = Some(0);

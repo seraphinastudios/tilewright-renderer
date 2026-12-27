@@ -2134,8 +2134,15 @@ pub(crate) fn light_quads(
             let place = |tile: u16| i64::from(tile) - TILE_OFFSET + shift;
             let first_tile = place(light.tiles[axis]);
             let start = first_tile.clamp(0, span[axis] - 1);
-            if first_tile < i64::from(light.cover.back()[axis])
-                || place(light.tiles[axis + 2]) > span[axis]
+            let mut shown = [first_tile, place(light.tiles[axis + 2])];
+            if shown[1] - shown[0] > 1 {
+                // Ground from above, which may be a piece of what has these tiles.
+                // Past the light, what lies on it is as at the edge, as its light is.
+                shown = [0, 2].map(|at| f64::from(light.at[at][axis]).round() as i64 + shift);
+            }
+            if shown[0] >= span[axis]
+                || shown[1] <= 0
+                || start < i64::from(light.cover.back()[axis])
             {
                 // Its own tile has no light here, and so no land.
                 light.cover = QuadCover::NONE;

@@ -938,9 +938,12 @@ world.setCover([{ least: 31, most: 204 }]);
   tile. All else stays as it was. This costs such a world about 1.5 ms more on a step.
 - With `setLighting`, ground that has a kind takes its light and fog where its art lies to
   the pixel, up to half a pixel off. So some colours change a little when `setCover` turns
-  from `null` to anything else, even if nothing lies, but not that of a `picture`: by a few steps of 255, and by up to
+  from `null` to anything else, even if nothing lies: by a few steps of 255, and by up to
   about 20 at the edge of tiles that nobody has seen. Where something will fall, begin with
   `[]`.
+- Ground with a `picture` keeps its colours then, with `setLighting` and without. Only
+  where its `tint` times the slope light is above 2 is a tile that has a kind brighter
+  than without cover: by up to about 30 steps with a tint of 2 and a slope light of 0.8.
 - Put a roof on the level above its house, and give that level land of its own. A roof on
   level 0 under a level that has only `floors` lies in the shade of those floors.
 
@@ -1174,7 +1177,7 @@ use `tilewright_render_web::world::encode_object`.
 | 50–51 | hidden line width and light (`f32`) |
 | 52 | kind of surface for cover (`u32`): its place among the kinds, from 1; 0 for none |
 
-Up to 0.52, the head had 208 bytes, without word 52. Up to 0.43, the head had 168 bytes, without words 42 to 51.
+Up to 0.55, the head had 208 bytes, without word 52. Up to 0.43, the head had 168 bytes, without words 42 to 51.
 
 Up to 0.28, word 27 was the level alone, as an `i32`. For level 0 and above such
 a record still reads the same; one below 0 now names surface 65535 and is
@@ -1317,8 +1320,8 @@ function update() {
   levels with few tiles. The defaults then begin at its edge.
 - Set these things through the window only. If `submitWorld` refuses the changes,
   call `forget()` and send everything again; after `busy` that is not needed. Do the
-  same for another map: `forget()` takes away all levels, fog, walls and ambient light
-  that the window sent, so objects on those levels have to go too.
+  same for another map: `forget()` takes away all levels, fog, walls, ambient light
+  and land that the window sent, so objects on those levels have to go too.
 
 ### Fades
 

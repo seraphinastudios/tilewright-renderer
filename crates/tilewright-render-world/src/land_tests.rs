@@ -1506,6 +1506,74 @@ fn sills_past_the_light_are_bare() {
     assert!(count.iter().all(|count| *count > 20), "{count:?}");
 }
 
+/// From above, one piece of ground may be larger than a field of light. What of it
+/// is in view and in light is covered all the same.
+#[test]
+fn wide_ground_is_covered_where_it_is_lit() {
+    let above = Projection::TopDown { tile_size: 16 };
+    let view_of = |footprint: [u16; 2], repeat: u32, levels: i16| {
+        let mut view = snowed(false).0.view();
+        view.camera = Camera {
+            width: 640,
+            height: 480,
+            ..camera(above, [180, 20])
+        };
+        view.fog.clear();
+        let picture = GroundPicture::new(texture(repeat * 4, repeat * 4), [4, 4]);
+        view.ground_pictures = BTreeMap::from([(0, picture)]);
+        let part = |level| WorldObject {
+            footprint: if level == 0 { footprint } else { [1, 1] },
+            ..showing(
+                ground([180 + i64::from(level), 20], level, 0, Some(0)),
+                Some(0),
+            )
+        };
+        view.objects = (0..levels).map(part).collect();
+        view.objects[0].tile = [0, 0];
+        let area = rect([0, 0], footprint[0].into(), footprint[1].into());
+        let land = Arc::new(field(area, |_| Some(LandTile::default())));
+        view.land = (0..levels)
+            .map(|level| (level, Arc::clone(&land)))
+            .collect();
+        view
+    };
+    // The last two have parts in view that reach past the light.
+    for (footprint, repeat, levels) in [
+        ([600, 600], 64, 1),
+        ([1_030, 64], 64, 1),
+        ([400, 400], 64, 2),
+        ([400, 400], 200, 2),
+        ([400, 400], 400, 2),
+    ] {
+        let case = (footprint, repeat, levels);
+        let view = view_of(footprint, repeat, levels);
+        let scene = compile(&view, SceneLimits::default()).unwrap();
+        let light = scene.light().unwrap();
+        assert!(light.size()[0] < footprint[0].into(), "{case:?}");
+        let id = view.objects[0].semantic_id;
+        let mut quads = scene.quads().iter().filter(|quad| quad.semantic_id == id);
+        let kind = |quad: &Quad| quad.light.unwrap().cover.kind();
+        assert!(quads.clone().count() > 0, "{case:?}");
+        assert!(quads.all(|quad| kind(quad) == Some(0)), "{case:?}");
+    }
+    // In a view too wide for its light, the parts that are all past it are bare.
+    let mut view = view_of([2_000, 40], 40, 1);
+    (view.camera.zoom, view.camera.center) = (0.125, [1_000.0, 20.0]);
+    (view.camera.width, view.camera.height) = (3_000, 200);
+    let scene = compile(&view, SceneLimits::default()).unwrap();
+    let light = scene.light().unwrap();
+    let [first, end] = [0, light.size()[0]].map(|at| light.place()[0] + i64::from(at));
+    let mut count = [0; 2];
+    for quad in scene.quads() {
+        let from = i64::from(quad.part) * 40;
+        let lit = from < end && from + 40 > first;
+        let kind = quad.light.unwrap().cover.kind();
+        assert_eq!(kind.is_some(), lit, "{from} of {first} to {end}");
+        count[usize::from(lit)] += 1;
+    }
+    assert!(count.iter().all(|count| *count > 10), "{count:?}");
+}
+
 /// Layers for tops come and go with the walls, though the land stays.
 #[test]
 fn land_follows_the_tops_that_show() {

@@ -63,6 +63,9 @@ test('objects carry the number of their kind', () => {
     return all;
   };
   assert.deepEqual(kind(), [1, 0, 3]);
+  const block = { kind: 'block', heights: [9, 9, 9, 9], material: { texture, rise: 32 } };
+  world.put({ id: 4, tile: [4, 0], anchor: 'standing', shapes: [block], cover: 'roof' });
+  assert.equal(kindOf(named(submit()).get('change')[0]), 3, 'with shapes too');
   world.update(1, { cover: 'paving' });
   assert.deepEqual(kind(), [2]);
   world.setCoverKinds({ yard: { holds: 9 }, wall: {} }).update(1, { cover: 'yard' }).update(2, { cover: 'wall' });

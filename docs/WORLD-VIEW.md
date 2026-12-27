@@ -63,7 +63,7 @@ The output path must not exist; the write is atomic and never overwrites.
   rejected together with an `alpha` below 1 or a `glow`, and translucent
   texels inside double-drawn art still composite twice by design. Isometric
   views rarely need it since 0.9 (see [isometric draw order](#isometric-draw-order)).
-  View files have no fields for `show_through`, `hidden_line`, `hides` and
+  View files have no fields for `show_through`, `hidden_line`, `hides`, `cover` and
   [ground pictures](ARCHITECTURE.md#world-compiler), which are for Rust and the browser
   package.
   Every quad an object produces, after zoom, scale, rotation, glow padding and

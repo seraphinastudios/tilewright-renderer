@@ -337,7 +337,8 @@ between pixels has its quads made for that frame alone.
     greyscale, alpha, water, cliff, fog and light work as on other ground, and so
     does what [lies on it](SCENE.md#cover): each quad takes the kind, the land and its
     place on the tile. What lies takes the shade of the slope but not the tint, so on
-    ground of a kind the quad's colour has all of that.
+    ground of a kind the quad's colour has all of that. The limit of 2 then holds for the
+    slope light alone, so where the two come to more, such ground is a little brighter.
   - *Kept worlds.* A new picture under a number makes only the quads of its own
     ground anew.
 - **Slope light.** An optional light shades ground by how its slope faces it,
@@ -547,14 +548,16 @@ between pixels has its quads made for that frame alone.
     fog only that counts, so land that fades in costs nothing here.
   - *Light.* What lies takes the light of what it lies on. In a view without `lighting`,
     ground and faces that something can lie on take plain light, which has only the fog of
-    their tiles, and look as they do without cover. For a face that is the tile whose light
-    it shows (`light_tile`), so at the edge of what is seen it can have other fog than the
-    rest of its object, as in lit views. All else there takes no light, and lamps, walls,
-    shares of ambient light and the sky still count for nothing. With `lighting`, level
-    ground with a kind takes light and fog where its art lies to the pixel, which changes
-    it by a few steps of 255, and by up to about 20 at the edge of what is unseen. In a
-    view too wide for its light, ground past the lit tiles is bare, and ground with a kind
-    has the fog of the nearest lit tile, as all has in lit views.
+    their tiles, and look as they do without cover, but for the brightest ground pictures
+    on slopes (*Look* above). For a face that is the tile whose light it shows
+    (`light_tile`), so at the edge of what is seen it can have other fog than the rest of
+    its object, as in lit views. All else there takes no light, and lamps, walls, shares of
+    ambient light and the sky still count for nothing. With `lighting`, level ground with a
+    kind takes light and fog where its art lies to the pixel, which changes it by a few
+    steps of 255, and by up to about 20 at the edge of what is unseen. In a view too wide
+    for its light, ground past the lit tiles is bare, but on a quad of several tiles that
+    reaches past them, what lies goes on as at the edge. Ground with a kind has the fog of
+    the nearest lit tile, as all has in lit views.
   - *The pattern* lies fast on the world if the camera stands on whole pixels
     (`Camera::on_whole_pixels`). Between them it is up to half a pixel off.
   - *Cost.* Amounts, the look and more kinds change no quad and no land. A walk can send

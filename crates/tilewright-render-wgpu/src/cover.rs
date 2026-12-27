@@ -1265,7 +1265,7 @@ mod tests {
     #[test]
     fn what_a_world_lays_on_ground_pictures_matches_the_reference() {
         let resources = world_provider().unwrap();
-        for most in [90, 170, 255] {
+        for most in [0, 90, 170, 255] {
             let scene = covered_pictures_world_scene(400, 300, most).unwrap();
             assert!(scene.quads().iter().any(|quad| quad.color[0] > 1.0));
             for sampling in [Sampling::Nearest, Sampling::Linear] {
@@ -1275,7 +1275,7 @@ mod tests {
                     let Some(found) = compare(&scene, &resources, smooth, allowance) else {
                         return;
                     };
-                    assert!(found.lie > 5_000, "{most} {found:?}");
+                    assert!(most == 0 || found.lie > 5_000, "{most} {found:?}");
                     let wrong = (found.other, found.far, found.before);
                     assert_eq!(wrong, (0, 0, 0), "{most} {sampling:?} {smooth}: {found:?}");
                 }
