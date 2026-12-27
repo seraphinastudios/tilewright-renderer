@@ -88,6 +88,8 @@ test('wrong kinds, looks and amounts are refused and leave nothing', () => {
   ]) {
     assert.throws(() => world.setCoverKinds({ yard: wrong }), invalid, JSON.stringify(wrong));
   }
+  // Although no ground of it is there, and by its name.
+  assert.throws(() => world.setCoverKinds({ paving: { patchShare: 99 } }), { ...invalid, message: /shares of paving/ });
   const many = (count) => Object.fromEntries(Array.from({ length: count }, (_, at) => [`kind ${at}`, {}]));
   assert.throws(() => world.setCoverKinds(many(16)), limit);
   for (const rim of ['#fff', 'white', '#1234567', 5]) {

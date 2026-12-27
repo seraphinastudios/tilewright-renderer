@@ -868,8 +868,10 @@ world.setCover([{ least: 31, most: 204 }]);
   that comes in. A [`TileWindow`](#sending-only-what-changed) does that by itself. If
   `submitWorld` refuses the changes, its parts are gone too: send the whole land again.
 - Keep the camera on whole pixels with `onWholePixels`, or the pattern trembles as it moves.
-- A world without `setLighting` takes light that changes nothing, as cover needs some.
-- With cover on, light may be worked out from another first tile. Some colours then round
+- Without `setLighting`, ground, roofs and tops of walls that have a kind take plain light,
+  as what lies needs some. They look as they do without cover, but take their fog tile by
+  tile. All else stays as it was. This costs such a world about 1.5 ms more on a step.
+- With `setLighting` and cover, light may be worked out from another first tile. Some colours then round
   one step of 255 otherwise than without cover, even where nothing lies.
 - Put a roof on the level above its house, and give that level land of its own. A roof on
   level 0 under a level that has only `floors` lies in the shade of those floors.

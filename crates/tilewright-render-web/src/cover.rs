@@ -33,7 +33,8 @@ pub const LAND_PART_NUMBERS: usize = 9;
 /// kinds one after another.
 ///
 /// # Errors
-/// Returns `invalid-world` for a wrong number of bytes and unknown joints.
+/// Returns `invalid-world` for a wrong number of bytes, unknown joints and shares
+/// of a kind that do not add up, whatever is in view.
 pub fn decode_cover(bytes: &[u8]) -> Result<Cover, CodedError> {
     let (amounts, rest) = bytes
         .split_first_chunk::<COVER_AMOUNT_BYTES>()
@@ -56,7 +57,7 @@ pub fn decode_cover(bytes: &[u8]) -> Result<Cover, CodedError> {
             soft,
             trodden,
         ] = *kind;
-        Ok(CoverKind {
+        let kind = CoverKind {
             holds,
             joints: match joints {
                 0 => CoverJoints::None,
@@ -69,7 +70,13 @@ pub fn decode_cover(bytes: &[u8]) -> Result<Cover, CodedError> {
             grain_share,
             soft,
             trodden,
-        })
+        };
+        if !kind.valid() {
+            return Err(malformed(
+                "the shares of a kind of cover do not fit its joints or do not add up",
+            ));
+        }
+        Ok(kind)
     });
     Ok(Cover {
         amounts: std::array::from_fn(|area| CoverAmount {
@@ -210,8 +217,12 @@ mod tests {
         for cut in [0, 15, 27, 34, 41] {
             assert!(decode_cover(&bytes[..cut]).is_err(), "{cut}");
         }
-        bytes[29] = 3;
-        assert!(decode_cover(&bytes).is_err());
+        // Joints there are none of, a share too much, and one of joints without any.
+        for (at, wrong) in [(29, 3), (30, 41), (29, 0)] {
+            let mut bytes = bytes.clone();
+            bytes[at] = wrong;
+            assert_eq!(decode_cover(&bytes).unwrap_err().code, "invalid-world");
+        }
     }
 
     #[test]
