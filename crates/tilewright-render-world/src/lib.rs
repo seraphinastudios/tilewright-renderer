@@ -3046,17 +3046,21 @@ impl Projector {
         for (index, face) in (0_u16..).zip(self.faces(view, object)) {
             let Some(face) = face else { continue };
             // The sides take the pixel edges of the ground around them, so no
-            // gap opens beside a face.
-            let top = face.top.map(|point| {
+            // gap opens beside a face. Under a picture they reach out to its
+            // edge too, whichever kind of ground is next to it.
+            let exact =
+                matches!(self.projection, Projection::Isometric { .. }) && object.picture.is_some();
+            let side = |point: [f64; 2], outer: fn(f64, f64) -> f64| {
                 let [x, y] = self.screen(point);
-                let isometric = matches!(self.projection, Projection::Isometric { .. });
-                let side = if isometric && object.picture.is_some() {
-                    self.picture_edge(0, x)
+                let side = centre_edge(x + self.ground_shift(0, point[0], 0.0));
+                let side = if exact {
+                    outer(side, self.picture_edge(0, x))
                 } else {
-                    centre_edge(x + self.ground_shift(0, point[0], 0.0))
+                    side
                 };
                 [side, y]
-            });
+            };
+            let top = [side(face.top[0], f64::min), side(face.top[1], f64::max)];
             let across =
                 std::array::from_fn(|axis| (face.top[1][axis] - face.top[0][axis]) * self.zoom);
             // A point from the top left corner, given the way to the right.

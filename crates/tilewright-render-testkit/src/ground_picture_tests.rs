@@ -13,7 +13,7 @@
 
 use crate::{
     FakeResourceProvider, ReferenceRenderer, offscreen_target, texture_envelope,
-    world::{PAVING, STONE, TURF},
+    world::{GRASS, PAVING, STONE, TURF},
     world_provider, world_texture,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -637,40 +637,60 @@ fn no_texel_ends_in_the_middle_of_a_pixel() {
     assert!(samples > 40_000, "{samples}");
 }
 
-/// Cliffs hang from the ground above them and reach the one below.
+/// Cliffs hang from the ground above them, reach the one below and meet each
+/// other. So do those of a picture and those of ground with art of its own, which
+/// has a picture under it for the gaps between its steps and the other's edge.
 #[test]
 fn cliffs_leave_no_gap_beside_the_ground() {
     let provider = world_provider().unwrap();
     let mut dice = Dice(12);
     let heights = bumps(&mut dice, &[0, 0, 1, 20, 22, 36]);
-    let mut view = with_pictures(land(ISO, [0, 0], &heights, BTreeMap::new(), |_| 0));
-    view.stretch.cliff_threshold = Some(12);
-    for object in &mut view.objects {
+    let mut pictures = with_pictures(land(ISO, [0, 0], &heights, BTreeMap::new(), |_| 0));
+    pictures.stretch.cliff_threshold = Some(12);
+    for object in &mut pictures.objects {
         object.cliff = Some(CliffArt {
             texture: world_texture(STONE),
             rect: None,
         });
     }
+    let mut both = pictures.clone();
+    both.ground_layer_ranks = 2;
+    let every_other = both.objects.iter_mut().step_by(2);
+    let over: Vec<_> = every_other
+        .map(|under| {
+            let id = SemanticId(under.semantic_id.0 + 1_000);
+            let art = world_texture(GRASS);
+            WorldObject {
+                cliff: under.cliff.take(),
+                ..WorldObject::new(id, under.tile, 1, Anchor::Ground, art)
+            }
+        })
+        .collect();
+    both.objects.extend(over);
     let mut cliffs = 0;
-    for zoom in [1.0, 2.0, 0.5, 0.75, 1.1, 1.5, 1.37] {
-        view.camera.zoom = zoom;
-        view.camera.width = (60.0 * zoom) as u32;
-        view.camera.height = (40.0 * zoom) as u32;
-        for _ in 0..30 {
-            view.camera.center = [0; 2].map(|_| 3.5 + 1.5 * dice.share());
-            let scene = compile(&view, SceneLimits::default()).unwrap();
-            let stone = ResourceId(STONE);
-            let of_stone = scene
-                .quads()
-                .iter()
-                .filter(|quad| quad.resource_id == stone);
-            cliffs += of_stone.count();
-            let frame = draw(&scene, &provider, false);
-            let whole = frame.semantic_ids.iter().all(|id| *id != 0);
-            assert!(whole, "zoom {zoom} at {:?}", view.camera.center);
+    for mut view in [pictures, both] {
+        for zoom in [1.0, 2.0, 0.5, 0.75, 1.1, 1.5, 1.37] {
+            view.camera.zoom = zoom;
+            view.camera.width = (60.0 * zoom) as u32;
+            view.camera.height = (40.0 * zoom) as u32;
+            for step in 0..30 {
+                view.camera.center = [0; 2].map(|_| 3.5 + 1.5 * dice.share());
+                view.smooth_edges = step % 2 == 0;
+                // What shows of the background is in its colour.
+                let [black, white] = [0.0, 1.0].map(|clear| {
+                    view.clear_color = [clear, clear, clear, 1.0];
+                    let scene = compile(&view, SceneLimits::default()).unwrap();
+                    let stone = ResourceId(STONE);
+                    let quads = scene.quads().iter();
+                    cliffs += quads.filter(|quad| quad.resource_id == stone).count();
+                    draw(&scene, &provider, view.smooth_edges)
+                });
+                let same = black.rgba8 == white.rgba8;
+                assert!(same, "zoom {zoom} at {:?}", view.camera.center);
+            }
         }
     }
-    assert!(cliffs > 1_000, "{cliffs}");
+    assert!(cliffs > 4_000, "{cliffs}");
 }
 
 /// At the right edge of a wide picture as well, each pixel shows its texel.

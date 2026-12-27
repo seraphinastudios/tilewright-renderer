@@ -308,8 +308,10 @@ between pixels has its quads made for that frame alone.
     edge with linear sampling, which a soft pattern can show as a fine line there.
   - *Slopes.* A bent tile takes the same 4 × 4 mesh as other ground, 16 quads, or 20
     where the picture's edge runs through it. It does not reach past its tile, as
-    neighbours meet exactly. Where one side of a cliff is ground with a picture, the
-    faces under it and the floor that cuts art below it follow its edge.
+    neighbours meet exactly. The sides of cliff faces under ground with a picture reach
+    out to its edge or to the pixel edge where those of other ground end, whichever is
+    further, so faces of both kinds meet. A floor with a picture cuts art below it along
+    its edge.
   - *Look.* A picture has a tint, whose factors go to 2 and which the slope light
     multiplies up to that limit, and can be mirrored: one picture then serves
     several kinds of ground, with lines that run two ways. The object's own tint,
