@@ -12,6 +12,7 @@
 
 import { TilewrightError } from './errors.js';
 import {
+  type FigureBodyInfo,
   type FigureFile,
   type FigurePartFile,
   type FigurePoint,
@@ -19,6 +20,7 @@ import {
   type FigureSheet,
   type LookInput,
   type ResolvedLayer,
+  bodiesOf,
   readFigureFile,
   readFigurePart,
   resolveLook,
@@ -271,6 +273,9 @@ export class FigureLibrary {
   /** The place of every shape by name, those of parts that are not loaded too. */
   readonly places: ReadonlyMap<string, string>;
 
+  /** The bodies by name. Leave out those that are not playable where players choose. */
+  readonly bodies: ReadonlyMap<string, FigureBodyInfo>;
+
   /** `file` is a parsed `tilewright.figure/1` file. */
   constructor(renderer: TilewrightRenderer, file: unknown, options: FigureLibraryOptions) {
     this.#renderer = renderer;
@@ -290,6 +295,7 @@ export class FigureLibrary {
     for (const part of new Set(parts.values())) {
       this.#parts.set(part, { file: part, retryAt: 0 });
     }
+    this.bodies = bodiesOf(this.#file);
     this.places = new Map([
       ...[...shapes].map(([name, { place }]) => [name, places[place].name] as const),
       ...[...parts].map(

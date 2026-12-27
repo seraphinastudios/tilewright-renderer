@@ -437,6 +437,21 @@ renderer.submitWorld(world, { clockMillis });
   name, whether their part is loaded or not. Names, and dyes and layers of shapes
   that are known, are checked by `figure`; if a look turns out wrong once a part is
   read, `onError` is told and this figure keeps to the shapes known before that.
+- **Bodies.** `library.bodies` has the [age group](FIGURES.md#children-and-teens) of
+  every body by name, and whether it is `playable`. Leave out those that are not
+  where players choose.
+- **Checking files.** `checkFigureFile(file, parts)` checks a parsed figure file and
+  its parsed parts, given by their labels, and returns the same table of bodies. It
+  throws `invalid-figure` and says where the fault is. It needs neither a renderer
+  nor a browser, so a build can run it in Node:
+
+  ```js
+  const parts = {};
+  for (const [label, part] of Object.entries(file.parts ?? {})) {
+    parts[label] = JSON.parse(await readFile(new URL(part.file, address)));
+  }
+  const bodies = checkFigureFile(file, parts);
+  ```
 - **Fetching yourself.** `fetchSheet(address, signal, info)` replaces `fetch`, for
   example to try again on a bad connection. `info`, a `FigureFetchInfo`, says what
   the file is for: `kind` is `part` or `sheet`, and `shapes` names the shapes that
