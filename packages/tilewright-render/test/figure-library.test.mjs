@@ -1654,16 +1654,20 @@ test('a part that does not fit its file is refused', () => {
 
 /**
  * A library whose file is split into parts. `asked` lists what was fetched, and
- * who is in `slow` answers when a test says so.
+ * who is in `slow` answers when a test says so. Who is in `broken` fails.
  */
 async function apart(context, options = {}, { json = file(), kinds = KINDS } = {}) {
   const files = split(json, kinds);
   const asked = [];
   const slow = new Map();
+  const broken = new Set();
   const state = await subject(context, { load: false, ...options }, { json });
   state.fetchSheet = async (address, signal, info) => {
     const name = address.slice(address.lastIndexOf('/') + 1);
     asked.push({ name, address, signal, info });
+    if (broken.has(name)) {
+      throw new Error('offline');
+    }
     if (slow.has(name)) {
       await new Promise((resolve, reject) => {
         slow.set(name, { resolve, reject });
@@ -1683,7 +1687,7 @@ async function apart(context, options = {}, { json = file(), kinds = KINDS } = {
     return strips;
   };
   const names = () => asked.map(({ name }) => name);
-  return Object.assign(state, { files, asked, slow, look, run, names });
+  return Object.assign(state, { files, asked, slow, broken, look, run, names });
 }
 const layersOf = ({ layers }) => layers.length;
 
@@ -2051,7 +2055,7 @@ test('loading a shape takes no picture that somebody shows', async (context) => 
   assert.deepEqual(state.frame([figure], 9), [strip]);
 });
 
-/** A file with a grown-up and a child, whose braid is for everybody. */
+/** A file with grown-ups, a teen, and a child who may have a braid as they do. */
 function family() {
   const json = file();
   json.actions.stand.age_groups = ['child', 'teen', 'adult'];
@@ -2066,6 +2070,13 @@ function family() {
       frames: { stand: facings(body), point: Array(8).fill([body, body]).with(2, null) },
       points: { hand: { stand: facings([1, 5, 1]) } },
     },
+  };
+  json.bodies.teen = {
+    build: 'tall',
+    age_group: 'teen',
+    playable: false,
+    areas: [],
+    art: { frames: { stand: facings(body) } },
   };
   json.shapes.braid.age_groups = ['child', 'adult'];
   json.shapes.braid.art.small = { frames: { stand: facings([0, 0, 0, 2, 2, 1, 1]) } };
@@ -2099,22 +2110,24 @@ test('a child wears only what is made for it, and is never without a body', () =
 });
 
 test('a file that breaks a rule on age is refused', () => {
-  const { child } = family().bodies;
   const nothing = Array(8).fill(null);
-  const gap = [null, [0, 0, 0, 4, 4, 2, 1]];
+  const body = [0, 0, 0, 4, 4, 2, 1];
   const small = { frames: { stand: facings([0, 0, 0, 2, 2, 1, 1]) } };
   for (const [change, path] of [
     [(f) => delete f.bodies.child.playable, 'bodies.child.playable'],
     [(f) => (f.bodies.child.playable = true), 'bodies.child.playable'],
     [(f) => (f.bodies.child.playable = 0), 'bodies.child.playable'],
+    [(f) => (f.bodies.teen.playable = true), 'bodies.teen.playable'],
+    [(f) => (f.bodies.man.playable = null), 'bodies.man.playable'],
     [(f) => (f.bodies.child.age_group = 'toddler'), 'bodies.child.age_group'],
+    // Not the same as nothing, which means an adult.
+    [(f) => (f.bodies.teen.age_group = null), 'bodies.teen.age_group'],
     [(f) => (f.bodies.child.wears = []), 'bodies.child.wears'],
+    [(f) => (f.bodies.teen.wears = []), 'bodies.teen.wears'],
     // One frame of a facing without the child.
-    [(f) => (f.bodies.child.art.frames.point[0] = gap), 'bodies.child.art.frames.point'],
-    [(f) => {
-      f.actions.point.age_groups.push('teen');
-      f.bodies.teen = { ...child, age_group: 'teen' };
-    }, 'bodies.teen.build'],
+    [(f) => (f.bodies.child.art.frames.point[0] = [null, body]), 'bodies.child.art.frames.point'],
+    [(f) => (f.bodies.child.art.frames.point[6] = [body, null]), 'bodies.child.art.frames.point'],
+    [(f) => (f.bodies.teen.build = 'small'), 'bodies.teen.build'],
     [(f) => (f.bodies.child.build = 'human'), 'bodies.child.build'],
     [(f) => delete f.bodies.child.age_group, 'bodies.child.art.frames.point'],
     [(f) => (f.bodies.child.art.frames.wave = nothing), 'bodies.child.art.frames.wave'],
@@ -2123,7 +2136,7 @@ test('a file that breaks a rule on age is refused', () => {
     [(f) => delete f.actions.stand.age_groups, 'bodies.child.art.frames.stand'],
     [(f) => (f.actions.stand.age_groups = ['child', 'teen']), 'bodies.man.art.frames.stand'],
     [(f) => (f.shapes.helmet.art.small = small), 'shapes.helmet.art.small'],
-    [(f) => (f.shapes.braid.age_groups = ['child']), 'shapes.braid.art.human'],
+    [(f) => (f.shapes.braid.age_groups = ['child', 'teen']), 'shapes.braid.art.human'],
     [(f) => (f.shapes.braid.art.small.frames.wave = nothing), 'shapes.braid.art.small.frames.wave'],
     [
       (f) => (f.shapes.braid.art.small.points = { tip: { wave: nothing } }),
@@ -2135,7 +2148,8 @@ test('a file that breaks a rule on age is refused', () => {
     ],
     [(f) => (f.shapes.braid.age_groups = []), 'shapes.braid.age_groups'],
     [(f) => (f.shapes.braid.age_groups = 'child'), 'shapes.braid.age_groups'],
-    [(f) => (f.actions.point.age_groups = ['baby']), 'actions.point.age_groups'],
+    [(f) => (f.shapes.helmet.age_groups = null), 'shapes.helmet.age_groups'],
+    [(f) => (f.actions.point.age_groups = ['child', 'baby']), 'actions.point.age_groups'],
   ]) {
     // Written out, as rows may be shared.
     const bad = JSON.parse(JSON.stringify(family()));
@@ -2166,14 +2180,21 @@ test('a figure file and its parts can be checked without a browser', () => {
       ['man', { ageGroup: 'adult', playable: true }],
       ['ox', { ageGroup: 'adult', playable: true }],
       ['child', { ageGroup: 'child', playable: false }],
+      ['teen', { ageGroup: 'teen', playable: false }],
     ],
   );
   assert.equal(checkFigureFile(file()).size, 2);
+  // A part may be listed without shapes, and is checked like the others.
+  const legs = { ...hair, sheets: [], shapes: {} };
+  const more = { ...json, parts: { ...json.parts, legs: { file: 'legs.json', shapes: {} } } };
+  assert.equal(checkFigureFile(more, { hair, arms, legs }).size, 4);
+  assert.throws(() => checkFigureFile(more, { hair, arms }), /parts\.legs is not given/);
   for (const [parts, message] of [
     [{ hair }, /^parts\.arms is not given/],
     [undefined, /^parts\.hair is not given/],
     [{ hair, arms, legs: arms }, /^parts\.legs is not listed/],
     [{ hair: arms, arms }, /^the part hair: shapes\.sword /],
+    [{ hair, arms: hair }, /^the part arms: shapes\.braid /],
   ]) {
     assert.throws(
       () => checkFigureFile(json, parts),
@@ -2186,17 +2207,12 @@ test('a figure file and its parts can be checked without a browser', () => {
 test('a library tells which bodies a player may choose', async (context) => {
   const { library } = await subject(context, { load: false }, { json: family() });
   assert.deepEqual(library.bodies.get('child'), { ageGroup: 'child', playable: false });
-  assert.deepEqual([...library.bodies.keys()], ['man', 'ox', 'child']);
+  assert.deepEqual([...library.bodies.keys()], ['man', 'ox', 'child', 'teen']);
 });
 
 test('a strip names the pieces of its look that failed', async (context) => {
   const state = await apart(context);
-  const { fetchSheet } = state;
-  const broken = new Set(['weapons.json', 'ring.png']);
-  state.fetchSheet = (address, signal, info) =>
-    broken.has(address.slice(address.lastIndexOf('/') + 1))
-      ? Promise.reject(new Error('offline'))
-      : fetchSheet(address, signal, info);
+  state.broken.add('weapons.json').add('ring.png');
   const looks = [
     // By the names in the look, each once. What the file lacks is not among them.
     state.look('sword_long', 'sword_long', 'left_ring', 'right_ring', 'crown'),
@@ -2216,17 +2232,54 @@ test('a strip names the pieces of its look that failed', async (context) => {
   ]);
   // Two who show the same picture, of whom one has no sword to miss.
   assert.equal(strips[2].texture, strips[3].texture);
+  // Whoever changes from one to the other gets the strip of the new look.
+  const armed = state.library.figure(state.look('sword'), people[3]);
+  assert.equal(armed.strip('stand', 4), strips[2]);
+  assert.equal(state.library.figure(state.look(), armed).strip('stand', 4), strips[3]);
   // The same strips as long as nothing changes, also while it is tried again.
   const same = (list) => list.every((strip, index) => strip === strips[index]);
   assert.ok(same(state.frame(people, 99)));
   state.clock += 5_000;
   assert.ok(same(await state.run(people)));
-  broken.clear();
+  state.broken.clear();
   state.clock += 5_000;
   const whole = await state.run(people);
   assert.deepEqual(missing(whole), [[], [], [], []]);
   assert.equal(whole[3], strips[3]);
   assert.notEqual(whole[2].texture, strips[2].texture);
+});
+
+test('a strip names only pieces whose own sheet failed', async (context) => {
+  const json = file();
+  json.sheets.push({ size: [16, 16], color: 'bad.png' });
+  const waving = (sheet) => Array(8).fill([[sheet, 0, 0, 2, 2, 1, 1], null]);
+  const { man } = json.bodies;
+  const { braid, sword, torch_belt: belt, cap } = json.shapes;
+  man.art.frames.wave = waving(0);
+  braid.art.human.frames.wave = waving(0);
+  // Sound from one side, and when it does not wave.
+  sword.art.human.frames.wave = waving(2).with(0, waving(0)[0]);
+  // Stands in for the torch, whose place the shield takes.
+  belt.art.human.frames.wave = waving(2);
+  // The body has it on by itself, so no look names it.
+  cap.art.human.frames.wave = waving(2);
+  man.wears = ['cap'];
+  const state = await apart(context, {}, { json, kinds: {} });
+  state.broken.add('bad.png');
+  const look = state.look('sword_long', 'braid', 'torch', 'round_shield');
+  const figure = state.library.figure(look);
+  const missing = async (action, facing) => {
+    for (let frame = 0; frame < 3; frame += 1) {
+      state.frame([figure], 99, facing, action);
+      await settle();
+    }
+    const strip = figure.strip(action, facing);
+    assert.deepEqual([strip.action, strip.facing], [action, facing]);
+    return strip.missing;
+  };
+  assert.deepEqual(await missing('wave', 4), ['torch', 'sword_long']);
+  assert.deepEqual(await missing('wave', 1), ['torch']);
+  assert.deepEqual(await missing('stand', 4), []);
 });
 
 test('a strip does not name what is hidden or on its way', async (context) => {

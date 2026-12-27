@@ -442,10 +442,13 @@ renderer.submitWorld(world, { clockMillis });
   no room in the texture store. They have the names in the look, `sword_long` even if
   the file only has `sword`. The list is empty as a rule and belongs to the action
   and facing of the strip. Not in it are a piece that is still loading, as `strip`
-  then gives the picture before; a name for which the file has nothing; and what
-  another piece hides. When a missing piece has loaded, `strip` gives a new picture
-  with it, without a new `figure`. What `onError` was told of a look that is wrong
-  itself is not listed either.
+  then gives the picture before; a name for which the file has nothing; what another
+  piece hides; and what the body wears by itself, which has no name in the look. A
+  piece whose part failed is listed even if another takes its place and it would show
+  nothing, as that is known only once the part is read. When a missing piece has
+  loaded, `strip` gives a new picture with it, without a new `figure`. But a figure
+  whose look turned out wrong keeps to the shapes known before: pieces whose parts
+  were not read by then are no longer listed, and come only with a new `figure`.
 - **Bodies.** `library.bodies` has the [age group](FIGURES.md#children-and-teens) of
   every body by name, and whether it is `playable`. Leave out those that are not
   where players choose.

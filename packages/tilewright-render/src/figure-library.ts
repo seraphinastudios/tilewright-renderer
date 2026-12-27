@@ -110,6 +110,7 @@ export interface FigureStrip {
   /**
    * Pieces that this picture lacks because their part or sheet has failed, by the
    * names in the look: empty as a rule. Once they load, a new picture has them.
+   * What the body wears by itself is not among them.
    */
   readonly missing: readonly string[];
 }

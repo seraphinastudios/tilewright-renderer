@@ -127,7 +127,6 @@ export interface FigureShape {
 
 /** A file with further shapes, as the figure file lists it. */
 export interface FigurePartFile {
-  readonly label: string;
   readonly file: string;
   /** The names of all its shapes, and the index of the place of each. */
   readonly shapes: ReadonlyMap<string, number>;
@@ -154,6 +153,8 @@ export interface FigureFile {
   readonly shapes: Map<string, FigureShape>;
   /** By the name of each shape that is in a part, read or not. */
   readonly parts: ReadonlyMap<string, FigurePartFile>;
+  /** The same by label, with those that have no shapes. */
+  readonly partFiles: ReadonlyMap<string, FigurePartFile>;
 }
 
 function refuse(path: string, detail: string): never {
@@ -236,8 +237,8 @@ function choice<T extends string>(value: unknown, path: string, choices: readonl
 }
 
 /** Whom a shape or an action is for: adults only, unless it says so. */
-function ageGroups(value: unknown, path: string): AgeGroup[] {
-  return list(value ?? ['adult'], path, 1, AGE_GROUPS.length).map((group) =>
+function ageGroups(value: unknown = ['adult'], path: string): AgeGroup[] {
+  return list(value, path, 1, AGE_GROUPS.length).map((group) =>
     choice(group, path, AGE_GROUPS),
   );
 }
@@ -533,8 +534,9 @@ export function readFigureFile(json: unknown): FigureFile {
   const art = artReader({ frame, actions, sheets });
   const bodies = table(file.bodies, 'bodies', MAXIMUM_LOOKS, (entry, path) => {
     const body = fields(entry, path, ['build', 'age_group', 'playable', 'areas', 'wears', 'art']);
-    const ageGroup = choice(body.age_group ?? 'adult', `${path}.age_group`, AGE_GROUPS);
-    const playable = body.playable ?? true;
+    // Not for `null`, which may come from a mistake: that must not make an adult.
+    const { age_group: group = 'adult', playable = true } = body;
+    const ageGroup = choice(group, `${path}.age_group`, AGE_GROUPS);
     if (typeof playable !== 'boolean') {
       refuse(`${path}.playable`, 'must be true or false');
     }
@@ -592,10 +594,9 @@ export function readFigureFile(json: unknown): FigureFile {
     }
   }
   const parts = new Map<string, FigurePartFile>();
-  table(file.parts ?? {}, 'parts', MAXIMUM_FILES, (entry, path) => {
+  const partFiles = table(file.parts ?? {}, 'parts', MAXIMUM_FILES, (entry, path) => {
     const part = fields(entry, path, ['file', 'shapes']);
     const listed = {
-      label: path.slice('parts.'.length),
       file: address(part.file, `${path}.file`),
       shapes: table(part.shapes, `${path}.shapes`, MAXIMUM_LOOKS, placeAt),
     };
@@ -605,6 +606,7 @@ export function readFigureFile(json: unknown): FigureFile {
       }
       parts.set(name, listed);
     }
+    return listed;
   });
   if (shapes.size + parts.size > MAXIMUM_LOOKS) {
     refuse('parts', `make more than ${MAXIMUM_LOOKS} shapes with those of the file`);
@@ -617,7 +619,7 @@ export function readFigureFile(json: unknown): FigureFile {
       refuse(`places[${index}].plain`, `names ${plain}, which is no shape of that place`);
     }
   });
-  return { pixels, frame, feet, sheets, actions, rest, places, bodies, shapes, parts };
+  return { pixels, frame, feet, sheets, actions, rest, places, bodies, shapes, parts, partFiles };
 }
 
 /**
@@ -699,13 +701,12 @@ export function checkFigureFile(
   parts: Readonly<Record<string, unknown>> = {},
 ): ReadonlyMap<string, FigureBodyInfo> {
   const read = readFigureFile(file);
-  const listed = new Map([...read.parts.values()].map((part) => [part.label, part]));
   for (const label of Object.keys(parts)) {
-    if (!listed.has(label)) {
+    if (!read.partFiles.has(label)) {
       refuse(`parts.${label}`, 'is not listed in the figure file');
     }
   }
-  for (const [label, part] of listed) {
+  for (const [label, part] of read.partFiles) {
     if (!Object.hasOwn(parts, label)) {
       refuse(`parts.${label}`, 'is not given');
     }
