@@ -3536,3 +3536,88 @@ fn quads_kept_around_their_objects_are_those_of_a_fresh_view() {
     whole.set(false);
     assert!(found.get() - before > 10_000, "{}", found.get() - before);
 }
+
+/// What is too short for the last floor over it forgets that floor as well.
+#[test]
+fn what_was_too_short_for_the_last_floor_forgets_it() {
+    let low = |id: u32| WorldObject {
+        semantic_id: SemanticId(id),
+        level: 0,
+        ..art(20, 10)
+    };
+    let mut view = view(vec![floor(1, [2, 2]), low(2), low(3), low(4)]);
+    let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+    world.frame(all_of(&view), view.camera, 0).unwrap();
+    for gone in [1, 3] {
+        view.objects.retain(|object| object.semantic_id.0 != gone);
+        view.revision = world.view().revision + 1;
+        let mut update = WorldUpdate::default();
+        update.remove(SemanticId(gone));
+        assert!(frame_like_new(
+            &mut world,
+            &view,
+            update,
+            &format!("{gone}")
+        ));
+    }
+}
+
+/// Whichever tile of a surface has ground, art below it draws once.
+#[test]
+fn one_tile_of_a_surface_is_enough_wherever_it_is() {
+    let twice = WorldObject {
+        level: 0,
+        double_draw: true,
+        ..art(20, 40)
+    };
+    let mut view = view(vec![twice]);
+    view.levels.clear();
+    for (heights, count) in [([None; 2], 2), ([Some(30), None], 1), ([None, Some(30)], 1)] {
+        let deck = Arc::new(field([20, 20], 2, 1, &heights));
+        view.surfaces.insert((0, 1), deck);
+        assert_eq!(quads(&view).len(), count, "{heights:?}");
+    }
+}
+
+/// Wide ground is left to a new order, which finds the holes under it.
+#[test]
+fn wide_ground_over_a_hole_is_refused_like_in_a_new_world() {
+    let ground = |id: u32, side: u16| WorldObject {
+        level: 0,
+        footprint: [side, 16],
+        ..floor(id, [0, 0])
+    };
+    let mut start = view((1..5).map(|id| ground(id, 1)).collect());
+    start.camera.projection = Projection::TopDown { tile_size: 4 };
+    let mut heights = vec![Some(0); 32 * 16];
+    heights[15] = None;
+    start.heights = field([0, 0], 32, 16, &heights);
+    for side in [16, 17] {
+        let mut world = RetainedWorld::new(start.camera, SceneLimits::default());
+        world.frame(all_of(&start), start.camera, 0).unwrap();
+        let mut view = world.view();
+        view.revision += 1;
+        view.objects[1] = ground(2, side);
+        let mut update = WorldUpdate::default();
+        update.put(ground(2, side));
+        assert!(!frame_like_new(
+            &mut world,
+            &view,
+            update,
+            &side.to_string()
+        ));
+    }
+}
+
+/// Art on as many tiles as there may be along a side is cut like any other.
+#[test]
+fn the_widest_art_under_a_floor_is_cut() {
+    for side in [0, 1] {
+        let mut wide = art(20, 90);
+        wide.level = 0;
+        wide.footprint[side] = u16::MAX;
+        wide.tile[side] -= i64::from(u16::MAX) - 1;
+        let view = view(vec![floor(1, [2, 2]), wide]);
+        assert_ne!(quads(&view), uncut(&view), "{side}");
+    }
+}

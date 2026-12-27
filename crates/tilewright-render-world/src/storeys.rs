@@ -89,8 +89,8 @@ impl Cut {
     pub fn floors(&self) -> BTreeSet<(usize, u16, u32)> {
         let sides = self.sides.iter().enumerate();
         let floors = sides.flat_map(|(side, tiles)| {
-            let tiles = (0..).zip(tiles);
-            tiles.flat_map(move |(slot, floors)| {
+            // In this order no number after the last is asked for: it may not fit.
+            tiles.iter().zip(0..).flat_map(move |(floors, slot)| {
                 // Both sides start with the front tile.
                 let side = if slot == 0 { 0 } else { side };
                 floors.iter().map(move |floor| (side, slot, floor.object))
@@ -765,10 +765,11 @@ impl Projector {
         let last_pixels = sides.into_iter().flat_map(|sides| {
             let sides = sides.into_iter().enumerate();
             sides.flat_map(|(side, edges)| {
-                let edges = (0..).zip(edges);
+                // As in `Cut::floors`, whose numbers these are.
+                let edges = edges.iter().zip(0..);
                 // Both sides start with the front tile.
-                let edges = edges.filter(move |(slot, _)| side == 0 || *slot > 0);
-                edges.filter_map(move |(slot, edge)| {
+                let edges = edges.filter(move |(_, slot)| side == 0 || *slot > 0);
+                edges.filter_map(move |(edge, slot)| {
                     let (floor, _) = (*edge)?;
                     Some(Part::LastPixels(side, slot, floor))
                 })
