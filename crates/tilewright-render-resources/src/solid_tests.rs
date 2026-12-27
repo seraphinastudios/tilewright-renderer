@@ -1,0 +1,356 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+use crate::solid::{sine_cosine, turned};
+use crate::{MIDDLE_DEPTH, Rgba8Image, SolidCorner, SolidPicture, SolidTriangle, SolidView, Spot};
+use sha2::{Digest, Sha256};
+use tilewright_scene::{SolidCamera, SolidReading};
+
+const TILE: i64 = 65_536;
+
+/// The view of an isometric world: 24 times the square root of 2 pixels for a tile side.
+const ISOMETRIC: SolidCamera = SolidCamera {
+    middle: [0; 3],
+    turn: 57_344,
+    tilt: 3_000,
+    scale: 142_359_398,
+};
+
+#[test]
+#[allow(clippy::cast_precision_loss)]
+fn sines_are_right_and_the_same_everywhere() {
+    let mut all = Sha256::new();
+    for turn in 0..=u16::MAX {
+        let ways = turned(turn);
+        let angle = f64::from(turn) / 65_536.0 * std::f64::consts::TAU;
+        for (way, exact) in ways.into_iter().zip([angle.sin(), angle.cos()]) {
+            let off = way as f64 / f64::from(1 << 30) - exact;
+            assert!(off.abs() < 1e-9, "{turn}: {off}");
+            all.update(way.to_le_bytes());
+        }
+    }
+    let digest = all.finalize();
+    let first = u64::from_be_bytes(*digest.first_chunk().unwrap());
+    assert_eq!(first, 0x0e0d_3c63_7b98_e49e);
+    let one = 1 << 30;
+    assert_eq!(
+        [0, 16_384, 32_768, 49_152].map(turned),
+        [[0, one], [one, 0], [0, -one], [-one, 0]]
+    );
+    // 30 degrees: exactly a half.
+    assert_eq!(sine_cosine(73_728_000 / 12)[0], one / 2);
+}
+
+#[test]
+fn an_isometric_tile_is_twice_as_wide_as_high() {
+    let view = SolidView::new(&ISOMETRIC, 101, 60);
+    let at = |x, y, z| view.project([x * TILE, y * TILE, z * TILE]);
+    let middle = at(0, 0, 0);
+    let pixels = |x: i64, y: i64| (50 * 256 + x * 256, 30 * 256 + y * 256);
+    assert_eq!(
+        ((middle.x, middle.y), middle.depth),
+        (pixels(0, 0), MIDDLE_DEPTH * 256)
+    );
+    for (x, z) in [(1, 0), (0, 1), (-3, 5), (90, -70), (900, 850)] {
+        let corner = at(x, 0, z);
+        assert_eq!(
+            (corner.x, corner.y),
+            pixels(24 * (x - z), 12 * (x + z)),
+            "{x} {z}"
+        );
+    }
+    // To the south-east is nearer, and so is up.
+    assert!(at(1, 0, 1).depth > middle.depth && at(0, 1, 0).depth > middle.depth);
+    assert_eq!(at(1, 0, -1).depth, middle.depth);
+    // Straight down, one tile side up is one tile side nearer.
+    let down = SolidView::new(
+        &SolidCamera {
+            tilt: 9_000,
+            ..ISOMETRIC
+        },
+        8,
+        8,
+    );
+    let near = down.project([0, TILE, 0]);
+    assert_eq!((near.x, near.y), (4 * 256, 4 * 256));
+    assert_eq!(near.depth, (MIDDLE_DEPTH + 16_384) * 256);
+}
+
+#[test]
+fn turns_go_clockwise() {
+    let north = SolidCamera {
+        turn: 0,
+        ..ISOMETRIC
+    };
+    let ways = |turn| {
+        let view = SolidView::new(&SolidCamera { turn, ..north }, 0, 0);
+        // Where east shows, and where north does.
+        [[TILE, 0, 0], [0, 0, -TILE]].map(|place| {
+            let corner = view.project(place);
+            (corner.x.signum(), corner.y.signum())
+        })
+    };
+    assert_eq!(ways(0), [(1, 0), (0, -1)]);
+    // Looking east, east is ahead and north to the left.
+    assert_eq!(ways(16_384), [(0, -1), (-1, 0)]);
+    assert_eq!(ways(32_768), [(-1, 0), (0, 1)]);
+}
+
+#[test]
+fn a_moving_camera_keeps_every_pixel() {
+    let places = [[TILE / 3, 700, 5_000], [-90_000, TILE, 123_456]];
+    let view = |x: i32| {
+        let camera = SolidCamera {
+            middle: [x, 0, 77],
+            turn: 12_345,
+            ..ISOMETRIC
+        };
+        let view = SolidView::new(&camera, 64, 64);
+        places.map(|place| view.project(place))
+    };
+    let first = view(0);
+    for x in 1..600 {
+        let [one, other] = view(x);
+        let way = |to: SolidCorner, from: SolidCorner| {
+            [to.x - from.x, to.y - from.y, to.depth - from.depth]
+        };
+        // Whole pixels and whole steps of depth.
+        let moved = way(one, first[0]);
+        assert_eq!(moved, moved.map(|by| by / 256 * 256), "{x}");
+        assert_eq!(way(other, first[1]), moved);
+    }
+}
+
+fn corner(x: i64, y: i64, depth: i64) -> SolidCorner {
+    SolidCorner {
+        x,
+        y,
+        depth: (MIDDLE_DEPTH + depth) * 256,
+    }
+}
+
+#[test]
+fn neighbours_share_no_pixel_and_leave_none_out() {
+    // A fan around a point that is a pixel's middle, with corners on others.
+    let middle = corner(8 * 256 + 128, 8 * 256 + 128, 0);
+    let around = [
+        (128, 128),
+        (2_000, 40),
+        (4_224, 128),
+        (4_100, 2_176),
+        (4_224, 4_224),
+        (2_176, 4_224),
+        (128, 4_000),
+        (30, 2_176),
+    ]
+    .map(|(x, y)| corner(x, y, 0));
+    let mut hits = [0_u8; 256];
+    for (at, from) in around.into_iter().enumerate() {
+        let to = around[(at + 1) % around.len()];
+        for corners in [[middle, from, to], [to, middle, from]] {
+            let triangle = SolidTriangle::new(corners).unwrap();
+            assert!(!triangle.front());
+            triangle.for_each_pixel(16, 16, |pixel| {
+                hits[(pixel.y * 16 + pixel.x) as usize] += 1;
+                assert!((pixel.weights.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+            });
+        }
+    }
+    // Twice, as each triangle came twice.
+    for y in 1..15 {
+        for x in 1..15 {
+            assert_eq!(hits[y * 16 + x], 2, "{x} {y}");
+        }
+    }
+    assert!(SolidTriangle::new([middle; 3]).is_none());
+    assert!(SolidTriangle::new([middle, around[0], corner(1 << 30, 0, 0)]).is_none());
+    // One whose corners are a million pixels away covers all of the picture.
+    let far = 1 << 28;
+    let corners = [(-far, -far), (far, -far), (0, far)].map(|(x, y)| corner(x, y, 0));
+    let mut covered = 0;
+    let triangle = SolidTriangle::new(corners).unwrap();
+    triangle.for_each_pixel(16, 16, |_| covered += 1);
+    assert_eq!(covered, 256);
+}
+
+#[test]
+#[allow(clippy::float_cmp)]
+fn depth_and_weights_follow_the_corners() {
+    // In a plane: 2 steps nearer a pixel to the right, 3 further away a pixel down.
+    let plane = |x: i64, y: i64| corner(x * 256 + 128, y * 256 + 128, 2 * x - 3 * y);
+    let corners = [plane(0, 9), plane(9, 9), plane(0, 0)];
+    let triangle = SolidTriangle::new(corners).unwrap();
+    assert!(triangle.front());
+    let mut seen = 0;
+    triangle.for_each_pixel(16, 16, |pixel| {
+        seen += 1;
+        let (x, y) = (i64::from(pixel.x), i64::from(pixel.y));
+        assert_eq!(i64::from(pixel.depth), MIDDLE_DEPTH + 2 * x - 3 * y);
+        let across = pixel.weights[1] * 9.0;
+        assert!((across - f64::from(pixel.x)).abs() < 1e-9);
+    });
+    assert!(seen > 30);
+    assert_eq!(triangle.slope([-27.0, -9.0, 0.0]), [2.0, -3.0]);
+    // Too near and too far away.
+    for off in [-MIDDLE_DEPTH, MIDDLE_DEPTH] {
+        let away = corners.map(|corner| SolidCorner {
+            depth: corner.depth + off * 256,
+            ..corner
+        });
+        let triangle = SolidTriangle::new(away).unwrap();
+        triangle.for_each_pixel(16, 16, |pixel| {
+            let depth = i64::from(pixel.depth);
+            assert!(depth > 0 && depth < 2 * MIDDLE_DEPTH, "{depth}");
+        });
+    }
+}
+
+#[test]
+fn the_spot_is_the_ellipse_of_a_pixel() {
+    let near = |one: f64, other: f64| (one - other).abs() < 1e-12;
+    // On ground seen from 30 degrees above, whichever way it is turned.
+    for turn in 0..64 {
+        let [sine, cosine] = turned(turn * 1_024).map(|way| {
+            #[allow(clippy::cast_precision_loss)]
+            let way = way as f64;
+            way / f64::from(1 << 30)
+        });
+        let spot = Spot::new([cosine, sine], [-2.0 * sine, 2.0 * cosine]);
+        assert!((spot.length - 2.0).abs() < 1e-8 && (spot.width - 1.0).abs() < 1e-8);
+        let [x, y] = spot.long;
+        assert!((x * cosine + y * sine).abs() < 1e-7, "{turn}");
+    }
+    let round = Spot::new([0.0, 3.0], [3.0, 0.0]);
+    assert!(near(round.length, 3.0) && near(round.width, 3.0));
+    let line = Spot::new([1.0, 1.0], [1.0, 1.0]);
+    assert!(near(line.width, 0.0) && near(line.length, 2.0));
+    let nothing = Spot::new([0.0; 2], [0.0; 2]);
+    assert_eq!((nothing.length, nothing.width), (0.0, 0.0));
+}
+
+fn picture(width: u32, height: u32, texels: &[[u8; 4]]) -> Rgba8Image {
+    Rgba8Image {
+        width,
+        height,
+        pixels: texels.concat(),
+    }
+}
+
+fn round(texel: [f64; 4]) -> [i64; 4] {
+    #[allow(clippy::cast_possible_truncation)]
+    texel.map(|value| value.round() as i64)
+}
+
+const CRISP: SolidReading = SolidReading {
+    calm: 0,
+    softness: 0,
+};
+const CALM: SolidReading = SolidReading {
+    calm: 256,
+    softness: 0,
+};
+
+/// A spot as long and wide as this many texels.
+fn even(texels: f64) -> Spot {
+    Spot::new([texels, 0.0], [0.0, texels])
+}
+
+#[test]
+fn crisp_pixels_show_one_texel_of_the_nearest_size() {
+    let texels: Vec<_> = (0..16_u8).map(|at| [at * 10, 0, 0, 255]).collect();
+    let image = picture(4, 4, &texels);
+    let repeats = SolidPicture::new(&image, false, true);
+    let ends = SolidPicture::new(&image, false, false);
+    assert_eq!(repeats.bytes(), (16 + 4 + 1) * 4);
+    let red = |picture: &SolidPicture, at, texels| round(picture.read(at, &even(texels), CRISP))[0];
+    assert_eq!(red(&repeats, [0.3, 0.8], 1.0), 130);
+    assert_eq!(red(&repeats, [1.3, -0.2], 1.0), 130);
+    assert_eq!(red(&ends, [1.3, -0.2], 1.0), 30);
+    // The mean of 0, 10, 40 and 50, from about halfway between two sizes on.
+    assert_eq!(red(&repeats, [0.3, 0.3], 1.44), 50);
+    assert_eq!(red(&repeats, [0.3, 0.3], 1.46), 25);
+    assert_eq!(red(&repeats, [0.3, 0.3], 1_000.0), 75);
+    // A place on the border of two texels shows the second one, however it was
+    // rounded, and the last place of a picture its last texel.
+    for border in [0.5_f64, 0.5_f64.next_down()] {
+        assert_eq!(red(&ends, [border, 0.0], 1.0), 20);
+        assert_eq!(red(&ends, [0.0, border], 1.0), 80);
+    }
+    assert_eq!(red(&repeats, [65_535.0 / 65_536.0, 0.0], 1.0), 30);
+}
+
+#[test]
+fn a_picture_one_texel_wide_gets_smaller_too() {
+    let rows = [0, 100, 200, 240].map(|red| [red, 0, 0, 255]);
+    for (width, height) in [(1, 4), (4, 1)] {
+        let picture = SolidPicture::new(&picture(width, height, &rows), false, false);
+        assert_eq!(picture.bytes(), (4 + 2 + 1) * 4);
+        let red = |at: f64, texels| round(picture.read([at; 2], &even(texels), CRISP))[0];
+        assert_eq!(
+            [red(0.2, 2.0), red(0.8, 2.0), red(0.2, 4.0)],
+            [50, 220, 135]
+        );
+    }
+}
+
+#[test]
+fn calm_pixels_show_the_mean_of_their_spot() {
+    // Columns of black and white.
+    let texels: Vec<_> = (0..64_u8).map(|at| [at % 2 * 255, 80, 0, 255]).collect();
+    let picture = SolidPicture::new(&picture(8, 8, &texels), false, true);
+    let read = |x: f64, spot: &Spot, reading| round(picture.read([x, 0.5], spot, reading));
+    // A soft sample in the middle of a texel is that texel.
+    let point = Spot::new([0.0; 2], [0.0; 2]);
+    assert_eq!(read(0.1875, &point, CALM), [255, 80, 0, 255]);
+    assert_eq!(read(0.125, &point, CALM), [128, 80, 0, 255]);
+    // Over four columns they even out, also where the spot is only that long
+    // and not wide.
+    for x in 0..16 {
+        let x = f64::from(x) / 64.0;
+        let across = Spot::new([4.0, 0.0], [0.0, 0.5]);
+        assert_eq!(read(x, &across, CALM), [128, 80, 0, 255]);
+    }
+    // Along the columns nothing evens out.
+    let along = Spot::new([0.5, 0.0], [0.0, 4.0]);
+    assert_eq!(read(0.1875, &along, CALM), [255, 80, 0, 255]);
+    // One size smaller does, and halfway to calm is halfway between the two.
+    let softer = SolidReading {
+        calm: 256,
+        softness: 256,
+    };
+    assert_eq!(read(0.1875, &along, softer), [128, 80, 0, 255]);
+    // Two sizes smaller, four texels are one, so that the white ones reach here.
+    let halves: Vec<_> = (0..64_u8).map(|at| [at % 8 / 4 * 255, 0, 0, 255]).collect();
+    let halves = SolidPicture::new(&self::picture(8, 8, &halves), false, false);
+    let shown = |softness| {
+        let reading = SolidReading {
+            calm: 256,
+            softness,
+        };
+        round(halves.read([0.375, 0.5], &point, reading))[0]
+    };
+    assert_eq!([shown(0), shown(256), shown(512)], [0, 0, 64]);
+    let between = SolidReading {
+        calm: 128,
+        softness: 256,
+    };
+    let crisp = Spot::new([1.0, 0.0], [0.0, 1.0]);
+    assert_eq!(read(0.1875, &crisp, between), [192, 80, 0, 255]);
+}
+
+#[test]
+fn holes_give_no_colour() {
+    let green = [0, 255, 0, 0];
+    let image = picture(2, 2, &[[200, 0, 0, 255], green, green, green]);
+    let read = |cut_out, reading, texels| {
+        let picture = SolidPicture::new(&image, cut_out, true);
+        round(picture.read([0.25, 0.25], &even(texels), reading))
+    };
+    assert_eq!(read(true, CRISP, 2.0), [200, 0, 0, 64]);
+    assert_eq!(read(true, CALM, 2.0), [200, 0, 0, 64]);
+    // Without holes the alpha does not count.
+    assert_eq!(read(false, CRISP, 2.0), [50, 191, 0, 255]);
+    let clear = picture(1, 1, &[green]);
+    let clear = SolidPicture::new(&clear, true, false).read([0.5; 2], &even(1.0), CALM);
+    assert_eq!(round(clear), [0; 4]);
+}

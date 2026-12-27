@@ -107,8 +107,18 @@ mod test_hooks {
     #[wasm_bindgen(js_name = modelProbeForTest)]
     #[must_use]
     pub fn model_probe_for_test() -> String {
-        tilewright_render_testkit::model_probe_digest()
-            .0
+        hexadecimal(&tilewright_render_testkit::model_probe_digest().0)
+    }
+
+    /// The same for the pictures of a solid world on the CPU reference.
+    #[wasm_bindgen(js_name = solidProbeForTest)]
+    #[must_use]
+    pub fn solid_probe_for_test() -> String {
+        hexadecimal(&tilewright_render_testkit::solid_probe_digest().0)
+    }
+
+    fn hexadecimal(bytes: &[u8]) -> String {
+        bytes
             .iter()
             .flat_map(|byte| [byte >> 4, byte & 15])
             .filter_map(|digit| char::from_digit(u32::from(digit), 16))

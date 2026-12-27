@@ -33,14 +33,6 @@ const fn key(texture: &ParticleTexture) -> Key {
     )
 }
 
-/// The textures that a scene's runs name.
-pub(crate) fn run_textures(scene: &SceneBundle) -> impl Iterator<Item = Key> {
-    scene
-        .particle_runs()
-        .iter()
-        .filter_map(|run| run.texture.as_ref().map(key))
-}
-
 /// Loads the runs' textures and checks their art, run after run.
 pub(crate) fn prepare<'a>(
     scene: &'a SceneBundle,

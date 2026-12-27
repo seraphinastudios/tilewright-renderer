@@ -24,9 +24,11 @@
 - Preserve deterministic ordered scenes across neighboring tiles/depths,
   including tall/multipart objects, structural geometry, transparency,
   lighting, effects, overlays, clipping, and pixel-art sampling.
-- Color snapshots may use measured backend tolerances. Semantic identity,
-  painter/depth, coverage, and visibility masks are exact and own picking,
-  selection, disclosure, and robust cross-backend tests.
+- Color snapshots may use measured backend tolerances. In painted scenes,
+  semantic identity, painter/depth, coverage, and visibility masks are exact and
+  own picking, selection, disclosure, and robust cross-backend tests. In solid
+  scenes the CPU reference is exact and owns them, and a GPU's own planes are
+  compared with it within limits that are written down.
 - Resource providers accept immutable IDs/digests/revisions, declared limits,
   and bounded asynchronous bytes. They never grant ambient filesystem/network
   access. Keep CPU, staging, and GPU caches separately budgeted and precisely

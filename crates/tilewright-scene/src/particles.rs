@@ -147,7 +147,7 @@ impl Particle {
             }
     }
 
-    fn raster_samples(&self, viewport: Viewport) -> u64 {
+    pub(crate) fn raster_samples(&self, viewport: Viewport) -> u64 {
         let [from, to] = self.pixel_bounds(viewport.width, viewport.height);
         u64::from(to[0] - from[0]) * u64::from(to[1] - from[1])
     }
@@ -190,9 +190,9 @@ impl SceneBundle {
     ///
     /// # Errors
     /// Returns [`Error::InvalidValue`] for a particle or run outside its
-    /// range, and [`Error::LimitExceeded`] for more than
-    /// [`MAXIMUM_SCENE_PARTICLES`] or for more samples or textures than a
-    /// scene may have.
+    /// range or a particle in a scene with a solid world, and
+    /// [`Error::LimitExceeded`] for more than [`MAXIMUM_SCENE_PARTICLES`] or
+    /// for more samples or textures than a scene may have.
     pub fn with_particles(
         self,
         particles: Vec<Particle>,
@@ -201,6 +201,9 @@ impl SceneBundle {
     ) -> Result<Self, Error> {
         if particles.len() > MAXIMUM_SCENE_PARTICLES {
             return Err(Error::LimitExceeded);
+        }
+        if !particles.is_empty() && self.solid().is_some() {
+            return Err(Error::InvalidValue);
         }
         let mut samples = self.raster_samples;
         let mut left = particles.as_slice();
@@ -263,7 +266,7 @@ impl SceneBundle {
 }
 
 impl ParticleTexture {
-    const fn identity(&self) -> TextureIdentity {
+    pub(crate) const fn identity(&self) -> TextureIdentity {
         (
             self.resource_id,
             self.resource_revision,
