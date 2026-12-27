@@ -9,6 +9,7 @@
 //! top-down), terrain stretching, draw order, animation frame selection and
 //! object effects, and produces textured quads for any renderer backend.
 
+mod differences;
 mod effects;
 mod effects_placed;
 mod effects_way;
@@ -1205,11 +1206,18 @@ struct Order {
     after: Vec<Option<u16>>,
     /// See [`widest_ground`].
     ground_reach: Option<f64>,
-    /// How many whole quads the view takes at most.
-    quads: usize,
+    /// Per object, how many whole quads it takes at most.
+    quads: Vec<usize>,
     /// Every texture that a frame may show. A repaired order may hold some that
     /// no longer do.
     textures: HashSet<TextureKey>,
+}
+
+impl Order {
+    /// How many whole quads the view takes at most.
+    fn whole_quads(&self) -> usize {
+        self.quads.iter().copied().fold(0, usize::saturating_add)
+    }
 }
 
 type TextureKey = (
@@ -1238,10 +1246,7 @@ fn draw_order(
     let projector = Projector::new(view, limits);
     let floors = projector.floors(view, objects)?;
     let [cuts, short] = projector.cuts(view, objects, &floors, limits.maximum_quads)?;
-    let strips: AllStrips = (0_u32..)
-        .zip(objects)
-        .filter_map(|(index, object)| Some((index, projector.strips_of(view, object)?)))
-        .collect();
+    let strips = projector.all_strips(view, objects);
     let (quads, textures) = check_emission(view, objects, &projector, limits)?;
     let ground_reach = widest_ground(objects);
     let cut_at = large::places(objects.len(), &cuts, |cut| cut.object);
@@ -1336,7 +1341,7 @@ fn emit_scene(
     if let Some(kept) = check {
         // So are the pieces of cut art, on top of every whole quad.
         let charge = projector.charges(view, objects, cuts, &edges, strips, kept)?;
-        let quads = order.quads.saturating_add(charge.quads);
+        let quads = order.whole_quads().saturating_add(charge.quads);
         raster_samples = charge.samples;
         if raster_samples > limits.maximum_raster_samples || quads > limits.maximum_quads {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
@@ -1653,11 +1658,11 @@ fn shown_through(quad: &Quad, strength: f32, line: Option<(LinePlace, f32)>, dra
 /// Every quad each draw will emit, but for the pieces of cut art, counted
 /// before culling from the view's own geometry, so that the budget does not
 /// depend on the camera.
-fn whole_quads(view: &WorldView, objects: &[&WorldObject], projector: &Projector) -> usize {
-    objects.iter().fold(0_usize, |total, object| {
-        let quads = projector.quads_per_draw(view, object) * projector.draws(object);
-        total.saturating_add(quads)
-    })
+fn whole_quads(view: &WorldView, objects: &[&WorldObject], projector: &Projector) -> Vec<usize> {
+    let quads = objects
+        .iter()
+        .map(|object| projector.quads_per_draw(view, object) * projector.draws(object));
+    quads.collect()
 }
 
 /// More objects have a hidden line than a scene has room for.
@@ -1678,9 +1683,10 @@ fn check_emission(
     objects: &[&WorldObject],
     projector: &Projector,
     limits: SceneLimits,
-) -> Result<(usize, HashSet<TextureKey>), Error> {
+) -> Result<(Vec<usize>, HashSet<TextureKey>), Error> {
     let quads = whole_quads(view, objects, projector);
-    if quads > limits.maximum_quads {
+    let all = quads.iter().copied().fold(0, usize::saturating_add);
+    if all > limits.maximum_quads {
         return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
     }
     if !lines_fit(objects) {

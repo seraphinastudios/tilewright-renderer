@@ -165,6 +165,14 @@ pub(crate) fn halves(part: Part, counts: [u16; 2]) -> [f64; 2] {
 }
 
 impl Projector {
+    /// The strips of all objects that fall into some.
+    pub(crate) fn all_strips(&self, view: &WorldView, objects: &[&WorldObject]) -> AllStrips {
+        (0_u32..)
+            .zip(objects)
+            .filter_map(|(index, object)| Some((index, self.strips_of(view, object)?)))
+            .collect()
+    }
+
     /// The strips of standing art over several tiles, or `None` if it draws at
     /// one place: because it covers one tile, is no wider than its front one
     /// or would fall into more pieces than there are part numbers for.

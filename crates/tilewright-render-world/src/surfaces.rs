@@ -74,10 +74,15 @@ pub(crate) fn fields(view: &WorldView) -> impl Iterator<Item = (SurfaceKey, &Hei
         })
 }
 
+/// Whether a further surface lies anywhere: one of holes only does not.
+pub(crate) fn lies(heights: &HeightField) -> bool {
+    heights.heights.iter().any(Option::is_some)
+}
+
 /// The further surfaces that lie anywhere, in ascending order.
 pub(crate) fn laid(view: &WorldView) -> Vec<SurfaceKey> {
     let laid = view.surfaces.iter();
-    laid.filter(|(_, heights)| heights.heights.iter().any(Option::is_some))
+    laid.filter(|(_, heights)| lies(heights))
         .map(|(key, _)| *key)
         .collect()
 }
