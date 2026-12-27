@@ -2189,7 +2189,7 @@ impl Projector {
     ) -> ([[f64; 2]; 4], [[f32; 2]; 4]) {
         let lifted = |point: [f64; 2]| self.screen([point[0], point[1] - rise]);
         let (start, end) = (lifted(top_left), lifted(bottom_right));
-        let whole = self.zoom.fract() == 0.0 && tie == 0.0;
+        let whole = self.zoom.fract() == 0.0;
         let axis = |index: usize| {
             let shift = self.ground_shift(index, top_left[index], rise) - tie;
             let margin = if whole { 0.0 } else { GROUND_UV_MARGIN };
@@ -2200,7 +2200,7 @@ impl Projector {
             // half a pixel inside its edges. Art under a pixel across covers
             // at most one pixel centre. Use that centre's actual coordinate
             // at both edges to preserve its texel without unbounded UVs.
-            let uvs = if whole {
+            let uvs = if whole && tie == 0.0 {
                 [0.0, 1.0]
             } else if extent < 1.0 {
                 let sample = if edges[0] < edges[1] {

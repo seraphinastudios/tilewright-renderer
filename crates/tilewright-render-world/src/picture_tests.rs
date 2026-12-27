@@ -473,6 +473,21 @@ fn from_above_a_picture_covers_each_footprint() {
 
 #[test]
 fn bad_pictures_are_refused_with_their_number() {
+    // At the end of a wide one, as exactly as elsewhere: 1/16 of a pixel is
+    // 1/24 of a texel here.
+    let wide = GroundPicture::new(texture(7, 4_096, 64), [64, 64]);
+    view.ground_pictures.insert(3, wide);
+    view.objects[1].tile = [0, 0];
+    view.objects[1].footprint = [64, 1];
+    view.camera.projection = Projection::TopDown { tile_size: 32 };
+    view.camera.center = [63.0, 0.5];
+    view.camera.zoom = 3.0;
+    let quad = quads_of(&view, 2)[0];
+    let ends = [quad.uvs[0][0], quad.uvs[1][0]].map(|at| f64::from(at) * 4_096.0);
+    for (made, wanted) in ends.into_iter().zip([1.0 / 24.0, 4_096.0 + 1.0 / 24.0]) {
+        assert!((made - wanted).abs() < 1.0e-3, "{ends:?}");
+    }
+    view.camera.zoom = 1.0;
     let refused = |picture: GroundPicture| {
         // Shown or not.
         let mut view = world(grass(), &[[0, 0]], HeightField::empty());

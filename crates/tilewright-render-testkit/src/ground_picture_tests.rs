@@ -496,9 +496,9 @@ fn smooth_edges_meet_too() {
     let mut dice = Dice(6);
     let bent = bumps(&mut dice, &[0, 0, 1, 2, 5]);
     let level = bumps(&mut dice, &[0]);
-    for heights in [level, bent] {
+    for (projection, heights) in [(ISO, &level), (ISO, &bent), (TOP_DOWN, &level)] {
         let pictures = BTreeMap::from([(0, GroundPicture::new(texture, [48, 24]))]);
-        let mut view = land(ISO, [0, 0], &heights, pictures, |_| 0);
+        let mut view = land(projection, [0, 0], heights, pictures, |_| 0);
         for object in &mut view.objects {
             object.alpha = 0.5;
         }
@@ -671,4 +671,31 @@ fn cliffs_leave_no_gap_beside_the_ground() {
         }
     }
     assert!(cliffs > 1_000, "{cliffs}");
+}
+
+/// At the right edge of a wide picture as well, each pixel shows its texel.
+#[test]
+fn wide_pictures_show_the_right_texels_at_their_edges() {
+    let provider = Arc::new(FakeResourceProvider::default());
+    let picture = numbered(&provider, ISO, 1, [42, 1], 2);
+    assert_eq!(picture.texture.width, 4_032);
+    // In the middle of the view, its edge runs through the tiles at x - y = 84.
+    let origin = [38, -46];
+    for mirrored in [false, true] {
+        let pictures = BTreeMap::from([(
+            0,
+            GroundPicture {
+                mirrored,
+                ..picture
+            },
+        )]);
+        let heights = [0; ((SIDE + 2) * (SIDE + 2)) as usize];
+        let mut view = land(ISO, origin, &heights, pictures, |_| 0);
+        for zoom in [1.0, 2.0, 3.0, 5.0, 8.0] {
+            view.camera.zoom = zoom;
+            let scene = compile(&view, SceneLimits::default()).unwrap();
+            let frame = draw(&scene, &provider, false);
+            assert_eq!(wrong(&view, &frame, 0.0), 0, "zoom {zoom}, {mirrored}");
+        }
+    }
 }

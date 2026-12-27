@@ -5,8 +5,8 @@
 //! tiles.
 
 use crate::{
-    AnimationFrame, Error, FACE_PARTS, GROUND_UV_MARGIN, MESH_STEPS, Projection, Projector, Sight,
-    TextureRef, WorldObject, WorldView, span_of, uneven,
+    AnimationFrame, Error, FACE_PARTS, MESH_STEPS, Projection, Projector, Sight, TextureRef,
+    WorldObject, WorldView, span_of, uneven,
 };
 use std::{cmp::Ordering, fmt};
 use tilewright_scene::{MAXIMUM_SHADE, Quad, SceneLimits, TextureRect};
@@ -243,21 +243,20 @@ impl Place {
     }
 
     /// The texture coordinates of a point of the tile, seen from one half.
+    #[allow(clippy::cast_possible_truncation, clippy::manual_clamp)]
     fn uv(&self, half: usize, [east, south]: [f64; 2], mirrored: bool) -> [f32; 2] {
         let [across, down] = self.back[half];
         let across = (across + east - south) / self.size[0];
         let down = (down + east + south) / self.size[1];
         let at = [if mirrored { 1.0 - across } else { across }, down];
-        inside([0, 1].map(|axis| at[axis] + TIE_OFFSET_TILES / self.size[axis]))
+        [0, 1].map(|axis| {
+            // As far within the picture's edges too, as rounding may carry a
+            // point on one outside, where nothing shows.
+            let tie = TIE_OFFSET_TILES / self.size[axis];
+            // Not `clamp`: see `Projector::raster_estimate`.
+            (at[axis] + tie).max(tie).min(1.0 - tie) as f32
+        })
     }
-}
-
-/// Keeps what rounding does to a point on a picture's edge within the picture,
-/// as nothing shows outside.
-#[allow(clippy::cast_possible_truncation, clippy::manual_clamp)]
-fn inside(uv: [f64; 2]) -> [f32; 2] {
-    // Not `clamp`: see `Projector::raster_estimate`.
-    uv.map(|value| value.max(GROUND_UV_MARGIN).min(1.0 - GROUND_UV_MARGIN) as f32)
 }
 
 /// The value at a point of a tile, from those of its corners.
@@ -536,7 +535,7 @@ impl Projector {
 
 /// The shade of a corner of a picture that is this much `bright`er than the
 /// colour of its quads can be.
-#[allow(clippy::cast_possible_truncation, clippy::manual_clamp)] // As in `inside`.
+#[allow(clippy::cast_possible_truncation, clippy::manual_clamp)] // As in `Place::uv`.
 fn lit(shade: f64, bright: f32) -> f32 {
     (shade as f32 * bright).max(0.0).min(MAXIMUM_SHADE)
 }
