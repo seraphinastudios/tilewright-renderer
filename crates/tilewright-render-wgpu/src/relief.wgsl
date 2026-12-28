@@ -68,7 +68,7 @@ fn map_texel(origin: vec2<f32>, point: vec2<f32>) -> vec2<f32> {
     let at = split(origin + point);
     var texel: vec4<f32>;
     if (at.z >= OWN) {
-        texel = textureLoad(own_map, at.xy, 0, 0);
+        texel = textureLoad(own_map, at.xy, 0);
     } else {
         texel = stored(at);
     }

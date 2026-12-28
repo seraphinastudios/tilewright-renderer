@@ -11,8 +11,8 @@
 @group(1) @binding(3) var block_3: texture_2d_array<f32>;
 @group(1) @binding(4) var block_4: texture_2d_array<f32>;
 // Art and a relief map that lie in none of them.
-@group(1) @binding(5) var own_art: texture_2d_array<f32>;
-@group(1) @binding(6) var own_map: texture_2d_array<f32>;
+@group(1) @binding(5) var own_art: texture_2d<f32>;
+@group(1) @binding(6) var own_map: texture_2d<f32>;
 
 // Must match LAYERS in pictures.rs, and that times the number of blocks.
 const LAYERS: i32 = 4;
@@ -39,7 +39,7 @@ fn stored(at: vec3<i32>) -> vec4<f32> {
 
 fn stored_art(at: vec3<i32>) -> vec4<f32> {
     if (at.z >= OWN) {
-        return textureLoad(own_art, at.xy, 0, 0);
+        return textureLoad(own_art, at.xy, 0);
     }
     return stored(at);
 }

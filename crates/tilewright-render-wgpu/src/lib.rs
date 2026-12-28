@@ -1485,12 +1485,15 @@ impl WgpuRenderer {
             return Ok(0);
         }
         // If they are full, those of frames that show no longer make room, once they
-        // are the most.
+        // take the most.
         let sizes = added
             .iter()
             .map(|(_, frame, _)| [frame.width, frame.height]);
-        let held = self.textures.values().map(|cached| cached.rows.len());
-        if !self.pictures.has_room_for_rows(sizes) && held.sum::<usize>() > rows.len() * 2 {
+        let held = self.textures.values().map(|cached| cached.bytes()[1]);
+        let needed = rows
+            .iter()
+            .map(|(_, frame)| u64::from(frame.width) * u64::from(frame.height));
+        if !self.pictures.has_room_for_rows(sizes) && held.sum::<u64>() > needed.sum::<u64>() * 2 {
             for cached in self.textures.values_mut() {
                 self.texture_bytes -= cached.bytes()[1];
                 cached.rows.clear();

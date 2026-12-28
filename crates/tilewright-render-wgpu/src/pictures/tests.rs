@@ -1,12 +1,15 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-use super::{ART, LAYERS, Place, SIDE, Sheets, Shelves};
-use crate::{WgpuRenderer, tests::open_renderer};
-use std::collections::HashMap;
+use super::{ART, LAYERS, Layer, Place, SIDE, Sheets, Shelf, Shelves};
+use crate::{TextureCacheEntry, WgpuRenderer, tests::open_renderer};
+use std::{collections::HashMap, sync::Arc};
 use tilewright_render_api::{RenderRequest, Renderer};
-use tilewright_render_testkit::{offscreen_target, relief_provider, relief_scene};
-use tilewright_scene::{Digest256, ResourceId};
+use tilewright_render_testkit::{
+    FakeResourceProvider, cover_frames_scene, cover_provider, offscreen_target, relief_provider,
+    relief_scene,
+};
+use tilewright_scene::{Digest256, ResourceId, SceneBundle, TextureRect};
 
 /// Numbers that look like chance and are the same every time.
 struct Chance(u32);
@@ -142,8 +145,8 @@ fn the_shader_can_read_every_place() {
     assert_eq!((f64::from(x), f64::from(y)), (16_777_215.0, 65_535.0));
 }
 
-fn card() -> Option<WgpuRenderer> {
-    let made = open_renderer(offscreen_target(16, 16));
+fn card(width: u32, height: u32) -> Option<WgpuRenderer> {
+    let made = open_renderer(offscreen_target(width, height));
     if made.is_err() {
         eprintln!("skipping GPU pictures test: no supported adapter");
     }
@@ -186,7 +189,7 @@ fn read(card: &WgpuRenderer, sheets: &Sheets, place: Place, [width, height]: [u3
 /// Pictures come, others go, and all that are there stay as they are.
 #[test]
 fn pictures_stay_as_they_are_while_others_come_and_go() {
-    let Some(card) = card() else { return };
+    let Some(card) = card(16, 16) else { return };
     let (device, queue) = (&card.device, &card.queue);
     let format = wgpu::TextureFormat::R8Uint;
     let mut sheets = Sheets::new(device, "Tilewright test", format, ART, 1);
@@ -237,24 +240,144 @@ fn pictures_stay_as_they_are_while_others_come_and_go() {
     assert!(own > 3, "{own} on their own");
 }
 
+fn draw(card: &mut WgpuRenderer, scene: &SceneBundle, from: &Arc<FakeResourceProvider>) -> Vec<u8> {
+    let resources = from.clone();
+    card.render(RenderRequest { scene, resources })
+        .unwrap()
+        .rgba8
+}
+
+/// Forgets all, and leaves room on one layer only, or on none.
+fn only(shelves: &mut Shelves, sheet: Option<u32>) {
+    while shelves.open_next() {}
+    shelves.keep(&[]);
+    for layer in &mut shelves.layers {
+        if Some(layer.sheet) != sheet {
+            layer.shelves[0].taken.push([0, layer.side]);
+        }
+    }
+}
+
+fn forget_rows(card: &mut WgpuRenderer) {
+    for cached in card.textures.values_mut() {
+        card.texture_bytes -= cached.bytes()[1];
+        cached.rows.clear();
+    }
+    card.pictures.forget_rows();
+}
+
+/// Art and relief maps, whichever block and layer holds them.
+#[test]
+fn every_layer_shows_what_lies_on_it() {
+    let scene = relief_scene(192, 128).unwrap();
+    let viewport = scene.viewport();
+    let Some(mut card) = card(viewport.width, viewport.height) else {
+        return;
+    };
+    let resources = relief_provider().unwrap();
+    let first = draw(&mut card, &scene, &resources);
+    let mut every = Shelves::new(ART);
+    while every.open_next() {}
+    assert_eq!(every.layers.len(), 16);
+    for Layer { sheet, .. } in every.layers {
+        card.textures.clear();
+        card.texture_bytes = 0;
+        card.pictures.keep(&[]);
+        only(&mut card.pictures.art.shelves, Some(sheet));
+        assert!(draw(&mut card, &scene, &resources) == first, "{sheet}");
+        let mut places = card.textures.values().map(|cached| cached.place);
+        assert!(places.all(|place| place.sheet == sheet && place.own == 0));
+    }
+}
+
+/// Rows on each layer, some of them in textures of their own, and those of frames that
+/// show no longer, which make room.
+#[test]
+fn rows_look_the_same_wherever_they_lie() {
+    let scene = cover_frames_scene([480, 320], 200).unwrap();
+    let Some(mut card) = card(480, 320) else {
+        return;
+    };
+    let resources = cover_provider().unwrap();
+    let first = draw(&mut card, &scene, &resources);
+    let places = |card: &WgpuRenderer| -> Vec<Place> {
+        let rows = card
+            .textures
+            .values()
+            .flat_map(|cached| cached.rows.values());
+        rows.copied().collect()
+    };
+    let rows = places(&card).len();
+    for sheet in 0..LAYERS {
+        forget_rows(&mut card);
+        only(&mut card.pictures.rows.shelves, Some(sheet));
+        assert!(draw(&mut card, &scene, &resources) == first, "{sheet}");
+        assert!(
+            places(&card)
+                .iter()
+                .all(|place| place.sheet == sheet && place.own == 0)
+        );
+    }
+
+    // A shelf has room for a few.
+    let little = |card: &mut WgpuRenderer| {
+        forget_rows(card);
+        only(&mut card.pictures.rows.shelves, None);
+        let shelves = &mut card.pictures.rows.shelves.layers[1].shelves;
+        shelves[0].top = 32;
+        shelves[0].height -= 32;
+        let taken = vec![[0, SIDE - 300]];
+        shelves.insert(
+            0,
+            Shelf {
+                top: 0,
+                height: 32,
+                taken,
+            },
+        );
+    };
+    little(&mut card);
+    assert!(
+        draw(&mut card, &scene, &resources) == first,
+        "another picture"
+    );
+    let own = places(&card).iter().filter(|place| place.own > 0).count();
+    assert!(own > rows / 2 && own < rows, "{own} of {rows}");
+    assert_eq!(card.pictures.rows.own.len(), own);
+
+    // The same, but one that takes more than twice as much is of a frame long gone.
+    little(&mut card);
+    let frame = TextureRect {
+        x: 0,
+        y: 0,
+        width: SIDE,
+        height: SIDE,
+    };
+    let cached = card.textures.values_mut().next().unwrap();
+    cached.rows.insert(frame, Place::default());
+    card.texture_bytes += area([SIDE; 2]);
+    assert!(
+        draw(&mut card, &scene, &resources) == first,
+        "another picture"
+    );
+    assert_eq!(places(&card).len(), rows);
+    assert!(places(&card).iter().all(|place| place.own == 0));
+    assert!(card.pictures.rows.own.is_empty());
+    let bytes = card.textures.values().flat_map(TextureCacheEntry::bytes);
+    assert_eq!(bytes.sum::<u64>(), card.texture_bytes);
+}
+
 /// What no scene needs goes when the blocks are full, and the scene stays the same.
 /// A small one needs no more than the first block.
 #[test]
 fn what_no_scene_needs_makes_room() {
     let scene = relief_scene(192, 128).unwrap();
     let viewport = scene.viewport();
-    let Ok(mut card) = open_renderer(offscreen_target(viewport.width, viewport.height)) else {
-        eprintln!("skipping GPU pictures test: no supported adapter");
+    let Some(mut card) = card(viewport.width, viewport.height) else {
         return;
     };
     let resources = relief_provider().unwrap();
-    let draw = |card: &mut WgpuRenderer| {
-        let request = RenderRequest {
-            scene: &scene,
-            resources: resources.clone(),
-        };
-        card.render(request).unwrap()
-    };
+    let draw = |card: &mut WgpuRenderer| draw(card, &scene, &resources);
     let first = draw(&mut card);
     draw(&mut card);
     assert_eq!(
@@ -274,13 +397,15 @@ fn what_no_scene_needs_makes_room() {
         card.texture_bytes -= entry.image.pixels().len() as u64;
         large.push(entry);
     }
-    while card.pictures.art.shelves.put([1; 2]).is_some() {
-        for size in [SIDE, 1_024, 256, 64, 16, 4] {
-            while card.pictures.art.shelves.put([size; 2]).is_some() {}
+    let shelves = &mut card.pictures.art.shelves;
+    while shelves.open_next() {}
+    for layer in &mut shelves.layers {
+        for shelf in &mut layer.shelves {
+            shelf.taken = vec![[0, layer.side]];
         }
     }
     let next = draw(&mut card);
-    assert_eq!(next.rgba8, first.rgba8);
+    assert!(next == first, "another picture");
     // Nothing would have been gained, so they have textures of their own.
     let own = |card: &WgpuRenderer| names.map(|name| card.textures[&name].place.own);
     assert!(own(&card).iter().all(|own| *own > 0));
@@ -290,7 +415,7 @@ fn what_no_scene_needs_makes_room() {
     let entry = card.textures.remove(&names[0]).unwrap();
     card.textures.insert(unused, entry);
     let next = draw(&mut card);
-    assert_eq!(next.rgba8, first.rgba8);
+    assert!(next == first, "another picture");
     assert!(!card.textures.contains_key(&unused));
     assert!(own(&card)[0] == 0 && own(&card)[1] > 0);
     assert_eq!(card.pictures.art.own.len(), 1);

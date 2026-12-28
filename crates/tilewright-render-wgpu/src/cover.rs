@@ -1285,7 +1285,7 @@ mod tests {
         let Some(mut card) = renderer(&cover_frames_scene([480, 320], 1).unwrap()) else {
             return;
         };
-        // Some fit where the last ones left room, for others it grows.
+        // Some are there already, others come beside them.
         for count in [1, 30, 31, 33, 200, 201, 384] {
             let scene = cover_frames_scene([480, 320], count).unwrap();
             let mut reference = ReferenceRenderer::new(card.target()).unwrap();

@@ -228,8 +228,8 @@ struct Sheets {
     /// Those of pictures on their own, which found no room or are too large.
     own: HashMap<u32, wgpu::Texture>,
     last_own: u32,
-    /// Stands for all that is not there.
-    none: wgpu::Texture,
+    /// They stand for a block and for a picture's own texture that are not there.
+    none: [wgpu::Texture; 2],
 }
 
 impl Sheets {
@@ -248,7 +248,8 @@ impl Sheets {
             blocks: Vec::new(),
             own: HashMap::new(),
             last_own: 0,
-            none: create_texture(device, label, format, extent([1; 2], 2)),
+            none: [2, single]
+                .map(|layers| create_texture(device, label, format, extent([1; 2], layers))),
         }
     }
 
@@ -310,15 +311,21 @@ impl Sheets {
         self.own.retain(|name, _| own.contains(name));
     }
 
-    /// A picture's own texture, or else a block.
-    fn texture(&self, own: u32, block: usize) -> &wgpu::Texture {
-        let block = || self.blocks.get(block);
-        self.own.get(&own).or_else(block).unwrap_or(&self.none)
+    fn block(&self, at: usize) -> &wgpu::Texture {
+        self.blocks.get(at).unwrap_or(&self.none[0])
+    }
+
+    fn own(&self, name: u32) -> &wgpu::Texture {
+        self.own.get(&name).unwrap_or(&self.none[1])
     }
 
     fn at(&self, place: Place) -> wgpu::TexelCopyTextureInfo<'_> {
         wgpu::TexelCopyTextureInfo {
-            texture: self.texture(place.own, (place.sheet / LAYERS) as usize),
+            texture: if place.own > 0 {
+                self.own(place.own)
+            } else {
+                self.block((place.sheet / LAYERS) as usize)
+            },
             mip_level: 0,
             origin: wgpu::Origin3d {
                 x: place.origin[0],
@@ -372,7 +379,7 @@ impl Pictures {
                 } else {
                     wgpu::TextureSampleType::Float { filterable: true }
                 },
-                view_dimension: wgpu::TextureViewDimension::D2Array,
+                view_dimension: dimension_of(binding),
                 multisampled: false,
             },
             count: None,
@@ -381,13 +388,13 @@ impl Pictures {
             label: Some("Tilewright pictures layout"),
             entries: &[0, 1, 2, 3, 4, 5, 6, 7].map(entry),
         });
-        // One layer is no array there.
+        // The shader reads rows from an array, and one layer is none there.
         let single = 1 + u32::from(backend == wgpu::Backend::Gl);
         let art = wgpu::TextureFormat::Rgba8Unorm;
         let rows = wgpu::TextureFormat::R8Uint;
         Self {
             layout,
-            art: Sheets::new(device, "Tilewright pictures", art, ART, single),
+            art: Sheets::new(device, "Tilewright pictures", art, ART, 1),
             rows: Sheets::new(device, "Tilewright cover rows", rows, ROWS, single),
             bindings: HashMap::new(),
         }
@@ -448,28 +455,25 @@ impl Pictures {
     pub fn bind(&mut self, device: &wgpu::Device, own: [u32; 3]) {
         self.bindings.entry(own).or_insert_with(|| {
             let [art, map, rows] = own;
-            let none = ART.len();
-            let block = |at| self.art.texture(0, at);
-            let views = [
-                block(0),
-                block(1),
-                block(2),
-                block(3),
-                block(4),
-                self.art.texture(art, none),
-                self.art.texture(map, none),
-                self.rows.texture(rows, 0),
-            ];
-            let views = views.map(|texture| {
-                texture.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+            let rows = if rows > 0 {
+                self.rows.own(rows)
+            } else {
+                self.rows.block(0)
+            };
+            let blocks = (0..ART.len()).map(|at| self.art.block(at));
+            let textures = blocks.chain([self.art.own(art), self.art.own(map), rows]);
+            let views = (0..).zip(textures).map(|(binding, texture)| {
+                let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(dimension_of(binding)),
                     ..wgpu::TextureViewDescriptor::default()
-                })
+                });
+                (binding, view)
             });
-            let entries: Vec<_> = (0..)
-                .zip(&views)
+            let views: Vec<_> = views.collect();
+            let entries: Vec<_> = views
+                .iter()
                 .map(|(binding, view)| wgpu::BindGroupEntry {
-                    binding,
+                    binding: *binding,
                     resource: wgpu::BindingResource::TextureView(view),
                 })
                 .collect();
@@ -488,14 +492,26 @@ impl Pictures {
     }
 }
 
-fn has_room(shelves: &Shelves, sizes: impl Iterator<Item = [u32; 2]>) -> bool {
-    let mut sizes = sizes
-        .filter(|[width, height]| *width.max(height) <= SIDE)
-        .peekable();
-    sizes.peek().is_none() || {
-        let mut shelves = shelves.clone();
-        sizes.all(|size| shelves.put(size).is_some())
+/// What each binding of the pictures' group is: art and a relief map on their own are
+/// no arrays.
+const fn dimension_of(binding: u32) -> wgpu::TextureViewDimension {
+    match binding {
+        5 | 6 => wgpu::TextureViewDimension::D2,
+        _ => wgpu::TextureViewDimension::D2Array,
     }
+}
+
+fn has_room(shelves: &Shelves, sizes: impl Iterator<Item = [u32; 2]>) -> bool {
+    let mut sizes: Vec<_> = sizes
+        .filter(|[width, height]| *width.max(height) <= SIDE)
+        .collect();
+    if sizes.is_empty() {
+        return true;
+    }
+    // As they are placed.
+    sizes.sort_by_key(|[_, height]| Reverse(*height));
+    let mut shelves = shelves.clone();
+    sizes.into_iter().all(|size| shelves.put(size).is_some())
 }
 
 #[cfg(test)]

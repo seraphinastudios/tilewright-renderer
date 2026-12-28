@@ -952,15 +952,16 @@ textures of its models, which it reads with smaller sizes of them.
   a scene needs more at once than that leaves, such as the first one, does it make blocks
   in the same frame.
 - **Places.** A layer is divided into shelves. A picture goes on the lowest shelf that is
-  high enough and at most twice as high, or takes a new one. Filled from empty, more
-  than three quarters of the texels are in use.
+  high enough and at most twice as high, or takes a new one. With a usual mix of sizes
+  more than three quarters of the texels are in use. Pictures a little wider and higher
+  than half a layer waste the most: of 1,100 × 1,100 texels, one fits on each.
 - **When they are full.** The cache forgets what the scene does not need when it would
   hold more than its 256 MiB or 4,096 textures, as ever. It also does when new art finds
   no room and more than a quarter of what it holds is not needed. That leaves gaps, which
   the next pictures fill.
 - **Textures of their own.** A picture that finds no room even so, or is wider or higher
-  than 2,048 texels, gets one, until the cache forgets it. Quads that bind another such
-  texture end a draw call.
+  than 2,048 texels, gets one, until the cache forgets it. A draw call ends where the
+  next quad needs another such texture, or one where the last had none.
 - **What counts.** The 256 MiB count texels, as in the CPU reference. What is empty in a
   block does not count.
 
@@ -1000,9 +1001,10 @@ machines without a graphics card too.
   is another 16 when the corner moves, and the 15 kinds are 240. Nothing is sent at rest.
 - **Rows.** The numbers for roofs are worked out once a frame of a texture, a byte for
   each texel, and lie side by side in a block of 16 MiB of their own, which is made for the
-  first of them. When it is full and holds more than twice as many as the scene needs, all
-  go and those of the scene are worked out again. If the scene alone needs more, the rest
-  get textures of their own, and their quads more calls. The rows count towards the
+  first of them. When it is full and all that are kept take more than twice the texels
+  that the scene needs, all go and those of the scene are worked out again. Otherwise the
+  new ones that find no room get textures of their own, which on WebGL2 take twice the
+  room, and their quads more calls. The rows count towards the
   256 MiB where the CPU reference counts them, even while nothing lies.
 - **Reads.** A covered pixel reads three texels more than one that is lit, which reads
   nine: one of the land and two of the pattern. A roof reads one more for its rows, and
