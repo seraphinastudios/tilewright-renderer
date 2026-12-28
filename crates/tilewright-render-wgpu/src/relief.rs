@@ -3,11 +3,12 @@
 
 //! What quads with a relief map draw with besides others.
 
+use crate::pictures::pictures_shader;
 use std::sync::{Arc, LazyLock};
 use tilewright_scene::{LightField, SceneBundle};
 
 /// Follows the shared shader in one module.
-pub const SHADER: &str = concat!(include_str!("shader.wgsl"), include_str!("relief.wgsl"));
+pub const SHADER: &str = pictures_shader!("shader.wgsl", "relief.wgsl");
 
 /// The smallest field there is. All pipelines bind one, so a scene without light
 /// gets this one; its quads use none.

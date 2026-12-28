@@ -362,7 +362,7 @@ const library = new FigureLibrary(renderer, await (await fetch(address)).json(),
   firstId: 1_000_000, // the library counts texture IDs up from here
   outline: { shade: 165 }, // or one colour; none if left out
 });
-await library.loadSheets(); // and all parts; behind the loading screen
+await library.loadSheets(); // and all parts, if they fit; behind the loading screen
 
 // When a look arrives or changes; undefined if the file lacks the body.
 person.figure = library.figure(
@@ -408,31 +408,68 @@ renderer.submitWorld(world, { clockMillis });
 - **Who comes first.** People wait, not pictures. Each figure has one wish, the
   picture it asked for last. Those who show nothing yet come first, then the
   others, each by how long they have waited; turning again does not lose the
-  place. Who did not ask since the last `work` does not wait.
+  place. When there is no room for more pictures, this order holds for the people of
+  all libraries together. Who did not ask since the last `work` does not wait.
 - **Until a picture is ready**, `strip` returns the one the figure showed last,
   and `undefined` for a newcomer: leave them out or fade them in.
 - **Ask every frame**, after `work` and before `submitWorld`, for everybody who
   is in the world, seen or not. A picture that nobody asked for may be removed,
   and a world object that still shows it fails the frame.
-- **Memory.** Pictures take at most `maximumBytes`, 64 MiB by default, which the
-  page may change at any time. A picture may go when nobody shows it, the least
-  recently shown first, or when everybody who shows it is to get the picture made
-  in its place. So a full crowd can still turn, but newcomers wait.
-  `state().waitingForRoom` says how many figures wait for room: raise the limit
-  then. 64 MiB hold 549 strips of 8 frames of 46 × 83. The renderer holds a
-  second copy of what it draws, and the GPU a third.
+- **Memory.** The pictures of all libraries of a renderer share one bound,
+  `maximumBytes`, 64 MiB by default. The page may set it at any time, on any library
+  or when it makes one; the last value given counts for all. A picture may go when
+  nobody shows it, the least recently shown first, of any library, or when everybody
+  who shows it is to get the picture made in its place. So a full crowd can still
+  turn, but newcomers wait. `state().waitingForRoom` says how many figures wait for
+  room: raise the bound then. 64 MiB hold 549 strips of 8 frames of 46 × 83. What has
+  gone is made again when somebody asks for it, and loads its sheets again if those
+  have gone too. The renderer holds a second copy of what it draws, and the GPU a third.
 - **Size.** A strip is cut to what shows in any of its frames, so an empty part
   of the file's box costs nothing. One clear pixel stays on each side for smooth
   sampling, and one more for an outline. Each frame has its pivot at the feet, so
   a cut strip looks like an uncut one, but for the rounding of any two pictures
   of other sizes: single pixels at zooms with many decimals, and 2 of 255 steps of
   colour with linear sampling.
-- **When the texture store is full**, the library makes do with what it holds
-  and tries for more after ten seconds. A sheet that does not fit clears
-  pictures that nobody shows and is offered again at once. If it still does not
-  fit, it is tried again like any that fails.
-- **Sheets** stay in the texture store, where they and the pictures share its
-  256 MiB. Those not loaded by `loadSheets` load when first needed. All must be
+- **When the texture store is full**, sheets that nobody needs go first, those of
+  the renderer's other libraries too, then pictures that nobody shows, of any
+  library, and what did not fit is offered again at once. If a picture still does not
+  fit, the libraries make do with what they hold and try for more after ten seconds.
+  A sheet is tried again like any that fails.
+- **Memory of sheets.** All libraries of a renderer share one bound for their loaded
+  sheets, `maximumSheetBytes`, 96 MiB by default. The page may set it at any time, on
+  any library or when it makes one; the last value given counts for all. Sheets that
+  nobody needs go before others come, the longest unused first, of any library. The
+  pictures made from them stay, and a sheet that is needed again is loaded again. That
+  holds the page up for some milliseconds for each MiB, so for large art choose a bound
+  that holds the sheets of everybody in sight. A sheet is needed from when a picture is
+  let in to load its sheets until that picture is made or gives its room up, and does
+  not go as long. Call `work` of every library that has people in sight once a frame: one
+  that does not work for two frames needs nothing.
+- **When many sheets are needed at once**, those of a picture load only if they fit
+  under the bound together with all that others need: all of them or none. The
+  others come in turn, whatever library they are of, and nobody overtakes, not even
+  with sheets that are there. If nobody else needs any, a picture may have its sheets
+  even if they take more than the bound; otherwise all sheets together do so for a
+  frame at most. A picture whose files take more than five seconds gives its room up to
+  the next. Once they have come it queues again, and may keep the room twice as long each
+  time. So files that never come cost the others five seconds each time they fill the
+  bound. For the page this is as if the sheets were still loading: `strip` gives the
+  picture before, or `undefined` for a newcomer. `state().waitingForSheetRoom` counts
+  these figures. Those of `waiting` that are neither among them nor in `waitingForRoom`
+  wait for files, or for `work` to make their picture.
+- **Room for the rest.** Sheets and pictures share the texture store's 256 MiB with
+  everything else that the page uploads, whose uploads fail when it is full. So keep
+  the sheets well below half of it. The defaults, 96 MiB for sheets and 64 MiB for
+  pictures, leave 96 MiB for the rest. If you need more for it, lower the sheets first,
+  as they only load again. The pictures of everybody in sight must fit under their
+  bound, best those of two actions, so that nobody has to be drawn anew after each
+  movement. `state()` has the bound, what the sheets of this
+  library (`sheetBytes`) and of all (`sharedSheetBytes`) take, and how many this one has
+  given back (`sheetsGivenBack`). If that number keeps rising while the same people are
+  in sight, the bound is too low, or the store is full: then `sharedSheetBytes` stays
+  well below the bound. For pictures there are `bytes`, `sharedBytes` and
+  `maximumBytes`.
+- **Sheets** that `loadSheets` has not loaded load when first needed. All must be
   files that `decodeSheet` reads, so soft edges keep their colour. A sheet
   that fails is tried again after five seconds if it is still needed. Until then
   the figure is drawn without the shape whose sheet it is; only the body's own
@@ -480,19 +517,23 @@ renderer.submitWorld(world, { clockMillis });
   are those known by then that use it, themselves or through their `instead`: the
   sheet of `hair_braid_low` names `hair_braid` as well. The list is empty if only a
   body uses the sheet. All files that are needed load side by side, and one that
-  takes minutes holds up only the looks that need it. A sheet counts as failed only
-  once its colour, guide and relief files have all come or failed.
+  takes minutes holds up only the looks that need it, or others for some seconds when
+  there is no room for more sheets. A sheet counts as failed only once its colour, guide
+  and relief files have all come or failed.
 - **Before somebody buys a piece**, `await library.load('hair_braid')` tells whether
   all its files can be loaded: the part and every sheet of that shape and of its
   `instead`, for all actions and builds. What a guide marks is checked only when a
-  picture is made. It gives `false`, and never rejects, if one of them fails or has
-  failed in the last five seconds, if the file has no shape of exactly this name, or
-  if the library ends. It reads the part at once, not in `work`.
+  picture is made. For a minute these sheets, like those of `loadSheets`, are the last
+  to go when there are more than `maximumSheetBytes`; if they must go even so, they
+  are loaded again when needed. It gives `false`, and never rejects, if one of them
+  fails or has failed in the last five seconds, if the file has no shape of exactly
+  this name, or if the library ends. It reads the part at once, not in `work`.
 - **Many people.** Walls and floors in the same detail need a part of the store as
   well. Then there is room for about 200 people in sight at double detail. Above
-  that, change to a second set of art at half the size, with a library of its own,
-  and lower `maximumBytes` of the first before the change. Make each new figure
-  without the one before, which is of another library and would be refused with
+  that, change to a second set of art at half the size, with a library of its own. Its
+  pictures share `maximumBytes` with those of the first, which stay until the people
+  who show them change: raise the bound for that time if it is full. Make each new
+  figure without the one before, which is of another library and would be refused with
   `invalid-argument`. Keep asking the old figure and drawing its strip until the
   new one gives a strip.
 - **Errors.** `onError` is told once for each cause, not for each picture or try.
@@ -1515,7 +1556,11 @@ decoded quads then pass the full scene validation.
 - Each renderer has its own texture store, holding at most 256 MiB of
   envelopes and 16,384 textures; handles do not cross renderers. The
   renderer keeps its own decoded copy of each texture a scene uses, within
-  the native 256 MiB working set, plus the GPU copy.
+  the native 256 MiB working set, plus the GPU copy: 8 MiB as long as they find room
+  there, then 128 MiB at once, on phones too, and 256 MiB when those are full. Another
+  16 or 48 MiB come once snow or the like can lie on roofs. A texture that is wider or
+  higher than 2,048 pixels or finds no room there comes on top
+  ([ARCHITECTURE.md](ARCHITECTURE.md#pictures-on-the-card)).
 - Devices use wgpu's downlevel limits, WebGL2's for WebGL2, with the
   adapter's 2D texture size up to 8,192, not every limit the adapter
   offers.
@@ -1563,11 +1608,16 @@ before the first frame and during a readback, each expecting `device-lost`;
 and with the loss hidden from the renderer, where only `destroy` ends the
 waiting readback, with `destroyed`. It checks that `create` on a lost canvas
 fails with `device-lost`, and that renderers created and destroyed 20 times
-on one canvas draw each time while another keeps drawing. Three trap tests
-make the module panic in `submit`, inside a readback and inside `create`,
-and expect `internal` from every renderer of the `full` bundle while a
-`webgpu` bundle renderer keeps working; they need the test hooks. Each test
-fails after two minutes rather than hanging.
+on one canvas draw each time while another keeps drawing. Two more, one for
+each backend, lose the context or the device as the large block of pictures
+is made, and expect the next renderers, of either bundle, to draw everything
+without blocks. A loss long after a block was made, or `destroy` soon after,
+leaves the next renderer its blocks. A third loses the context after a frame
+and destroys the renderer without another call.
+Three trap tests make the module panic in `submit`, inside a readback and
+inside `create`, and expect `internal` from every renderer of the `full`
+bundle while a `webgpu` bundle renderer keeps working; they need the test
+hooks. Each test fails after two minutes rather than hanging.
 
 The browser is never downloaded. `TILEWRIGHT_CHROMIUM` names a Chromium
 executable; otherwise `PLAYWRIGHT_BROWSERS_PATH` selects Playwright's

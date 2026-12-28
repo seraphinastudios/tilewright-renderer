@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-use super::{INSTANCE_BYTES, WgpuRenderer};
+use super::{INSTANCE_BYTES, SHADER, WgpuRenderer};
 use crate::tests::{fill_texture_cache, open_renderer};
 use std::sync::Arc;
 use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
@@ -360,7 +360,7 @@ fn run_textures_are_cached_like_any_other() {
 
 #[test]
 fn shader_is_valid_portable_wgsl() {
-    let module = naga::front::wgsl::parse_str(include_str!("../particles.wgsl")).unwrap();
+    let module = naga::front::wgsl::parse_str(SHADER).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),

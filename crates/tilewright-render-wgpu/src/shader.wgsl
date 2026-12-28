@@ -11,7 +11,7 @@ struct VertexOutput {
     @location(4) @interpolate(flat) glow_color: vec4<f32>,
     @location(5) @interpolate(flat) glow_radius: vec2<f32>,
     @location(6) @interpolate(flat) flags: u32,
-    // The frame's origin and size in texels.
+    // The frame's origin, with its sheet as `split` reads it, and its size in texels.
     @location(7) @interpolate(flat) frame: vec4<f32>,
     // Original snapped physical bounds, before conversion to NDC. A held quad
     // that is not aligned has none, and its lowest and highest shade here.
@@ -25,10 +25,6 @@ struct VertexOutput {
 // the same for all of a frame, as is what else is in the first group.
 @group(0) @binding(0) var records: texture_2d<u32>;
 
-// The sampler binding remains in the shared resource layout. Texel loads
-// implement the reference's staged RGBA8 interpolation without depending on
-// a backend's filter precision or atlas-coordinate normalization.
-@group(1) @binding(0) var sprite_texture: texture_2d<f32>;
 const FLAG_GLOW: u32 = 1u;
 const FLAG_ALIGNED: u32 = 2u;
 const FLAG_SHADED: u32 = 4u;
@@ -94,7 +90,7 @@ struct Loaded {
     // The record's first texel.
     quad: u32,
     corner: u32,
-    // The depth, the effect's amount, the greyscale and the flags.
+    // The depth, the effect's amount, the greyscale and the flags with the layer.
     tone: vec4<u32>,
     // The frame and the tiles whose light the quad may show, in halves.
     areas: vec4<u32>,
@@ -131,6 +127,12 @@ fn shade_of(loaded: Loaded) -> u32 {
     return (pair >> ((loaded.corner & 1u) * 16u)) & 0xffffu;
 }
 
+// The frame, with its sheet as `split` reads it.
+fn frame_of(loaded: Loaded) -> vec4<f32> {
+    let sheet = (loaded.tone.w >> 8u) << 16u;
+    return vec4<f32>(halves(loaded.areas.xy) | vec4<u32>(sheet, 0u, 0u, 0u));
+}
+
 fn placed(loaded: Loaded) -> VertexOutput {
     let quad = loaded.quad;
     let shade = shade_of(loaded);
@@ -143,7 +145,7 @@ fn placed(loaded: Loaded) -> VertexOutput {
     output.glow_color = numbers(quad + 1u);
     output.glow_radius = loaded.ways.xy;
     output.flags = loaded.tone.w;
-    output.frame = vec4<f32>(halves(loaded.areas.xy));
+    output.frame = frame_of(loaded);
     output.screen_rect = numbers(quad + 2u);
     output.uv_rect = numbers(quad + 3u);
     output.shade = vec3<f32>(f32(shade) / SHADE_STEPS, loaded.ways.xy);
@@ -165,7 +167,8 @@ fn bytes(value: vec4<f32>) -> vec4<f32> {
 }
 
 fn texel(frame: vec4<f32>, point: vec2<f32>) -> vec4<f32> {
-    return bytes(textureLoad(sprite_texture, vec2<i32>(frame.xy + point), 0) * 255.0);
+    let at = split(frame.xy + point);
+    return bytes(textureLoad(pictures, at.xy, at.z, 0) * 255.0);
 }
 
 // Matches sample_frame_rgba8: clamp to the frame, round horizontal blends,
@@ -248,13 +251,14 @@ fn water(texel: vec4<f32>, values: vec3<f32>, at: vec2<f32>) -> vec4<f32> {
 fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     let uv = pixel_uv(input);
     if ((input.flags & FLAG_GLOW) != 0u) {
-        var alpha = sample_inside(uv, input.frame).a;
-        if (any(input.glow_radius > vec2<f32>(0.0))) {
-            for (var index = 0u; index < 16u; index = index + 1u) {
-                let direction = GLOW_DIRECTIONS[index] * input.glow_radius;
-                alpha = max(alpha, sample_inside(uv + direction, input.frame).a);
-                alpha = max(alpha, sample_inside(uv + direction * 0.5, input.frame).a);
-            }
+        // The pixel itself, then each direction whole and half. One read serves all:
+        // drivers without a graphics card go through this for quads without glow too.
+        var alpha = 0.0;
+        let count = select(1u, 33u, any(input.glow_radius > vec2<f32>(0.0)));
+        for (var index = 0u; index < count; index = index + 1u) {
+            let reach = select(select(0.5, 1.0, (index & 1u) != 0u), 0.0, index == 0u);
+            let direction = GLOW_DIRECTIONS[((index + 31u) >> 1u) & 15u] * input.glow_radius;
+            alpha = max(alpha, sample_inside(uv + direction * reach, input.frame).a);
         }
         return bytes(vec4<f32>(input.glow_color.rgb * 255.0, input.glow_color.a * alpha)) / 255.0;
     }

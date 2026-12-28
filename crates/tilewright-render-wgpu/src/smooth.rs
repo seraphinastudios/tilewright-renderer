@@ -114,7 +114,7 @@ impl SmoothDraws {
         if self.world < count {
             let views = [color_view, depth_view];
             let mut pass = begin_pass(encoder, views, None, wgpu::LoadOp::Load);
-            draws.encode(&mut pass, interface, self.world..count)?;
+            draws.encode(&mut pass, interface, self.world..count, &mut None)?;
         }
         Ok(())
     }

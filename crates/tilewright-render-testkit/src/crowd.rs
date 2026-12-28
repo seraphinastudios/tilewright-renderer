@@ -35,11 +35,9 @@ const WALK_FRAMES: u32 = 9;
 /// How the character layers are stored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CrowdSheets {
-    /// One texture per layer, as layered sheets are usually distributed. A
-    /// character's three layers then bind three textures.
+    /// One texture per layer, as layered sheets are usually distributed.
     PerLayer,
-    /// One atlas holding every layer's sheet, so consecutive layers share a
-    /// texture and a draw call.
+    /// One atlas holding every layer's sheet.
     Atlas,
 }
 
