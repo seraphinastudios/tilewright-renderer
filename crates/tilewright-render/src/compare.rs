@@ -30,6 +30,10 @@ const OFF_ABOVE: f64 = 1.5;
 const FEW_POINTS: usize = 2;
 /// Bones that are fewer steps apart may hold neighbours.
 const APART: usize = 3;
+/// So many points of a mesh may have no place on the original before somebody hears of it.
+const FEW_LEFT_OUT: usize = 24;
+/// So much sooner than in the original a movement may end, in seconds.
+const SOONER: f64 = 0.05;
 /// So many edges of a mesh may have ends on bones that are farther apart, besides those
 /// that the original has too.
 const FEW_EDGES: usize = 24;
@@ -43,7 +47,7 @@ const DEEP: f64 = 0.05;
 const LISTED: f64 = 0.005;
 /// So far may the bones of a figure rest from those of its original, in metres.
 const SAME_PLACE: f64 = 0.005;
-/// So many bones are named, those with the points that are farthest off.
+/// So many bones are named, those with the points that are farthest off or most of them.
 const WORST_BONES: usize = 6;
 /// Most files that one comparison takes.
 const MAXIMUM_FILES: usize = 64;
@@ -178,6 +182,25 @@ impl<'a> Original<'a> {
             movements,
         })
     }
+
+    /// The movements that only the figure has, those that only the original has, and those
+    /// that end sooner in the figure. The last pose of one with steps lasts on.
+    fn other_movements(&self, figure: &Figure) -> [Vec<String>; 3] {
+        let [mut without, mut shorter] = [Vec::new(), Vec::new()];
+        for (own, other) in figure.movements.iter().zip(&self.movements) {
+            match other.map(|other| &self.figure.movements[other]) {
+                None => without.push(own.name.clone()),
+                Some(other) if !own.steps && own.end() + SOONER < other.end() => {
+                    shorter.push(own.name.clone());
+                }
+                Some(_) => {}
+            }
+        }
+        let known = |other: &usize| self.movements.contains(&Some(*other));
+        let lost = (0..self.figure.movements.len()).filter(|other| !known(other));
+        let lost = lost.map(|other| self.figure.movements[other].name.clone());
+        [without, lost.collect(), shorter]
+    }
 }
 
 fn insides(rig: &Rig, figure: &Figure, bones: &Bones, holders: &[Option<usize>]) -> Insides {
@@ -254,7 +277,7 @@ fn look(
     own: &Insides,
     original: Option<&Original>,
     matches: &[Option<Near>],
-) -> Seen {
+) -> Result<Seen> {
     let mut seen = Seen {
         off: vec![Off::default(); matches.len()],
         fine: 0.0,
@@ -287,6 +310,9 @@ fn look(
         for (moment, seconds) in movement.moments.iter().enumerate() {
             let when = (number, moment);
             let pose = figure.pose(number, moment);
+            if !pose.is_sound() {
+                return Err(too_far(&movement.name));
+            }
             let here = places(figure, &pose);
             let there = original.and_then(|original| {
                 let pose = original
@@ -295,12 +321,16 @@ fn look(
                 let places = places(original.figure, &pose);
                 Some((original, pose, places))
             });
-            if let Some((_, pose, _)) = &there {
+            if let Some((original, pose, _)) = &there {
+                if !pose.is_sound() {
+                    return Err(format!("the original: {}", too_far(&movement.name)));
+                }
+                let meshes = &original.figure.meshes;
                 for (point, near) in matches.iter().enumerate() {
                     let Some(near) = near else {
                         continue;
                     };
-                    let far = near.off(&pose.matrices, rests[point], here[point]);
+                    let far = near.off(meshes, pose, rests[point], here[point]);
                     let over = far - OFF - OFF_ABOVE * near.distance;
                     if over > seen.off[point].over {
                         seen.off[point] = Off { far, over, when };
@@ -316,12 +346,16 @@ fn look(
                 bone: None,
                 when,
             });
-            let there =
-                there.map(|(original, pose, places)| depths(&original.insides, &pose, &places));
+            let there = there.map(|(original, pose, places)| {
+                let insides = &original.insides;
+                (insides, depths(insides, &pose, &places))
+            });
             for (pair, (depth, bone)) in depths(own, &pose, &here) {
+                // Where the original could not be measured it says nothing.
                 let other = there
                     .as_ref()
-                    .map(|there| there.get(&pair).map_or(0.0, |found| found.0));
+                    .filter(|(insides, _)| !insides.unmeasured.contains(&bone))
+                    .map(|(_, there)| there.get(&pair).map_or(0.0, |found| found.0));
                 let meeting = seen.inside.entry((pair, number)).or_default();
                 meeting.meet(Depth {
                     own: depth,
@@ -332,23 +366,21 @@ fn look(
             }
         }
     }
-    seen
+    Ok(seen)
+}
+
+fn too_far(movement: &str) -> String {
+    format!("clip \"{movement}\" moves a bone to a place that is too far away or no number")
 }
 
 /// Finds the place on the original that each point belongs to.
 fn matches(figure: &Figure, original: &Figure) -> Result<Vec<Option<Near>>> {
-    let all = Surface::new(&original.meshes);
-    if all.is_empty() {
-        return Err("no mesh of the original hangs on bones".to_owned());
-    }
+    let all = Surface::new(original.meshes.iter().enumerate());
     let mut found = Vec::new();
     for mesh in &figure.meshes {
         // Where a neck goes into a collar, two meshes have points at the same place.
-        let own = original
-            .meshes
-            .iter()
-            .filter(|other| other.name == mesh.name);
-        let own = Surface::new(own);
+        let others = original.meshes.iter().enumerate();
+        let own = Surface::new(others.filter(|(_, other)| other.name == mesh.name));
         for point in 0..mesh.places.len() {
             let (place, facing) = mesh.at_rest(point);
             let near = own.find(place, facing);
@@ -357,6 +389,12 @@ fn matches(figure: &Figure, original: &Figure) -> Result<Vec<Option<Near>>> {
         if own.is_a_heap() || all.is_a_heap() {
             return Err("too many triangles of the original lie at the same places".to_owned());
         }
+    }
+    if found.iter().all(Option::is_none) {
+        return Err(
+            "no point of the figure has a place on the original that is near and faces the same way"
+                .to_owned(),
+        );
     }
     Ok(found)
 }
@@ -396,27 +434,48 @@ pub fn compare(
         &mut lines,
     );
     let own = insides(rig, figure, &bones, &holders);
-    let seen = look(figure, &own, original.as_ref(), &matches);
+    let seen = look(figure, &own, original.as_ref(), &matches)?;
     if original.is_some() {
         like(rig, figure, &holders, &matches, &seen, &mut lines);
     }
     inside(rig, figure, &seen, known, &mut lines);
+    let names = |bones: &[usize]| -> Vec<_> {
+        let names = bones.iter().map(|bone| rig.bones[*bone].name.clone());
+        names.collect()
+    };
+    lines.extend(reported(
+        "inside",
+        [("not_measured", names(&own.unmeasured))],
+    ));
     ground(rig, figure, &seen, &mut lines);
     if let Some(original) = &original {
-        let missing = original.movements.iter().zip(&figure.movements);
-        let missing = missing.filter(|(other, _)| other.is_none());
-        let missing: Vec<_> = missing
-            .map(|(_, movement)| movement.name.as_str())
-            .collect();
-        if !missing.is_empty() {
-            lines.push(Line {
-                check: "original",
-                outcome: Outcome::Reported,
-                words: vec![("without_movements", json!(missing))],
-            });
-        }
+        let unmeasured = ("not_measured", names(&original.insides.unmeasured));
+        let [without, lost, shorter] = original.other_movements(figure);
+        let movements = [
+            ("without_movements", without),
+            ("lost_movements", lost),
+            ("shorter_movements", shorter),
+        ];
+        lines.extend(reported(
+            "original",
+            movements.into_iter().chain([unmeasured]),
+        ));
     }
     Ok(lines)
+}
+
+/// A line of lists, without those that are empty.
+fn reported(
+    check: &'static str,
+    lists: impl IntoIterator<Item = (&'static str, Vec<String>)>,
+) -> Option<Line> {
+    let words = lists.into_iter().filter(|(_, list)| !list.is_empty());
+    let words: Vec<_> = words.map(|(key, list)| (key, json!(list))).collect();
+    (!words.is_empty()).then_some(Line {
+        check,
+        outcome: Outcome::Reported,
+        words,
+    })
 }
 
 /// Whether the figure has all bones.
@@ -520,6 +579,20 @@ fn when(figure: &Figure, (movement, moment): Moment) -> [(&'static str, Value); 
     ]
 }
 
+/// The bones with the largest numbers.
+fn worst_bones<T: Copy + Into<f64>>(
+    rig: &Rig,
+    bones: BTreeMap<usize, T>,
+    shown: fn(T) -> Value,
+) -> Value {
+    let mut bones: Vec<_> = bones.into_iter().collect();
+    // Those with the same number stay in the order of the rig.
+    bones.sort_by(|a, b| b.1.into().total_cmp(&a.1.into()));
+    let bones = bones.iter().take(WORST_BONES);
+    let bones = bones.map(|(bone, number)| (rig.bones[*bone].name.clone(), shown(*number)));
+    Value::Object(bones.collect())
+}
+
 /// Whether the points are where the original has them.
 fn like(
     rig: &Rig,
@@ -534,23 +607,34 @@ fn like(
         let points = first..first + mesh.places.len();
         first = points.end;
         let compared = matches[points.clone()].iter().flatten().count();
-        let over: Vec<_> = points.filter(|point| seen.off[*point].over > 0.0).collect();
+        let off = |point: &usize| seen.off[*point].over > 0.0;
+        let over: Vec<_> = points.clone().filter(off).collect();
         let mut words = vec![
             ("mesh", json!(mesh.name)),
             ("points", json!(over.len())),
             ("compared", json!(compared)),
             ("of", json!(mesh.places.len())),
         ];
-        let few = over.len() <= FEW_POINTS;
-        if few && compared > 0 {
-            continue;
-        }
-        if few {
+        let left_out = mesh.places.len() - compared;
+        if left_out > FEW_LEFT_OUT || compared == 0 {
+            let mut bones = BTreeMap::new();
+            for point in points.clone().filter(|point| matches[*point].is_none()) {
+                if let Some(bone) = holders[point] {
+                    *bones.entry(bone).or_insert(0_u32) += 1;
+                }
+            }
             lines.push(Line {
                 check: "like",
                 outcome: Outcome::Reported,
-                words,
+                words: vec![
+                    ("mesh", json!(mesh.name)),
+                    ("not_compared", json!(left_out)),
+                    ("of", json!(mesh.places.len())),
+                    ("bones", worst_bones(rig, bones, |count| json!(count))),
+                ],
             });
+        }
+        if over.len() <= FEW_POINTS {
             continue;
         }
         let worst = over
@@ -567,13 +651,7 @@ fn like(
                 *worst = worst.max(seen.off[point].far);
             }
         }
-        let mut bones: Vec<_> = bones.into_iter().collect();
-        bones.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        let bones = bones.iter().take(WORST_BONES);
-        let bones: Map<_, _> = bones
-            .map(|(bone, off)| (rig.bones[*bone].name.clone(), cm(*off)))
-            .collect();
-        words.push(("bones", json!(bones)));
+        words.push(("bones", worst_bones(rig, bones, cm)));
         lines.push(Line {
             check: "like",
             outcome: Outcome::Refused,
@@ -623,36 +701,46 @@ impl Group {
 fn inside(rig: &Rig, figure: &Figure, seen: &Seen, known: &[Known], lines: &mut Vec<Line>) {
     let mut refused: BTreeMap<_, Group> = BTreeMap::new();
     let mut listed: Vec<Group> = known.iter().map(|_| Group::default()).collect();
+    // Which of them are there, however deep.
+    let mut there = vec![false; known.len()];
     let mut rest: BTreeMap<_, f64> = BTreeMap::new();
     let names = |pair: &(usize, usize)| [pair.0, pair.1].map(|part| rig.chains[part].name.as_str());
     for ((pair, movement), Depths { deepest, worse }) in &seen.inside {
         let names = names(pair);
-        let fault = known.iter().position(|fault| {
+        let is_it = |fault: &Known| {
             let [a, b] = &fault.between;
             let movement = &figure.movements[*movement].name;
             (names == [a, b] || names == [b, a])
                 && (fault.movements.is_empty() || fault.movements.contains(movement))
-                && deepest.own <= fault.cm / 100.0 + LISTED
-        });
+        };
+        let mut entries: Vec<_> = (0..known.len()).filter(|at| is_it(&known[*at])).collect();
+        let was_listed = !entries.is_empty();
+        if deepest.own > DEEP {
+            for entry in &entries {
+                there[*entry] = true;
+            }
+        }
+        entries.retain(|entry| deepest.own <= known[*entry].cm / 100.0 + LISTED);
         if worse.more() > SEEN {
-            refused.entry((*pair, true)).or_default().add(*worse);
+            let group = refused.entry((*pair, "deeper than the original"));
+            group.or_default().add(*worse);
         } else if deepest.own <= DEEP {
             let deep = rest.entry(*pair).or_default();
             *deep = deep.max(deepest.own);
-        } else if let Some(fault) = fault {
-            listed[fault].add(*deepest);
+        } else if let Some(entry) = entries.first() {
+            listed[*entry].add(*deepest);
         } else {
-            refused.entry((*pair, false)).or_default().add(*deepest);
+            let why = if was_listed {
+                "deeper than the list says"
+            } else {
+                "too deep"
+            };
+            refused.entry((*pair, why)).or_default().add(*deepest);
         }
     }
-    for ((pair, worse), group) in &refused {
+    for ((pair, why), group) in &refused {
         let mut words = vec![("between", json!(names(pair)))];
         words.extend(group.words(rig, figure));
-        let why = if *worse {
-            "deeper than the original"
-        } else {
-            "too deep"
-        };
         words.push(("why", json!(why)));
         lines.push(Line {
             check: "inside",
@@ -660,7 +748,7 @@ fn inside(rig: &Rig, figure: &Figure, seen: &Seen, known: &[Known], lines: &mut 
             words,
         });
     }
-    known_faults(rig, figure, known, listed, lines);
+    known_faults(rig, figure, known, listed.into_iter().zip(there), lines);
     let seen = rest.values().filter(|depth| **depth > SEEN);
     let deepest = rest.values().copied().fold(0.0, f64::max);
     lines.push(Line {
@@ -675,14 +763,16 @@ fn known_faults(
     rig: &Rig,
     figure: &Figure,
     known: &[Known],
-    listed: Vec<Group>,
+    listed: impl Iterator<Item = (Group, bool)>,
     lines: &mut Vec<Line>,
 ) {
     let (mut there, mut repair, mut gone) = (Map::new(), Map::new(), Vec::new());
     let mut worst = Group::default();
-    for (fault, group) in known.iter().zip(listed) {
-        if group.movements.is_empty() {
+    for (fault, (group, is_there)) in known.iter().zip(listed) {
+        if !is_there {
             gone.push(fault.name.as_str());
+        }
+        if group.movements.is_empty() {
             continue;
         }
         there.insert(fault.name.clone(), cm(group.depth.own));
@@ -714,12 +804,14 @@ fn known_faults(
 
 /// Whether anything is in the ground.
 fn ground(rig: &Rig, figure: &Figure, seen: &Seen, lines: &mut Vec<Line>) {
-    let (mut worse, mut same) = (Group::default(), Group::default());
+    let (mut worse, mut same, mut rest) = (Group::default(), Group::default(), 0.0_f64);
     for depths in &seen.ground {
         if depths.worse.more() > SEEN {
             worse.add(depths.worse);
         } else if depths.deepest.own > SEEN {
             same.add(depths.deepest);
+        } else {
+            rest = rest.max(depths.deepest.own);
         }
     }
     for (group, outcome) in [(worse, Outcome::Refused), (same, Outcome::Reported)] {
@@ -732,6 +824,11 @@ fn ground(rig: &Rig, figure: &Figure, seen: &Seen, lines: &mut Vec<Line>) {
             });
         }
     }
+    lines.push(Line {
+        check: "ground",
+        outcome: Outcome::Ok,
+        words: vec![("cm", cm(rest))],
+    });
 }
 
 /// A word of a line as text. Names come from files, so nothing in them may look like
@@ -883,11 +980,13 @@ fn compare_files(wish: &Wish) -> Result<()> {
         Outcome::Refused
     };
     let (points, moments) = (figure.point_count(), figure.moment_count());
+    let metres = (figure.height() * 100.0).round() / 100.0;
     if let Some(path) = &wish.report {
         let report = json!({
             "format": "tilewright.compare-report/1",
             "figure": wish.figure,
             "original": wish.original,
+            "metres": metres,
             "points": points,
             "movements": figure.movements.len(),
             "moments": moments,
@@ -904,7 +1003,7 @@ fn compare_files(wish: &Wish) -> Result<()> {
     }
     let name = &wish.figure[0];
     println!(
-        "figure={} points={points} movements={} moments={moments} result={}",
+        "figure={} metres={metres} points={points} movements={} moments={moments} result={}",
         shown(&json!(name)),
         figure.movements.len(),
         result.name()

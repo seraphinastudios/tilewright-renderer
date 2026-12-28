@@ -8,7 +8,7 @@ use crate::{
     figure::Matrix,
     rig::Rig,
 };
-use std::f64::consts::TAU;
+use std::{collections::HashSet, f64::consts::TAU};
 
 /// The body around a bone is measured in so many places along it and around it.
 const ALONG: usize = 14;
@@ -37,11 +37,13 @@ struct Shell {
 /// Which points of a figure are tested against which bones.
 pub struct Insides {
     shells: Vec<Shell>,
-    /// For each limb its points, without the beginning.
-    limbs: Vec<Vec<usize>>,
+    /// For each limb its points, without the beginning, and whether its first bone holds them.
+    limbs: Vec<Vec<(usize, bool)>>,
     /// For each limb the bone of the rig that it hangs on. A lap is always in a raised
     /// thigh, so the two are not tested against each other.
     hangs_on: Vec<Option<usize>>,
+    /// The bones of the rig around which the body could not be measured.
+    pub unmeasured: Vec<usize>,
 }
 
 fn unit(way: Point) -> Point {
@@ -99,7 +101,8 @@ impl Shell {
         if points.len() < FEWEST {
             return None;
         }
-        for row in 0..ALONG {
+        let mut rows = [None; ALONG];
+        for (row, slot) in rows.iter_mut().enumerate() {
             let mut radii = [None; AROUND];
             for (column, radius) in radii.iter_mut().enumerate() {
                 let (mut sum, mut all) = (0.0, 0.0);
@@ -114,8 +117,9 @@ impl Shell {
                 }
                 *radius = (all > 0.05).then(|| sum / all);
             }
-            shell.radii[row] = filled(&radii)?;
+            *slot = filled(&radii);
         }
+        shell.radii = between(&rows)?;
         Some(shell)
     }
 
@@ -162,6 +166,23 @@ fn filled(radii: &[Option<f64>; AROUND]) -> Option<[f64; AROUND]> {
     Some(full)
 }
 
+/// Puts what lies between into the empty rows: a coarse body has few rings of points. None
+/// if one half of the bone has nothing at all.
+fn between(rows: &[Option<[f64; AROUND]>; ALONG]) -> Option<[[f64; AROUND]; ALONG]> {
+    let (one, other) = rows.split_at(ALONG / 2);
+    let first = one.iter().position(Option::is_some)?;
+    let last = ALONG / 2 + other.iter().rposition(Option::is_some)?;
+    let mut full = [[0.0; AROUND]; ALONG];
+    for (row, slot) in full.iter_mut().enumerate() {
+        let row = row.clamp(first, last);
+        let (before, low) = (0..=row).rev().find_map(|at| Some((at, rows[at]?)))?;
+        let (after, high) = (row..ALONG).find_map(|at| Some((at, rows[at]?)))?;
+        let share = float(row - before) / float((after - before).max(1));
+        *slot = std::array::from_fn(|at| low[at] * (1.0 - share) + high[at] * share);
+    }
+    Some(full)
+}
+
 impl Insides {
     /// `joints` says for each bone of the rig which bone of the figure it is and where it
     /// rests, `points` for each point where it rests and which bone of the rig holds it.
@@ -182,10 +203,12 @@ impl Insides {
                 .iter()
                 .map(|chain| rig.bones[chain.bones[0]].parent)
                 .collect(),
+            unmeasured: Vec::new(),
         };
         for (number, chain) in rig.chains.iter().enumerate() {
             for two in chain.bones.windows(2) {
                 let (Some((bone, from)), Some((_, to))) = (joints[two[0]], joints[two[1]]) else {
+                    insides.unmeasured.push(two[0]);
                     continue;
                 };
                 // A joint of a limb is thicker than what is next to it, so there each bone
@@ -200,22 +223,30 @@ impl Insides {
                     .filter(|((_, held), chain)| **chain == Some(number) && of_bone(*held))
                     .map(|((place, _), _)| *place)
                     .collect();
-                let shell = Shell::new([bone, two[0]], number, [from, to], &own);
-                insides.shells.extend(shell);
+                match Shell::new([bone, two[0]], number, [from, to], &own) {
+                    Some(shell) => insides.shells.push(shell),
+                    None => insides.unmeasured.push(two[0]),
+                }
             }
             let first = [chain.bones[0], chain.bones[1]].map(|bone| joints[bone]);
-            let begins = |point: Point, bone: Option<usize>| {
+            let begins = |point: Point| {
                 let [Some((_, from)), Some((_, to))] = first else {
                     return false;
                 };
                 let way = less(to, from);
-                let upper =
-                    bone.is_some_and(|bone| !rig.way_up(bone).any(|up| up == chain.bones[1]));
-                upper && dot(less(point, from), way) < BEGINNING * dot(way, way)
+                dot(less(point, from), way) < BEGINNING * dot(way, way)
             };
-            let limb = (0..points.len()).filter(|point| {
-                let (place, bone) = points[*point];
-                !rig.is_trunk(number) && chains[*point] == Some(number) && !begins(place, bone)
+            // Where a surface has an edge or a seam, a file has a point several times.
+            let mut known = HashSet::new();
+            let limb = (0..points.len()).filter_map(|point| {
+                let (place, bone) = points[point];
+                if rig.is_trunk(number) || chains[point] != Some(number) {
+                    return None;
+                }
+                let upper = !rig.way_up(bone?).any(|up| up == chain.bones[1]);
+                let counts =
+                    !(upper && begins(place)) && known.insert((place.map(f64::to_bits), bone));
+                counts.then_some((point, upper))
             });
             insides.limbs.push(limb.collect());
         }
@@ -233,11 +264,12 @@ impl Insides {
         for shell in &self.shells {
             let matrix = &matrices[shell.bone];
             for (limb, points) in self.limbs.iter().enumerate() {
-                if limb == shell.chain || self.hangs_on[limb] == Some(shell.named) {
+                if limb == shell.chain {
                     continue;
                 }
+                let hung = self.hangs_on[limb] == Some(shell.named);
                 let mut deepest = [0.0; SPARE + 1];
-                for point in points {
+                for (point, _) in points.iter().filter(|(_, upper)| !(hung && *upper)) {
                     let depth = shell.depth(back(matrix, places[*point]));
                     if depth > deepest[SPARE] {
                         deepest[SPARE] = depth;
@@ -276,6 +308,19 @@ mod tests {
         radii[4] = Some(3.0);
         let full = filled(&radii).unwrap_or_default();
         assert!(close(&full[..5], &[1.0, 1.5, 2.0, 2.5, 3.0]));
+    }
+
+    #[test]
+    fn rows_are_filled_from_both_ends() {
+        let mut rows = [None; ALONG];
+        rows[1] = Some([1.0; AROUND]);
+        // One end says nothing about the other.
+        assert!(between(&rows).is_none());
+        rows[11] = Some([3.0; AROUND]);
+        let full = between(&rows).unwrap_or_default();
+        let column: Vec<_> = full.iter().map(|row| row[0]).collect();
+        assert!(close(&column[..3], &[1.0, 1.0, 1.2]));
+        assert!(close(&column[10..], &[2.8, 3.0, 3.0, 3.0]));
     }
 
     #[test]

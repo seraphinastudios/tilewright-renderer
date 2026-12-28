@@ -73,6 +73,8 @@ fn turn(axis: usize, degrees: f64) -> Vec<f64> {
 type Channel = (usize, &'static str, Vec<Vec<f64>>);
 
 struct Made {
+    /// How many parts each tube has along it.
+    rows: usize,
     names: Vec<&'static str>,
     places: Vec<Point>,
     facings: Vec<Point>,
@@ -83,7 +85,12 @@ struct Made {
 
 impl Made {
     fn new() -> Self {
+        Self::with_rows(6)
+    }
+
+    fn with_rows(rows: usize) -> Self {
         let mut made = Self {
+            rows,
             names: BONES.iter().map(|(name, _, _)| *name).collect(),
             places: Vec::new(),
             facings: Vec::new(),
@@ -125,14 +132,13 @@ impl Made {
     }
 
     fn tube(&mut self, bone: usize, from: Point, to: Point, radius: f64) {
-        const ROWS: usize = 6;
         const AROUND: usize = 12;
         let first = self.places.len();
         // Those along y have x and z around them, those along x have y and z.
         let side = usize::from(from[1].total_cmp(&to[1]).is_eq());
-        for row in 0..=ROWS {
+        for row in 0..=self.rows {
             for column in 0..AROUND {
-                let share = number(row) / number(ROWS);
+                let share = number(row) / number(self.rows);
                 let (sin, cos) =
                     (number(column) / number(AROUND) * std::f64::consts::TAU).sin_cos();
                 let mut facing = [0.0; 3];
@@ -227,6 +233,21 @@ impl Made {
             "attributes": {"POSITION": place, "NORMAL": facing}})
     }
 
+    fn without_trunk(mut self) -> Self {
+        self.triangles.retain(|corners| self.bones[corners[0]] > 2);
+        self
+    }
+
+    /// Turns the skin of some bones inside out.
+    fn inside_out(mut self, bones: std::ops::RangeInclusive<usize>) -> Self {
+        for (facing, bone) in self.facings.iter_mut().zip(&self.bones) {
+            if bones.contains(bone) {
+                *facing = facing.map(|part| -part);
+            }
+        }
+        self
+    }
+
     fn figure(&self) -> Figure {
         Figure::of_glb(&self.file(true).bytes(), None).expect("a figure")
     }
@@ -293,6 +314,9 @@ fn a_clean_figure_is_silent() {
     let none: [String; 0] = [];
     assert_eq!(faults(&Made::new(), Some(&Made::new()), &[]), none);
     assert_eq!(faults(&Made::new(), None, &[]), none);
+    let lines = compare(&rig(), &Made::new().figure(), None, &[]).expect("a report");
+    let lines: Vec<_> = lines.iter().map(|line| line.check).collect();
+    assert_eq!(lines, ["bones", "ties", "inside", "ground"]);
 }
 
 #[test]
@@ -396,12 +420,120 @@ fn a_known_fault_may_stay_but_not_grow() {
     let listed = faults(&bad, Some(&bad), &known(12.0));
     assert_one(&listed, &["faults=\"sits in itself\":8.3", "result=known"]);
     let grown = faults(&bad, Some(&bad), &known(6.0));
-    assert!(
-        grown.iter().any(|line| line.contains("result=refused")),
-        "{grown:#?}"
-    );
+    assert_one(&grown, &["deeper than the list says", "result=refused"]);
     let gone = faults(&Made::new(), None, &known(12.0));
     assert_one(&gone, &["not there any more", "result=reported"]);
+    // The list does not make it good if the original is better.
+    let better = Made::new().with_leg_in_trunk(0.0);
+    let worse = faults(&bad, Some(&better), &known(12.0));
+    let worse: Vec<_> = worse
+        .into_iter()
+        .filter(|line| !line.contains("check=like"))
+        .collect();
+    assert_one(&worse, &["deeper than the original", "result=refused"]);
+}
+
+#[test]
+fn a_known_fault_is_only_known_in_its_movements() {
+    let bad = Made::new().with_leg_in_trunk(180.0);
+    let mut list = known(12.0);
+    list[0].movements = vec!["walk".to_owned()];
+    let lines = faults(&bad, None, &list);
+    assert_one(&lines[..1], &["too deep", "result=refused"]);
+    assert_one(&lines[1..], &["not there any more"]);
+    // Two entries for one fault: both are there.
+    list.extend(known(12.0));
+    list[0].movements.clear();
+    assert_one(&faults(&bad, None, &list), &["result=known"]);
+}
+
+#[test]
+fn a_fault_between_two_keys_is_found() {
+    let mut figure = Made::new();
+    let swing = vec![turn(0, 110.0), turn(0, 250.0)];
+    figure.clips.push(("Swing", vec![(LEG, "rotation", swing)]));
+    let parts = ["between=trunk,leg_l", "seconds=0.25", "result=refused"];
+    assert_one(&faults(&figure, None, &[]), &parts);
+}
+
+#[test]
+fn a_coarse_body_is_measured_too() {
+    let coarse = Made::with_rows(2).with_leg_in_trunk(180.0);
+    let parts = ["between=trunk,leg_l", "too deep", "result=refused"];
+    assert_one(&faults(&coarse, None, &[]), &parts);
+    let fine = Made::new().with_leg_in_trunk(180.0);
+    assert_one(&faults(&fine, Some(&coarse), &[]), &parts);
+}
+
+#[test]
+fn what_cannot_be_measured_is_named() {
+    let bare = Made::new().with_leg_in_trunk(180.0).without_trunk();
+    let line = faults(&bare, None, &[]);
+    let parts = [
+        "check=inside not_measured=hips,back,chest",
+        "result=reported",
+    ];
+    assert_one(&line, &parts);
+    // An original without a trunk does not say that nothing is in it.
+    let bad = Made::new().with_leg_in_trunk(180.0);
+    let lines = faults(&bad, Some(&bare), &known(12.0));
+    let of = |part: &str| lines.iter().filter(|line| line.contains(part)).count();
+    assert_eq!(of("result=refused"), 0, "{lines:#?}");
+    assert_eq!(of("check=original not_measured=hips,back,chest"), 1);
+}
+
+#[test]
+fn an_arm_in_the_bone_that_it_hangs_on_is_found() {
+    let mut figure = Made::new();
+    let through = vec![turn(1, 180.0)];
+    figure.clips.push(("Reach", vec![(4, "rotation", through)]));
+    let parts = ["between=trunk,arm_l", "at=chest", "result=refused"];
+    assert_one(&faults(&figure, None, &[]), &parts);
+}
+
+#[test]
+fn a_point_that_is_there_several_times_counts_once() {
+    let mut figure = Made::new();
+    let first = figure.places.len();
+    for _ in 0..4 {
+        figure.places.push([-0.1, 0.3, 0.0]);
+        figure.facings.push([-1.0, 0.0, 0.0]);
+        figure.bones.push(LEG + 1);
+    }
+    let corners = [first, first + 1, first + 2];
+    figure.triangles.push(corners);
+    figure.triangles.push(corners.map(|corner| corner + 1));
+    assert!(faults(&figure, None, &[]).is_empty());
+}
+
+#[test]
+fn points_without_a_place_on_the_original_are_reported() {
+    let line = faults(&Made::new().inside_out(4..=6), Some(&Made::new()), &[]);
+    let parts = [
+        "check=like mesh=skin not_compared=252 of=1176 bones=arm.l:84,elbow.l:84,wrist.l:84",
+        "result=reported",
+    ];
+    assert_one(&line, &parts);
+    let figure = Made::new().inside_out(0..=15).figure();
+    let error = compare(&rig(), &figure, Some(&Made::new().figure()), &[]).err();
+    assert!(error.is_some_and(|error| error.contains("no point of the figure")));
+}
+
+#[test]
+fn lost_and_shorter_movements_are_reported() {
+    let mut figure = Made::new();
+    figure.clips.truncate(1);
+    let line = faults(&figure, Some(&Made::new()), &[]);
+    assert_one(&line, &["check=original lost_movements=stand", "reported"]);
+    let mut figure = Made::new();
+    for (_, _, values) in &mut figure.clips[0].1 {
+        values.pop();
+    }
+    let line = faults(&figure, Some(&Made::new()), &[]);
+    assert_one(
+        &line,
+        &["check=original shorter_movements=walk", "reported"],
+    );
 }
 
 #[test]
@@ -422,52 +554,58 @@ fn a_foot_in_the_ground_is_found() {
     assert_one(&ground, &["cm=5.0", "original_cm=0.0", "result=refused"]);
 }
 
+/// The body without bones and with the shape of the only moment of "Stand": the left arm hangs
+/// down, and so much higher.
+fn moved_by_another_program(more: f64) -> File {
+    let made = Made::new();
+    let mut file = made.file(false);
+    let (sin, cos) = (-75.0_f64).to_radians().sin_cos();
+    let ways: Vec<Point> = (made.places.iter().zip(&made.bones))
+        .map(|(place, bone)| {
+            if !(4..=8).contains(bone) {
+                return [0.0; 3];
+            }
+            let [x, y] = [place[0] - 0.2, place[1] - 1.2];
+            [x * cos - y * sin - x, x * sin + y * cos - y + more, 0.0]
+        })
+        .collect();
+    let mut primitive = made.shape(&mut file);
+    let target = file.floats("VEC3", &ways);
+    primitive["targets"] = json!([{"POSITION": target}]);
+    let mesh = file.push("meshes", json!({"primitives": [primitive]}));
+    let node = file.push("nodes", json!({"name": "gloves", "mesh": mesh}));
+    let (input, output) = (
+        file.floats("SCALAR", &[[0.0]]),
+        file.floats("SCALAR", &[[1.0]]),
+    );
+    let list = |value: &mut Value, more: Value| value.as_array_mut().expect("a list").push(more);
+    let clips = &mut file.json["animations"];
+    clips.as_array_mut().expect("a list").remove(0);
+    let stand = &mut clips[0];
+    let steps = json!({"input": input, "output": output, "interpolation": "STEP"});
+    list(&mut stand["samplers"], steps);
+    let shapes = json!({"sampler": 1, "target": {"node": node, "path": "weights"}});
+    list(&mut stand["channels"], shapes);
+    file
+}
+
 #[test]
 fn a_mesh_that_another_program_moved_is_compared_too() {
-    for (more, good) in [(0.0, true), (0.03, false)] {
-        let made = Made::new();
-        let mut file = made.file(false);
-        // The shape of the only moment of "Stand": the left arm hangs down.
-        let (sin, cos) = (-75.0_f64).to_radians().sin_cos();
-        let ways: Vec<Point> = (made.places.iter().zip(&made.bones))
-            .map(|(place, bone)| {
-                if !(4..=8).contains(bone) {
-                    return [0.0; 3];
-                }
-                let [x, y] = [place[0] - 0.2, place[1] - 1.2];
-                [x * cos - y * sin - x, x * sin + y * cos - y + more, 0.0]
-            })
-            .collect();
-        let mut primitive = made.shape(&mut file);
-        let target = file.floats("VEC3", &ways);
-        primitive["targets"] = json!([{"POSITION": target}]);
-        let mesh = file.push("meshes", json!({"primitives": [primitive]}));
-        let node = file.push("nodes", json!({"name": "gloves", "mesh": mesh}));
-        let (input, output) = (
-            file.floats("SCALAR", &[[0.0]]),
-            file.floats("SCALAR", &[[1.0]]),
-        );
-        let walk = file.json["animations"].as_array_mut().expect("a list");
-        walk.remove(0);
-        let stand = &mut walk[0];
-        let steps = json!({"input": input, "output": output, "interpolation": "STEP"});
-        stand["samplers"]
-            .as_array_mut()
-            .expect("a list")
-            .push(steps);
-        let shapes = json!({"sampler": 1, "target": {"node": node, "path": "weights"}});
-        stand["channels"]
-            .as_array_mut()
-            .expect("a list")
-            .push(shapes);
-        let figure = Figure::of_glb(&file.bytes(), None).expect("a figure");
-        let lines = compare(&rig(), &figure, Some(&Made::new().figure()), &[]).expect("a report");
-        let refused: Vec<_> = lines
-            .iter()
-            .filter(|line| line.outcome == Outcome::Refused)
-            .collect();
-        assert_eq!(refused.is_empty(), good, "{}", lines[2].text());
-        assert!(refused.iter().all(|line| line.check == "like"));
+    let figure = |more| {
+        let bytes = moved_by_another_program(more).bytes();
+        Figure::of_glb(&bytes, None).expect("a figure")
+    };
+    // The original may be such a mesh as well.
+    for original in [Made::new().figure(), figure(0.0)] {
+        for (more, good) in [(0.0, true), (0.03, false)] {
+            let lines = compare(&rig(), &figure(more), Some(&original), &[]).expect("a report");
+            let refused: Vec<_> = lines
+                .iter()
+                .filter(|line| line.outcome == Outcome::Refused)
+                .collect();
+            assert_eq!(refused.is_empty(), good, "{}", lines[2].text());
+            assert!(refused.iter().all(|line| line.check == "like"));
+        }
     }
 }
 
@@ -544,9 +682,55 @@ fn figures_that_are_too_much_or_broken_are_refused() {
         file.json["meshes"][0]["primitives"][0]["indices"] = json!(corners);
     });
     assert!(corner.contains("there is no point 65535"), "{corner}");
+    let scaled = refused(|file| file.json["nodes"][4]["scale"] = json!([1.1, 1.1, 1.1]));
+    assert!(scaled.contains("node 4 (\"Arm.L\") is scaled"), "{scaled}");
+    for (weight, part) in [(0.5, "make 0.500 and not 1"), (-1.0, "a weight is below 0")] {
+        let error = refused(|file| {
+            let weights = vec![[weight, 0.0, 0.0, 0.0]; Made::new().places.len()];
+            let weights = file.floats("VEC4", &weights);
+            file.json["meshes"][0]["primitives"][0]["attributes"]["WEIGHTS_0"] = json!(weights);
+        });
+        assert!(error.contains(part), "{error}");
+    }
+    let many = refused(|file| {
+        let still = |clip: usize| json!({"name": clip.to_string(), "samplers": [], "channels": []});
+        file.json["animations"] = (0..16_385).map(still).collect();
+    });
+    assert!(many.contains("moments in all clips"), "{many}");
     let named = Figure::of_glb(&Made::new().file(true).bytes(), Some(&["hat".to_owned()]));
     let named = named.err().expect("an error");
     assert!(named.contains("no mesh \"hat\""), "{named}");
+}
+
+#[test]
+fn shapes_need_one_weight_each_and_only_some_may_count() {
+    for (shapes, part) in [
+        (2, "not one weight for each shape"),
+        (65, "more than 64 shapes"),
+    ] {
+        let mut file = moved_by_another_program(0.0);
+        let weights = file.floats("SCALAR", &vec![[1.0]; shapes]);
+        file.json["animations"][0]["samplers"][1]["output"] = json!(weights);
+        let error = Figure::of_glb(&file.bytes(), None).err().expect("an error");
+        assert!(error.contains(part), "{error}");
+    }
+}
+
+#[test]
+fn a_bone_that_is_nowhere_is_an_error() {
+    let mut file = Made::new().file(true);
+    file.json["nodes"][0]["translation"] = json!([1.7e308, 1.7e308, 1.7e308]);
+    file.json["nodes"][0]["rotation"] = json!([0.0, 0.6, 0.0, 0.8]);
+    let broken = Figure::of_glb(&file.bytes(), None).expect("a figure");
+    let good = Made::new().figure();
+    for (figure, original) in [
+        (&broken, None),
+        (&broken, Some(&good)),
+        (&good, Some(&broken)),
+    ] {
+        let error = compare(&rig(), figure, original, &[]).err();
+        assert!(error.is_some_and(|error| error.contains("too far away")));
+    }
 }
 
 #[test]
@@ -751,6 +935,7 @@ fn the_command_writes_a_report_and_says_no() {
     let value: Value = serde_json::from_slice(&text).expect("JSON");
     assert_eq!(value["format"], "tilewright.compare-report/1");
     assert_eq!(value["result"], "refused");
+    assert_eq!(value["metres"], 1.5);
     let lines = value["lines"].as_array().expect("lines");
     let line = lines
         .iter()

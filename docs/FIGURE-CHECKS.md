@@ -38,7 +38,9 @@ refused, because somebody who falls or sits may have to be there.
 
 Every pose is tested: a figure at all keys of its clips, and at least twelve times a
 second where the keys are farther apart and not stepped. A clip is compared with the clip of
-the same name at the same second.
+the same name at the same second. What the original does between two keys of the figure is not
+looked at, because a figure may have fewer keys or steps on purpose. Movements that the figure
+has lost, or that end sooner, are reported.
 
 How each works:
 
@@ -47,15 +49,21 @@ How each works:
   is one. Then the bones of that place move the point, and the result is compared with
   where the point really is. A figure may therefore have other points than its original.
   The inner side of cloth is left out. The line at the end says how many points could be
-  compared, and a mesh of which none could is reported.
+  compared. A mesh with more than 24 others is reported with the bones that hold them: they
+  are the inner side of cloth, too far from the original, or inside out.
 - **`inside`.** At rest the tool measures how thick the body is around each bone. In a
   pose it looks how far the points of a limb are below that surface. The fourth deepest
-  point counts, so that a single one does not. Left out are the first half of a limb's first
-  bone, which always lies at the trunk, a limb against the bone that it hangs on, and
-  bones that are [`fine`](#the-rig).
+  place counts, so that a single one does not. Left out are the first half of a limb's first
+  bone, which always lies at the trunk, the rest of it against the bone that the limb hangs
+  on, and bones that are [`fine`](#the-rig). Bones with too few points around them, such as
+  skin that is cut out below clothes, are reported as `not_measured`: nothing is tested
+  against them. The head and what hangs on the last joint of a limb are not measured either.
+- **The limits of `inside`** are the same for every size, and nothing is deeper in a limb than
+  the limb is thick. So a limb thinner than 5 cm, as children have, is only tested against
+  the original.
 - **A mesh without bones** may have a shape for each moment (morph targets with stepped
-  weights), such as cloth that another program has moved. It is compared too. It has to
-  stand where the bones rest.
+  weights), such as cloth that another program has moved. It is compared too, also with such
+  a mesh of the original. It has to stand where the bones rest.
 
 Compare clothes with their own original. Cloth is not tied like the skin below it: good
 trousers can be 12 cm from where the skin of the lap would take them.
@@ -126,7 +134,8 @@ the figure passes until then and nothing new hides behind it:
   same fault, anything deeper is refused.
 - A limb that is deeper than in the original is refused, whatever the list says.
 - `repair` is for people. It stands in the report.
-- A fault that is not there any more is reported, so that the list gets shorter.
+- A fault that is not there any more is reported, so that the list gets shorter. One that is
+  deeper than the list says is still there.
 
 The numbers differ from body to body, so each has a list of its own. At most 64 faults.
 
@@ -141,8 +150,12 @@ check=ties edges=29030 apart=0 result=ok
 check=like compared=11670 of=11670 cm=0.5 result=ok
 check=inside between=trunk,leg_l cm=9.4 at=back original_cm=9.4 movement=sit seconds=1.433 movements=sit why="too deep" result=refused
 check=inside a_little=3 cm=4.1 result=ok
-figure=person.glb points=11670 movements=16 moments=870 result=refused
+check=ground cm=1.2 result=ok
+figure=person.glb metres=1.81 points=11670 movements=16 moments=870 result=refused
 ```
+
+`metres` is how tall the figure is at rest. A finished file with a wrong `--scale` shows it
+there.
 
 `result` is `ok`, `reported`, `known` or `refused`. The command fails if anything is
 refused, and also if it cannot compare at all, for instance if a bone rests more than half
@@ -155,5 +168,6 @@ a centimetre from where it rests in the original. `--report` writes the same as 
 | --- | --- |
 | Meshes, points and triangles of a figure | 256, 262,144 and 524,288 |
 | Bones that hold a point | 8 |
+| Shapes of a mesh that count at one key | 64 |
 | Moments of all movements, and seconds of one | 16,384 and 3,600 |
 | Points in all moments together, also those of the original at the figure's moments | 134,217,728 |

@@ -5,7 +5,7 @@
 
 use crate::{
     dressed::{Point, cross, dot, less, scaled},
-    figure::{Held, Matrix, Mesh, apply},
+    figure::{Mesh, Pose, apply},
 };
 use std::cell::Cell;
 
@@ -27,7 +27,23 @@ const TOGETHER: usize = 4;
 struct Face<'a> {
     places: [Point; 3],
     facings: [Point; 3],
-    held: [&'a Held; 3],
+    /// The mesh with its number, and which of its points these are.
+    mesh: (usize, &'a Mesh),
+    corners: [usize; 3],
+}
+
+/// What moves a place.
+enum Tie {
+    /// Bones, and how much each counts.
+    Bones(Vec<(usize, f64)>),
+    /// The points of a mesh without bones.
+    Shape {
+        mesh: usize,
+        corners: [usize; 3],
+        shares: Point,
+        /// How far the point is from the place at rest.
+        way: Point,
+    },
 }
 
 struct Branch {
@@ -39,7 +55,7 @@ struct Branch {
     halves: Option<[usize; 2]>,
 }
 
-/// The shapes of a body whose points hang on bones.
+/// The shapes of a body.
 pub struct Surface<'a> {
     faces: Vec<Face<'a>>,
     branches: Vec<Branch>,
@@ -49,41 +65,70 @@ pub struct Surface<'a> {
 
 /// The places that a point belongs to.
 pub struct Near {
-    /// The bones of each place and how much they count. Where an original has points at one
-    /// place that hang on different bones, there is more than one.
-    held: Vec<Vec<(usize, f64)>>,
+    /// Where an original has points at one place that hang on different bones, there is more
+    /// than one.
+    ties: Vec<Tie>,
     /// How far away the nearest is, in metres.
     pub distance: f64,
 }
 
 impl Near {
     /// How far a point is from where its place on the original would move it.
-    pub fn off(&self, matrices: &[Matrix], rest: Point, place: Point) -> f64 {
-        let off = |held: &Vec<(usize, f64)>| {
-            let mut way = scaled(place, -1.0);
-            for (bone, share) in held {
-                for (way, part) in way.iter_mut().zip(apply(&matrices[*bone], rest)) {
-                    *way += share * part;
+    pub fn off(&self, meshes: &[Mesh], pose: &Pose, rest: Point, place: Point) -> f64 {
+        let off = |tie: &Tie| {
+            let mut off = scaled(place, -1.0);
+            let mut add = |part: Point, share: f64| {
+                for (off, part) in off.iter_mut().zip(part) {
+                    *off += share * part;
+                }
+            };
+            match tie {
+                Tie::Bones(held) => {
+                    for (bone, share) in held {
+                        add(apply(&pose.matrices[*bone], rest), *share);
+                    }
+                }
+                Tie::Shape {
+                    mesh,
+                    corners,
+                    shares,
+                    way,
+                } => {
+                    for (corner, share) in corners.iter().zip(shares) {
+                        add(pose.place(meshes, *mesh, *corner), *share);
+                    }
+                    add(*way, 1.0);
                 }
             }
-            dot(way, way).sqrt()
+            dot(off, off).sqrt()
         };
-        self.held.iter().map(off).fold(f64::INFINITY, f64::min)
+        self.ties.iter().map(off).fold(f64::INFINITY, f64::min)
     }
 
-    /// The bone that holds most of the nearest place.
+    /// The bone that holds most of the nearest place, if bones hold it.
     pub fn bone(&self) -> Option<usize> {
-        let held = self.held.first()?.iter();
-        let most = held.max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+        let Some(Tie::Bones(held)) = self.ties.first() else {
+            return None;
+        };
+        let most = (held.iter()).max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
         most.map(|(bone, _)| *bone)
     }
 }
 
-/// The bones of a place on a triangle, each once.
-fn mixed_bones(face: &Face, shares: Point) -> Vec<(usize, f64)> {
+/// What moves a place on a triangle that belongs to a point: the bones, each once, or the
+/// corners.
+fn tie(face: &Face, shares: Point, point: Point) -> Tie {
+    let Some(held) = &face.mesh.1.held else {
+        return Tie::Shape {
+            mesh: face.mesh.0,
+            corners: face.corners,
+            shares,
+            way: less(point, mixed(face.places, shares)),
+        };
+    };
     let mut all: Vec<(usize, f64)> = Vec::new();
-    for (held, share) in face.held.iter().zip(shares) {
-        for (bone, part) in held.all().filter(|_| share > 0.0) {
+    for (corner, share) in face.corners.iter().zip(shares) {
+        for (bone, part) in held[*corner].all().filter(|_| share > 0.0) {
             match all.iter_mut().find(|(known, _)| *known == bone) {
                 Some((_, sum)) => *sum += share * part,
                 None => all.push((bone, share * part)),
@@ -91,10 +136,15 @@ fn mixed_bones(face: &Face, shares: Point) -> Vec<(usize, f64)> {
         }
     }
     all.sort_by_key(|(bone, _)| *bone);
-    all
+    Tie::Bones(all)
 }
 
-fn alike(a: &[(usize, f64)], b: &[(usize, f64)]) -> bool {
+fn alike(a: &Tie, b: &Tie) -> bool {
+    let (a, b) = match (a, b) {
+        (Tie::Bones(a), Tie::Bones(b)) => (a, b),
+        (Tie::Shape { mesh: a, .. }, Tie::Shape { mesh: b, .. }) => return a == b,
+        _ => return false,
+    };
     let much = |all: &[(usize, f64)], bone: usize| {
         all.iter()
             .find(|(other, _)| *other == bone)
@@ -155,16 +205,15 @@ fn mixed(corners: [Point; 3], shares: Point) -> Point {
 type Met<'s, 'a> = (f64, f64, &'s Face<'a>, Point);
 
 impl<'a> Surface<'a> {
-    pub fn new(meshes: impl IntoIterator<Item = &'a Mesh>) -> Self {
+    /// Of meshes with their numbers.
+    pub fn new(meshes: impl IntoIterator<Item = (usize, &'a Mesh)>) -> Self {
         let mut faces = Vec::new();
         for mesh in meshes {
-            let Some(held) = &mesh.held else {
-                continue;
-            };
-            faces.extend(mesh.triangles.iter().map(|corners| Face {
-                places: corners.map(|corner| mesh.places[corner]),
-                facings: corners.map(|corner| mesh.facings[corner]),
-                held: corners.map(|corner| &held[corner]),
+            faces.extend(mesh.1.triangles.iter().map(|corners| Face {
+                places: corners.map(|corner| mesh.1.at_rest(corner).0),
+                facings: corners.map(|corner| mesh.1.at_rest(corner).1),
+                mesh,
+                corners: *corners,
             }));
         }
         let mut surface = Self {
@@ -181,10 +230,6 @@ impl<'a> Surface<'a> {
     /// Whether so many triangles lie at the same places that the search had to stop.
     pub fn is_a_heap(&self) -> bool {
         self.looks.get() == 0
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.faces.is_empty()
     }
 
     fn grow(&mut self, from: usize, to: usize) -> usize {
@@ -305,19 +350,19 @@ impl<'a> Surface<'a> {
             return None;
         }
         let limit = (least.sqrt() + TOUCHING).powi(2);
-        let mut places: Vec<(f64, Vec<(usize, f64)>)> = Vec::new();
+        let mut places: Vec<(f64, Tie)> = Vec::new();
         self.search(point, same_side, limit, |(good, _, face, shares)| {
-            let held = mixed_bones(face, shares);
-            if let Some((known, _)) = places.iter_mut().find(|(_, other)| alike(other, &held)) {
+            let tie = tie(face, shares, point);
+            if let Some((known, _)) = places.iter_mut().find(|(_, other)| alike(other, &tie)) {
                 *known = known.min(good);
             } else if places.len() < MOST_PLACES {
-                places.push((good, held));
+                places.push((good, tie));
             }
             limit
         });
         places.sort_by(|a, b| a.0.total_cmp(&b.0));
         Some(Near {
-            held: places.into_iter().map(|(_, held)| held).collect(),
+            ties: places.into_iter().map(|(_, tie)| tie).collect(),
             distance,
         })
     }

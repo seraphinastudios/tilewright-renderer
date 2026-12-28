@@ -8,7 +8,7 @@ use crate::{
     view_file::{Result, as_object, bounded, field},
 };
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// How far a matrix may be from one that only turns and moves.
 const NEAR: f64 = 0.01;
@@ -169,6 +169,13 @@ impl Shapes {
         self.values.len() / self.times.len()
     }
 
+    /// How many of them count at a key at most.
+    pub fn most(&self) -> usize {
+        let keys = self.values.chunks(self.count());
+        let counts = keys.map(|key| key.iter().filter(|much| **much != 0.0).count());
+        counts.max().unwrap_or(0)
+    }
+
     /// The shapes that count at a time, and how much.
     pub fn at(&self, time: f64) -> Vec<(usize, f64)> {
         let (before, after, share) = around(&self.times, self.steps, time);
@@ -192,7 +199,7 @@ pub struct Tracks {
 
 pub struct Clip {
     /// For each node that moves.
-    pub tracks: HashMap<usize, Tracks>,
+    pub tracks: BTreeMap<usize, Tracks>,
     /// The times of its first key and its last.
     pub start: f64,
     pub end: f64,
@@ -234,7 +241,7 @@ impl Clip {
         };
         let samplers = array("samplers")?;
         let mut clip = Clip {
-            tracks: HashMap::new(),
+            tracks: BTreeMap::new(),
             start: f64::INFINITY,
             end: 0.0,
         };
@@ -272,7 +279,10 @@ impl Clip {
                     if track.values.iter().all(still) {
                         continue;
                     }
-                    return Err(format!("{context}: clip \"{name}\" scales a bone"));
+                    let bone = glb.name("nodes", node).unwrap_or("without a name");
+                    return Err(format!(
+                        "{context}: clip \"{name}\" scales a bone, node {node} (\"{bone}\")"
+                    ));
                 }
             };
             if slot.replace(track).is_some() {

@@ -28,6 +28,8 @@ const MAXIMUM_MESHES: usize = 256;
 const MAXIMUM_PLACES: usize = 1 << 27;
 /// Most moments of all movements together.
 const MAXIMUM_MOMENTS: usize = 1 << 14;
+/// Most other shapes of a mesh that count at one key.
+const MAXIMUM_SHAPES: usize = 64;
 /// Most nodes that move a point.
 const MAXIMUM_NODES: usize = 1_024;
 /// How many bones may hold a point here. A finished file allows four of them.
@@ -41,6 +43,8 @@ const SAME_MOMENT: f64 = 1e-4;
 const LONG_GAP: f64 = 1.0 / 12.0;
 /// Longest clip.
 const MAXIMUM_SECONDS: f64 = 3_600.0;
+/// Nothing may be farther away than this, in metres.
+const FAR: f64 = 1e6;
 
 /// Three rows: a turn, and a move in metres.
 pub type Matrix = [[f64; 4]; 3];
@@ -148,8 +152,10 @@ impl Mesh {
 
 pub struct Movement {
     pub name: String,
-    /// In seconds, as the file counts them.
+    /// In seconds, as the file counts them. There is at least one.
     pub moments: Vec<f64>,
+    /// Whether something in it stays as it is from one key to the next.
+    pub steps: bool,
 }
 
 enum Moves {
@@ -374,6 +380,7 @@ impl Figure {
                 moments: (0..movement.poses)
                     .map(|pose| f64::from(pose) * step)
                     .collect(),
+                steps: true,
             });
             let poses = poses.by_ref().take(usize::from(movement.poses));
             let poses = poses
@@ -402,6 +409,16 @@ impl Figure {
     /// Whether the original, which is moved at every moment of this figure, is too much.
     pub fn bounds_with(&self, original: &Self) -> Result<()> {
         bounds(&original.meshes, &self.movements).map_err(|error| format!("the original: {error}"))
+    }
+
+    /// From the lowest point at rest to the highest, in metres.
+    pub fn height<'a>(&'a self) -> f64 {
+        let points =
+            |mesh: &'a Mesh| (0..mesh.places.len()).map(move |point| mesh.at_rest(point).0[1]);
+        let nothing = (f64::INFINITY, f64::NEG_INFINITY);
+        let (low, high) = (self.meshes.iter().flat_map(points))
+            .fold(nothing, |(low, high), up| (low.min(up), high.max(up)));
+        high - low
     }
 
     pub fn point_count(&self) -> usize {
@@ -460,7 +477,21 @@ impl Figure {
     }
 }
 
+impl Movement {
+    pub fn end(&self) -> f64 {
+        self.moments.last().copied().unwrap_or(0.0)
+    }
+}
+
 impl Pose {
+    /// Whether every bone is at a place that one can count with.
+    pub fn is_sound(&self) -> bool {
+        let own = self.own.iter().flatten().map(|(matrix, _)| matrix);
+        let shifts = self.matrices.iter().chain(own).flatten().map(|row| row[3]);
+        // A number without a value is not below anything.
+        shifts.map(f64::abs).all(|shift| shift < FAR)
+    }
+
     /// Where a point of a mesh is.
     pub fn place(&self, meshes: &[Mesh], mesh: usize, point: usize) -> Point {
         let shape = &meshes[mesh];
@@ -518,6 +549,7 @@ impl Moments {
 fn read_clips(glb: &Glb, meshes: &[Mesh]) -> Result<(Vec<Movement>, Vec<Clip>)> {
     let mut movements: Vec<Movement> = Vec::new();
     let mut clips = Vec::new();
+    let mut all = 0;
     for (number, animation) in glb.list("animations")?.iter().enumerate() {
         let raw = glb.name("animations", number)?;
         let (name, context) = (tidy(raw), format!("clip \"{raw}\""));
@@ -527,14 +559,22 @@ fn read_clips(glb: &Glb, meshes: &[Mesh]) -> Result<(Vec<Movement>, Vec<Clip>)> 
         let animation = as_object(animation, &context)?;
         let clip = Clip::read(glb, animation, raw, None, &context)?;
         let mut moments = Moments::default();
+        let mut steps = false;
         for (node, tracks) in &clip.tracks {
             for track in [&tracks.shift, &tracks.turn].into_iter().flatten() {
                 moments.add(&track.times, track.steps)?;
+                steps |= track.steps;
             }
             let Some(shapes) = &tracks.shapes else {
                 continue;
             };
             moments.add(&shapes.times, shapes.steps)?;
+            steps |= shapes.steps;
+            if shapes.most() > MAXIMUM_SHAPES {
+                return Err(format!(
+                    "{context}: more than {MAXIMUM_SHAPES} shapes of a mesh count at one key"
+                ));
+            }
             for mesh in meshes.iter().filter(|mesh| mesh.node == *node) {
                 if shapes.count() != mesh.shapes.len() {
                     return Err(format!(
@@ -546,8 +586,17 @@ fn read_clips(glb: &Glb, meshes: &[Mesh]) -> Result<(Vec<Movement>, Vec<Clip>)> 
         }
         // A clip that changes nothing still is one moment.
         moments.add(&[clip.start], true)?;
-        let moments = moments.0.into_values().collect();
-        movements.push(Movement { name, moments });
+        let moments: Vec<_> = moments.0.into_values().collect();
+        // Each clip has one, so there are not too many clips either.
+        all += moments.len();
+        if all > MAXIMUM_MOMENTS {
+            return Err(format!("more than {MAXIMUM_MOMENTS} moments in all clips"));
+        }
+        movements.push(Movement {
+            name,
+            moments,
+            steps,
+        });
         clips.push(clip);
     }
     Ok((movements, clips))
