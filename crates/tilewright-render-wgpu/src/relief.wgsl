@@ -3,7 +3,7 @@
 
 // Quads with a relief map. This follows shader.wgsl in one module. A light
 // field is always bound; quads without light name none of its layers.
-@group(2) @binding(0) var relief_map: texture_2d<f32>;
+@group(2) @binding(0) var relief_map: texture_2d_array<f32>;
 
 // Must match tilewright_render_resources::PLACE_STEPS, SHARE_STEPS and the
 // square of SHORT_PLACE.
@@ -23,7 +23,7 @@ struct ReliefVertexOutput {
     @location(6) @interpolate(flat) uv_rect: vec4<f32>,
     @location(7) light_at: vec3<f32>,
     @location(8) @interpolate(flat) light_tiles: vec4<f32>,
-    // As light_layer of a lit quad, then the map's origin.
+    // As light_layer of a lit quad, then the map's origin with its layer, for `split`.
     @location(9) @interpolate(flat) layer: vec4<u32>,
     @location(10) red: vec4<f32>,
     @location(11) green: vec4<f32>,
@@ -47,12 +47,12 @@ fn relief_vertex(loaded: Loaded) -> ReliefVertexOutput {
     output.uv = vec3<f32>(loaded.place.zw, f32(shade_of(loaded)) / SHADE_STEPS);
     output.tone = bitcast<vec2<f32>>(loaded.tone.yz);
     output.flags = loaded.tone.w;
-    output.frame = vec4<f32>(halves(loaded.areas.xy));
+    output.frame = frame_of(loaded);
     output.screen_rect = numbers(quad + 2u);
     output.uv_rect = numbers(quad + 3u);
     output.light_at = light_place(loaded);
     output.light_tiles = vec4<f32>(halves(loaded.areas.zw));
-    output.layer = vec4<u32>(light_layer(loaded), second.z & 0xffffu, second.z >> 16u);
+    output.layer = vec4<u32>(light_layer(loaded), (second.z & 0xffffu) | (second.w << 16u), second.z >> 16u);
     output.red = signed_halves(first.xy) / WAY_STEPS;
     output.green = signed_halves(first.zw) / WAY_STEPS;
     output.blue = signed_halves(second.xy) / WAY_STEPS;
@@ -66,7 +66,8 @@ fn vertex_relief(@builtin(vertex_index) vertex: u32) -> ReliefVertexOutput {
 
 // How far a texel leans right and up, in steps of 1/127.
 fn map_texel(origin: vec2<f32>, point: vec2<f32>) -> vec2<f32> {
-    let texel = textureLoad(relief_map, vec2<i32>(origin + point), 0);
+    let at = split(origin + point);
+    let texel = textureLoad(relief_map, at.xy, at.z, 0);
     return bytes(texel * 255.0).xy - vec2<f32>(128.0);
 }
 

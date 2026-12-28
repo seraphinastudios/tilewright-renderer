@@ -4,8 +4,8 @@
 //! Draws the particles of a scene, in runs between its quads.
 
 use crate::{
-    DEPTH_FORMAT, OUTPUT_FORMAT, TextureKey, VertexCache, WgpuRenderer, create_texture_binding,
-    fill_vertex_buffer, has_finish,
+    DEPTH_FORMAT, OUTPUT_FORMAT, TextureKey, VertexCache, WgpuRenderer, fill_vertex_buffer,
+    has_finish, pictures::Place,
 };
 use bytemuck::{Pod, Zeroable};
 use std::{borrow::Cow, collections::HashMap};
@@ -19,12 +19,14 @@ struct Instance {
     center: [i32; 2],
     half: [u16; 2],
     turn: [i16; 2],
-    /// The texel rectangle of art, else zeros.
+    /// The texel rectangle of art in its texture, else zeros.
     frame: [u16; 4],
     color: [u8; 4],
     shine: u8,
     shape: u8,
-    unused: [u8; 2],
+    /// Of its art.
+    layer: u8,
+    unused: u8,
 }
 
 const INSTANCE_BYTES: u64 = std::mem::size_of::<Instance>() as u64;
@@ -34,7 +36,7 @@ impl Instance {
         0 => Sint32x2, 1 => Uint16x2, 2 => Sint16x2, 3 => Uint16x4, 4 => Uint8x4, 5 => Uint8x4
     ];
 
-    fn new(particle: &Particle) -> Self {
+    fn new(particle: &Particle, art: Place) -> Self {
         let particle = particle.drawn();
         let mut frame = [0; 4];
         let shape = match particle.shape {
@@ -44,7 +46,8 @@ impl Instance {
             ParticleShape::Flake => 3,
             ParticleShape::Art(rect) => {
                 // It lies inside a texture, whose sides fit 16 bits.
-                frame = [rect.x, rect.y, rect.width, rect.height]
+                let [x, y] = art.origin;
+                frame = [x + rect.x, y + rect.y, rect.width, rect.height]
                     .map(|value| u16::try_from(value).unwrap_or(0));
                 4
             }
@@ -57,7 +60,8 @@ impl Instance {
             color: particle.color,
             shine: particle.shine,
             shape,
-            unused: [0; 2],
+            layer: u8::try_from(art.layer).unwrap_or(0),
+            unused: 0,
         }
     }
 }
@@ -73,8 +77,6 @@ pub(crate) struct ParticlePasses {
     /// The view's size.
     view: wgpu::Buffer,
     view_binding: wgpu::BindGroup,
-    /// Stands in for the texture of a run without one.
-    blank: wgpu::BindGroup,
     instances: Option<VertexCache>,
 }
 
@@ -107,11 +109,7 @@ pub(crate) const fn key_of_run(texture: &ParticleTexture) -> TextureKey {
 }
 
 impl ParticlePasses {
-    fn new(
-        device: &wgpu::Device,
-        texture_layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
-    ) -> Self {
+    fn new(device: &wgpu::Device, pictures: &wgpu::BindGroupLayout) -> Self {
         let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Tilewright particle view layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -139,18 +137,6 @@ impl ParticlePasses {
                 resource: view.as_entire_binding(),
             }],
         });
-        let blank = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Tilewright blank particle texture"),
-                size: wgpu::Extent3d::default(),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             shader: device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Tilewright particle shader"),
@@ -158,13 +144,12 @@ impl ParticlePasses {
             }),
             layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Tilewright particle pipeline layout"),
-                bind_group_layouts: &[Some(texture_layout), Some(&view_layout)],
+                bind_group_layouts: &[Some(pictures), Some(&view_layout)],
                 immediate_size: 0,
             }),
             pipelines: HashMap::new(),
             view,
             view_binding,
-            blank: create_texture_binding(device, texture_layout, &blank, sampler),
             instances: None,
         }
     }
@@ -250,9 +235,9 @@ impl WgpuRenderer {
         if scene.particles().is_empty() {
             return Ok(None);
         }
-        let passes = self.particles.get_or_insert_with(|| {
-            ParticlePasses::new(&self.device, &self.texture_layout, &self.samplers[0])
-        });
+        let passes = self
+            .particles
+            .get_or_insert_with(|| ParticlePasses::new(&self.device, &self.pictures.layout));
         // Particles belong to the world, which has a target of its own when
         // something changes the finished world.
         let (format, writes) = if has_finish(scene) {
@@ -267,7 +252,33 @@ impl WgpuRenderer {
             0,
             bytemuck::cast_slice(&[viewport.width as f32, viewport.height as f32, 0.0, 0.0]),
         );
-        let instances: Vec<Instance> = scene.particles().iter().map(Instance::new).collect();
+        let mut instances: Vec<Instance> = Vec::with_capacity(scene.particles().len());
+        let mut from = 0;
+        let mut particles = scene.particles();
+        let runs = scene.particle_runs().iter().map(|run| {
+            // Any texture serves one without art.
+            let place = match &run.texture {
+                None => Place::default(),
+                Some(texture) => {
+                    let cached = self.textures.get(&key_of_run(texture));
+                    let missing = || Error::Internal("texture cache insertion failed".to_owned());
+                    cached.ok_or_else(missing)?.place
+                }
+            };
+            let (own, rest) = particles.split_at(run.count);
+            particles = rest;
+            instances.extend(own.iter().map(|particle| Instance::new(particle, place)));
+            let count = u32::try_from(run.count).map_err(|_| Error::LimitExceeded)?;
+            let start = from;
+            from += u64::from(count) * INSTANCE_BYTES;
+            Ok(Run {
+                quads: run.quads,
+                bytes: start..from,
+                count,
+                texture: self.pictures.binding([place.texture, 0])?.clone(),
+            })
+        });
+        let runs = runs.collect::<Result<_, Error>>()?;
         let (instances, allocated) = fill_vertex_buffer(
             &self.device,
             &self.queue,
@@ -275,32 +286,6 @@ impl WgpuRenderer {
             bytemuck::cast_slice(&instances),
             self.device.limits().max_buffer_size,
         )?;
-        let mut from = 0;
-        let runs = scene
-            .particle_runs()
-            .iter()
-            .map(|run| {
-                let texture = match &run.texture {
-                    None => passes.blank.clone(),
-                    Some(texture) => self
-                        .textures
-                        .get(&key_of_run(texture))
-                        .map(|cached| cached.nearest.clone())
-                        .ok_or_else(|| {
-                            Error::Internal("texture cache insertion failed".to_owned())
-                        })?,
-                };
-                let count = u32::try_from(run.count).map_err(|_| Error::LimitExceeded)?;
-                let start = from;
-                from += u64::from(count) * INSTANCE_BYTES;
-                Ok(Run {
-                    quads: run.quads,
-                    bytes: start..from,
-                    count,
-                    texture,
-                })
-            })
-            .collect::<Result<_, Error>>()?;
         Ok(Some(ParticleDraws {
             pipeline,
             view: passes.view_binding.clone(),
