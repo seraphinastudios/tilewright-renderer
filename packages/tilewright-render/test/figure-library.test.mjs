@@ -2940,6 +2940,19 @@ test('who is let in but finds no room for the picture keeps the place', async (c
   assert.ok(waited < 2_000, `${waited} ms`);
 });
 
+test('who comes back to the head of the line is let in at once', async (context) => {
+  // There is room for everybody's picture, but not in each frame in which others turn.
+  const options = { maximumSheetBytes: 6 * SHEET, maximumBytes: 6 * WORN };
+  const state = await wardrobe(context, options);
+  const others = [0, 1, 2, 3, 4].map(() => state.another());
+  const libraries = [state.library, ...others];
+  const restless = others.map((library, cap) => state.wear(cap, library));
+  await turning(state, restless, ([had]) => had > 30, libraries);
+  const people = [...restless, state.wear(7)];
+  const last = await turning(state, people, (had) => had[5] > 0, libraries);
+  assert.ok(last < 1_200, `${last} ms`);
+});
+
 test('a picture whose sheets take more than there may be comes alone', async (context) => {
   const state = await wardrobe(context, { maximumSheetBytes: 1 });
   const people = [0, 1, 2].map((cap) => state.wear(cap));

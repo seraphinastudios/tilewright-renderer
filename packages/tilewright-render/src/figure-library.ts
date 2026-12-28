@@ -1084,7 +1084,8 @@ export class FigureLibrary {
         this.#shared.tickets += 1;
         person.ticket = this.#shared.tickets;
       }
-      if (queue.size === 1) {
+      if ([...queue].every(({ ticket }) => ticket >= person.ticket)) {
+        // The next in line may come at once, while there is room for the picture.
         this.#admitNext();
       }
     }
