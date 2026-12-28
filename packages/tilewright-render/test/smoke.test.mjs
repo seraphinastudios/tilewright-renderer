@@ -483,6 +483,20 @@ test('a lost WebGL2 context fails calls and readbacks with device-lost', TIMEOUT
   assert.deepEqual(result.other, { width: 8, presented: true, white: 255 });
 });
 
+for (const backend of ['webgl2', 'webgpu']) {
+  test(`${backend} draws on without a block that ended a renderer`, TIMEOUT, async (context) => {
+    const { result, messages } = await visit(`loss.html?refused=${backend}`, 'lossResult');
+    if (result.unavailable && backend === 'webgpu' && process.env.TILEWRIGHT_REQUIRE_WEBGPU === '0') {
+      context.skip(`no WebGPU adapter: ${result.error}`);
+      return;
+    }
+    assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
+    assert.deepEqual(result.codes, ['device-lost', 'device-lost']);
+    assert.deepEqual(result.wrong, [0, 0, 0, 0]);
+    assert.deepEqual(result.blocks, [['1024x2'], ['1024x2', '2048x8'], []]);
+  });
+}
+
 for (const point of ['submit', 'readback', 'create']) {
   test(`a trap in ${point} stops its bundle's renderers with internal`, TIMEOUT, async (context) => {
     const { result, messages } = await visit(`trap.html?point=${point}`, 'trapResult');

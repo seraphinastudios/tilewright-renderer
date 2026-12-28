@@ -3,7 +3,9 @@
 
 // Browser half of the WebGL2 context-loss test: a lost context ends every
 // call and every readback with a typed error instead of a hang or a trap.
-// test/smoke.test.mjs asserts on `window.lossResult`.
+// test/smoke.test.mjs asserts on `window.lossResult`. With `?refused=BACKEND`
+// the card has no memory for a large block of pictures instead, and the context
+// or the device is lost with it, as in Chrome.
 
 import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
 
@@ -160,4 +162,110 @@ async function run() {
   };
 }
 
-window.lossResult = run().catch((error) => ({ error: String(error), stack: error?.stack }));
+/**
+ * Counts blocks of pictures, and loses the context or the device with a large
+ * one. `lose` loses the last one that made a block.
+ */
+function refuseBlocks(backend) {
+  const made = [];
+  let lose;
+  /** Whether a texture is a large block. */
+  const refused = (width, height, layers, end) => {
+    if (width !== height || width < 1_024) {
+      return false;
+    }
+    made.push(`${width}x${layers}`);
+    lose = end;
+    return width > 1_024;
+  };
+  if (backend === 'webgl2') {
+    const real = WebGL2RenderingContext.prototype.texStorage3D;
+    WebGL2RenderingContext.prototype.texStorage3D = function texStorage3D(...all) {
+      const end = () => this.getExtension('WEBGL_lose_context').loseContext();
+      if (refused(...all.slice(3), end)) {
+        end();
+      } else {
+        real.apply(this, all);
+      }
+    };
+  } else {
+    const { createTexture } = GPUDevice.prototype;
+    GPUDevice.prototype.createTexture = function refusing(descriptor) {
+      const { width, height, depthOrArrayLayers } = descriptor.size;
+      const texture = createTexture.call(this, descriptor);
+      const end = () => this.destroy();
+      if (refused(width, height, depthOrArrayLayers, end)) {
+        end();
+      }
+      return texture;
+    };
+    // The page ends the device here, but in earnest the browser does.
+    const { get } = Object.getOwnPropertyDescriptor(GPUDevice.prototype, 'lost');
+    Object.defineProperty(GPUDevice.prototype, 'lost', {
+      get() {
+        return get.call(this).then(({ message }) => ({ reason: 'unknown', message }));
+      },
+    });
+  }
+  return { made, lose: () => lose() };
+}
+
+/** Shows pictures, 4 or 48 at a time, with three renderers after each other. */
+async function refused(backend) {
+  const { made, lose } = refuseBlocks(backend);
+  const side = 256;
+  const open = async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 48;
+    canvas.height = 1;
+    return TilewrightRenderer.create(canvas, { backend });
+  };
+  /** Shows this many and returns how many of them are wrong. */
+  const show = async (renderer, count) => {
+    const scene = renderer.scene();
+    for (let id = 1; id <= count; id += 1) {
+      const rgba = new Uint8Array(side * side * 4).map((_, at) => (at % 4 === 0 ? id : 255));
+      const texture = renderer.uploadTexture({ id, width: side, height: side, rgba });
+      scene.sprite({ id, texture, x: id - 1, y: 0, width: 1, height: 1 });
+    }
+    renderer.submit(scene);
+    renderer.render();
+    await renderer.finish();
+    const { rgba } = await renderer.readFrame();
+    const reds = Array.from({ length: count }, (_, at) => rgba[at * 4]);
+    return reds.filter((red, at) => red !== at + 1).length;
+  };
+  const take = () => made.splice(0);
+
+  // Lost long after its block was made: the next one makes blocks again.
+  const first = await open();
+  const wrong = [await show(first, 4)];
+  for (let frame = 0; frame < 120; frame += 1) {
+    first.render();
+  }
+  await first.finish();
+  lose();
+  const codes = [await codeOf(() => first.finish())];
+  first.destroy();
+  const blocks = [take()];
+
+  // Lost with the large block: the next one makes none.
+  const second = await open();
+  wrong.push(await show(second, 4));
+  codes.push(await codeOf(() => show(second, 48)));
+  second.destroy();
+  blocks.push(take());
+
+  const third = await open();
+  wrong.push(await show(third, 4), await show(third, 48));
+  third.destroy();
+  blocks.push(take());
+  return { codes, wrong, blocks };
+}
+
+const backend = new URLSearchParams(location.search).get('refused');
+window.lossResult = (backend ? refused(backend) : run()).catch((error) => ({
+  error: String(error),
+  stack: error?.stack,
+  unavailable: error?.code === 'backend-unavailable',
+}));

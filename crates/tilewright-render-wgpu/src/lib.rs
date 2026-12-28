@@ -139,6 +139,9 @@ struct DeviceHealth {
     lost: AtomicBool,
     /// The first uncaptured error.
     error: Mutex<Option<String>>,
+    /// For how many more frames a loss is put down to the last block of pictures.
+    #[cfg(target_arch = "wasm32")]
+    suspect: std::sync::atomic::AtomicU32,
 }
 
 impl DeviceHealth {
@@ -146,7 +149,20 @@ impl DeviceHealth {
         self.lost.store(true, Ordering::Release);
     }
 
+    /// After a loss or an error of memory soon after a new block, the next renderer
+    /// would end the same way, so it makes none.
+    #[cfg(target_arch = "wasm32")]
+    fn look_back(&self) {
+        if self.suspect.load(Ordering::Relaxed) > 0 {
+            pictures::NO_BLOCKS.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn record(&self, error: &wgpu::Error) {
+        #[cfg(target_arch = "wasm32")]
+        if matches!(error, wgpu::Error::OutOfMemory { .. }) {
+            self.look_back();
+        }
         if let Ok(mut recorded) = self.error.lock()
             && recorded.is_none()
         {
@@ -466,7 +482,15 @@ impl WgpuRenderer {
             initialize_gpu(target.backend, surface, context_lost, startup).await?;
         let health = Arc::new(DeviceHealth::default());
         let lost = Arc::clone(&health);
-        device.set_device_lost_callback(move |_reason, _message| lost.mark_lost());
+        device.set_device_lost_callback(move |reason, _message| {
+            #[cfg(target_arch = "wasm32")]
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                lost.look_back();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = reason;
+            lost.mark_lost();
+        });
         let failed = Arc::clone(&health);
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| failed.record(&error)));
         let limits = TargetLimits {
@@ -476,6 +500,8 @@ impl WgpuRenderer {
         let target = target.validate(limits)?;
         let smooth = SmoothEdges::new(&adapter_handle);
         let pictures = Pictures::new(&device);
+        #[cfg(target_arch = "wasm32")]
+        let pictures = pictures.watched_by(&health);
         let frame_layout = create_frame_layout(&device);
         let no_cover = CoverViews::none(&device);
         let pipelines = create_pipelines(
@@ -661,6 +687,7 @@ impl WgpuRenderer {
             .and_then(|owned| owned.canvas.as_ref())
             .is_some_and(OwnedCanvas::context_lost)
         {
+            self.health.look_back();
             self.health.mark_lost();
         }
         self.health.check()
@@ -1352,6 +1379,12 @@ impl WgpuRenderer {
         resources: &dyn ResourceProvider,
         charged: &Charged,
     ) -> Result<(Vec<PreparedSprite>, Vec<u64>), Error> {
+        #[cfg(target_arch = "wasm32")]
+        self.health
+            .suspect
+            .update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.saturating_sub(1)
+            });
         let run_textures = || scene.particle_runs().iter().filter_map(|run| run.texture);
         let maps = scene
             .quads()

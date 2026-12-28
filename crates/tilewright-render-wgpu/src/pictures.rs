@@ -312,6 +312,7 @@ impl Sheets {
             }
             let [side, layers] = self.shelves.blocks[at];
             let whole = extent([side; 2], layers);
+            memory.expect_block();
             let block = create_texture(device, self.label, self.format, whole);
             if memory.ran_out() {
                 block.destroy();
@@ -415,10 +416,18 @@ impl Sheets {
     }
 }
 
+/// Whether a browser ended a context or a device soon after a block was made, as Chrome
+/// does if there is no memory. Later renderers in the page make none, until it is loaded
+/// again.
+#[cfg(target_arch = "wasm32")]
+pub static NO_BLOCKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Tells if the card had no memory for a block. Only WebGL2 leaves that unsaid:
 /// elsewhere it is an uncaptured error, after which the renderer has to be made anew.
 #[derive(Default)]
 pub struct Memory {
+    #[cfg(target_arch = "wasm32")]
+    health: std::sync::Arc<crate::DeviceHealth>,
     /// The canvas's context, if it draws with WebGL2.
     #[cfg(target_arch = "wasm32")]
     pub webgl2: Option<js_sys::Object>,
@@ -427,6 +436,19 @@ pub struct Memory {
 }
 
 impl Memory {
+    #[cfg_attr(not(target_arch = "wasm32"), expect(clippy::unused_self))]
+    fn expect_block(&self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let suspect = &self.health.suspect;
+            suspect.store(120, std::sync::atomic::Ordering::Relaxed);
+            // An error from before is not the block's.
+            if let Some(webgl2) = &self.webgl2 {
+                crate::webgl2_out_of_memory(webgl2);
+            }
+        }
+    }
+
     #[cfg_attr(not(any(test, target_arch = "wasm32")), expect(clippy::unused_self))]
     fn ran_out(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
@@ -500,6 +522,18 @@ impl Pictures {
             bindings: HashMap::new(),
             memory: Memory::default(),
         }
+    }
+
+    /// Lets the renderer's health know of new blocks, and makes none if they ended an
+    /// earlier renderer.
+    #[cfg(target_arch = "wasm32")]
+    pub fn watched_by(mut self, health: &std::sync::Arc<crate::DeviceHealth>) -> Self {
+        self.memory.health = std::sync::Arc::clone(health);
+        if NO_BLOCKS.load(std::sync::atomic::Ordering::Relaxed) {
+            self.art.shelves.close(0);
+            self.rows.shelves.close(0);
+        }
+        self
     }
 
     /// Whether the large block has to take the place of the small one. `all` are the
