@@ -960,8 +960,8 @@ textures of its models, which it reads with smaller sizes of them.
   no room and more than a quarter of what it holds is not needed. That leaves gaps, which
   the next pictures fill.
 - **Textures of their own.** A picture that finds no room even so, or is wider or higher
-  than 2,048 texels, gets one, until the cache forgets it. A draw call ends where the
-  next quad needs another such texture, or one where the last had none.
+  than 2,048 texels, gets one, until the cache forgets it. A draw call ends between
+  quads that use different ones, or of which only one uses any.
 - **What counts.** The 256 MiB count texels, as in the CPU reference. What is empty in a
   block does not count.
 

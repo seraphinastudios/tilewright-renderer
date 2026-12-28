@@ -1,13 +1,13 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-use super::{ART, LAYERS, Layer, Place, SIDE, Sheets, Shelf, Shelves};
+use super::{ART, LAYERS, Place, SIDE, Sheets, Shelf, Shelves};
 use crate::{TextureCacheEntry, WgpuRenderer, tests::open_renderer};
 use std::{collections::HashMap, sync::Arc};
 use tilewright_render_api::{RenderRequest, Renderer};
 use tilewright_render_testkit::{
-    FakeResourceProvider, cover_frames_scene, cover_provider, offscreen_target, relief_provider,
-    relief_scene,
+    FakeResourceProvider, atlas_provider, cover_frames_scene, cover_provider, offscreen_target,
+    particles_scene, relief_provider, relief_scene,
 };
 use tilewright_scene::{Digest256, ResourceId, SceneBundle, TextureRect};
 
@@ -247,13 +247,27 @@ fn draw(card: &mut WgpuRenderer, scene: &SceneBundle, from: &Arc<FakeResourcePro
         .rgba8
 }
 
-/// Forgets all, and leaves room on one layer only, or on none.
+/// Forgets all, and leaves room on one layer only, or on none. That begins further down
+/// on each, as the other layers still have the texels that lay there.
 fn only(shelves: &mut Shelves, sheet: Option<u32>) {
     while shelves.open_next() {}
     shelves.keep(&[]);
     for layer in &mut shelves.layers {
-        if Some(layer.sheet) != sheet {
-            layer.shelves[0].taken.push([0, layer.side]);
+        let taken = vec![[0, layer.side]];
+        if Some(layer.sheet) == sheet {
+            let height = 1 + 40 * layer.sheet;
+            layer.shelves[0].top = height;
+            layer.shelves[0].height -= height;
+            layer.shelves.insert(
+                0,
+                Shelf {
+                    top: 0,
+                    height,
+                    taken,
+                },
+            );
+        } else {
+            layer.shelves[0].taken = taken;
         }
     }
 }
@@ -266,27 +280,34 @@ fn forget_rows(card: &mut WgpuRenderer) {
     card.pictures.forget_rows();
 }
 
-/// Art and relief maps, whichever block and layer holds them.
+/// Art, relief maps and the art of particles, on each layer of each block and in
+/// textures of their own.
 #[test]
 fn every_layer_shows_what_lies_on_it() {
-    let scene = relief_scene(192, 128).unwrap();
-    let viewport = scene.viewport();
-    let Some(mut card) = card(viewport.width, viewport.height) else {
+    let Some(mut card) = card(192, 128) else {
         return;
     };
-    let resources = relief_provider().unwrap();
-    let first = draw(&mut card, &scene, &resources);
     let mut every = Shelves::new(ART);
     while every.open_next() {}
-    assert_eq!(every.layers.len(), 16);
-    for Layer { sheet, .. } in every.layers {
-        card.textures.clear();
-        card.texture_bytes = 0;
-        card.pictures.keep(&[]);
-        only(&mut card.pictures.art.shelves, Some(sheet));
-        assert!(draw(&mut card, &scene, &resources) == first, "{sheet}");
-        let mut places = card.textures.values().map(|cached| cached.place);
-        assert!(places.all(|place| place.sheet == sheet && place.own == 0));
+    let sheets: Vec<_> = every.layers.iter().map(|layer| layer.sheet).collect();
+    assert_eq!(sheets.len(), 16);
+    let relief = (relief_scene(192, 128), relief_provider());
+    let particles = (particles_scene(192, 128), atlas_provider());
+    for (scene, resources) in [relief, particles] {
+        let (scene, resources) = (scene.unwrap(), resources.unwrap());
+        let first = draw(&mut card, &scene, &resources);
+        for sheet in sheets.iter().copied().map(Some).chain([None]) {
+            card.textures.clear();
+            card.texture_bytes = 0;
+            card.pictures.keep(&[]);
+            only(&mut card.pictures.art.shelves, sheet);
+            assert!(draw(&mut card, &scene, &resources) == first, "{sheet:?}");
+            let mut places = card.textures.values().map(|cached| cached.place);
+            assert!(places.all(|place| match sheet {
+                Some(sheet) => place.sheet == sheet && place.own == 0,
+                None => place.own > 0,
+            }));
+        }
     }
 }
 
