@@ -464,7 +464,7 @@ mod tests {
     fn cover_is_checked() {
         let named = |kind, layer| quad(QuadCover::new(kind, layer, CoverWay::Round).unwrap());
         let good = scene(Some(cover()), named(1, 1)).unwrap();
-        assert_eq!(good.version(), 16);
+        assert_eq!(good.version(), 17);
         assert_eq!(**good.cover().unwrap(), cover());
         let check = |cover, quad| assert_eq!(scene(cover, quad).err(), Some(Error::InvalidValue));
         // Kinds, layers and tiles that are not there, or no cover at all.

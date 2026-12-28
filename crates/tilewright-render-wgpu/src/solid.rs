@@ -722,6 +722,10 @@ impl WgpuRenderer {
             }
             return Ok((None, Charged::default()));
         };
+        if !solid.is_plain() {
+            let what = "solid scene: the graphics card draws no look or marks yet";
+            return Err(Error::Resource(what.to_owned()));
+        }
         let passes = self
             .solid
             .get_or_insert_with(|| SolidPasses::new(&self.device));

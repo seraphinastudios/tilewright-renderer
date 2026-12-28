@@ -4,10 +4,10 @@
 //! Scenes of models that stand in real space and are sorted by depth.
 
 use crate::{
-    Digest256, Error, MAXIMUM_SCENE_TEXTURES, ResourceId, SceneBundle, SemanticId, TextureIdentity,
-    TextureRect,
+    Digest256, Error, MAXIMUM_SCENE_TEXTURES, ResourceId, SceneBundle, SemanticId, SolidLook,
+    SolidMarks, TextureIdentity, TextureRect,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 /// Steps of a tile side in [`SolidThing::place`] and [`SolidCamera::middle`].
 pub const PLACE_STEPS_PER_TILE: i32 = 4_096;
@@ -130,6 +130,8 @@ pub struct SolidThing {
     pub turn: u16,
     /// The colours of the dye areas 1 to 4, or `None` for one that is not dyed.
     pub dyes: [Option<[u8; 3]>; 4],
+    /// Its light, its line and its shadow.
+    pub marks: SolidMarks,
 }
 
 /// The view for which the art of all [`SolidSprite`]s was painted. From there,
@@ -220,6 +222,8 @@ pub struct SolidSprite {
     /// each place. What stands on a [`Stands::Flat`] sprite needs a higher rank than
     /// that one.
     pub rank: u8,
+    /// Its light, its line and its shadow. It cannot have [`crate::SolidLight::Own`].
+    pub marks: SolidMarks,
 }
 
 /// What a scene shows in real space.
@@ -231,6 +235,7 @@ pub struct SolidScene {
     pub things: Vec<SolidThing>,
     pub art: SolidArt,
     pub sprites: Vec<SolidSprite>,
+    pub look: SolidLook,
 }
 
 fn named((id, revision, digest): &TextureIdentity) -> bool {
@@ -326,9 +331,10 @@ impl SceneBundle {
     /// shows. Among things, the names of their models decide first.
     ///
     /// # Errors
-    /// Returns [`Error::InvalidValue`] for a value outside its range or a scene
-    /// with a painted world, [`Error::LimitExceeded`] for more models, things,
-    /// sprites, textures or texels in frames than a scene may have, and
+    /// Returns [`Error::InvalidValue`] for a value outside its range, a scene
+    /// with a painted world, or light from a level that its light field has not,
+    /// [`Error::LimitExceeded`] for more models, things, sprites, spots, samples,
+    /// textures or texels in frames than a scene may have, and
     /// [`Error::DuplicateSemanticId`] for an identity and part that two of its quads,
     /// things and sprites have.
     pub fn with_solid(self, solid: Option<SolidScene>) -> Result<Self, Error> {
@@ -342,6 +348,7 @@ impl SceneBundle {
             return Err(Error::InvalidValue);
         }
         solid.check()?;
+        solid.check_look(self.light().map(Arc::as_ref), self.viewport())?;
         let mut identities: HashSet<_> = self
             .quads()
             .iter()
@@ -380,7 +387,6 @@ impl SceneBundle {
 mod tests {
     use super::*;
     use crate::{Layer, Quad, Sampling, SceneLimits, Sprite, Viewport};
-    use std::sync::Arc;
 
     fn quad(semantic_id: u32, layer: Layer) -> Quad {
         Quad::from(Sprite {
@@ -426,6 +432,7 @@ mod tests {
             place: [0; 3],
             turn: 0,
             dyes: [None; 4],
+            marks: SolidMarks::default(),
         }
     }
 
@@ -445,6 +452,7 @@ mod tests {
             things: vec![thing(3, 0), thing(2, 1), thing(2, 0)],
             art: SolidArt::ISOMETRIC,
             sprites: vec![sprite(3, 2), sprite(2, 3)],
+            look: SolidLook::default(),
         }
     }
 
@@ -458,6 +466,7 @@ mod tests {
             place: [0; 3],
             stands: Stands::Flat,
             rank: 0,
+            marks: SolidMarks::default(),
         }
     }
 

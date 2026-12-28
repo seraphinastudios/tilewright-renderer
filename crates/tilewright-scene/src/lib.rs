@@ -19,6 +19,7 @@ mod particles;
 mod relief;
 mod reveal;
 mod solid;
+mod solid_look;
 mod vignette;
 mod water;
 
@@ -49,6 +50,10 @@ pub use solid::{
     STEP_BACK_END, SolidArt, SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite,
     SolidThing, Stands,
 };
+pub use solid_look::{
+    LOOK_STEPS, MAXIMUM_LIGHT_OUT, MAXIMUM_PIXEL_STEP, MAXIMUM_SOLID_SAMPLES, MAXIMUM_SOLID_SPOTS,
+    MAXIMUM_SPOT_RADIUS, SolidLight, SolidLine, SolidLook, SolidMarks, SolidSides, SolidSpot,
+};
 use std::{collections::HashSet, fmt, sync::Arc};
 pub use vignette::{MAXIMUM_VIGNETTE_CENTER, MAXIMUM_VIGNETTE_RADIUS, Vignette};
 pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
@@ -62,9 +67,9 @@ pub use water::{MAXIMUM_WATER_POINT, QuadWater, WATER_REPEAT};
 /// version 8 an optional [`Grade`], version 9 [`Reveal`], version 10 an
 /// optional [`Vignette`], version 11 [`Particle`]s, version 12
 /// [`QuadRelief`], version 13 [`EdgeLine`] and [`Reveal::Aside`], version 14 an
-/// optional [`SolidScene`], version 15 its [`SolidSprite`]s, and version 16 an
-/// optional [`SceneCover`].
-pub const SCENE_BUNDLE_VERSION: u32 = 16;
+/// optional [`SolidScene`], version 15 its [`SolidSprite`]s, version 16 an
+/// optional [`SceneCover`], and version 17 [`SolidLook`] and [`SolidMarks`].
+pub const SCENE_BUNDLE_VERSION: u32 = 17;
 
 /// Largest accepted texture-coordinate magnitude. Coordinates outside 0–1
 /// are allowed so geometry can extend past an image (glow halos, bilinear
@@ -1016,7 +1021,7 @@ mod tests {
             SceneLimits::default(),
         )
         .unwrap();
-        assert_eq!(scene.version(), 16);
+        assert_eq!(scene.version(), 17);
         assert_eq!(scene.quads()[0].painter_order, 1);
         assert!(scene.quads()[0].aligned_rect().is_some());
     }

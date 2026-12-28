@@ -20,6 +20,9 @@ mod smooth;
 mod solid;
 mod solid_color;
 mod solid_fit;
+mod solid_look;
+#[cfg(test)]
+mod solid_look_tests;
 mod solid_picture;
 mod solid_sprite;
 #[cfg(test)]
@@ -65,6 +68,10 @@ pub use solid::{
 };
 pub use solid_color::{light_of, stored_light, surface_rgb, surface_tint};
 pub use solid_fit::{SurfacePicture, check_surfaces, surface_picture, thing_pose};
+pub use solid_look::{
+    Light, LineRule, LineSample, SmallPicture, light_at_foot, light_at_height, light_at_place,
+    lined_rgb, lit_rgb, side_share, spot_share, spotted_rgb,
+};
 pub use solid_picture::{SolidPicture, Spot};
 pub use solid_sprite::{SolidBoard, place_on_sprite};
 use std::fmt;

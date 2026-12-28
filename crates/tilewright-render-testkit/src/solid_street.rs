@@ -17,8 +17,8 @@ use tilewright_render_resources::{
 };
 use tilewright_scene::{
     Error as SceneError, MAXIMUM_SCALE, MAXIMUM_TILT, PLACE_STEPS_PER_TILE, ResourceId,
-    SceneBundle, SceneLimits, SemanticId, SolidCamera, SolidModel, SolidReading, SolidScene,
-    SolidSprite, SolidThing, Stands, Viewport,
+    SceneBundle, SceneLimits, SemanticId, SolidCamera, SolidMarks, SolidModel, SolidReading,
+    SolidScene, SolidSprite, SolidThing, Stands, Viewport,
 };
 
 const PERSON: u64 = 790;
@@ -217,6 +217,7 @@ impl SolidStreet {
             place,
             turn,
             dyes: [None; 4],
+            marks: SolidMarks::default(),
         }
     }
 
