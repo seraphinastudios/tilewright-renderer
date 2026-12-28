@@ -1110,7 +1110,7 @@ impl Passed<'_> {
         for index in 0..kept.stale.len() {
             let place = [index as i64 % CHUNK, index as i64 / CHUNK];
             let tile = [first[0] + place[0], first[1] + place[1]];
-            let is_solid = self.tracing.walls.get(self.tracing.floor, tile).body == u8::MAX;
+            let is_solid = self.tracing.walls.get(self.tracing.floor, tile).fills() == u8::MAX;
             solid |= TileBits::from(is_solid) << index;
         }
         let any = |changed: &Changed, [from, to]: Area, by: i64| {
