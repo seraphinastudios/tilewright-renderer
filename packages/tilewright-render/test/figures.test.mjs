@@ -311,6 +311,8 @@ for (const backend of ['webgl2', 'webgpu']) {
       const sheet = { exact: true, ordinary: false };
       assert.deepEqual(result.sheets, { gamma: sheet, profile: sheet, soft: sheet });
       assert.ok(result.browsersOwn, 'decodes what the browser wrote');
+      assert.deepEqual(result.webps.unlike, []);
+      assert.ok(result.webps.files > 100, `only ${result.webps.files} WebP files`);
       // A strip cut to what shows looks as if it were not.
       const { drawn, ...file } = result.file;
       assert.deepEqual(file, { compared: 90, smaller: true, unlike: [] });

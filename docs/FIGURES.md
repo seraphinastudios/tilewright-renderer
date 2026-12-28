@@ -32,15 +32,41 @@ rim of a soft edge.
 
 Guide sheets hold numbers, not colours. Decode them without colour
 correction, or areas and depths shift; a dye area above 4 is refused. They are
-best saved as PNG without colour profile and gamma value (the chunks iCCP, gAMA,
+best saved without colour profile and gamma value (in a PNG the chunks iCCP, gAMA,
 cHRM, cICP and sRGB), because some decoders apply those whatever they are told.
 In browsers, `decodeSheet` ignores them.
 
 Load colour sheets by a way that keeps faint texels exactly, too. A browser's
 canvas does not: it loses colour where alpha is low, and all of it where alpha is
-0. `decodeSheet` reads both kinds of sheet from PNG files.
+0. `decodeSheet` reads both kinds of sheet from PNG and WebP files.
 
 A layer without a guide has no dye areas and lies at depth 128 everywhere.
+
+## Saving sheets
+
+A sheet is a PNG, or a WebP **saved without loss**, which is often smaller and holds
+the same numbers. The first bytes tell which it is, not the name. A WebP with loss or
+with an animation is refused.
+
+Many tools change the colour of clear texels in a WebP even without loss, unless told
+to be exact: `cwebp -lossless -exact`, or `lossless=True, exact=True` in Pillow. Save
+every sheet so. To make a file smaller, set the texels that never show to 0 in all four
+channels yourself before saving, but only where this table allows it:
+
+| Sheet | Texels that may be set to 0 |
+| --- | --- |
+| Colour sheet of a figure, drawn through `composeTexture` or the figure library | Where its alpha is 0 |
+| Guide sheet | Where the alpha of **every** colour sheet used with it is 0. Its own alpha says nothing |
+| Relief map | None: its alpha is a height, and its clear parts are read beside an edge |
+| Art drawn as it is, with nearest sampling | Where its alpha is 0 |
+| Art drawn as it is, with linear sampling | Where its alpha is 0 and no texel beside it, also across a corner, has more. The others give their colour to the edge |
+| Picture on a model with `cut_out`, or a sprite in a solid world | Where its alpha is 0 |
+| Picture on a model without `cut_out` | None: its alpha does not count, so all its colours show |
+
+If a sheet is used in more than one way, all its rows must allow it.
+
+A WebP has no checksum, unlike a PNG, so a damaged one can decode to wrong pixels
+without an error. Compare the SHA-256 of files that you fetch with the one you know.
 
 ## Frames
 
@@ -271,7 +297,7 @@ bodies and shapes there are, where their art lies, and how they go together.
 | `pixels` | How many art pixels lie side by side in one pixel of the world, 1 to 4; 1 by default. With 2, art of double detail is drawn at half size, so a figure stays as large |
 | `frame` | Width and height of the box all frames share, in art pixels |
 | `feet` | The point of the box that stands on the ground |
-| `sheets` | Each with its `size`, the address of its `color` sheet and, if it has them, of its `guide` and `relief` sheets, all PNG, relative to the file |
+| `sheets` | Each with its `size`, the address of its `color` sheet and, if it has them, of its `guide` and `relief` sheets, each a PNG or a WebP [without loss](#saving-sheets), relative to the file |
 | `actions` | By name: `millis`, how long each frame shows, which also says how many there are; `mode`, `loop` (the default), `ping-pong` or `once` |
 | `rest` | The action shown for one that a body does not have. Every body has it |
 | `places` | In the order of their layers, the first listed drawn first. `lift` is one number, or one for each facing; 0 by default. `plain` is the shape shown there for one the file does not know |
@@ -313,7 +339,7 @@ rim pixel, too, and take both from one thing that covers part of that pixel,
 never as a mean. Where the alpha is 0 they mean nothing. A sheet of half-size art
 is made the same way from the fine art, not by shrinking a finished guide.
 
-**Relief.** A `relief` sheet is a [relief map](MATERIALS.md) saved as PNG. It has
+**Relief.** A `relief` sheet is a [relief map](MATERIALS.md), saved [exactly](#saving-sheets). It has
 the size of its `color` sheet and is loaded with it. Only its size is checked, and
 nothing is drawn with it yet. A page fetches it all the same, so leave it out until
 it is used.

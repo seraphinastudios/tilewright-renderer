@@ -3,8 +3,10 @@
 
 //! Reads a `tilewright.view/1` world-view file (see `docs/WORLD-VIEW.md`)
 //! into a [`WorldView`] and a resource provider holding its textures. Every
-//! texture is an explicit PNG path whose SHA-256 must match before use.
+//! texture is an explicit path to a PNG or a WebP whose SHA-256 must match
+//! before use.
 
+use crate::webp::{is_webp, webp_to_atx1};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, io::Read as _, path::Path, sync::Arc};
@@ -22,7 +24,7 @@ use tilewright_scene::{Digest256, ResourceId, Sampling, SceneLimits, SemanticId,
 /// Largest accepted view file.
 const MAXIMUM_VIEW_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest accepted texture file.
-const MAXIMUM_TEXTURE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAXIMUM_TEXTURE_BYTES: u64 = 16 * 1024 * 1024;
 /// Most bytes all of a view's texture files may hold together.
 const MAXIMUM_TEXTURE_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// Most JSON values (containers, object members and array items) a view may
@@ -308,6 +310,42 @@ pub(crate) fn png_decoder(bytes: &[u8]) -> png::Decoder<std::io::Cursor<&[u8]>> 
     decoder
 }
 
+/// The start of an `ATX1` texture envelope for a picture of this size, with room
+/// for its pixels. The size is checked before any room is made.
+///
+/// # Errors
+/// Returns a message for a size out of range or over `maximum_bytes`.
+pub fn atx1(kind: &str, width: u32, height: u32, maximum_bytes: usize) -> Result<Vec<u8>> {
+    if width == 0 || height == 0 || width > 8_192 || height > 8_192 {
+        return Err(format!("{kind} dimensions out of range"));
+    }
+    let envelope = u64::from(width) * u64::from(height) * 4 + 12;
+    if envelope > u64::try_from(maximum_bytes).unwrap_or(u64::MAX) {
+        return Err(format!(
+            "a {width}x{height} texture decodes to {envelope} bytes, over the {maximum_bytes}-byte limit"
+        ));
+    }
+    let envelope = usize::try_from(envelope).map_err(|_| format!("{kind} too large"))?;
+    let mut output = Vec::with_capacity(envelope);
+    output.extend_from_slice(b"ATX1");
+    output.extend_from_slice(&width.to_le_bytes());
+    output.extend_from_slice(&height.to_le_bytes());
+    Ok(output)
+}
+
+/// Decodes a PNG or a WebP, told apart by their first bytes, as [`png_to_atx1`]
+/// and [`webp_to_atx1`] do.
+///
+/// # Errors
+/// Returns a message for malformed or oversized images.
+pub fn image_to_atx1(bytes: &[u8], maximum_bytes: usize) -> Result<(u32, u32, Vec<u8>)> {
+    if is_webp(bytes) {
+        webp_to_atx1(bytes, maximum_bytes)
+    } else {
+        png_to_atx1(bytes, maximum_bytes)
+    }
+}
+
 /// Decodes a PNG into an `ATX1` texture envelope of at most `maximum_bytes`.
 /// The size is checked from the header before any pixel buffer is allocated.
 ///
@@ -321,18 +359,7 @@ pub fn png_to_atx1(bytes: &[u8], maximum_bytes: usize) -> Result<(u32, u32, Vec<
         let info = reader.info();
         (info.width, info.height)
     };
-    if width == 0 || height == 0 || width > 8_192 || height > 8_192 {
-        return Err("PNG dimensions out of range".to_owned());
-    }
-    let envelope = (u64::from(width) * u64::from(height))
-        .checked_mul(4)
-        .and_then(|bytes| bytes.checked_add(12))
-        .ok_or("PNG too large")?;
-    if envelope > u64::try_from(maximum_bytes).unwrap_or(u64::MAX) {
-        return Err(format!(
-            "a {width}x{height} texture decodes to {envelope} bytes, over the {maximum_bytes}-byte limit"
-        ));
-    }
+    let mut output = atx1("PNG", width, height, maximum_bytes)?;
     let buffer_size = reader
         .output_buffer_size()
         .ok_or("PNG output size overflows")?;
@@ -341,12 +368,6 @@ pub fn png_to_atx1(bytes: &[u8], maximum_bytes: usize) -> Result<(u32, u32, Vec<
         .next_frame(&mut buffer)
         .map_err(|error| format!("invalid PNG: {error}"))?;
     let data = &buffer[..frame.buffer_size()];
-    let pixels = usize::try_from(u64::from(width) * u64::from(height))
-        .map_err(|_| "PNG too large".to_owned())?;
-    let mut output = Vec::with_capacity(12 + pixels * 4);
-    output.extend_from_slice(b"ATX1");
-    output.extend_from_slice(&width.to_le_bytes());
-    output.extend_from_slice(&height.to_le_bytes());
     match frame.color_type {
         png::ColorType::Rgba => output.extend_from_slice(data),
         png::ColorType::Rgb => {
@@ -366,7 +387,7 @@ pub fn png_to_atx1(bytes: &[u8], maximum_bytes: usize) -> Result<(u32, u32, Vec<
         }
         png::ColorType::Indexed => return Err("indexed PNG was not expanded".to_owned()),
     }
-    if output.len() != 12 + pixels * 4 {
+    if output.len() as u64 != u64::from(width) * u64::from(height) * 4 + 12 {
         return Err("PNG pixel data has an unexpected size".to_owned());
     }
     Ok((width, height, output))
@@ -781,7 +802,7 @@ pub(crate) fn load_within(
             return Err(format!("{context}: sha256 does not match {relative}"));
         }
         let (width, height, atx1) =
-            png_to_atx1(&file, DEFAULT_MAXIMUM_RESOURCE_BYTES.min(remaining)).map_err(|error| {
+            image_to_atx1(&file, DEFAULT_MAXIMUM_RESOURCE_BYTES.min(remaining)).map_err(|error| {
                 format!("{context}: {error} (all textures together may decode to at most {texture_budget} bytes)")
             })?;
         remaining -= atx1.len();

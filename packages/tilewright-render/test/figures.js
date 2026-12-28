@@ -192,6 +192,26 @@ async function decodesTheBrowsersOwn() {
   return equal(sheet.rgba, image.data);
 }
 
+/** The kept WebP files that this browser reads otherwise than Node does. */
+async function unlikeWebps() {
+  const { good, bad } = await (await fetch('webp-files.json')).json();
+  const unlike = [];
+  for (const { name, result, file } of [...good, ...bad]) {
+    const bytes = Uint8Array.from(file.match(/../g), (digits) => parseInt(digits, 16));
+    const read = await decodeSheet(bytes).then(
+      async ({ rgba }) => {
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', rgba));
+        return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      },
+      (error) => error.code,
+    );
+    if (read !== result) {
+      unlike.push(name);
+    }
+  }
+  return { files: good.length + bad.length, unlike };
+}
+
 /** A sheet with some of its pixel data overwritten. */
 async function damagedSheet() {
   const bytes = new Uint8Array(await (await pngOf(everyValue(), 256)).arrayBuffer());
@@ -531,6 +551,7 @@ async function run() {
     ),
     sheets: await decodes(renderer),
     browsersOwn: await decodesTheBrowsersOwn(),
+    webps: await unlikeWebps(),
     file: await fromFile(renderer),
     effects: await withEffects(renderer),
     codes: {

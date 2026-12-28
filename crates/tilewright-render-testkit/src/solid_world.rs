@@ -16,7 +16,8 @@ use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
 use tilewright_render_resources::{Finish, Model, ModelError, ModelKind};
 use tilewright_scene::{
     Digest256, Error as SceneError, ResourceId, SceneBundle, SceneLimits, SemanticId, SolidArt,
-    SolidCamera, SolidModel, SolidReading, SolidScene, SolidThing, TextureIdentity, Viewport,
+    SolidCamera, SolidLook, SolidMarks, SolidModel, SolidReading, SolidScene, SolidThing,
+    TextureIdentity, Viewport,
 };
 
 /// The scale at which a tile is 48 pixels wide in an isometric view.
@@ -36,8 +37,8 @@ pub const fn isometric_camera(middle: [i32; 3]) -> SolidCamera {
     }
 }
 
-/// Gives sides that face different ways different shades, as solid scenes have
-/// no light yet.
+/// Gives sides that face different ways different shades, to tell them apart without
+/// light.
 pub(crate) fn with_shaded_sides(model: &Model) -> Result<Model, ModelError> {
     let mut parts = model.parts();
     for point in &mut parts.points {
@@ -208,6 +209,7 @@ pub fn solid_world() -> Result<SolidScene, ModelError> {
         place: [x * 512, y * 512, z * 512],
         turn,
         dyes: [None; 4],
+        marks: SolidMarks::default(),
     };
     let arm = SolidThing {
         pose: 3,
@@ -237,6 +239,7 @@ pub fn solid_world() -> Result<SolidScene, ModelError> {
             thing(6, 5, [10, 0, 10], 0),
             thing(7, 2, [-14, 0, 8], 5_000),
         ],
+        look: SolidLook::default(),
     })
 }
 
