@@ -2864,6 +2864,47 @@ test('the page learns who waits for room for sheets, and who leaves does not wai
   assert.deepEqual([waits(), state.news().filter((sheet) => sheet > 0)], [[0, 0], [1, 5, 6]]);
 });
 
+/** Frames of 16 ms in which each figure asks for its next facing once it has one. */
+async function turning(state, figures, done) {
+  const had = figures.map(() => 0);
+  let frames = 0;
+  for (; frames < 200 && !done(had); frames += 1) {
+    state.clock += 16;
+    state.library.work(99);
+    figures.forEach((figure, at) => {
+      const facing = 1 + (had[at] % 8);
+      had[at] += figure.strip('stand', facing)?.facing === facing ? 1 : 0;
+    });
+    await settle();
+  }
+  return frames * 16;
+}
+
+test('people who turn keep their sheets while others wait', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 3 * SHEET });
+  const people = [0, 1, 2, 3].map((cap) => state.wear(cap));
+  await turning(state, people, (had) => had.every((pictures) => pictures >= 5));
+  assert.deepEqual(state.news(), [0, 1, 2, 3, 4]);
+});
+
+test('nobody overtakes who has been the next for half a second', async (context) => {
+  // Room for few pictures, so that those who turn need new ones for ever.
+  const options = { maximumSheetBytes: 3 * SHEET, maximumBytes: 5 * WORN };
+  const state = await wardrobe(context, options);
+  const restless = [0, 1].map((cap) => state.wear(cap));
+  await turning(state, restless, ([had]) => had > 20);
+  const people = [...restless, state.wear(2), state.wear(3)];
+  const second = await turning(state, people, (had) => had[2] > 0);
+  assert.ok(second >= 500 && second < 700, `${second} ms`);
+  // The next one's half second begins when it is the next.
+  const third = await turning(state, people, (had) => had[3] > 0);
+  assert.ok(third < 700, `${third} ms`);
+  // Who has been the next before gives the others as long again.
+  state.news();
+  await turning(state, people, () => false);
+  assert.ok(state.news().length <= 20);
+});
+
 test('a picture whose sheets take more than there may be comes alone', async (context) => {
   const state = await wardrobe(context, { maximumSheetBytes: 1 });
   const people = [0, 1, 2].map((cap) => state.wear(cap));

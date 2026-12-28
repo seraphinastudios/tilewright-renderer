@@ -45,6 +45,9 @@ const FULL_MILLIS = 2 * RETRY_MILLIS;
 const KEEP_MILLIS = 60_000;
 /** How long a picture whose files do not come keeps room for its sheets at first. */
 const SLOW_MILLIS = 5_000;
+
+/** How long those whose sheets are there may go before the first in line. */
+const OVERTAKE_MILLIS = 500;
 /** How soon a sheet is offered again to a renderer that is busy. */
 const BUSY_MILLIS = 50;
 const MAXIMUM_REMEMBERED = 4_096;
@@ -251,6 +254,8 @@ interface Person {
   since: number;
   /** Its place among those who wait for room for sheets. */
   ticket: number;
+  /** Since when it is the first of those. */
+  firstSince: number | undefined;
   /** The last frame in which it wished for something. */
   frame: number;
 }
@@ -315,6 +320,7 @@ export class Figure {
             wish: undefined,
             since: Infinity,
             ticket: Infinity,
+            firstSince: undefined,
             frame: 0,
           }),
       look,
@@ -1051,7 +1057,7 @@ export class FigureLibrary {
   /**
    * Whether somebody's picture may have its sheets now: all of them until it is made,
    * or none, so that no two wait for each other with half of theirs. Who has to wait
-   * comes in turn, whatever library it is of.
+   * comes in turn, whatever library it is of; whose sheets are there may come earlier.
    */
   #admit(person: Person): boolean {
     const { queue } = this.#shared;
@@ -1072,15 +1078,27 @@ export class FigureLibrary {
   /** Lets those in who are next, as many as there is room for, and forgets who left. */
   #admitNext(): void {
     const { queue, frame } = this.#shared;
-    for (const person of [...queue].sort((a, b) => a.ticket - b.ticket)) {
+    const line = [...queue].sort((a, b) => a.ticket - b.ticket);
+    const [first] = line;
+    if (first) {
+      const now = performance.now();
+      first.firstSince ??= now;
+      if (now < first.firstSince + OVERTAKE_MILLIS) {
+        // Or the sheets of many who turn would go and come again for every picture.
+        const absent = ({ wish }: Person) => (wish?.sheets.every(({ handles }) => handles) ? 0 : 1);
+        line.sort((a, b) => absent(a) - absent(b));
+      }
+    }
+    for (const person of line) {
       const { wish } = person;
       const waits = wish && wish.admitted === undefined && person.frame >= frame - 1;
       if (waits && !this.#fits(wish.sheets)) {
-        // Nobody overtakes, or a large one might wait for ever.
+        // Nobody else overtakes, or a large one might wait for ever.
         break;
       }
       queue.delete(person);
       person.ticket = Infinity;
+      person.firstSince = undefined;
       if (waits) {
         wish.admitted = performance.now();
         this.#need(wish.sheets);

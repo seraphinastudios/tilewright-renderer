@@ -447,8 +447,10 @@ renderer.submitWorld(world, { clockMillis });
   that does not work for two frames needs nothing.
 - **When many sheets are needed at once**, those of a picture load only if they fit
   under the bound together with all that others need: all of them or none. The
-  others come in turn, whatever library they are of, and nobody overtakes, not even
-  with sheets that are there. If nobody else needs any, a picture may have its sheets
+  others come in turn, whatever library they are of. Those whose sheets are all there
+  go first, until somebody has been the next in turn for half a second; then nobody
+  overtakes. So people who turn or walk keep their sheets for some pictures, and
+  nobody waits for ever. If nobody else needs any, a picture may have its sheets
   even if they take more than the bound; otherwise all sheets together do so for a
   frame at most. A picture whose files take more than five seconds gives its room up to
   the next. Once they have come it queues again, and may keep the room twice as long each
