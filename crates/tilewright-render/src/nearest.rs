@@ -7,7 +7,7 @@ use crate::{
     dressed::{Point, cross, dot, less, scaled},
     figure::{Mesh, Pose, apply},
 };
-use std::{cell::Cell, collections::BTreeSet};
+use std::{cell::Cell, cmp::Ordering};
 
 /// Farther than this from the original a point cannot be compared, in metres.
 const REACH: f64 = 0.02;
@@ -18,6 +18,7 @@ const FACING: f64 = 0.01;
 const INNER: f64 = 0.002;
 /// Places that are so near to each other are as good as one.
 const TOUCHING: f64 = 0.000_5;
+/// Of more places than this only the best count.
 const MOST_PLACES: usize = 16;
 /// Most triangles that all searches together look at. A test would take long to get there.
 const MOST_LOOKS: u32 = if cfg!(test) { 1 << 21 } else { 1 << 30 };
@@ -139,40 +140,71 @@ fn tie(face: &Face, shares: Point, point: Point) -> Tie {
     Tie::Bones(all)
 }
 
-fn corners_that_count(tie: &Tie) -> BTreeSet<usize> {
-    let Tie::Shape {
-        corners, shares, ..
-    } = tie
-    else {
-        return BTreeSet::new();
-    };
-    let counted = corners
-        .iter()
-        .zip(shares)
-        .filter(|(_, share)| **share > 1e-6);
-    counted.map(|(corner, _)| *corner).collect()
+/// The mesh without bones and its corners that count, and the bones.
+type Parts<'a> = (Option<(usize, [usize; 3])>, &'a [(usize, f64)]);
+
+impl Tie {
+    /// The same in whatever order the triangles are.
+    fn parts(&self) -> Parts<'_> {
+        match self {
+            Self::Bones(held) => (None, held),
+            Self::Shape {
+                mesh,
+                corners,
+                shares,
+                ..
+            } => {
+                let counts = |at: usize| {
+                    if shares[at] > 1e-6 {
+                        corners[at]
+                    } else {
+                        usize::MAX
+                    }
+                };
+                let mut counted = [0, 1, 2].map(counts);
+                counted.sort_unstable();
+                (Some((*mesh, counted)), &[])
+            }
+        }
+    }
 }
 
+/// Both sides of a slit are at one place at rest, but on different corners.
 fn alike(one: &Tie, other: &Tie) -> bool {
-    let (a, b) = match (one, other) {
-        (Tie::Bones(a), Tie::Bones(b)) => (a, b),
-        // Both sides of a slit are at one place at rest, but on different corners.
-        (Tie::Shape { mesh: a, .. }, Tie::Shape { mesh: b, .. }) => {
-            return a == b && corners_that_count(one) == corners_that_count(other);
-        }
-        _ => return false,
-    };
+    let ((shape, a), (other_shape, b)) = (one.parts(), other.parts());
     let much = |all: &[(usize, f64)], bone: usize| {
         all.iter()
             .find(|(other, _)| *other == bone)
             .map_or(0.0, |(_, share)| *share)
     };
     let close = |(bone, _): &(usize, f64)| (much(a, *bone) - much(b, *bone)).abs() < 0.01;
-    a.iter().all(close) && b.iter().all(close)
+    shape == other_shape && a.iter().all(close) && b.iter().all(close)
+}
+
+/// The nearer place first, and of two at the same place always the same one.
+fn better((good, one): &(f64, Tie), (other_good, other): &(f64, Tie)) -> Ordering {
+    let same = || one.parts().partial_cmp(&other.parts());
+    good.total_cmp(other_good)
+        .then_with(|| same().unwrap_or(Ordering::Equal))
+}
+
+/// The places of a triangle that are nearest to a point, as how much each corner counts. A
+/// corner that is exactly there counts alone, and a folded triangle may have several there.
+fn nearest(corners: [Point; 3], point: Point) -> [Option<Point>; 3] {
+    let there = [0, 1, 2].map(|at| {
+        let way = less(corners[at], point);
+        let mut alone = [0.0; 3];
+        alone[at] = 1.0;
+        (dot(way, way) <= 0.0).then_some(alone)
+    });
+    if there.iter().any(Option::is_some) {
+        return there;
+    }
+    [Some(between_corners(corners, point)), None, None]
 }
 
 /// How much each corner counts at the place of a triangle that is nearest to a point.
-fn nearest(corners: [Point; 3], point: Point) -> Point {
+fn between_corners(corners: [Point; 3], point: Point) -> Point {
     let [first, second, third] = corners;
     let sides = [less(second, first), less(third, first)];
     let way = less(point, first);
@@ -310,12 +342,13 @@ impl<'a> Surface<'a> {
                 return;
             }
             for face in faces {
-                let shares = nearest(face.places, point);
-                let way = less(mixed(face.places, shares), point);
-                let squared = dot(way, way);
-                let good = measure(face, shares, squared);
-                if squared < REACH * REACH && good < limit {
-                    limit = met((good, squared, face, shares));
+                for shares in nearest(face.places, point).into_iter().flatten() {
+                    let way = less(mixed(face.places, shares), point);
+                    let squared = dot(way, way);
+                    let good = measure(face, shares, squared);
+                    if squared < REACH * REACH && good < limit {
+                        limit = met((good, squared, face, shares));
+                    }
                 }
             }
         }
@@ -370,14 +403,15 @@ impl<'a> Surface<'a> {
         let mut places: Vec<(f64, Tie)> = Vec::new();
         self.search(point, same_side, limit, |(good, _, face, shares)| {
             let tie = tie(face, shares, point);
-            if let Some((known, _)) = places.iter_mut().find(|(_, other)| alike(other, &tie)) {
-                *known = known.min(good);
-            } else if places.len() < MOST_PLACES {
-                places.push((good, tie));
+            match places.iter_mut().find(|(_, other)| alike(other, &tie)) {
+                Some((known, _)) => *known = known.min(good),
+                None => places.push((good, tie)),
             }
-            limit
+            places.sort_by(better);
+            places.truncate(MOST_PLACES);
+            // Once the list is full, only what is better than its last place matters.
+            (places.get(MOST_PLACES - 1)).map_or(limit, |(good, _)| *good)
         });
-        places.sort_by(|a, b| a.0.total_cmp(&b.0));
         Some(Near {
             ties: places.into_iter().map(|(_, tie)| tie).collect(),
             distance,

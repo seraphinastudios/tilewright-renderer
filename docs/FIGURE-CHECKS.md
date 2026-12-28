@@ -66,8 +66,10 @@ How each works:
 - **A mesh without bones** may have a shape for each moment (morph targets with stepped
   weights), such as cloth that another program has moved. It is compared too, also with such
   a mesh of the original. It has to stand where the bones rest. No bone holds its points. Those
-  that belong to a place on bones are tested as if these held them, the others only for `like`
-  and `ground`.
+  that belong to a place on bones are tested for `inside` as if these held them, and all of them
+  for `like` and `ground`. `ties` leaves such a mesh out. If more than 16 of its corners are at
+  exactly one place at rest and move apart later, such as the panels of a round cloth, only 16 of
+  them are looked at, and `like` may refuse a point there that is right.
 
 Compare clothes with their own original. Cloth is not tied like the skin below it: good
 trousers can be 12 cm from where the skin of the lap would take them.

@@ -7,6 +7,7 @@ use crate::{
     compare::{Line, Outcome, compare, run},
     figure::Figure,
     model_tests::{File, made},
+    nearest::Surface,
     rig::{Known, Rig, read_known},
 };
 use serde_json::{Value, json};
@@ -571,7 +572,6 @@ fn a_foot_in_the_ground_is_found() {
 /// bones of the left arm hangs down, and so much higher.
 fn moved_by_another_program(bones: std::ops::RangeInclusive<usize>, more: f64) -> File {
     let made = Made::new();
-    let mut file = made.file(false);
     let (sin, cos) = (-75.0_f64).to_radians().sin_cos();
     let ways: Vec<Point> = (made.places.iter().zip(&made.bones))
         .map(|(place, bone)| {
@@ -582,8 +582,15 @@ fn moved_by_another_program(bones: std::ops::RangeInclusive<usize>, more: f64) -
             [x * cos - y * sin - x, x * sin + y * cos - y + more, 0.0]
         })
         .collect();
+    without_bones(&made, &ways)
+}
+
+/// A mesh without bones, and how far each of its points is from its place at rest in the only
+/// moment of "Stand".
+fn without_bones(made: &Made, ways: &[Point]) -> File {
+    let mut file = made.file(false);
     let mut primitive = made.shape(&mut file);
-    let target = file.floats("VEC3", &ways);
+    let target = file.floats("VEC3", ways);
     primitive["targets"] = json!([{"POSITION": target}]);
     let mesh = file.push("meshes", json!({"primitives": [primitive]}));
     let node = file.push("nodes", json!({"name": "gloves", "mesh": mesh}));
@@ -630,6 +637,85 @@ fn a_slit_in_a_mesh_without_bones_may_open() {
     let lines = compare(&rig(), &open, Some(&open), &[]).expect("a report");
     let refused = lines.iter().find(|line| line.outcome == Outcome::Refused);
     assert!(refused.is_none(), "{:?}", refused.map(Line::text));
+}
+
+#[test]
+fn what_is_at_one_place_in_a_mesh_without_bones_may_move_apart() {
+    let mut kinds: [Vec<(Point, Point)>; 4] = Default::default();
+    // One point at rest, that becomes sixteen.
+    for corner in 0..16 {
+        let way = [number(corner % 4) * 0.03, 0.0, number(corner / 4) * 0.03];
+        kinds[0].push(([0.0, 1.0, 0.0], way));
+    }
+    // Tips that lie on the opposite side at rest, and hang down later.
+    for tip in 0..4 {
+        for (share, down) in [(0.0, 0.0), (1.0, 0.0), (0.5, -0.1)] {
+            let place = [(number(tip) + share) * 0.03, 1.0, 0.0];
+            kinds[1].push((place, [0.0, down, 0.0]));
+        }
+    }
+    // Strips 0.03 mm wide that move apart. Many are near a point, but one is the nearest.
+    for strip in 0..60 {
+        for (x, z) in [(0, 0.0), (1, 0.0), (0, 0.01)] {
+            let place = [number(strip + x) * 0.000_03, 1.0, z];
+            kinds[2].push((place, [number(strip) * 0.05, 0.0, 0.0]));
+        }
+    }
+    // So many triangles at one place that the search may not look at all for each point.
+    for _ in 0..1_000 {
+        for place in [[0.0, 1.0, 0.0], [0.0, 1.0, 0.01], [0.01, 1.0, 0.0]] {
+            kinds[3].push((place, [0.0; 3]));
+        }
+    }
+    for (kind, points) in kinds.into_iter().enumerate() {
+        let mut made = Made::bare();
+        let (places, ways): (Vec<_>, Vec<_>) = points.into_iter().unzip();
+        let all = places.len();
+        made.facings = vec![[0.0, 1.0, 0.0]; all];
+        made.bones = vec![0; all];
+        made.places = places;
+        // The first kind is a fan, the others are single triangles.
+        made.triangles = if kind == 0 {
+            (2..all).map(|last| [0, last - 1, last]).collect()
+        } else {
+            let first = (0..all).step_by(3);
+            first.map(|first| [first, first + 1, first + 2]).collect()
+        };
+        let figure = Figure::of_glb(&without_bones(&made, &ways).bytes(), None).expect("a figure");
+        let lines = compare(&rig(), &figure, Some(&figure), &[]).expect("a report");
+        let refused = lines.iter().find(|line| line.outcome == Outcome::Refused);
+        assert!(refused.is_none(), "{kind} {:?}", refused.map(Line::text));
+    }
+}
+
+#[test]
+fn the_order_of_triangles_in_the_original_changes_nothing() {
+    // Two layers at the same places, on bones that are far apart. The figure is on both.
+    let tube = |bones: &[usize]| {
+        let mut made = Made::bare();
+        for bone in bones {
+            made.tube(*bone, [0.0, 0.76, 0.0], [0.0, 0.98, 0.0], 0.14);
+        }
+        made
+    };
+    let mut figure = tube(&[0]);
+    for (place, bone) in figure.places.iter().zip(&mut figure.bones) {
+        *bone = if place[1] > 0.88 { WRIST } else { 0 };
+    }
+    let mut original = tube(&[0, WRIST]);
+    let mut texts = Vec::new();
+    for _ in 0..8 {
+        let lines = compare(&rig(), &figure.figure(), Some(&original.figure()), &[]);
+        let lines = lines.expect("a report");
+        texts.push(lines.iter().map(Line::text).collect::<Vec<_>>());
+        // As with cards: one of each half after the other.
+        let (one, other) = original.triangles.split_at(original.triangles.len() / 2);
+        original.triangles = (one.iter().zip(other))
+            .flat_map(|(one, other)| [*one, *other])
+            .collect();
+    }
+    texts.dedup();
+    assert_eq!(texts.len(), 1, "{texts:#?}");
 }
 
 #[test]
@@ -864,30 +950,46 @@ fn a_mesh_is_compared_with_the_one_of_its_name_first() {
     assert!(faults.is_empty(), "{faults:#?}");
 }
 
-#[test]
-fn a_heap_of_triangles_is_refused() {
+/// So many triangles at one place that the search has to stop, and a place 1 mm before their
+/// middle with the way that they face.
+fn heap() -> (Made, Point, Point) {
     let mut heap = Made::new();
     let one = heap.triangles[0];
     heap.triangles.extend(vec![one; 2_000]);
-    let mut figure = Made::new();
-    // As many points in the middle of that triangle.
+    let facing = heap.facings[one[0]];
     let place = std::array::from_fn(|axis| {
-        one.iter()
-            .map(|corner| heap.places[*corner][axis])
-            .sum::<f64>()
-            / 3.0
+        let sum: f64 = one.iter().map(|corner| heap.places[*corner][axis]).sum();
+        sum / 3.0 + facing[axis] * 0.001
     });
+    (heap, place, facing)
+}
+
+#[test]
+fn a_heap_of_triangles_is_refused() {
+    let (heap, place, facing) = heap();
+    let mut figure = Made::new();
     for _ in 0..700 {
         let first = figure.places.len();
         figure.places.extend([place; 3]);
-        figure
-            .facings
-            .extend(one.map(|corner| heap.facings[corner]));
+        figure.facings.extend([facing; 3]);
         figure.bones.extend([0; 3]);
         figure.triangles.push([first, first + 1, first + 2]);
     }
     let error = compare(&rig(), &figure.figure(), Some(&heap.figure()), &[]).err();
     assert!(error.is_some_and(|error| error.contains("lie at the same places")));
+}
+
+#[test]
+fn a_search_in_a_heap_ends() {
+    let (heap, place, facing) = heap();
+    let heap = heap.figure();
+    let surface = Surface::new(heap.meshes.iter().enumerate());
+    assert!(surface.find(place, facing).is_some());
+    let finds = (0..2_000).take_while(|_| surface.find(place, facing).is_some());
+    assert!(finds.count() < 2_000);
+    // From now on it looks at nothing any more.
+    assert!(surface.is_a_heap());
+    assert!(surface.find(place, facing).is_none());
 }
 
 #[test]
