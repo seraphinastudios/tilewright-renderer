@@ -45,6 +45,9 @@ const FULL_MILLIS = 2 * RETRY_MILLIS;
 const KEEP_MILLIS = 60_000;
 /** How long a picture whose files do not come keeps room for its sheets at first. */
 const SLOW_MILLIS = 5_000;
+
+/** How long those whose sheets are there may go before the first in line. */
+const OVERTAKE_MILLIS = 500;
 /** How soon a sheet is offered again to a renderer that is busy. */
 const BUSY_MILLIS = 50;
 const MAXIMUM_REMEMBERED = 4_096;
@@ -75,6 +78,8 @@ interface Shared {
   /** Who waits for room for sheets, and how many ever did. */
   readonly queue: Set<Person>;
   tickets: number;
+  /** Whether somebody has joined or left the queue since it was last looked through. */
+  queueChanged: boolean;
   /** Counts the page's frames: one more when a library works for the second time. */
   frame: number;
 }
@@ -231,6 +236,8 @@ interface Wish {
   readonly sheets: readonly Sheet[];
   /** Since when there is room for all of them, which then stay. */
   admitted?: number | undefined;
+  /** Its person's place in the line until then, back if there is no room for the picture. */
+  place?: Pick<Person, 'ticket' | 'firstSince'>;
   /** For how many milliseconds: twice as long each time its files came too late. */
   patience: number;
   /** The sheet it waits for, and how often that had settled by then. */
@@ -251,6 +258,8 @@ interface Person {
   since: number;
   /** Its place among those who wait for room for sheets. */
   ticket: number;
+  /** Since when it is the first of those. */
+  firstSince: number | undefined;
   /** The last frame in which it wished for something. */
   frame: number;
 }
@@ -315,6 +324,7 @@ export class Figure {
             wish: undefined,
             since: Infinity,
             ticket: Infinity,
+            firstSince: undefined,
             frame: 0,
           }),
       look,
@@ -392,6 +402,7 @@ export class FigureLibrary {
       wantedBytes: 0,
       queue: new Set(),
       tickets: 0,
+      queueChanged: false,
       frame: 1,
     };
     this.#workMillis = checkedMillis(options.workMillis ?? WORK_MILLIS);
@@ -476,6 +487,12 @@ export class FigureLibrary {
     this.#asked.add(person);
     this.#follow(person);
     const { look, wish } = person;
+    const { frame, queue } = this.#shared;
+    if (person.frame < frame - 1 && !queue.has(person)) {
+      // Was away or had its picture: a place that was given back is for who still waits.
+      person.ticket = Infinity;
+      person.firstSince = undefined;
+    }
     const shown = look.layers[0].art.frames.has(action) ? action : this.#file.rest;
     const key = `${look.key}|${shown}|${facing}`;
     // An older wish may have come true for somebody else.
@@ -534,9 +551,12 @@ export class FigureLibrary {
     if (part) {
       this.#read(part);
     }
-    this.#count();
+    const begins = this.#count();
     const line = this.#line();
-    this.#admitNext();
+    // Sheets stop being needed only when a frame begins.
+    if (begins || this.#shared.queueChanged) {
+      this.#admitNext();
+    }
     try {
       this.#trim();
       this.#giveBack(this.#shared.bytes - this.#shared.maximumBytes);
@@ -946,9 +966,14 @@ export class FigureLibrary {
 
   #lacksRoom(person: Person, wish: Wish): void {
     const { action, bytes } = wish;
-    // Others may have the sheets meanwhile.
-    wish.admitted = undefined;
-    this.#shared.queue.delete(person);
+    if (wish.admitted !== undefined) {
+      // Others may have the sheets meanwhile, but not the place.
+      wish.admitted = undefined;
+      Object.assign(person, wish.place);
+    }
+    if (this.#shared.queue.delete(person)) {
+      this.#shared.queueChanged = true;
+    }
     this.#shared.roomless.add(person);
     if (bytes > this.maximumBytes) {
       const detail = `a picture of ${action} takes ${bytes} bytes, more than maximumBytes`;
@@ -1001,10 +1026,11 @@ export class FigureLibrary {
     }
   }
 
-  /** Counts the page's frames: each library works once in one. */
-  #count(): void {
+  /** Counts the page's frames: each library works once in one. Returns whether one begins. */
+  #count(): boolean {
     const shared = this.#shared;
-    if (this.#frame === shared.frame) {
+    const begins = this.#frame === shared.frame;
+    if (begins) {
       shared.frame += 1;
       for (const sheet of shared.wanted) {
         // Another library may not have worked in this frame yet.
@@ -1020,6 +1046,7 @@ export class FigureLibrary {
       }
     }
     this.#frame = shared.frame;
+    return begins;
   }
 
   /** Notes that somebody needs these sheets. */
@@ -1051,18 +1078,20 @@ export class FigureLibrary {
   /**
    * Whether somebody's picture may have its sheets now: all of them until it is made,
    * or none, so that no two wait for each other with half of theirs. Who has to wait
-   * comes in turn, whatever library it is of.
+   * comes in turn, whatever library it is of; whose sheets are there may come earlier.
    */
   #admit(person: Person): boolean {
     const { queue } = this.#shared;
     if (person.wish?.admitted === undefined && !queue.has(person)) {
       queue.add(person);
+      this.#shared.queueChanged = true;
       // Who makes a new look of an old one, or turns, keeps the place.
       if (person.ticket === Infinity) {
         this.#shared.tickets += 1;
         person.ticket = this.#shared.tickets;
       }
-      if (queue.size === 1) {
+      if ([...queue].every(({ ticket }) => ticket >= person.ticket)) {
+        // The next in line may come at once, while there is room for the picture.
         this.#admitNext();
       }
     }
@@ -1072,17 +1101,33 @@ export class FigureLibrary {
   /** Lets those in who are next, as many as there is room for, and forgets who left. */
   #admitNext(): void {
     const { queue, frame } = this.#shared;
-    for (const person of [...queue].sort((a, b) => a.ticket - b.ticket)) {
+    this.#shared.queueChanged = false;
+    const line = [...queue].sort((a, b) => a.ticket - b.ticket);
+    const [first] = line;
+    if (first) {
+      const now = performance.now();
+      first.firstSince ??= now;
+      if (now < first.firstSince + OVERTAKE_MILLIS) {
+        // Or the sheets of many who turn would go and come again for every picture.
+        const absent = ({ wish }: Person) => (wish?.sheets.every(({ handles }) => handles) ? 0 : 1);
+        line.sort((a, b) => absent(a) - absent(b));
+      }
+    }
+    for (const person of line) {
       const { wish } = person;
       const waits = wish && wish.admitted === undefined && person.frame >= frame - 1;
       if (waits && !this.#fits(wish.sheets)) {
-        // Nobody overtakes, or a large one might wait for ever.
+        // Nobody else overtakes, or a large one might wait for ever.
         break;
       }
       queue.delete(person);
+      this.#shared.queueChanged = true;
+      const { ticket, firstSince } = person;
       person.ticket = Infinity;
+      person.firstSince = undefined;
       if (waits) {
         wish.admitted = performance.now();
+        wish.place = { ticket, firstSince };
         this.#need(wish.sheets);
       }
     }
