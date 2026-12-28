@@ -12,12 +12,19 @@
 
 import { TilewrightError } from './errors.js';
 import {
+  type FigureArt,
+  type FigureBodyInfo,
   type FigureFile,
+  type FigurePartFile,
   type FigurePoint,
+  type FigureShape,
   type FigureSheet,
   type LookInput,
   type ResolvedLayer,
+  type UnreadPiece,
+  bodiesOf,
   readFigureFile,
+  readFigurePart,
   resolveLook,
 } from './figure-file.js';
 import type { FigureLayerInput, OutlineInput } from './figures.js';
@@ -29,6 +36,7 @@ import type { AnimationInput } from './world.js';
 const MAXIMUM_BYTES = 64 * 1024 * 1024;
 const WORK_MILLIS = 2;
 const RETRY_MILLIS = 5_000;
+const MAXIMUM_PART_BYTES = 16 * 1024 * 1024;
 /** How long the store counts as full once it has refused something. */
 const FULL_MILLIS = 2 * RETRY_MILLIS;
 /** How soon a sheet is offered again to a renderer that is busy. */
@@ -42,6 +50,16 @@ const FIXED_EFFORT = 20_000;
  * texture that either may remove.
  */
 const HELD_IDS = new WeakMap<TilewrightRenderer, Set<number>>();
+
+/** What a file that the library fetches is for. */
+export interface FigureFetchInfo {
+  readonly kind: 'part' | 'sheet';
+  /**
+   * Of a part all its shapes. Of a sheet all shapes known by then that use it,
+   * themselves or through their `instead`: none if only a body does.
+   */
+  readonly shapes: readonly string[];
+}
 
 export interface FigureLibraryOptions {
   /**
@@ -57,10 +75,17 @@ export interface FigureLibraryOptions {
   readonly workMillis?: number;
   /** A line around every figure; none by default. */
   readonly outline?: OutlineInput;
-  /** Fetches a sheet instead of `fetch`. The signal ends with the library. */
-  readonly fetchSheet?: (address: string, signal: AbortSignal) => Promise<Blob>;
   /**
-   * Told once for each cause why a picture cannot be made or a sheet not
+   * Fetches a sheet or a part instead of `fetch`. The signal ends with the library.
+   * One that stays open for long holds up only the looks that need it.
+   */
+  readonly fetchSheet?: (
+    address: string,
+    signal: AbortSignal,
+    info: FigureFetchInfo,
+  ) => Promise<Blob>;
+  /**
+   * Told once for each cause why a picture cannot be made or a sheet or part not
    * loaded. Either is tried again every five seconds while somebody needs it.
    */
   readonly onError?: (error: TilewrightError) => void;
@@ -82,6 +107,12 @@ export interface FigureStrip {
    * `offset` of an object on the same tile.
    */
   readonly points: ReadonlyMap<string, readonly (FigurePoint | null)[]>;
+  /**
+   * Pieces that this picture lacks because their part or sheet has failed, by the
+   * names in the look: empty as a rule. Once they load, a new picture has them.
+   * What the body wears by itself is not among them.
+   */
+  readonly missing: readonly string[];
 }
 
 export interface FigureLibraryState {
@@ -102,6 +133,8 @@ interface Picture {
   readonly strip: FigureStrip;
   /** 0 for one that shares the clear texture. */
   readonly bytes: number;
+  /** The same for each list of what somebody misses in it. */
+  readonly strips: Map<string, FigureStrip>;
   /** Failed sheets of shapes it had to leave out. */
   readonly missing: readonly Sheet[];
   /** How many figures show it. Counted anew by every `work`. */
@@ -114,6 +147,15 @@ interface Picture {
 interface Resolved {
   readonly key: string;
   readonly layers: readonly ResolvedLayer[];
+  /** What it lacks because of parts that are not read, with the look itself. */
+  readonly lacks?: {
+    readonly parts: readonly Part[];
+    /** The names in the look that they are for, but for hidden ones. */
+    readonly names: readonly string[];
+    readonly look: LookInput;
+  };
+  /** Whether one of those is on its way and has not failed yet. */
+  readonly waits: boolean;
 }
 
 /** The part of the file's box that a strip keeps, the same for all its frames. */
@@ -138,17 +180,36 @@ interface Wish {
 
 /** What the library knows of one figure. */
 interface Person {
-  readonly look: Resolved;
-  /** What it was given last. */
+  look: Resolved;
+  /** What it was given last, and for which look. */
   shown: Picture | undefined;
+  from: Resolved;
+  /** Its strip of that. */
+  strip: FigureStrip | undefined;
   wish: Wish | undefined;
   /** Its place in the line. */
   since: number;
   noRoom: boolean;
 }
 
+/** A part of the figure file. */
+interface Part {
+  readonly file: FigurePartFile;
+  loading?: Promise<void>;
+  /** What was fetched, until it is read. */
+  bytes?: ArrayBuffer;
+  /** Its sheets, once it is read. */
+  sheets?: readonly Sheet[];
+  /** When it may be tried again after failing; 0 while it has not failed. */
+  retryAt: number;
+}
+
 interface Sheet {
   readonly file: FigureSheet;
+  /** The part it belongs to, where its addresses start. */
+  readonly part?: Part;
+  /** The shapes that use it, themselves or through their `instead`. */
+  readonly shapes: Set<string>;
   handles?: { readonly texture: TextureHandle; readonly guide?: TextureHandle };
   loading?: Promise<void>;
   /** When it may be tried again after failing; 0 while it has not failed. */
@@ -175,10 +236,10 @@ export class Figure {
       throw new TilewrightError('invalid-argument', 'before is a figure of another library');
     }
     this.#library = library;
-    const { shown, wish, since } = before
+    const { shown, from, strip, wish, since } = before
       ? before.#person
-      : { shown: undefined, wish: undefined, since: Infinity };
-    this.#person = { look, shown, wish, since, noRoom: false };
+      : { shown: undefined, from: look, strip: undefined, wish: undefined, since: Infinity };
+    this.#person = { look, shown, from, strip, wish, since, noRoom: false };
   }
 
   /**
@@ -197,7 +258,10 @@ export class FigureLibrary {
   readonly #renderer: TilewrightRenderer;
   readonly #file: FigureFile;
   readonly #options: FigureLibraryOptions;
-  readonly #sheets: readonly Sheet[];
+  readonly #sheets: Sheet[] = [];
+  readonly #parts = new Map<FigurePartFile, Part>();
+  /** Parts that were fetched and are to be read. */
+  readonly #arrived = new Set<Part>();
   /** Least recently shown first. */
   readonly #pictures = new Set<Picture>();
   /** The newest of each. */
@@ -224,6 +288,12 @@ export class FigureLibrary {
   /** Milliseconds a megapixel of layers takes, on the slow side. */
   #pace = 0;
 
+  /** The place of every shape by name, those of parts that are not loaded too. */
+  readonly places: ReadonlyMap<string, string>;
+
+  /** The bodies by name. Leave out those that are not playable where players choose. */
+  readonly bodies: ReadonlyMap<string, FigureBodyInfo>;
+
   /** `file` is a parsed `tilewright.figure/1` file. */
   constructor(renderer: TilewrightRenderer, file: unknown, options: FigureLibraryOptions) {
     this.#renderer = renderer;
@@ -235,17 +305,21 @@ export class FigureLibrary {
     this.#maximumBytes = checkedBytes(options.maximumBytes ?? MAXIMUM_BYTES);
     this.#workMillis = checkedMillis(options.workMillis ?? WORK_MILLIS);
     const [width, height] = this.#file.frame;
-    for (const [name, sides] of [
-      ...[...this.#file.actions].map(
-        ([name, { millis }]) => [`the action ${name}`, [millis.length * width, height]] as const,
-      ),
-      ...this.#file.sheets.map(({ color, size }) => [`the sheet ${color}`, size] as const),
-    ]) {
-      if (Math.max(...sides) > renderer.maximumTextureSide) {
-        throw new TilewrightError('limit-exceeded', `${name} is too large for this device`);
-      }
+    for (const [name, { millis }] of this.#file.actions) {
+      this.#checkSides(`the action ${name}`, [millis.length * width, height]);
     }
-    this.#sheets = this.#file.sheets.map((sheet) => ({ file: sheet, retryAt: 0, settled: 0 }));
+    const { places, shapes, parts, sheets } = this.#file;
+    this.#addSheets(sheets, shapes);
+    for (const part of new Set(parts.values())) {
+      this.#parts.set(part, { file: part, retryAt: 0 });
+    }
+    this.bodies = bodiesOf(this.#file);
+    this.places = new Map([
+      ...[...shapes].map(([name, { place }]) => [name, places[place].name] as const),
+      ...[...parts].map(
+        ([name, part]) => [name, places[part.shapes.get(name) as number].name] as const,
+      ),
+    ]);
   }
 
   get actions(): readonly string[] {
@@ -277,14 +351,8 @@ export class FigureLibrary {
    * and it keeps its place in the line. It must be of this library.
    */
   figure(look: LookInput, before?: Figure): Figure | undefined {
-    const layers = resolveLook(this.#file, look);
-    if (layers === undefined) {
-      return undefined;
-    }
-    const key = layers
-      .map(({ name, dyes }) => `${name}:${dyes.map((dye) => dye?.color ?? '').join()}`)
-      .join(';');
-    return new Figure(this, { key, layers }, before);
+    const resolved = this.#resolve(look);
+    return resolved && new Figure(this, resolved, before);
   }
 
   /** @internal The picture to show; `Figure.strip` calls it. */
@@ -294,14 +362,17 @@ export class FigureLibrary {
     }
     integer(facing, 'facing', 1, 8);
     this.#asked.add(person);
+    this.#follow(person);
     const { look, wish } = person;
     const shown = look.layers[0].art.frames.has(action) ? action : this.#file.rest;
     const key = `${look.key}|${shown}|${facing}`;
     // An older wish may have come true for somebody else.
     const older = wish && this.#byKey.get(wish.key);
     const picture = this.#byKey.get(key);
-    if (picture ?? older) {
-      person.shown = picture ?? older;
+    if (picture) {
+      this.#show(person, picture, look);
+    } else if (wish && older) {
+      this.#show(person, older, wish.look);
     }
     if (picture && !stale(picture)) {
       person.wish = undefined;
@@ -314,21 +385,31 @@ export class FigureLibrary {
       const frames = this.#file.actions.get(shown)?.millis.length ?? 0;
       const bytes = cut.width * cut.height * frames * 4;
       person.wish = { key, look, action: shown, facing, cut, bytes };
+      if (look.waits) {
+        // Sends for the sheets of all else meanwhile.
+        this.#ready(person.wish);
+      }
     }
-    return person.shown?.gone ? undefined : person.shown?.strip;
+    return person.shown?.gone ? undefined : person.strip;
   }
 
   /**
-   * Makes pictures that were asked for since the last `work`, for about
-   * `workMillis` milliseconds. Call it once a frame, before asking for that frame's
-   * pictures. It makes one if any can be made, however long that takes and even
-   * for a limit of 0, and starts no other that would probably outlast the limit.
+   * Reads at most one part that has arrived, and makes pictures that were asked
+   * for since the last `work`, for about `workMillis` milliseconds. Call it once a
+   * frame, before asking for that frame's pictures. It does one of these if any can
+   * be done, however long that takes and even for a limit of 0, and starts no
+   * picture that would probably outlast the limit.
    */
   work(millis = this.#workMillis): void {
+    const start = performance.now();
+    const [part] = this.#arrived;
+    if (part) {
+      this.#read(part);
+    }
     const line = this.#line();
     try {
       this.#trim();
-      this.#serve(line, millis);
+      this.#serve(line, millis, start, part ? 1 : 0);
     } catch (error) {
       // While a frame is read back, everybody waits.
       if (TilewrightError.from(error).code !== 'busy') {
@@ -341,12 +422,70 @@ export class FigureLibrary {
   }
 
   /**
-   * Loads every sheet, so that no picture has to wait for one later. Reading a
-   * large sheet takes longer than a frame, so call it behind a loading screen.
-   * Failures go to `onError`.
+   * Loads every part and every sheet, so that no picture has to wait for one
+   * later. Reading them takes longer than a frame, so call it behind a loading
+   * screen. Failures go to `onError`.
    */
   async loadSheets(): Promise<void> {
-    await Promise.all(this.#sheets.map((sheet) => this.#load(sheet)));
+    await Promise.all([
+      ...this.#sheets.map((sheet) => this.#load(sheet)),
+      ...[...this.#parts.values()]
+        .filter(({ sheets }) => sheets === undefined)
+        .map(async (part) => {
+          await this.#loadPart(part);
+          this.#read(part);
+          await Promise.all((part.sheets ?? []).map((sheet) => this.#load(sheet)));
+        }),
+    ]);
+  }
+
+  /**
+   * Loads the part and every sheet of a shape and of its `instead`, for example
+   * before somebody buys it. Resolves to whether all are there: `false` at the
+   * first that fails or has just failed, for a name that no shape has, which is not
+   * shortened, and when the library ends. It never rejects. A sheet fails once all
+   * its files, the guide and relief too, have come or failed.
+   */
+  async load(shape: string): Promise<boolean> {
+    const { signal } = this.#ended;
+    let end = (): void => undefined;
+    const ended = new Promise<boolean>((resolve) => {
+      end = () => resolve(false);
+      signal.addEventListener('abort', end);
+    });
+    try {
+      return await Promise.race([ended, this.#loadShape(shape)]);
+    } catch {
+      return false;
+    } finally {
+      signal.removeEventListener('abort', end);
+    }
+  }
+
+  async #loadShape(shape: string): Promise<boolean> {
+    const { parts, shapes } = this.#file;
+    const file = parts.get(shape);
+    const part = file && this.#parts.get(file);
+    if (part && !part.sheets) {
+      await this.#loadPart(part);
+      this.#read(part);
+    }
+    const found = shapes.get(shape);
+    if (found === undefined) {
+      return false;
+    }
+    const other = shapes.get(found.instead ?? '');
+    const arts = [...found.art.values(), ...(other?.art.values() ?? [])];
+    await Promise.all(
+      [...new Set(arts.flatMap(({ used }) => [...used]))].map(async (index) => {
+        const sheet = this.#sheets[index];
+        await this.#load(sheet);
+        if (!sheet.handles) {
+          throw new Error('told by onError');
+        }
+      }),
+    );
+    return !this.#ended.signal.aborted;
   }
 
   /** What the library holds now, and who waits. */
@@ -370,6 +509,7 @@ export class FigureLibrary {
   destroy(): void {
     this.#ended.abort();
     this.#asked.clear();
+    this.#arrived.clear();
     for (const picture of this.#pictures) {
       this.#remove(picture);
     }
@@ -392,6 +532,156 @@ export class FigureLibrary {
     this.#sheetBytes = 0;
     this.#waiting = 0;
     this.#waitingForRoom = 0;
+  }
+
+  #checkSides(name: string, sides: Point): void {
+    if (Math.max(...sides) > this.#renderer.maximumTextureSide) {
+      throw new TilewrightError('limit-exceeded', `${name} is too large for this device`);
+    }
+  }
+
+  /** Adds the sheets of the file or a part, whose shapes these are: all or none. */
+  #addSheets(
+    sheets: readonly FigureSheet[],
+    shapes: ReadonlyMap<string, FigureShape>,
+    part?: Part,
+  ): Sheet[] {
+    sheets.forEach(({ color, size }) => this.#checkSides(`the sheet ${color}`, size));
+    const added = sheets.map((file) => ({
+      file,
+      ...(part ? { part } : {}),
+      shapes: new Set<string>(),
+      retryAt: 0,
+      settled: 0,
+    }));
+    this.#sheets.push(...added);
+    for (const [name, { art, instead = '' }] of shapes) {
+      const other = shapes.get(instead) ?? this.#file.shapes.get(instead);
+      for (const one of [...art.values(), ...(other?.art.values() ?? [])]) {
+        one.used.forEach((sheet) => this.#sheets[sheet].shapes.add(name));
+      }
+    }
+    return added;
+  }
+
+  /** The layers of a look, and what they lack as long as parts are not read. */
+  #resolve(look: LookInput): Resolved | undefined {
+    const unread: UnreadPiece[] = [];
+    const layers = resolveLook(this.#file, look, unread);
+    if (layers === undefined) {
+      return undefined;
+    }
+    const key = layers
+      .map(({ name, dyes }) => `${name}:${dyes.map((dye) => dye?.color ?? '').join()}`)
+      .join(';');
+    if (unread.length === 0) {
+      return { key, layers, waits: false };
+    }
+    const files = new Set(unread.map(({ file }) => file));
+    const parts = [...files].map((file) => this.#parts.get(file) as Part);
+    const names = unread.flatMap(({ asked, hidden }) => (hidden ? [] : [asked]));
+    const waits = parts.some(({ retryAt }) => retryAt === 0);
+    // A copy: the page may change its own before they are there.
+    const { body, dyes = [], parts: pieces = [] } = look;
+    const copy = {
+      body,
+      dyes: [...dyes],
+      parts: pieces.map((piece) => ({ ...piece, dyes: [...(piece.dyes ?? [])] })),
+    };
+    const lacks = { parts, names, look: copy };
+    // Nobody shows a picture that lacks what is still to come.
+    return { key: waits ? `${key}?` : key, layers, lacks, waits };
+  }
+
+  /** Sends for the parts that somebody's look lacks, and adds what has come of them. */
+  #follow(person: Person): void {
+    const { lacks, waits } = person.look;
+    if (lacks === undefined) {
+      return;
+    }
+    const { parts, look } = lacks;
+    if (
+      parts.some(({ sheets }) => sheets) ||
+      parts.some(({ retryAt }) => retryAt === 0) !== waits
+    ) {
+      try {
+        person.look = this.#resolve(look) ?? person.look;
+      } catch (error) {
+        // Too many layers or colours, now that all are known: goes on without.
+        this.#tell(TilewrightError.from(error));
+        const { key, layers } = person.look;
+        person.look = { key: waits ? key.slice(0, -1) : key, layers, waits: false };
+      }
+    }
+    person.look.lacks?.parts.forEach((part) => void this.#loadPart(part));
+  }
+
+  /** Fetches a part unless it is there, on its way or has just failed. */
+  #loadPart(part: Part): Promise<void> {
+    if (
+      part.sheets ||
+      part.bytes ||
+      this.#ended.signal.aborted ||
+      (!part.loading && performance.now() < part.retryAt)
+    ) {
+      return Promise.resolve();
+    }
+    if (part.loading) {
+      return part.loading;
+    }
+    const { file, shapes } = part.file;
+    part.loading = this.#get(file, undefined, { kind: 'part', shapes: [...shapes.keys()] })
+      .then(
+        (bytes) => {
+          if (!this.#ended.signal.aborted) {
+            part.bytes = bytes;
+            this.#arrived.add(part);
+          }
+        },
+        (error: unknown) => {
+          const detail = `cannot load the part ${file}: ${String(error)}`;
+          this.#failPart(part, new TilewrightError('resource', detail, { cause: error }));
+        },
+      )
+      .finally(() => {
+        delete part.loading;
+      });
+    return part.loading;
+  }
+
+  #failPart(part: Part, failure: TilewrightError): void {
+    if (!this.#ended.signal.aborted) {
+      part.retryAt = performance.now() + RETRY_MILLIS;
+      this.#tell(failure);
+    }
+  }
+
+  /** Reads a part that has arrived and adds it to the file: all of it or nothing. */
+  #read(part: Part): void {
+    const { bytes, file } = part;
+    delete part.bytes;
+    this.#arrived.delete(part);
+    if (bytes === undefined || this.#ended.signal.aborted) {
+      return;
+    }
+    try {
+      if (bytes.byteLength > MAXIMUM_PART_BYTES) {
+        throw new TilewrightError('limit-exceeded', `has ${bytes.byteLength} bytes`);
+      }
+      let json: unknown;
+      try {
+        json = JSON.parse(new TextDecoder().decode(bytes));
+      } catch (error) {
+        throw new TilewrightError('invalid-figure', String(error), { cause: error });
+      }
+      const { sheets, shapes } = readFigurePart(json, this.#file, file, this.#sheets.length);
+      part.sheets = this.#addSheets(sheets, shapes, part);
+      shapes.forEach((shape, name) => this.#file.shapes.set(name, shape));
+    } catch (error) {
+      const { code, message } = TilewrightError.from(error);
+      const detail = `the part ${file.file}: ${message}`;
+      this.#failPart(part, new TilewrightError(code, detail, { cause: error }));
+    }
   }
 
   /** Counts who shows what, and lines up who wishes for something else. */
@@ -418,9 +708,8 @@ export class FigureLibrary {
   }
 
   /** Gives the people in line their pictures, making them where needed. */
-  #serve(line: readonly Person[], millis: number): void {
-    const start = performance.now();
-    let made = 0;
+  #serve(line: readonly Person[], millis: number, start: number, done: number): void {
+    let made = done;
     for (const person of line) {
       const wish = person.wish as Wish;
       const there = this.#byKey.get(wish.key);
@@ -474,9 +763,32 @@ export class FigureLibrary {
     if (person.shown) {
       person.shown.users -= 1;
     }
-    person.shown = picture;
+    this.#show(person, picture, person.wish?.look ?? person.look);
     person.wish = undefined;
     this.#use(picture);
+  }
+
+  /** Equal looks share a picture, also one that lacks a piece of only one of them. */
+  #show(person: Person, picture: Picture, look: Resolved): void {
+    if (person.shown === picture && person.from === look) {
+      return;
+    }
+    const { strip, missing: sheets } = picture;
+    const names = look.layers.flatMap(({ asked, art }) => {
+      const sheet = this.#sheetOf(art, strip.action, strip.facing);
+      return asked !== undefined && sheet && sheets.includes(sheet) ? [asked] : [];
+    });
+    const missing = [...new Set([...names, ...(look.lacks?.names ?? [])])];
+    const key = JSON.stringify(missing);
+    const own = picture.strips.get(key) ?? { ...strip, missing };
+    picture.strips.set(key, own);
+    Object.assign(person, { shown: picture, from: look, strip: own });
+  }
+
+  /** The sheet of one facing of an action: the file has all its frames in one. */
+  #sheetOf(art: FigureArt, action: string, facing: number): Sheet | undefined {
+    const part = art.frames.get(action)?.[facing - 1].find((one) => one !== null);
+    return part ? this.#sheets[art.sheets?.get(part.sheet) ?? part.sheet] : undefined;
   }
 
   /** Counts somebody who shows a picture, which is now the last to go. */
@@ -529,8 +841,11 @@ export class FigureLibrary {
     }
   }
 
-  /** Whether a wish still waits for its sheet, or for another try. */
-  #held({ key, sheet, settled }: Wish, now: number): boolean {
+  /** Whether a wish still waits for a part or its sheet, or for another try. */
+  #held({ key, look, sheet, settled }: Wish, now: number): boolean {
+    if (look.waits) {
+      return true;
+    }
     if (sheet && sheet.settled === settled && (sheet.loading || now < sheet.retryAt)) {
       return true;
     }
@@ -601,9 +916,7 @@ export class FigureLibrary {
     for (const shown of wish.look.layers) {
       const { art, lift, dyes, place } = shown;
       const parts = art.frames.get(wish.action)?.[wish.facing - 1] ?? [];
-      // The file has them all in one sheet.
-      const part = parts.find((one) => one !== null);
-      const sheet = part && this.#sheets[part.sheet];
+      const sheet = this.#sheetOf(art, wish.action, wish.facing);
       if (sheet && !sheet.handles) {
         void this.#load(sheet);
         if (place !== undefined && sheet.retryAt > 0) {
@@ -686,8 +999,10 @@ export class FigureLibrary {
       animation,
       scale: [scale, scale],
       points,
+      missing: [],
     };
-    const picture = { key, strip, bytes, missing, users: 0, next: undefined, gone: false };
+    const strips = new Map([['[]', strip]]);
+    const picture = { key, strip, strips, bytes, missing, users: 0, next: undefined, gone: false };
     this.#pictures.add(picture);
     this.#byKey.set(key, picture);
     this.#bytes += bytes;
@@ -818,7 +1133,7 @@ export class FigureLibrary {
     const { color, guide, relief, size } = sheet.file;
     const addresses = [color, guide, relief].filter((address) => address !== undefined);
     const results = await Promise.allSettled(
-      addresses.map((address) => this.#pixels(address, size)),
+      addresses.map((address) => this.#pixels(address, sheet)),
     );
     const pixels = results.flatMap((one) => (one.status === 'fulfilled' ? [one.value] : []));
     // Nothing is drawn with relief yet, so it is checked but not kept.
@@ -874,21 +1189,32 @@ export class FigureLibrary {
     return true;
   }
 
-  /** Loads a sheet to exactly the numbers in its file. */
-  async #pixels(address: string, [width, height]: Point): Promise<SheetPixels> {
-    const url = new URL(address, new URL(this.#options.base ?? '', globalThis.location?.href)).href;
+  /** Fetches a file whose address counts from a part or, without one, from the file. */
+  async #get(address: string, part: Part | undefined, info: FigureFetchInfo): Promise<ArrayBuffer> {
+    let base = new URL(this.#options.base ?? '', globalThis.location?.href);
+    if (part) {
+      base = new URL(part.file.file, base);
+    }
+    const url = new URL(address, base).href;
     const { signal } = this.#ended;
+    const blob = this.#options.fetchSheet
+      ? await this.#options.fetchSheet(url, signal, info)
+      : await fetch(url, { signal }).then((response) => {
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+          return response.blob();
+        });
+    return blob.arrayBuffer();
+  }
+
+  /** Loads a sheet to exactly the numbers in its file. */
+  async #pixels(address: string, { file, part, shapes }: Sheet): Promise<SheetPixels> {
+    const [width, height] = file.size;
     let pixels: SheetPixels;
     try {
-      const blob = this.#options.fetchSheet
-        ? await this.#options.fetchSheet(url, signal)
-        : await fetch(url, { signal }).then((response) => {
-            if (!response.ok) {
-              throw new Error(`HTTP ${response.status}`);
-            }
-            return response.blob();
-          });
-      pixels = await decodeSheet(await blob.arrayBuffer());
+      const info = { kind: 'sheet', shapes: [...shapes] } as const;
+      pixels = await decodeSheet(await this.#get(address, part, info));
     } catch (error) {
       if (error instanceof TilewrightError && error.code === 'invalid-figure') {
         throw error;
