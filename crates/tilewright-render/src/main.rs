@@ -3,13 +3,21 @@
 
 #![forbid(unsafe_code)]
 
+mod clips;
+mod compare;
+#[cfg(test)]
+mod compare_tests;
 mod dressed;
 #[cfg(test)]
 mod dressed_tests;
+mod figure;
 mod glb;
+mod inside;
 mod model;
 #[cfg(test)]
 mod model_tests;
+mod nearest;
+mod rig;
 mod view_file;
 mod webp;
 #[cfg(test)]
@@ -33,7 +41,7 @@ use tilewright_render_testkit::{
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SceneLimits;
 
-const USAGE: &str = "usage: tilewright-render {--version|probe|corpus|window|offscreen OUTPUT.rgba|world VIEW.json OUTPUT.png [--reference]|model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]|check FILE.twmodel...}";
+const USAGE: &str = "usage: tilewright-render {--version|probe|corpus|window|offscreen OUTPUT.rgba|world VIEW.json OUTPUT.png [--reference]|model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]|check FILE.twmodel...|compare RIG.json {FIGURE.glb [--original ORIGINAL.glb] [--meshes NAME,...]|BODY.twmodel [PIECE.twmodel...] --scale NUMBER} [--known FAULTS.json] [--report OUTPUT.json]}";
 
 #[cfg(unix)]
 use std::fs::File;
@@ -112,6 +120,7 @@ fn run() -> Result<(), String> {
             }
             dressed::check_files(&paths)
         }
+        Some("compare") => compare::run(arguments).unwrap_or_else(|| Err(USAGE.to_owned())),
         _ => Err(USAGE.to_owned()),
     }
 }

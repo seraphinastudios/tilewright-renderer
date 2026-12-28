@@ -573,7 +573,8 @@ tilewright-render check FILE.twmodel...
 ```
 
 The second command tests finished files again, for [children and
-teens](#children-and-teens). A piece needs `--body`, the model file of the body that wears it. The output must not
+teens](#children-and-teens). A third one, `compare`, [checks a figure in every
+pose](FIGURE-CHECKS.md). A piece needs `--body`, the model file of the body that wears it. The output must not
 exist yet. The same input gives the same file on every machine.
 
 ```json
