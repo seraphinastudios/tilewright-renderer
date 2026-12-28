@@ -593,6 +593,8 @@ its ends. `out` is how far in front of a face its tile is looked for. For flat w
 edge of a tile it is 0. The faces of round rock lie further in: with half a tile side they
 still find the tile in front. Without `sides`, steep faces take light like others, which is
 right for roofs and hills.
+Leave out the faces between two pieces of a wall: at a corner a hair of them can show, with
+the light inside the wall.
 
 `SolidLook::sides` makes faces brighter or darker by the way they face, so that the
 corner of a house shows in flat light too. It leaves sprites alone, as they are painted
