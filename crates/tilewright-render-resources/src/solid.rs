@@ -174,24 +174,60 @@ pub struct SolidView {
     middle: [i128; 3],
 }
 
+/// A point of a model that holds a pose, before the model stands anywhere: its place in
+/// steps of 1/65,536 tile side, and which way its surface faces, 1 long, or all 0 where
+/// its bones cancel out. `matrices` are those of the body in its pose; a still thing
+/// needs none. `None` as for [`Model::place`].
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+pub fn posed_point(
+    model: &Model,
+    matrices: &[BoneMatrix],
+    number: usize,
+) -> Option<([i32; 3], [f64; 3])> {
+    // At most 128 tile sides, which is 2 to the power of 23 steps.
+    let own = model
+        .place(matrices, number)?
+        .map(|part| (f64::from(part) * WORLD as f64).round() as i32);
+    let facing = model.facing(matrices, number)?.map(f64::from);
+    let length = facing.iter().map(|part| part * part).sum::<f64>().sqrt();
+    let facing = facing.map(|part| if length > 0.0 { part / length } else { 0.0 });
+    Some((own, facing))
+}
+
+/// The sine and cosine of a thing's turn, in steps of 2 to the power of -30.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn turn_steps(turn: u16) -> [i32; 2] {
+    // At most 2 to the power of 30.
+    turned(turn).map(|part| part as i32)
+}
+
+/// A camera in the numbers from which a graphics card works out [`SolidSteps`] itself.
+///
+/// The ways of a thing are `east * cosine + south * sine` and
+/// `south * cosine - east * sine`, with [`turn_steps`], plus 2 to the power of 29 and
+/// shifted by 30. Its start is what `ways` give for its place, 16 times, less `middle`.
+/// All in 64 bits: what does not fit cancels out for a thing that [`SolidView::shows`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CameraSteps {
+    /// [`SolidSteps::ways`] of a thing that is not turned.
+    pub ways: [[i32; 3]; 3],
+    /// The lower 64 bits.
+    pub middle: [i64; 3],
+}
+
 impl SolidSteps {
-    /// A point of the thing's model. `matrices` are those of the body in its pose; a
-    /// still thing needs none. `None` as for [`Model::place`].
+    /// A point of the thing's model, as [`posed_point`] gives it.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss)]
     pub fn point(
         &self,
         model: &Model,
         matrices: &[BoneMatrix],
         number: usize,
     ) -> Option<SolidPoint> {
-        // At most 128 tile sides, which is 2 to the power of 23 steps.
-        let own = model
-            .place(matrices, number)?
-            .map(|part| (f64::from(part) * WORLD as f64).round() as i32);
-        let facing = model.facing(matrices, number)?.map(f64::from);
-        let length = facing.iter().map(|part| part * part).sum::<f64>().sqrt();
-        let facing = facing.map(|part| if length > 0.0 { part / length } else { 0.0 });
+        let (own, facing) = posed_point(model, matrices, number)?;
         let [sine, cosine] = self.turn.map(|part| part as f64 / f64::from(1 << ONE));
         Some(SolidPoint {
             corner: self.corner(own),
@@ -269,14 +305,7 @@ impl SolidView {
         }
     }
 
-    /// Where the places of a thing show that stands somewhere.
-    ///
-    /// # Errors
-    /// [`OutsidePicture`] for a thing of which no picture of this camera shows
-    /// anything, because it is so far away.
-    pub fn steps(&self, place: [i32; 3], turn: u16) -> Result<SolidSteps, OutsidePicture> {
-        let turn = turned(turn);
-        let [sine, cosine] = turn.map(i128::from);
+    fn start(&self, place: [i32; 3]) -> Result<[i64; 3], OutsidePicture> {
         let stands = place.map(in_world);
         let mut start = [0; 3];
         for (axis, start) in start.iter_mut().enumerate() {
@@ -286,6 +315,34 @@ impl SolidView {
             }
             *start = i64::try_from(at).map_err(|_| OutsidePicture)?;
         }
+        Ok(start)
+    }
+
+    /// Whether [`SolidView::steps`] has a result for a thing in this place.
+    #[must_use]
+    pub fn shows(&self, place: [i32; 3]) -> bool {
+        self.start(place).is_ok()
+    }
+
+    /// This view for a graphics card.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn camera_steps(&self) -> CameraSteps {
+        CameraSteps {
+            ways: self.ways,
+            middle: self.middle.map(|part| part as i64),
+        }
+    }
+
+    /// Where the places of a thing show that stands somewhere.
+    ///
+    /// # Errors
+    /// [`OutsidePicture`] for a thing of which no picture of this camera shows
+    /// anything, because it is so far away.
+    pub fn steps(&self, place: [i32; 3], turn: u16) -> Result<SolidSteps, OutsidePicture> {
+        let start = self.start(place)?;
+        let turn = turned(turn);
+        let [sine, cosine] = turn.map(i128::from);
         let ways = self.ways.map(|[east, up, south]| {
             let [east, south] = [east, south].map(i128::from);
             [
@@ -449,21 +506,30 @@ const fn weight(from: SolidCorner, to: SolidCorner, x: i64, y: i64) -> i64 {
 }
 
 /// The level of detail that shows for one that a thing asks for: the simplest if the
-/// model has fewer.
+/// model has fewer. A body may have none at all, and then shows nothing.
 #[must_use]
 pub fn shown_level(model: &Model, level: u8) -> usize {
     usize::from(level).min(model.levels().len().saturating_sub(1))
 }
 
-/// Where the corners of a surface are in [`Model::corner_block`], in a level of
-/// detail that the model has. Each corner is two bytes.
+/// The numbers of the points that a level of detail has, which no other level uses.
+/// There are none in a level that the model has not.
+#[must_use]
+pub fn level_points(model: &Model, level: usize) -> Range<usize> {
+    let mut counts = model.levels().iter().map(|level| level.points as usize);
+    let first = counts.by_ref().take(level).sum();
+    first..first + counts.next().unwrap_or(0)
+}
+
+/// Where the corners of surfaces are in [`Model::corner_block`], in a level of detail
+/// that the model has, or nowhere for a model without any. Each corner is two bytes.
 fn corner_bytes(model: &Model, level: usize, surfaces: Range<usize>) -> Range<usize> {
-    let levels = model.levels();
     let count = |corners: &[u32]| corners.iter().map(|count| *count as usize).sum::<usize>();
-    let before = levels[..level].iter().map(|level| count(&level.corners));
-    let first = before.sum::<usize>() + count(&levels[level].corners[..surfaces.start]);
-    let corners = count(&levels[level].corners[surfaces]);
-    2 * first..2 * (first + corners)
+    let mut levels = model.levels().iter().map(|level| &level.corners[..]);
+    let before: usize = levels.by_ref().take(level).map(count).sum();
+    let own = levels.next().unwrap_or_default();
+    let first = before + count(&own[..surfaces.start]);
+    2 * first..2 * (first + count(&own[surfaces]))
 }
 
 fn triangles(bytes: &[u8]) -> impl ExactSizeIterator<Item = [usize; 3]> + '_ {
@@ -493,6 +559,14 @@ pub struct SolidPart {
 }
 
 impl SolidPart {
+    /// Where its corners are among all of the thing's model, each two bytes in
+    /// [`Model::corner_block`].
+    #[must_use]
+    pub fn corners(&self, model: &Model) -> Range<usize> {
+        let bytes = corner_bytes(model, self.level, self.surface..self.surface + 1);
+        bytes.start / 2..bytes.end / 2
+    }
+
     /// Its triangles, of the thing's model. Each is the numbers of three points.
     #[must_use]
     pub fn triangles<'a>(
@@ -527,7 +601,8 @@ pub fn solid_parts<'a>(scene: &SolidScene, models: impl Fn(usize) -> &'a Model) 
     for (thing, stands) in scene.things.iter().enumerate() {
         let model = models(stands.model as usize);
         let level = shown_level(model, stands.level);
-        for (surface, corners) in model.levels()[level].corners.iter().enumerate() {
+        let shown = model.levels().get(level).into_iter();
+        for (surface, corners) in shown.flat_map(|level| &level.corners).enumerate() {
             if *corners > 0 {
                 parts.push(SolidPart {
                     thing,

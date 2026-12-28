@@ -335,9 +335,16 @@ fn the_spot_is_the_ellipse_of_a_pixel() {
         assert!((spot.length - 2.0).abs() < 1e-8 && (spot.width - 1.0).abs() < 1e-8);
         let [x, y] = spot.long;
         assert!((x * cosine + y * sine).abs() < 1e-7, "{turn}");
+        // The samples reach as far as the spot is longer than wide.
+        assert!((x.hypot(y) - 3.0_f64.sqrt()).abs() < 1e-7, "{turn}");
     }
     let round = Spot::new([0.0, 3.0], [3.0, 0.0]);
     assert!(near(round.length, 3.0) && near(round.width, 3.0));
+    // It has no longer side, whatever the last digits of its numbers say.
+    for off in [0.0, 1e-7, -1e-7] {
+        let round = Spot::new([3.0 + off, off], [0.0, 3.0]);
+        assert!(round.long.iter().all(|part| part.abs() < 0.01), "{round:?}");
+    }
     let line = Spot::new([1.0, 1.0], [1.0, 1.0]);
     assert!(near(line.width, 0.0) && near(line.length, 2.0));
     let nothing = Spot::new([0.0; 2], [0.0; 2]);
@@ -428,10 +435,10 @@ fn calm_pixels_show_the_mean_of_their_spot() {
     assert_eq!(read(0.1875, &point, CALM), [255, 80, 0, 255]);
     assert_eq!(read(0.125, &point, CALM), [128, 80, 0, 255]);
     // Over four columns they even out, also where the spot is only that long
-    // and not wide.
+    // and not wide at all.
     for x in 0..16 {
         let x = f64::from(x) / 64.0;
-        let across = Spot::new([4.0, 0.0], [0.0, 0.5]);
+        let across = Spot::new([4.0, 0.0], [0.0; 2]);
         assert_eq!(read(x, &across, CALM), [128, 80, 0, 255]);
     }
     // Along the columns nothing evens out.
