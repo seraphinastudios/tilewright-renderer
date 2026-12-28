@@ -116,7 +116,7 @@ mod tests {
                 let away = apart.map(|side| side.min(SIDE - side) as f32 * step);
                 if away[0].hypot(away[1]) > 2.5 {
                     let share = alike(apart) / all;
-                    assert!(share < 0.4, "{time}: {share} at {away:?}");
+                    assert!(share < 0.25, "{time}: {share} at {away:?}");
                 }
             }
         }
