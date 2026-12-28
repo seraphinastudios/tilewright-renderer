@@ -596,7 +596,7 @@ fn forget(card: &mut WgpuRenderer) {
     card.texture_bytes = 0;
     card.pictures.keep(&[]);
     // They would hold textures that are gone.
-    assert!(card.pictures.bindings.is_empty());
+    assert!(card.pictures.beside.is_empty() && card.pictures.arts.is_empty());
 }
 
 /// Goes on with the large block, with nothing in it.

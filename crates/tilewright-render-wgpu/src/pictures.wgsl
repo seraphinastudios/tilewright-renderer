@@ -5,9 +5,9 @@
 // before every shader that reads them. Texel loads implement the reference's staged
 // RGBA8 interpolation without depending on a backend's filter precision or
 // atlas-coordinate normalization.
-@group(1) @binding(0) var pictures: texture_2d_array<f32>;
+@group(2) @binding(0) var pictures: texture_2d_array<f32>;
 // Relief maps, mostly in the same texture.
-@group(1) @binding(1) var maps: texture_2d_array<f32>;
+@group(1) @binding(0) var maps: texture_2d_array<f32>;
 
 // The column, row and layer of a texel. A sheet is a layer in its lowest 3 bits, and
 // above them after how many rows, as a power of 2, a picture goes on at the top of the

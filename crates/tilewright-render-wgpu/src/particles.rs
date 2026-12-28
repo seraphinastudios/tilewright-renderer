@@ -111,7 +111,7 @@ pub(crate) const fn key_of_run(texture: &ParticleTexture) -> TextureKey {
 impl ParticlePasses {
     /// The layouts of the bind groups are those of quads, so that both draw with what is
     /// bound.
-    fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 2]) -> Self {
+    fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 3]) -> Self {
         Self {
             shader: device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Tilewright particle shader"),

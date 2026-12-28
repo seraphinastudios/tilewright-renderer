@@ -9,7 +9,7 @@
 
 // The rows of the art's frames, side by side as the art is. A quad's record says
 // where its own are.
-@group(1) @binding(2) var cover_rows: texture_2d_array<u32>;
+@group(1) @binding(1) var cover_rows: texture_2d_array<u32>;
 // For each tile four numbers: `second`, `place` and `open`, a byte for each corner,
 // and the two areas.
 @group(0) @binding(3) var cover_land: texture_2d_array<u32>;

@@ -979,10 +979,10 @@ with more are rejected before anything is loaded. Three such textures take turns
 that none is written while the graphics card may still read it. They are reused
 until a scene needs a larger one. Bind groups go from what stays longest to what
 changes most, as wgpu binds a group again after any before it changes: first the
-records, the light and what lies on surfaces for the whole frame, then the texture with
-the pictures. Particles between quads have the same groups, and what is bound stays.
-All pipelines for quads share both groups, though most read only a part of them, so
-that none binds them again.
+records, the light and what lies on surfaces for the whole frame, then the textures with
+relief maps and rows of cover, then the one with the pictures. Particles between quads
+have the same groups, and what is bound stays. All pipelines for quads share all groups,
+though most read only a part of them, so that none binds them again.
 
 A light field goes into one texture that stays from scene to scene. It has room
 for two more squares of 4 × 4 tiles along each side than the field that it was
@@ -1026,9 +1026,7 @@ smaller sizes of them.
   WebGL2, so such a picture is folded: it goes on at the top of the next layer after an
   eighth to a sixteenth of its rows. That way it mostly takes at most an eighth more than
   its texels, and in rare sizes a fifth, where a second layer as high as the picture would
-  take as much again. On WebGL2 each draw call with such a picture takes about 17 calls
-  where 7 would do, as the relief map and the rows are in the same bind group and are bound
-  again with it.
+  take as much again.
 - **No memory.** A card may have no room for a block. A browser that then keeps the WebGL2
   context says so when asked, right after the block is made: there are no more blocks, and
   pictures get textures of their own. Chrome ends the context or the WebGPU device instead,
@@ -1050,7 +1048,8 @@ maps too, so nine are free:
 | Group | Textures |
 |---|---|
 | Frame | the records, the light, the land and the pattern of cover |
-| Pictures | the art, the relief maps, the rows of cover |
+| Beside the art | the relief maps, the rows of cover |
+| Art | the pictures |
 
 ### Cover on the card
 

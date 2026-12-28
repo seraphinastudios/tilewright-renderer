@@ -501,41 +501,45 @@ fn create_texture(
 /// All pictures, and what lies on them: for quads with cover the rows of a frame
 /// are a picture too, with a byte for each texel.
 pub struct Pictures {
-    pub layout: wgpu::BindGroupLayout,
+    /// Of relief maps and rows, and of the art, which changes most and so comes last.
+    pub layouts: [wgpu::BindGroupLayout; 2],
     art: Sheets,
     rows: Sheets,
-    /// By the textures of the art, the relief map and the rows.
-    bindings: HashMap<[u32; 3], wgpu::BindGroup>,
+    /// By the textures of the relief map and the rows.
+    beside: HashMap<[u32; 2], wgpu::BindGroup>,
+    /// By the texture of the art.
+    arts: HashMap<u32, wgpu::BindGroup>,
     pub memory: Memory,
 }
 
 impl Pictures {
     pub fn new(device: &wgpu::Device) -> Self {
-        let entry = |binding| wgpu::BindGroupLayoutEntry {
+        let entry = |binding, sample_type| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
-                sample_type: if binding == 2 {
-                    wgpu::TextureSampleType::Uint
-                } else {
-                    wgpu::TextureSampleType::Float { filterable: true }
-                },
+                sample_type,
                 view_dimension: wgpu::TextureViewDimension::D2Array,
                 multisampled: false,
             },
             count: None,
         };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Tilewright pictures layout"),
-            entries: &[0, 1, 2].map(entry),
+        let art = entry(0, wgpu::TextureSampleType::Float { filterable: true });
+        let rows = entry(1, wgpu::TextureSampleType::Uint);
+        let layouts = [&[art, rows][..], &[art]].map(|entries| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Tilewright pictures layout"),
+                entries,
+            })
         });
         let art = wgpu::TextureFormat::Rgba8Unorm;
         let rows = wgpu::TextureFormat::R8Uint;
         Self {
-            layout,
+            layouts,
             art: Sheets::new(device, "Tilewright pictures", art, ART),
             rows: Sheets::new(device, "Tilewright cover rows", rows, ROWS),
-            bindings: HashMap::new(),
+            beside: HashMap::new(),
+            arts: HashMap::new(),
             memory: Memory::default(),
         }
     }
@@ -576,7 +580,7 @@ impl Pictures {
     ) -> Vec<Place> {
         let (places, more) = self.art.add(device, queue, added, &self.memory);
         if more {
-            self.bindings.clear();
+            self.unbind();
         }
         places
     }
@@ -589,7 +593,7 @@ impl Pictures {
     ) -> Vec<Place> {
         let (places, more) = self.rows.add(device, queue, added, &self.memory);
         if more {
-            self.bindings.clear();
+            self.unbind();
         }
         places
     }
@@ -598,42 +602,54 @@ impl Pictures {
     pub fn keep(&mut self, kept: &[(Place, [u32; 2])]) {
         self.art.keep(kept);
         self.rows.keep(&[]);
-        self.bindings.clear();
+        self.unbind();
     }
 
-    /// Makes the binding with the textures of art, a relief map and rows, unless it is
-    /// there.
-    pub fn bind(&mut self, device: &wgpu::Device, textures: [u32; 3]) {
-        self.bindings.entry(textures).or_insert_with(|| {
-            let [art, map, rows] = textures;
-            let textures = [
-                self.art.texture(art),
-                self.art.texture(map),
-                self.rows.texture(rows),
-            ];
-            let views = textures.map(|texture| {
+    fn unbind(&mut self) {
+        self.beside.clear();
+        self.arts.clear();
+    }
+
+    /// Makes the bindings with the textures of art, a relief map and rows, unless they
+    /// are there.
+    pub fn bind(&mut self, device: &wgpu::Device, [art, map, rows]: [u32; 3]) {
+        let make = |layout: usize, textures: &[&wgpu::Texture]| {
+            let views = textures.iter().map(|texture| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2Array),
                     ..wgpu::TextureViewDescriptor::default()
                 })
             });
-            let entries = [0, 1, 2].map(|binding| wgpu::BindGroupEntry {
+            let views = views.collect::<Vec<_>>();
+            let entry = |(binding, view)| wgpu::BindGroupEntry {
                 binding,
-                resource: wgpu::BindingResource::TextureView(&views[binding as usize]),
-            });
+                resource: wgpu::BindingResource::TextureView(view),
+            };
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Tilewright pictures binding"),
-                layout: &self.layout,
-                entries: &entries,
+                layout: &self.layouts[layout],
+                entries: &(0..).zip(&views).map(entry).collect::<Vec<_>>(),
             })
-        });
+        };
+        let beside = || make(0, &[self.art.texture(map), self.rows.texture(rows)]);
+        self.beside.entry([map, rows]).or_insert_with(beside);
+        let alone = || make(1, &[self.art.texture(art)]);
+        self.arts.entry(art).or_insert_with(alone);
     }
 
-    /// The binding that [`Self::bind`] made.
-    pub fn binding(&self, textures: [u32; 3]) -> Result<&wgpu::BindGroup, Error> {
-        let binding = self.bindings.get(&textures);
-        binding.ok_or_else(|| Error::Internal("pictures not bound".to_owned()))
+    /// The binding with the textures of a relief map and rows that [`Self::bind`] made.
+    pub fn beside(&self, textures: [u32; 2]) -> Result<&wgpu::BindGroup, Error> {
+        self.beside.get(&textures).ok_or_else(not_bound)
     }
+
+    /// The binding with a texture of art that [`Self::bind`] made.
+    pub fn art(&self, texture: u32) -> Result<&wgpu::BindGroup, Error> {
+        self.arts.get(&texture).ok_or_else(not_bound)
+    }
+}
+
+fn not_bound() -> Error {
+    Error::Internal("pictures not bound".to_owned())
 }
 
 #[cfg(test)]
