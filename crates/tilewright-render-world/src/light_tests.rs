@@ -167,6 +167,7 @@ fn solid() -> Wall {
         body: OPAQUE,
         sides: [0; 4],
         floor: 0,
+        round: 0,
     }
 }
 
@@ -255,6 +256,78 @@ fn bright_light_keeps_its_hue() {
 }
 
 #[test]
+fn a_round_body_leaves_its_tile_lit_and_a_slim_shadow_behind_it() {
+    let trunk = Wall {
+        round: 6,
+        ..solid()
+    };
+    let light = Light {
+        softness: 0.3,
+        ..Light::new([2.5, 6.5], 9.0, [1.0; 3])
+    };
+    let mut view = with_light(light);
+    let open = scene(&view);
+    view.walls = walls(&[([5, 6], trunk)]);
+    let shown = scene(&view);
+    let share = |tile, at| sample(&shown, tile, at, 0)[0] / sample(&open, tile, at, 0)[0];
+    // In front of it, beside it and well beside what is behind it.
+    for (tile, at) in [
+        ([4, 6], [2, 1]),
+        ([5, 6], [0, 1]),
+        ([5, 6], [1, 0]),
+        ([5, 5], [3, 1]),
+        ([7, 5], [0, 1]),
+    ] {
+        near(share(tile, at), 1.0);
+    }
+    for (tile, at) in [([6, 6], [0, 1]), ([6, 6], [0, 2])] {
+        assert!(share(tile, at) < 0.3, "{tile:?} {at:?}");
+    }
+    assert!((0.1..0.95).contains(&share([7, 6], [1, 0])));
+    // A lamp on a post shines all around it, and so does one in front of it on
+    // what is in front.
+    view.walls = walls(&[([2, 6], trunk)]);
+    assert_eq!(scene(&view).light(), open.light());
+}
+
+/// How much the light of any sample changes at most from one step of a lamp to
+/// the next, as it walks past a body.
+fn most_change(body: Wall, softness: f32) -> f32 {
+    let mut view = dark();
+    view.walls = walls(&[([6, 6], body)]);
+    let mut before: Option<Vec<[u16; 4]>> = None;
+    let mut most = 0;
+    for step in 0..=6 * 64_u16 {
+        let along = f64::from(step) / 64.0;
+        let light = Light {
+            softness,
+            ..Light::new([3.03 + along, 4.5 + along / 8.0], 7.0, [1.0; 3])
+        };
+        view.lights.insert(1, light);
+        let shown = scene(&view).light().unwrap().samples().to_vec();
+        for (old, new) in before.iter().flatten().zip(&shown) {
+            most = most.max(old[0].abs_diff(new[0]));
+        }
+        before = Some(shown);
+    }
+    f32::from(most) / LIGHT_STEPS
+}
+
+#[test]
+fn the_shadow_of_a_round_body_does_not_jump_while_a_lamp_walks_past() {
+    for round in [1, 2, 6, 8] {
+        let most = most_change(Wall { round, ..solid() }, 0.4);
+        println!("{round}: {most}");
+        assert!(most < 0.1, "{round}: {most}");
+    }
+    println!(
+        "filled: {} open: {}",
+        most_change(solid(), 0.4),
+        most_change(Wall::default(), 0.4)
+    );
+}
+
+#[test]
 fn walls_stop_light_and_soft_sources_soften_their_shadows() {
     let light = Light {
         softness: 0.0,
@@ -278,6 +351,7 @@ fn walls_stop_light_and_soft_sources_soften_their_shadows() {
         body: 128,
         sides: [0; 4],
         floor: 0,
+        round: 0,
     };
     view.walls = walls(&[([5, 6], half)]);
     let dimmed = sample(&scene(&view), [8, 6], [1, 1], 0)[0];
@@ -361,6 +435,7 @@ fn ambient_shares_blend_between_open_tiles_only() {
                     body: 0,
                     sides: [0, OPAQUE, 0, 0],
                     floor: 0,
+                    round: 0,
                 },
             )
         })
@@ -522,6 +597,7 @@ fn kept_light_is_the_light_of_a_fresh_view() {
                             body: if next(2) == 0 { OPAQUE } else { 0 },
                             sides: [0; 4].map(|_: u8| if next(3) == 0 { OPAQUE } else { 0 }),
                             floor: if next(2) == 0 { OPAQUE } else { 90 },
+                            round: [0, 6][next(2) as usize],
                         };
                         ([i64::from(next(12)), i64::from(next(12))], wall)
                     })
@@ -762,6 +838,7 @@ fn nearly_opaque_tiles_and_wall_lamps_let_no_light_through() {
             body,
             sides: [0; 4],
             floor: 0,
+            round: 0,
         };
         let column: Vec<_> = (0..SIDE).map(|y| ([4, y], wall)).collect();
         view.walls = walls(&column);

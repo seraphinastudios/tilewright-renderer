@@ -451,6 +451,13 @@ export interface WallsInput {
    * below. Counts with `tileHeight` only. None when absent.
    */
   readonly floors?: ArrayLike<number>;
+  /**
+   * Row by row, how far each body reaches from the middle of its tile, in 32nds
+   * of a tile up to 8: a round post, such as a tree's trunk or a pillar, whose
+   * soft shadow leaves the rest of the tile lit. 0, the default, for a body that
+   * fills its tile.
+   */
+  readonly rounds?: ArrayLike<number>;
 }
 
 /** How much ambient light reaches a rectangle of tiles; all of it reaches the others. */
@@ -1380,7 +1387,7 @@ export class World {
       this.#settings.set(`walls ${level}`, (world) => world.removeWalls(level));
       return this;
     }
-    const { bodies, sides, floors } = walls;
+    const { bodies, sides, floors, rounds } = walls;
     const count = bodies?.length ?? floors?.length ?? (sides ? Math.floor(sides.length / 4) : walls.width * walls.height);
     const place = rectangle(walls, count, 'bodies');
     if (sides !== undefined && sides.length !== count * 4) {
@@ -1389,21 +1396,27 @@ export class World {
     if (floors !== undefined && floors.length !== count) {
       throw new TilewrightError('invalid-argument', 'floors must have one number a tile');
     }
-    const tiles = new Uint8Array(count * 6);
-    // Each tile takes six: its body, its four sides and its floor.
-    const put = (from: ArrayLike<number> | undefined, each: number, first: number, name: string) => {
+    if (rounds !== undefined && rounds.length !== count) {
+      throw new TilewrightError('invalid-argument', 'rounds must have one number a tile');
+    }
+    // Each tile takes six: its body, its four sides and its floor. A seventh says
+    // how far round bodies reach, if there are any.
+    const size = rounds ? 7 : 6;
+    const tiles = new Uint8Array(count * size);
+    const put = (from: ArrayLike<number> | undefined, each: number, first: number, name: string, most = 255) => {
       if (!from) return;
       for (let tile = 0; tile < count; tile += 1) {
         for (let part = 0; part < each; part += 1) {
           const value = from[tile * each + part] ?? 0;
-          if (typeof value !== 'number' || (value & 0xff) !== value) integer(value, name, 0, 255);
-          tiles[tile * 6 + first + part] = value;
+          if (typeof value !== 'number' || (value & 0xff) !== value || value > most) integer(value, name, 0, most);
+          tiles[tile * size + first + part] = value;
         }
       }
     };
     put(bodies, 1, 0, 'body');
     put(sides, 4, 1, 'side');
     put(floors, 1, 5, 'floor');
+    put(rounds, 1, 6, 'round', 8);
     this.#settings.set(`walls ${level}`, (world) => world.setWalls(level, ...place, tiles));
     return this;
   }

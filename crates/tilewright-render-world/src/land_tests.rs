@@ -893,6 +893,7 @@ fn only_what_changes_the_land_is_worked_out() {
                 sides: [step as u8; 4],
                 floor: 255,
                 body: 3,
+                round: 0,
             };
             update.walls.insert(level, Some(walls(area, door)));
         }

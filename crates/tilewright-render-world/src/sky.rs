@@ -565,7 +565,8 @@ impl<'a> Walls<'a> {
     }
 
     /// How much light comes down a way to a point of a tile, at a height
-    /// over a floor. The body of the point's own tile does not count there.
+    /// over a floor. The body of the point's own tile does not count there,
+    /// unless it is round.
     /// Only the floors in `need` may stop any.
     #[inline(never)]
     fn passes(
@@ -604,9 +605,29 @@ impl<'a> Walls<'a> {
         };
         let mut light = 1.0;
         let mut wall = self.get(floor, tile);
+        // Past a round body, between where the ray comes to its floor and where
+        // it leaves it.
+        let first = tile;
+        let around = |light: f32, wall: Wall, tile: [i64; 2], along: [f32; 2]| {
+            if wall.round == 0 || wall.body == 0 {
+                return light;
+            }
+            let [from, to] = along.map(|along| {
+                [0, 1].map(|axis| {
+                    let from = (first[axis] - tile[axis]) as f32 + at[axis] - 0.5;
+                    from + toward[axis] * along.min(end)
+                })
+            });
+            light * wall.around(from, to)
+        };
+        let leaves = |floor: usize| (self.space.floors[floor].top - height) / toward[2];
+        let mut entered = 0.0;
+        if need & 1 == 1 && floor < self.used {
+            light = around(light, wall, tile, [entered, leaves(floor)]);
+        }
         while floor < self.used {
             let axis = usize::from(next[1] < next[0]);
-            let up = (self.space.floors[floor].top - height) / toward[2];
+            let up = leaves(floor);
             if next[axis] < up {
                 if next[axis] > end {
                     break;
@@ -628,6 +649,7 @@ impl<'a> Walls<'a> {
             } else {
                 floor += 1;
                 need >>= 1;
+                entered = up;
                 if need == 0 {
                     break;
                 }
@@ -637,7 +659,10 @@ impl<'a> Walls<'a> {
                 wall = self.get(floor, tile);
                 light = past(light, wall.floor);
             }
-            light = past(light, wall.body);
+            light = past(light, wall.fills());
+            if floor < self.used {
+                light = around(light, wall, tile, [entered, leaves(floor)]);
+            }
             if light <= 0.0 {
                 return 0.0;
             }
@@ -1564,9 +1589,10 @@ fn changes(
                     [wall.body, wall.floor, a, b, c, d]
                 };
                 let parts = || parts(old).into_iter().zip(parts(new));
+                let other = old.round != new.round;
                 [
-                    parts().any(|(old, new)| new > old),
-                    parts().any(|(old, new)| new < old),
+                    other || parts().any(|(old, new)| new > old),
+                    other || parts().any(|(old, new)| new < old),
                 ]
             } else {
                 // It stands elsewhere.
