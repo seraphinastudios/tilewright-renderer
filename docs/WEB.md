@@ -1228,7 +1228,7 @@ use `tilewright_render_web::world::encode_object`.
 | 50–51 | hidden line width and light (`f32`) |
 | 52 | kind of surface for cover (`u32`): its place among the kinds, from 1; 0 for none |
 
-Up to 0.55, the head had 208 bytes, without word 52. Up to 0.43, the head had 168 bytes, without words 42 to 51.
+Up to 0.57, the head had 208 bytes, without word 52. Up to 0.43, the head had 168 bytes, without words 42 to 51.
 
 Up to 0.28, word 27 was the level alone, as an `i32`. For level 0 and above such
 a record still reads the same; one below 0 now names surface 65535 and is
