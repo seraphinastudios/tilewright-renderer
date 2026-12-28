@@ -12,8 +12,8 @@ use crate::{
 };
 use std::sync::Arc;
 use tilewright_render_resources::{
-    BonePose, Finish, Model, ModelBone, ModelKind, ModelLevel, ModelParts, ModelPoint, Movement,
-    PointWeights,
+    AgeGroup, BonePose, Finish, Model, ModelBone, ModelKind, ModelLevel, ModelParts, ModelPoint,
+    Movement, PointWeights,
 };
 use tilewright_scene::{
     Error as SceneError, MAXIMUM_SCALE, MAXIMUM_TILT, PLACE_STEPS_PER_TILE, ResourceId,
@@ -97,6 +97,7 @@ fn person_model() -> Option<Model> {
     skin.area = 1;
     Model::make(&ModelParts {
         kind: ModelKind::Body,
+        age_group: AgeGroup::Adult,
         grid: 12,
         skeleton: [0; 32],
         skeleton_bones: 0,
