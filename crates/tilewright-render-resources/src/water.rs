@@ -14,7 +14,9 @@ fn wave(at: f32) -> f32 {
 
 /// How high the water stands, from -1 to 1, and how much it glints, up to 1.
 /// Every wave fits a whole number of times into the pattern and into the time,
-/// so both repeat without a seam.
+/// so both repeat without a seam. Three waves of about one length alone make a
+/// lattice, which shows from far away. So a slow wave of its own shifts each, and
+/// another makes it strong in some places and weak in others.
 #[must_use]
 pub fn water_surface(at: [f32; 2], time: f32) -> [f32; 2] {
     let [x, y] = at.map(|value| value / WATER_REPEAT);
@@ -23,16 +25,24 @@ pub fn water_surface(at: [f32; 2], time: f32) -> [f32; 2] {
         wave(3.0 * x + 5.0 * y + 3.0 * time) * 0.03,
         wave(-6.0 * x + 4.0 * y - 4.0 * time) * 0.03,
     ];
+    let slow = [
+        wave(x + 2.0 * y + time),
+        wave(2.0 * x - y - time),
+        wave(-x + y + time),
+    ];
     let [x, y] = [x + bend[0], y + bend[1]];
     let waves = [
-        wave(7.0 * x + 11.0 * y + 11.0 * time),
-        wave(-13.0 * x + 6.0 * y + 9.0 * time),
-        wave(5.0 * x - 15.0 * y + 13.0 * time),
+        wave(7.0 * x + 11.0 * y + 11.0 * time + slow[0] * 0.6),
+        wave(-13.0 * x + 6.0 * y + 9.0 * time + slow[1] * 0.6),
+        wave(5.0 * x - 15.0 * y + 13.0 * time + slow[2] * 0.6),
     ];
-    let height = (waves[0] + waves[1] + waves[2]) / 3.0;
+    let height = (waves[0] * (1.0 + slow[1] * 0.8)
+        + waves[1] * (1.0 + slow[2] * 0.8)
+        + waves[2] * (1.0 + slow[0] * 0.8))
+        / 3.0;
     // Thin lines where two waves cancel out, where the third is high.
     let line = (1.0 - (waves[0] + waves[2]).abs() * 3.0).max(0.0);
-    [height, line * line * waves[1].max(0.0)]
+    [height.clamp(-1.0, 1.0), line * line * waves[1].max(0.0)]
 }
 
 /// A texel as its water shows it at a point of the pattern, in the same steps
@@ -48,7 +58,7 @@ pub fn water_texel(texel: [f32; 4], water: &QuadWater, at: [f32; 2]) -> [f32; 4]
 }
 
 #[cfg(test)]
-#[allow(clippy::float_cmp)]
+#[allow(clippy::cast_precision_loss, clippy::float_cmp)]
 mod tests {
     use super::*;
 
@@ -74,6 +84,42 @@ mod tests {
         assert!(high > 0.8 && low < -0.8 && high.max(-low) <= 1.0);
         // Glints are thin.
         assert!((40..400).contains(&glints), "{glints}");
+    }
+
+    /// Seen from far away, nothing of it stands beside its like, as in a weave.
+    #[test]
+    fn the_pattern_is_no_lattice() {
+        const SIDE: usize = 64;
+        let step = WATER_REPEAT / 64.0;
+        let at = |index: usize| [index % SIDE, index / SIDE].map(|side| side as f32 * step);
+        for time in [0.0, 0.3, 0.7] {
+            let shown = (0..SIDE * SIDE).map(|index| {
+                let [height, glint] = water_surface(at(index), time);
+                height * 0.15 + glint * 0.4
+            });
+            let mut shown: Vec<f32> = shown.collect();
+            let mean = shown.iter().sum::<f32>() / shown.len() as f32;
+            for value in &mut shown {
+                *value -= mean;
+            }
+            let alike = |[right, down]: [usize; 2]| -> f32 {
+                let other = |index: usize| {
+                    let [x, y] = [index % SIDE + right, index / SIDE + down];
+                    shown[y % SIDE * SIDE + x % SIDE]
+                };
+                (0..shown.len())
+                    .map(|index| shown[index] * other(index))
+                    .sum()
+            };
+            let all = alike([0, 0]);
+            for apart in (0..SIDE * SIDE).map(|index| [index % SIDE, index / SIDE]) {
+                let away = apart.map(|side| side.min(SIDE - side) as f32 * step);
+                if away[0].hypot(away[1]) > 2.5 {
+                    let share = alike(apart) / all;
+                    assert!(share < 0.25, "{time}: {share} at {away:?}");
+                }
+            }
+        }
     }
 
     #[test]
