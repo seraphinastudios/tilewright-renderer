@@ -27,7 +27,7 @@ One unit of a `.glb` is a metre, as glTF says, y is up, and the ground is at 0.
 | --- | --- |
 | `bones` | A bone of the rig is missing and the rig does not say who takes its points |
 | `ties` | More than 24 edges of a mesh join points on bones that are three or more steps apart in the skeleton, and the original does not have it so |
-| `like` | More than two points of a mesh are farther from where the original has them than 1.2 cm, plus 1.5 times their height above its surface at rest |
+| `like` | More than two points of a mesh are farther from where the original has them than 2 cm, plus 1.5 times their height above its surface at rest |
 | `inside` | A limb is more than 2.5 cm deeper in the trunk or in another limb than in the original at the same moment, or deeper than 5 cm and not on the list of [known faults](#known-faults) |
 | `ground` | Something is more than 2.5 cm deeper in the ground than in the original at the same moment |
 

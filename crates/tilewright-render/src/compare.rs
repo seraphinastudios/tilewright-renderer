@@ -22,8 +22,9 @@ use std::{
 use tilewright_render_resources::{MAXIMUM_MODEL_BYTES, Model};
 
 /// So far may a point be from where the original has it, in metres, and so much more for
-/// each metre that it lies above the skin at rest.
-const OFF: f64 = 0.012;
+/// each metre that it lies above the skin at rest. Between two keys a quick hand can be
+/// almost 2 cm elsewhere only because another program blends them in another way.
+const OFF: f64 = 0.02;
 const OFF_ABOVE: f64 = 1.5;
 /// So many points may be farther off.
 const FEW_POINTS: usize = 2;
