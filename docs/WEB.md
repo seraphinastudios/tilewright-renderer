@@ -1391,7 +1391,9 @@ decoded quads then pass the full scene validation.
 - Each renderer has its own texture store, holding at most 256 MiB of
   envelopes and 16,384 textures; handles do not cross renderers. The
   renderer keeps its own decoded copy of each texture a scene uses, within
-  the native 256 MiB working set, plus the GPU copy.
+  the native 256 MiB working set, plus the GPU copy: 8 MiB for a small game, and up
+  to 232 MiB as it shows more, which then stay
+  ([ARCHITECTURE.md](ARCHITECTURE.md#pictures-on-the-card)).
 - Devices use wgpu's downlevel limits, WebGL2's for WebGL2, with the
   adapter's 2D texture size up to 8,192, not every limit the adapter
   offers.
