@@ -230,11 +230,15 @@ fn water(texel: vec4<f32>, values: vec3<f32>, at: vec2<f32>) -> vec4<f32> {
     let point = at / 16.0;
     let bent = point + vec2<f32>(wave(3.0 * point.x + 5.0 * point.y + 3.0 * time) * 0.03,
                                  wave(-6.0 * point.x + 4.0 * point.y - 4.0 * time) * 0.03);
-    let a = wave(7.0 * bent.x + 11.0 * bent.y + 11.0 * time);
-    let b = wave(-13.0 * bent.x + 6.0 * bent.y + 9.0 * time);
-    let c = wave(5.0 * bent.x - 15.0 * bent.y + 13.0 * time);
+    let slow = vec3<f32>(wave(point.x + 2.0 * point.y + time),
+                         wave(2.0 * point.x - point.y - time),
+                         wave(-point.x + point.y + time));
+    let a = wave(7.0 * bent.x + 11.0 * bent.y + 11.0 * time + slow.x * 0.6);
+    let b = wave(-13.0 * bent.x + 6.0 * bent.y + 9.0 * time + slow.y * 0.6);
+    let c = wave(5.0 * bent.x - 15.0 * bent.y + 13.0 * time + slow.z * 0.6);
+    let height = (a * (1.0 + slow.y * 0.8) + b * (1.0 + slow.z * 0.8) + c * (1.0 + slow.x * 0.8)) / 3.0;
     let line = max(1.0 - abs(a + c) * 3.0, 0.0);
-    let ripple = 1.0 + (a + b + c) / 3.0 * values.y * 0.5;
+    let ripple = 1.0 + clamp(height, -1.0, 1.0) * values.y * 0.5;
     let glint = line * line * max(b, 0.0) * values.z * 255.0;
     return vec4<f32>(texel.rgb * ripple + glint, texel.a);
 }

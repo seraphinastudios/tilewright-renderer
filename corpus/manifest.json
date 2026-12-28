@@ -742,7 +742,7 @@
         "target_allocation_bytes": 270336
       },
       "digests": {
-        "rgba8": "643a680b5a3d891720eaba0722651004e395ab576f1398aa19bb73b056146f9b",
+        "rgba8": "d4c18eb28214a8d71e8cb0461d121847a8ed8568b996219a24299d964d7be217",
         "semantic_u32le": "7f5b6cae5b5514637c52275868875a267e400c5728ebbf9e293ecd3269257732",
         "depth_i16le": "24b03d80b2abfde5aad4f2bf2e954913cd52279551472780c0ba3d29872aa1ca",
         "coverage_u8": "6daaef28fa7d55959b80e6d83402fa94efaceea0a468cac92e90d79d5f9d611d"
@@ -940,7 +940,7 @@
         "target_allocation_bytes": 540672
       },
       "digests": {
-        "rgba8": "e0cd0b6ba60ce89b1f79567dc68b951c2c09ae7f61332121502f80a6d5d8830f",
+        "rgba8": "67d1e9375963bf8e716a989cb927ac8c538613108c5910f2be33286049674b12",
         "semantic_u32le": "c3b1ff1bdd26354aed0851571e6db2dd3a8d480d213350991fff3bbe0dbd6be6",
         "depth_i16le": "dc5d3489ed52b784222f04e604f634c57d19fd7093632a25fcaa4bb559c42534",
         "coverage_u8": "d684d71c324dece6b4707921a592ba6e5f9d329d831500fa9bde1e1df5da698b"
