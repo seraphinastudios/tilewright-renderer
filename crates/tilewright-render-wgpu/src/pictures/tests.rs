@@ -10,8 +10,9 @@ use tilewright_render_testkit::{
     offscreen_target, particles_scene, relief_provider, relief_scene, texture_envelope,
 };
 use tilewright_scene::{
-    Layer, Particle, ParticleRun, ParticleShape, ParticleTexture, Quad, QuadRelief, ResourceId,
-    Sampling, SceneBundle, SceneLimits, SceneTables, SemanticId, Sprite, TextureRect, Viewport,
+    Layer, Particle, ParticleRun, ParticleShape, ParticleTexture, Quad, QuadCover, QuadRelief,
+    ResourceId, Sampling, SceneBundle, SceneLimits, SceneTables, SemanticId, Sprite, TextureRect,
+    Viewport,
 };
 
 /// The blocks once the small one is outgrown.
@@ -693,6 +694,35 @@ fn rows_look_the_same_wherever_they_lie() {
 
     let bytes = card.textures.values().flat_map(TextureCacheEntry::bytes);
     assert_eq!(bytes.sum::<u64>(), card.texture_bytes);
+}
+
+/// Cover comes to art that showed without it before.
+#[test]
+fn rows_show_once_they_are_there() {
+    let scene = cover_frames_scene([480, 320], 200).unwrap();
+    let resources = cover_provider().unwrap();
+    let [Some(mut card), Some(mut other)] = [(); 2].map(|()| card(480, 320)) else {
+        return;
+    };
+    let mut quads = scene.quads().to_vec();
+    for light in quads.iter_mut().filter_map(|quad| quad.light.as_mut()) {
+        light.cover = QuadCover::NONE;
+    }
+    let tables = SceneTables {
+        light: scene.light().cloned(),
+        ..SceneTables::default()
+    };
+    let limits = SceneLimits::default();
+    let bare = SceneBundle::from_tables(1, 0, scene.viewport(), [0.0; 4], tables, quads, limits);
+    let bare = bare.unwrap();
+    let shown = draw(&mut card, &bare, &resources);
+    assert!(card.pictures.rows.textures.is_empty());
+    let right = draw(&mut other, &scene, &resources);
+    assert!(shown != right, "the same picture");
+    assert!(
+        draw(&mut card, &scene, &resources) == right,
+        "another picture"
+    );
 }
 
 /// Once the blocks are full, what comes gets textures of its own, and nothing goes. A
