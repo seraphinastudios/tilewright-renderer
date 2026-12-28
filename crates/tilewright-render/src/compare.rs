@@ -38,8 +38,8 @@ const SOONER: f64 = 0.05;
 /// So many edges of a mesh may have ends on bones that are farther apart, besides those
 /// that the original has too.
 const FEW_EDGES: usize = 24;
-/// An edge goes from one bone to another if both hold more than this of its middle. Whichever of
-/// at most four bones holds most of an end has at least a quarter of it, so an eighth of the middle.
+/// An edge goes from one bone to another if both hold more than this of its middle. Of four bones,
+/// the one that holds most of an end has at least a quarter of it, and so an eighth of the middle.
 const REACHES: f64 = 0.1;
 /// Somebody sees it from so many metres on: how much deeper than the original a limb may
 /// be in the body, or a point in the ground.
@@ -383,6 +383,13 @@ fn named<'a>(figure: &'a Figure, name: &str) -> Surface<'a> {
     Surface::new(all.filter(|(_, mesh)| mesh.name == name))
 }
 
+fn no_heap<'a>(searched: impl IntoIterator<Item = &'a Surface<'a>>) -> Result<()> {
+    if searched.into_iter().any(Surface::is_a_heap) {
+        return Err("too many triangles of the original lie at the same places".to_owned());
+    }
+    Ok(())
+}
+
 /// Finds the place on the original that each point belongs to.
 fn matches(figure: &Figure, original: &Figure) -> Result<Vec<Option<Near>>> {
     let all = Surface::new(original.meshes.iter().enumerate());
@@ -395,9 +402,7 @@ fn matches(figure: &Figure, original: &Figure) -> Result<Vec<Option<Near>>> {
             let near = own.find(place, facing);
             found.push(near.or_else(|| all.find(place, facing)));
         }
-        if own.is_a_heap() || all.is_a_heap() {
-            return Err("too many triangles of the original lie at the same places".to_owned());
-        }
+        no_heap([&own, &all])?;
     }
     if found.iter().all(Option::is_none) {
         return Err(
@@ -441,7 +446,7 @@ pub fn compare(
         original.as_ref(),
         &matches,
         &mut lines,
-    );
+    )?;
     let own = insides(rig, figure, &bones, &holders);
     let seen = look(figure, &own, original.as_ref(), &matches)?;
     if original.is_some() {
@@ -524,7 +529,7 @@ fn ties(
     original: Option<&Original>,
     matches: &[Option<Near>],
     lines: &mut Vec<Line>,
-) {
+) -> Result<()> {
     let mut first = 0;
     let (mut all, mut few) = (0, 0);
     let everything = OnceCell::new();
@@ -584,6 +589,7 @@ fn ties(
                 *pairs.entry(pair).or_insert(0_usize) += 1;
             }
         }
+        no_heap(own.get().into_iter().chain(everything.get()))?;
         all += edges.len();
         let count: usize = pairs.values().sum();
         if count <= FEW_EDGES {
@@ -607,6 +613,7 @@ fn ties(
         outcome: Outcome::Ok,
         words: vec![("edges", json!(all)), ("apart", json!(few))],
     });
+    Ok(())
 }
 
 fn when(figure: &Figure, (movement, moment): Moment) -> [(&'static str, Value); 2] {

@@ -188,3 +188,6 @@ a centimetre from where it rests in the original. `--report` writes the same as 
 | Shapes of a mesh that count at one key | 64 |
 | Moments of all movements, and seconds of one | 16,384 and 3,600 |
 | Points in all moments together, also those of the original at the figure's moments | 134,217,728 |
+
+If so many triangles of the original lie at the same places that a search would take minutes, the
+command stops with an error.

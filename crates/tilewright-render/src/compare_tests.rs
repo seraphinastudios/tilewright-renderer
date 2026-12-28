@@ -909,6 +909,27 @@ fn a_small_share_of_a_bone_is_not_enough_to_go_across() {
 }
 
 #[test]
+fn an_edge_goes_across_if_more_than_a_tenth_of_its_middle_does() {
+    // One piece goes from one bone to another, and where it ends the next one begins on the
+    // first. The middle of the last edge before that is 12.5 mm away, a tenth of 125 mm.
+    let figure = rows_on(12, |row| if row == 4 || row == 5 { 0 } else { WRIST });
+    for (length, torn) in [(0.124, false), (0.126, true)] {
+        let mut original = Made::bare();
+        original.rows = 1;
+        for aside in [0.0, 0.5] {
+            let [low, middle, high] = [0.85 - length, 0.85, 1.0].map(|up| [aside, up, 0.0]);
+            let first = original.bones.len();
+            original.tube(0, low, middle, 0.14);
+            original.bones[first..first + 12].fill(WRIST);
+            original.tube(WRIST, middle, high, 0.14);
+        }
+        let faults = faults(&figure, Some(&original), &[]);
+        let ties = faults.iter().any(|line| line.contains("check=ties"));
+        assert_eq!(ties, torn, "{length} {faults:#?}");
+    }
+}
+
+#[test]
 fn a_figure_may_have_longer_edges() {
     // The original goes from bone to bone, the figure from the first to the last at once.
     let original = rows_on(6, |row| [0, 0, 1, 2, 4, 5, WRIST][row]);
@@ -1239,6 +1260,42 @@ fn a_heap_of_triangles_is_refused() {
     }
     let error = compare(&rig(), &figure.figure(), Some(&heap.figure()), &[]).err();
     assert!(error.is_some_and(|error| error.contains("lie at the same places")));
+}
+
+#[test]
+fn a_heap_below_the_middles_of_edges_is_refused_too() {
+    // Two layers of one triangle, and only one of them goes to another bone.
+    let corners = [[0.0, 1.0, 0.0], [0.0, 1.0, 0.03], [0.03, 1.0, 0.0]];
+    let heap = |copies| {
+        let mut heap = Made::bare();
+        for (first, bones) in [(0, [0, 0, WRIST]), (3, [0; 3])] {
+            heap.places.extend(corners);
+            heap.facings.extend([[0.0, 1.0, 0.0]; 3]);
+            heap.bones.extend(bones);
+            heap.triangles
+                .extend(vec![[first, first + 1, first + 2]; copies]);
+        }
+        heap.figure()
+    };
+    // Few points, but 900 edges from the middle of the triangle to the corner on that bone.
+    let mut figure = Made::bare();
+    figure.places = [vec![[0.01, 1.0, 0.01]; 30], vec![corners[2]; 30]].concat();
+    figure.facings = vec![[0.0, 1.0, 0.0]; 60];
+    figure.bones = [[0; 30], [WRIST; 30]].concat();
+    for one in 0..30 {
+        let next = (one + 1) % 30;
+        (figure.triangles).extend((30..60).map(|other| [one, other, next]));
+    }
+    // Without a mesh of its name all of them are searched.
+    for name in ["skin", "another"] {
+        let mut file = figure.file(false);
+        figure.put_on_bones(&mut file, name);
+        let figure = Figure::of_glb(&file.bytes(), None).expect("a figure");
+        let few = compare(&rig(), &figure, Some(&heap(1)), &[]).expect("a report");
+        assert!(few.iter().all(|line| line.outcome != Outcome::Refused));
+        let error = compare(&rig(), &figure, Some(&heap(2_000)), &[]).err();
+        assert!(error.is_some_and(|error| error.contains("lie at the same places")));
+    }
 }
 
 #[test]
