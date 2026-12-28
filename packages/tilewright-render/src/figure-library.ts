@@ -78,6 +78,8 @@ interface Shared {
   /** Who waits for room for sheets, and how many ever did. */
   readonly queue: Set<Person>;
   tickets: number;
+  /** Whether somebody has joined or left the queue since it was last looked through. */
+  queueChanged: boolean;
   /** Counts the page's frames: one more when a library works for the second time. */
   frame: number;
 }
@@ -234,6 +236,8 @@ interface Wish {
   readonly sheets: readonly Sheet[];
   /** Since when there is room for all of them, which then stay. */
   admitted?: number | undefined;
+  /** Its person's place in the line until then, back if there is no room for the picture. */
+  place?: Pick<Person, 'ticket' | 'firstSince'>;
   /** For how many milliseconds: twice as long each time its files came too late. */
   patience: number;
   /** The sheet it waits for, and how often that had settled by then. */
@@ -398,6 +402,7 @@ export class FigureLibrary {
       wantedBytes: 0,
       queue: new Set(),
       tickets: 0,
+      queueChanged: false,
       frame: 1,
     };
     this.#workMillis = checkedMillis(options.workMillis ?? WORK_MILLIS);
@@ -540,9 +545,12 @@ export class FigureLibrary {
     if (part) {
       this.#read(part);
     }
-    this.#count();
+    const begins = this.#count();
     const line = this.#line();
-    this.#admitNext();
+    // Sheets stop being needed only when a frame begins.
+    if (begins || this.#shared.queueChanged) {
+      this.#admitNext();
+    }
     try {
       this.#trim();
       this.#giveBack(this.#shared.bytes - this.#shared.maximumBytes);
@@ -952,9 +960,14 @@ export class FigureLibrary {
 
   #lacksRoom(person: Person, wish: Wish): void {
     const { action, bytes } = wish;
-    // Others may have the sheets meanwhile.
-    wish.admitted = undefined;
-    this.#shared.queue.delete(person);
+    if (wish.admitted !== undefined) {
+      // Others may have the sheets meanwhile, but not the place.
+      wish.admitted = undefined;
+      Object.assign(person, wish.place);
+    }
+    if (this.#shared.queue.delete(person)) {
+      this.#shared.queueChanged = true;
+    }
     this.#shared.roomless.add(person);
     if (bytes > this.maximumBytes) {
       const detail = `a picture of ${action} takes ${bytes} bytes, more than maximumBytes`;
@@ -1007,10 +1020,11 @@ export class FigureLibrary {
     }
   }
 
-  /** Counts the page's frames: each library works once in one. */
-  #count(): void {
+  /** Counts the page's frames: each library works once in one. Returns whether one begins. */
+  #count(): boolean {
     const shared = this.#shared;
-    if (this.#frame === shared.frame) {
+    const begins = this.#frame === shared.frame;
+    if (begins) {
       shared.frame += 1;
       for (const sheet of shared.wanted) {
         // Another library may not have worked in this frame yet.
@@ -1026,6 +1040,7 @@ export class FigureLibrary {
       }
     }
     this.#frame = shared.frame;
+    return begins;
   }
 
   /** Notes that somebody needs these sheets. */
@@ -1063,6 +1078,7 @@ export class FigureLibrary {
     const { queue } = this.#shared;
     if (person.wish?.admitted === undefined && !queue.has(person)) {
       queue.add(person);
+      this.#shared.queueChanged = true;
       // Who makes a new look of an old one, or turns, keeps the place.
       if (person.ticket === Infinity) {
         this.#shared.tickets += 1;
@@ -1078,6 +1094,7 @@ export class FigureLibrary {
   /** Lets those in who are next, as many as there is room for, and forgets who left. */
   #admitNext(): void {
     const { queue, frame } = this.#shared;
+    this.#shared.queueChanged = false;
     const line = [...queue].sort((a, b) => a.ticket - b.ticket);
     const [first] = line;
     if (first) {
@@ -1097,10 +1114,13 @@ export class FigureLibrary {
         break;
       }
       queue.delete(person);
+      this.#shared.queueChanged = true;
+      const { ticket, firstSince } = person;
       person.ticket = Infinity;
       person.firstSince = undefined;
       if (waits) {
         wish.admitted = performance.now();
+        wish.place = { ticket, firstSince };
         this.#need(wish.sheets);
       }
     }
