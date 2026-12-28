@@ -50,6 +50,7 @@ const WEIGHTS: usize = 8;
 const BOTH_SIDES: u8 = 1;
 const CUT_OUT: u8 = 2;
 const KEEPS_FACING: u8 = 4;
+const CLOTHES: u8 = 16;
 /// The squared length of a turn that was rounded to whole numbers.
 const TURN_SQUARED: std::ops::RangeInclusive<i64> = 32_766 * 32_766..=32_768 * 32_768;
 
@@ -128,6 +129,41 @@ impl std::error::Error for ModelError {}
 
 const fn fault(fault: ModelFault, at: usize) -> ModelError {
     ModelError { fault, at }
+}
+
+/// How old the person is whom a body or a piece is made for.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum AgeGroup {
+    /// Also whatever is no person.
+    #[default]
+    Adult,
+    Teen,
+    Child,
+}
+
+impl AgeGroup {
+    /// In the order of the numbers in a file.
+    pub const ALL: [Self; 3] = [Self::Adult, Self::Teen, Self::Child];
+
+    /// The number it has in a file.
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        match self {
+            Self::Adult => 0,
+            Self::Teen => 1,
+            Self::Child => 2,
+        }
+    }
+
+    /// Its word in a recipe.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Adult => "adult",
+            Self::Teen => "teen",
+            Self::Child => "child",
+        }
+    }
 }
 
 /// What a model file is for.
@@ -245,6 +281,7 @@ impl Finish {
 
 /// A part of a model with one look.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // The flags of a record, each by itself.
 pub struct ModelSurface {
     pub picture: Option<String>,
     /// What the art is multiplied by while it is not dyed.
@@ -261,6 +298,9 @@ pub struct ModelSurface {
     pub keeps_facing: bool,
     /// Nothing shows where the picture covers less than half.
     pub cut_out: bool,
+    /// These are clothes. All else counts as skin where a person has to be
+    /// dressed; see [`Model::age_group`].
+    pub clothes: bool,
     /// How many times the picture fits into the reach of
     /// [`ModelPoint::texture`]. Not 0.
     pub repeat: u8,
@@ -307,6 +347,8 @@ pub struct PointWeights {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModelParts {
     pub kind: ModelKind,
+    /// [`AgeGroup::Adult`] for a still thing.
+    pub age_group: AgeGroup,
     pub grid: u8,
     /// For a piece, the checksum of the skeleton it fits. A body's is worked
     /// out and a still thing has none, so there it does not count.
@@ -386,6 +428,7 @@ pub struct Model {
     bytes: Vec<u8>,
     blocks: Blocks,
     kind: ModelKind,
+    age_group: AgeGroup,
     grid: u8,
     skeleton: [u8; 32],
     skeleton_bones: u8,
@@ -540,10 +583,14 @@ impl Model {
             _ => return Err(bad_header),
         };
         let counts = Counts::read(bytes);
+        let Some(age_group) = AgeGroup::ALL.get(usize::from(bytes[30])).copied() else {
+            return Err(bad_header);
+        };
         let skeleton: [u8; 32] = array(bytes, 32);
         if !grids.contains(&bytes[7])
             || !counts.suit(kind)
-            || u16_at(bytes, 30) != 0
+            || (kind == ModelKind::Still && age_group != AgeGroup::Adult)
+            || bytes[31] != 0
             || (skeleton == [0; 32]) != (kind == ModelKind::Still)
         {
             return Err(bad_header);
@@ -569,6 +616,7 @@ impl Model {
             bytes: Vec::new(),
             blocks,
             kind,
+            age_group,
             grid: bytes[7],
             skeleton,
             skeleton_bones: bytes[24],
@@ -668,6 +716,14 @@ impl Model {
         self.kind
     }
 
+    /// How old the person is whom this body or piece is made for. Nobody plays a
+    /// younger one than an adult, and it is always dressed. A reader does not
+    /// test that; `tilewright-render check` does.
+    #[must_use]
+    pub const fn age_group(&self) -> AgeGroup {
+        self.age_group
+    }
+
     /// Two to the power of this is how many steps a tile side has.
     #[must_use]
     pub const fn grid(&self) -> u8 {
@@ -686,7 +742,7 @@ impl Model {
         self.skeleton_bones
     }
 
-    /// Whether this piece was made for the skeleton of `body`.
+    /// Whether this piece was made for the skeleton and the age group of `body`.
     ///
     /// # Errors
     /// [`ModelFault::WrongSkeleton`] if not, or if the two are not a piece and a
@@ -696,6 +752,7 @@ impl Model {
             && body.kind == ModelKind::Body
             && self.skeleton == body.skeleton
             && self.skeleton_bones == body.skeleton_bones
+            && self.age_group == body.age_group
         {
             Ok(())
         } else {
@@ -842,6 +899,7 @@ impl Model {
         let bones = usize::from(self.skeleton_bones);
         ModelParts {
             kind: self.kind,
+            age_group: self.age_group,
             grid: self.grid,
             skeleton: self.skeleton,
             skeleton_bones: self.skeleton_bones,
@@ -999,9 +1057,10 @@ fn read_surfaces(bytes: &[u8], block: &Range<usize>) -> Result<Vec<ModelSurface>
             both_sides: flags & BOTH_SIDES != 0,
             keeps_facing: flags & KEEPS_FACING != 0,
             cut_out: flags & CUT_OUT != 0,
+            clothes: flags & CLOTHES != 0,
             repeat: bytes[at + 49],
         };
-        (flags & !(BOTH_SIDES | CUT_OUT | KEEPS_FACING) == 0
+        (flags & !(BOTH_SIDES | CUT_OUT | KEEPS_FACING | CLOTHES) == 0
             && (surface.both_sides || !surface.keeps_facing)
             && usize::from(surface.area) <= crate::DYE_AREAS
             && !surface.level.contains(&0)
@@ -1113,7 +1172,7 @@ fn encode(parts: &ModelParts) -> Result<Vec<u8>, ModelError> {
         file.push(byte(count)?);
     }
     file.extend(credit_lengths);
-    file.extend([0; 2]);
+    file.extend([parts.age_group.number(), 0]);
     file.extend(match parts.kind {
         ModelKind::Still => [0; 32],
         ModelKind::Body => digest(&bone_block),
@@ -1159,7 +1218,8 @@ fn encode_records(parts: &ModelParts, file: &mut Vec<u8>) -> Result<(), ModelErr
         } else {
             0
         };
-        file.extend([both | cut | keeps, surface.repeat, 0, 0]);
+        let clothes = if surface.clothes { CLOTHES } else { 0 };
+        file.extend([both | cut | keeps | clothes, surface.repeat, 0, 0]);
     }
     for level in &parts.levels {
         if level.corners.len() != parts.surfaces.len() {

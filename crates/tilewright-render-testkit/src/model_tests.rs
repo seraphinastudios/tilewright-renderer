@@ -11,8 +11,8 @@ use crate::{
 };
 use std::ops::Range;
 use tilewright_render_resources::{
-    BonePose, MAXIMUM_MODEL_BYTES, Model, ModelBone, ModelFault, ModelKind, ModelLevel, ModelParts,
-    ModelPoint, Movement, NamedPoint, PointWeights,
+    AgeGroup, BonePose, MAXIMUM_MODEL_BYTES, Model, ModelBone, ModelFault, ModelKind, ModelLevel,
+    ModelParts, ModelPoint, Movement, NamedPoint, PointWeights,
 };
 
 /// The digest of [`model_probe`](crate::model_probe). The browser test
@@ -217,8 +217,8 @@ fn faults() -> Vec<Change> {
         ("kind 3", F::BadHeader, |file| file[6] = 3),
         ("a coarse body", F::BadHeader, |file| file[7] = 11),
         ("a grid of 13", F::BadHeader, |file| file[7] = 13),
-        ("a spare number", F::BadHeader, |file| file[30] = 1),
-        ("its other byte", F::BadHeader, |file| file[31] = 1),
+        ("an unknown age group", F::BadHeader, |file| file[30] = 3),
+        ("a spare number", F::BadHeader, |file| file[31] = 1),
         ("no checksum", F::BadHeader, |file| file[32..64].fill(0)),
         ("a byte too many", F::WrongLength, |file| file.push(0)),
         ("another length", F::WrongLength, |file| file[8] ^= 4),
@@ -318,9 +318,13 @@ fn faults() -> Vec<Change> {
             let surface = at(file, |at| at.surfaces);
             file[surface + 47] = 6;
         }),
-        ("a fourth flag", F::BadSurface, |file| {
+        ("an unknown flag", F::BadSurface, |file| {
             let surface = at(file, |at| at.surfaces);
             file[surface + 48] = 8;
+        }),
+        ("another unknown flag", F::BadSurface, |file| {
+            let surface = at(file, |at| at.surfaces);
+            file[surface + 48] = 32;
         }),
         (
             "directions from behind of one side",
@@ -675,15 +679,17 @@ fn surfaces_keep_their_flags() {
         .windows(11)
         .position(|bytes| bytes == b"grass_blade")
         .map(|at| at + 48);
-    for (flags, [both, cut, keeps]) in [
-        (0, [false; 3]),
-        (1, [true, false, false]),
-        (2, [false, true, false]),
-        (5, [true, false, true]),
-        (7, [true; 3]),
+    for (flags, [both, cut, keeps, clothes]) in [
+        (0, [false; 4]),
+        (1, [true, false, false, false]),
+        (2, [false, true, false, false]),
+        (5, [true, false, true, false]),
+        (16, [false, false, false, true]),
+        (23, [true; 4]),
     ] {
         let surface = &mut parts.surfaces[0];
-        (surface.both_sides, surface.cut_out, surface.keeps_facing) = (both, cut, keeps);
+        (surface.both_sides, surface.cut_out) = (both, cut);
+        (surface.keeps_facing, surface.clothes) = (keeps, clothes);
         let model = Model::make(&parts).expect("a model");
         assert_eq!(model.surfaces(), parts.surfaces);
         assert_eq!(offset.map(|at| model.bytes()[at]), Some(flags));
@@ -891,6 +897,38 @@ fn a_piece_fits_the_skeleton_it_was_made_for() {
     ] {
         let error = piece.fits(body).expect_err("it does not fit");
         assert_eq!(error.fault, ModelFault::WrongSkeleton);
+    }
+}
+
+#[test]
+fn a_person_has_an_age_group() {
+    let [still, _, arm, sleeve, _] = models();
+    for group in AgeGroup::ALL {
+        let made = |model: &Model| {
+            let mut parts = model.parts();
+            parts.age_group = group;
+            Model::make(&parts)
+        };
+        let (body, piece) = (made(&arm).expect("a body"), made(&sleeve).expect("a piece"));
+        for (model, before) in [(&body, &arm), (&piece, &sleeve)] {
+            let mut bytes = before.bytes().to_vec();
+            bytes[30] = group.number();
+            assert_eq!(model.bytes(), bytes);
+            assert_eq!((model.age_group(), model.parts().age_group), (group, group));
+        }
+        assert_eq!(piece.fits(&body), Ok(()));
+        if group == AgeGroup::Adult {
+            assert_eq!(made(&still).map(|model| model.age_group()), Ok(group));
+            continue;
+        }
+        let refused = [
+            (piece.fits(&arm), ModelFault::WrongSkeleton),
+            (sleeve.fits(&body), ModelFault::WrongSkeleton),
+            (made(&still).map(|_| ()), ModelFault::BadHeader),
+        ];
+        for (result, fault) in refused {
+            assert_eq!(result.expect_err("another age").fault, fault);
+        }
     }
 }
 

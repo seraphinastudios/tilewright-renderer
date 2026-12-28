@@ -7,19 +7,21 @@
 use crate::{
     glb::{BYTE, Glb, MAXIMUM_NUMBERS},
     model::make,
+    view_file::hex,
 };
 use serde_json::{Value, json};
-use tilewright_render_resources::{Finish, Model, ModelKind, STRIDE_STEPS};
+use sha2::{Digest, Sha256};
+use tilewright_render_resources::{AgeGroup, Finish, Model, ModelKind, STRIDE_STEPS};
 
 /// A `.glb` in parts.
 #[derive(Clone)]
-struct File {
-    json: Value,
+pub(crate) struct File {
+    pub(crate) json: Value,
     binary: Vec<u8>,
 }
 
 impl File {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             json: json!({
                 "asset": {"version": "2.0"}, "buffers": [{"byteLength": 0}],
@@ -29,13 +31,13 @@ impl File {
         }
     }
 
-    fn push(&mut self, list: &str, value: Value) -> usize {
+    pub(crate) fn push(&mut self, list: &str, value: Value) -> usize {
         let list = self.json[list].as_array_mut().expect("a list");
         list.push(value);
         list.len() - 1
     }
 
-    fn numbers(
+    pub(crate) fn numbers(
         &mut self,
         kind: &str,
         component: u32,
@@ -67,7 +69,7 @@ impl File {
         )
     }
 
-    fn floats(&mut self, kind: &str, rows: &[impl AsRef<[f64]>]) -> usize {
+    pub(crate) fn floats(&mut self, kind: &str, rows: &[impl AsRef<[f64]>]) -> usize {
         self.numbers(kind, 5_126, false, rows)
     }
 
@@ -254,7 +256,7 @@ fn piece_recipe() -> Value {
     recipe
 }
 
-fn made(recipe: &Value, file: &File, body: Option<&Model>) -> Result<Model, String> {
+pub(crate) fn made(recipe: &Value, file: &File, body: Option<&Model>) -> Result<Model, String> {
     make(recipe.to_string().as_bytes(), &file.bytes(), body)
 }
 
@@ -451,7 +453,7 @@ type Break = (&'static str, fn(&mut Value));
 
 #[test]
 fn a_recipe_is_strict() {
-    let cases: [Break; 28] = [
+    let cases: [Break; 32] = [
         ("\"format\" must be", |r| {
             r["format"] = json!("tilewright.model-recipe/2");
         }),
@@ -515,6 +517,18 @@ fn a_recipe_is_strict() {
         ("no clip \"Run\"", |r| {
             r["movements"][0]["clip"] = json!("Run");
         }),
+        ("\"clothes\" must be true or false", |r| {
+            r["surfaces"][0]["clothes"] = json!("yes");
+        }),
+        ("\"age_group\" must be adult, teen or child", |r| {
+            r["age_group"] = json!("baby");
+        }),
+        ("each of \"age_groups\" must be adult, teen", |r| {
+            r["movements"][0]["age_groups"] = json!(["adult", "old"]);
+        }),
+        ("each of \"age_groups\" must be in a list", |r| {
+            r["movements"][0]["age_groups"] = json!("adult");
+        }),
         ("a body needs \"movements\"", |r| r["movements"] = json!([])),
     ];
     for (words, change) in cases {
@@ -537,6 +551,35 @@ fn a_recipe_is_strict() {
     recipe["movements"][1]["name"] = json!("bend");
     let error = made(&recipe, &arm_file(), None).expect_err("a movement twice");
     assert!(error.contains("\"bend\" is there twice"), "{error}");
+}
+
+/// Whoever does not use the words for ages and clothes gets the very files that the tool
+/// made before it knew them.
+#[test]
+fn without_new_words_a_file_stays_the_same() {
+    let sleeve = made(&piece_recipe(), &arm_file(), Some(&arm())).expect("the sleeve");
+    let chest = made(&still_recipe(), &still_file(), None).expect("the chest");
+    for (model, digest) in [
+        (
+            chest,
+            "62e31e58f4dbde9d704f9c91716df726f6b737ddccc0df58fe1ea185a229e627",
+        ),
+        (
+            arm(),
+            "82016ceb2a1971ff745014c506d1768c1b8e4d432bbe2a3d15ab975ffd5e2e1c",
+        ),
+        (
+            sleeve,
+            "e25c36fd6f04f695855803717da25ed0010d6fe16260ae9d6b4b8c070c22e93e",
+        ),
+    ] {
+        assert_eq!(hex(&Sha256::digest(model.bytes())), digest);
+        let again = Model::read(model.bytes()).expect("a file made before");
+        assert_eq!(again.age_group(), AgeGroup::Adult);
+        assert!(again.surfaces().iter().all(|surface| !surface.clothes));
+        let again = Model::make(&again.parts()).expect("made again");
+        assert_eq!(again.bytes(), model.bytes());
+    }
 }
 
 #[test]
