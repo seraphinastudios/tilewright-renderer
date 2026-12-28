@@ -385,7 +385,7 @@ async function subject(context, options = {}, { json = file(), taken = [] } = {}
     errors: [],
     held: new Map(taken.map((id) => [id, 0])),
     pixels: new Map(),
-    /** What a sheet takes of the store. */
+    /** What a sheet takes of the store, unless `sizeOf` tells by its pixels. */
     sheetBytes: 0,
     clearCost: 0,
   };
@@ -419,7 +419,8 @@ async function subject(context, options = {}, { json = file(), taken = [] } = {}
     uploadTexture({ id, rgba }) {
       const sheet = rgba.length > 4;
       state.clock += sheet ? 0 : state.clearCost;
-      return hold(id, sheet ? state.sheetBytes : 4, rgba.join());
+      const bytes = sheet ? (state.sizeOf?.(rgba) ?? state.sheetBytes) : 4;
+      return hold(id, bytes, rgba.join());
     },
     composeTexture(figure) {
       state.clock += state.cost;
@@ -439,13 +440,14 @@ async function subject(context, options = {}, { json = file(), taken = [] } = {}
     },
   };
   state.fetchSheet = async () => blobOf(PNG);
-  state.another = () =>
-    new FigureLibrary(renderer, json, {
+  state.another = (more = {}, other = json) =>
+    new FigureLibrary(renderer, other, {
       firstId: 100,
       base: 'https://art.example/figures/people.json',
       fetchSheet: (...request) => state.fetchSheet(...request),
       onError: (error) => state.errors.push(error.code),
       ...options,
+      ...more,
     });
   state.library = state.another();
   if (options.load !== false) {
@@ -1219,7 +1221,9 @@ test('a sheet that does not fit keeps nobody else away', async (context) => {
   state.facing(gone, 4);
   state.facing([...people, ...gone], 4);
   // The ring's sheet does not fit, but forty more pictures do.
-  state.sheetBytes = 100 * ONE;
+  const ring = pngOf({ width: 16, height: 16, type: 6, data: new Uint8Array(1_024).fill(9) });
+  state.fetchSheet = async (address) => blobOf(address.endsWith('/ring.png') ? ring : PNG);
+  state.sizeOf = ([first]) => (first === 9 ? 100 * ONE : 0);
   state.store = 50 * ONE;
   const wearer = state.library.figure({ body: 'man', parts: [{ shape: 'left_ring' }] });
   const crowd = [...people, wearer];
@@ -1244,6 +1248,9 @@ test('a sheet that does not fit keeps nobody else away', async (context) => {
   }
   crowd.push(...state.people(5, 40));
   state.frame(crowd, 99);
+  // The body's sheet had made room too, and comes again.
+  state.frame(crowd, 99);
+  await settle();
   assert.equal(state.facing(crowd, 4), 11);
   assert.equal(state.library.state().waitingForRoom, 0);
   // It comes once there is room.
@@ -1343,8 +1350,12 @@ test('destroying a library removes all it made and stops loading', async (contex
     bytes: 0,
     waiting: 0,
     waitingForRoom: 0,
+    waitingForSheetRoom: 0,
     sheets: 0,
     sheetBytes: 0,
+    sheetsGivenBack: 0,
+    sharedSheetBytes: 0,
+    maximumSheetBytes: 96 * 1024 * 1024,
   });
   assert.deepEqual(state.frame(people, 99), [undefined, undefined, undefined]);
   assert.deepEqual(state.frame(people, 99), [undefined, undefined, undefined]);
@@ -1970,6 +1981,18 @@ test('the places of all shapes are known from the start', async (context) => {
   assert.deepEqual(state.asked, []);
 });
 
+test('sheets of parts give their memory back as well, with their guides', async (context) => {
+  const state = await apart(context);
+  await state.library.loadSheets();
+  const { sheets } = state.library.state();
+  assert.ok(sheets > 6);
+  // At once, as nobody has needed them yet.
+  state.library.maximumSheetBytes = 1;
+  state.library.work();
+  const after = state.library.state();
+  assert.deepEqual([after.sheets, after.sheetsGivenBack], [0, sheets]);
+});
+
 test('all parts and sheets can be loaded at once', async (context) => {
   const state = await apart(context);
   await state.library.loadSheets();
@@ -2310,4 +2333,595 @@ test('a strip names a piece for whose sheet the store has no room', async (conte
   const [strip] = await state.run([state.library.figure(state.look('left_ring'))]);
   assert.deepEqual(strip.missing, ['left_ring']);
   assert.deepEqual(state.errors, ['limit-exceeded']);
+});
+
+/** What a sheet of the wardrobe takes. */
+const SHEET = 16 * 16 * 4;
+/** And what a picture of somebody with a cap takes. */
+const WORN = 7 * 10 * 4;
+
+/**
+ * A library of a body and eight caps, each on a sheet of its own: `cap_0` is on
+ * sheet 1. `fetched` lists the sheets that were fetched, and `wear(3)` is somebody
+ * with `cap_3`. The store counts sheets, once there is a limit to it.
+ */
+async function wardrobe(context, options = {}) {
+  const json = file();
+  json.sheets = Array.from({ length: 9 }, (_, index) => ({ size: [16, 16], color: `${index}.png` }));
+  json.shapes = Object.fromEntries(
+    Array.from({ length: 8 }, (_, index) => [
+      `cap_${index}`,
+      worn('head', { art: { human: { frames: { stand: facings([index + 1, 0, 0, 2, 2, 1, 1]) } } } }),
+    ]),
+  );
+  delete json.places[2].plain;
+  json.bodies = { man: { ...json.bodies.man, areas: [] } };
+  const state = await subject(context, { load: false, ...options }, { json });
+  const fetched = [];
+  state.sheetBytes = SHEET;
+  state.fetchSheet = async (address) => {
+    fetched.push(Number(/(\d+)\.png$/.exec(address)[1]));
+    return blobOf(PNG);
+  };
+  const wear = (cap, library = state.library) =>
+    library.figure({ body: 'man', parts: [{ shape: `cap_${cap}` }] });
+  /** Frames until everybody has a picture of now. */
+  const run = async (people, facing = 4) => {
+    let strips;
+    for (let frame = 0; frame < 4; frame += 1) {
+      strips = state.frame(people, 99, facing);
+      await settle();
+    }
+    assert.ok(strips.every((strip) => strip?.facing === facing && strip.missing.length === 0));
+    return strips;
+  };
+  /** The sheets fetched since the last call. */
+  const news = () => fetched.splice(0).toSorted();
+  return Object.assign(state, { wear, run, news });
+}
+
+test('sheets that nobody needs go once there are too many, the longest unused first', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 3 * SHEET });
+  const people = [0, 1, 2, 3].map((cap) => state.wear(cap));
+  const strips = [];
+  for (const figure of people) {
+    strips.push(...(await state.run([figure])));
+  }
+  assert.deepEqual(state.news(), [0, 1, 2, 3, 4]);
+  const { sheets, sheetBytes, sheetsGivenBack, sharedSheetBytes, maximumSheetBytes, strips: kept } =
+    state.library.state();
+  assert.deepEqual(
+    [sheets, sheetBytes, sheetsGivenBack, sharedSheetBytes, maximumSheetBytes, kept],
+    [3, 3 * SHEET, 2, 3 * SHEET, 3 * SHEET, 4],
+  );
+  // Their pictures stay, and need no sheet.
+  assert.deepEqual(state.frame(people, 99), strips);
+  await settle();
+  assert.deepEqual(state.news(), []);
+  // The body and the caps 2 and 3 are there still; what has gone comes again.
+  await state.run([people[3]], 5);
+  await state.run([people[2]], 5);
+  assert.deepEqual(state.news(), []);
+  await state.run([people[0]], 5);
+  assert.deepEqual(state.news(), [1]);
+  await state.run([people[2]], 6);
+  assert.deepEqual(state.news(), []);
+});
+
+test('the page may change the bound of the sheets at any time', async (context) => {
+  const state = await wardrobe(context);
+  await state.run([0, 1, 2, 3].map((cap) => state.wear(cap)));
+  assert.equal(state.library.state().sheets, 5);
+  state.library.maximumSheetBytes = 2 * SHEET;
+  assert.equal(state.library.maximumSheetBytes, 2 * SHEET);
+  state.frame([], 99);
+  state.frame([], 99);
+  assert.equal(state.library.state().sheets, 2);
+  for (const bytes of [0, -1, 1.5, Number.NaN]) {
+    assert.throws(() => (state.library.maximumSheetBytes = bytes), {
+      message: /maximumSheetBytes/,
+    });
+    assert.throws(() => state.another({ maximumSheetBytes: bytes }), coded('invalid-argument'));
+  }
+  // One library more does not change what the page has set.
+  assert.equal(state.another().maximumSheetBytes, 2 * SHEET);
+  state.another({ maximumSheetBytes: 7 * SHEET });
+  assert.equal(state.library.maximumSheetBytes, 7 * SHEET);
+});
+
+test('no sheet goes that somebody needs, however low the bound', async (context) => {
+  const state = await wardrobe(context);
+  const people = Array.from({ length: 8 }, (_, cap) => state.wear(cap));
+  // The last sheet takes long, and one picture is made in a frame.
+  let arrive;
+  const { fetchSheet } = state;
+  state.fetchSheet = async (address, ...more) => {
+    if (address.endsWith('/8.png')) {
+      await new Promise((resolve) => (arrive = resolve));
+    }
+    return fetchSheet(address, ...more);
+  };
+  for (let frame = 0; frame < 20; frame += 1) {
+    state.frame(people, 0);
+    await settle();
+    // All were let in and now wait for their turn.
+    state.library.maximumSheetBytes = 1;
+  }
+  assert.equal(state.library.state().strips, 7);
+  assert.equal(state.library.state().sheets, 1, 'the body waits for the last cap');
+  arrive();
+  await settle();
+  state.frame(people, 0);
+  await state.run(people);
+  assert.deepEqual(state.news(), [0, 1, 2, 3, 4, 5, 6, 7, 8], 'each was fetched once');
+  state.frame(people, 0);
+  assert.equal(state.library.state().sheets, 0);
+});
+
+test('all libraries of a renderer share the bound of their sheets', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 4 * SHEET });
+  const first = state.library;
+  const second = state.another();
+  await state.run([state.wear(0), state.wear(1), state.wear(2)]);
+  assert.equal(first.state().sheets, 4);
+  // A library that does not work any more gives sheets back as well.
+  state.library = second;
+  await state.run([state.wear(3), state.wear(4)]);
+  assert.deepEqual([first.state().sheets, second.state().sheets], [1, 3]);
+  assert.deepEqual([first.state().sheetsGivenBack, second.state().sheetsGivenBack], [3, 0]);
+  assert.equal(first.state().sharedSheetBytes, 4 * SHEET);
+  assert.equal(first.state().sheetBytes, SHEET);
+  second.destroy();
+  assert.equal(first.state().sharedSheetBytes, SHEET);
+  first.destroy();
+  assert.equal(first.state().sharedSheetBytes, 0);
+  assert.equal([...state.held.values()].filter((bytes) => bytes === SHEET).length, 0);
+});
+
+test('a library takes no sheet that somebody of another needs', async (context) => {
+  const state = await wardrobe(context);
+  const [first, second] = [state.library, state.another()];
+  const others = [state.another(), state.another()];
+  // One picture in a frame each, so that most wait with their sheets at hand.
+  const people = [0, 1, 2, 3, 4, 5].map((cap) => [state.wear(cap, first), state.wear(cap, second)]);
+  for (let frame = 0; frame < 30; frame += 1) {
+    for (const [index, library] of [first, second].entries()) {
+      library.work(0);
+      // Those of the second ask before the first works again, or right after it.
+      people.forEach((pair) => pair[index].strip('stand', 4));
+    }
+    others.forEach((library) => library.work());
+    await settle();
+    first.maximumSheetBytes = 1;
+  }
+  assert.ok(people.flat().every((figure) => figure.strip('stand', 4)));
+  assert.deepEqual(state.news(), [0, 1, 2, 3, 4, 5, 6].flatMap((sheet) => [sheet, sheet]));
+  first.work(0);
+  second.work(0);
+  first.work(0);
+  assert.equal(first.state().sharedSheetBytes, 0);
+});
+
+/** Frames for two libraries and their people; returns the most bytes of sheets there were. */
+async function rush(state, crowds, frames) {
+  let most = 0;
+  for (let frame = 0; frame < frames; frame += 1) {
+    for (const [library, people] of crowds) {
+      library.work(99);
+      people.forEach((figure) => figure.strip('stand', 4));
+      most = Math.max(most, library.state().sharedSheetBytes);
+    }
+    await settle();
+    most = Math.max(most, crowds[0][0].state().sharedSheetBytes);
+  }
+  return most;
+}
+
+test('more sheets than there may be come in turns', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 4 * SHEET });
+  const crowds = [state.library, state.another()].map((library) => [
+    library,
+    [0, 1, 2, 3, 4, 5, 6, 7].map((cap) => state.wear(cap, library)),
+  ]);
+  assert.equal(await rush(state, crowds, 40), 4 * SHEET);
+  for (const [, people] of crowds) {
+    assert.ok(people.every((figure) => figure.strip('stand', 4)?.missing.length === 0));
+  }
+  // Nobody took a cap from somebody who waited for it.
+  assert.deepEqual(state.news().filter((sheet) => sheet > 0).length, 16);
+});
+
+/** Another library, whose only body takes as much as three sheets of the wardrobe, and one. */
+function stable(state) {
+  const json = file();
+  json.sheets = [{ size: [16, 48], color: 'ox.png' }];
+  json.bodies = { ox: json.bodies.ox };
+  json.shapes = {};
+  delete json.places[2].plain;
+  const { fetchSheet } = state;
+  const tall = pngOf({ width: 16, height: 48, type: 6, data: new Uint8Array(3 * SHEET) });
+  state.fetchSheet = async (address) =>
+    address.endsWith('/ox.png') ? blobOf(tall) : fetchSheet(address);
+  const library = state.another({}, json);
+  return [library, library.figure({ body: 'ox' })];
+}
+
+test('who waits for room for sheets comes in turn, a large one too', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 4 * SHEET });
+  const [large, ox] = stable(state);
+  const people = [0, 1, 2].map((cap) => state.wear(cap));
+  const crowds = [[state.library, people], [large, [ox]]];
+  await rush(state, crowds, 1);
+  // New ones with other sheets every frame, on a library that always works first.
+  let frames = 0;
+  for (let cap = 3; !ox.strip('stand', 4) && frames < 40; frames += 1, cap += 3) {
+    people.push(...[0, 1, 2].map((more) => state.library.figure({
+      body: 'man', dyes: [cap], parts: [{ shape: `cap_${(cap + more) % 8}` }],
+    })));
+    await rush(state, crowds, 1);
+    assert.ok(state.library.state().sharedSheetBytes <= 4 * SHEET);
+  }
+  assert.ok(frames < 12, `came after ${frames} frames`);
+  await rush(state, crowds, 60);
+  assert.ok(people.every((figure) => figure.strip('stand', 4)));
+});
+
+test('a large one that leaves holds up nobody behind it', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 4 * SHEET });
+  const [large, ox] = stable(state);
+  const { fetchSheet } = state;
+  state.fetchSheet = (address) =>
+    address.endsWith('/1.png') ? new Promise(() => undefined) : fetchSheet(address);
+  // Somebody whose sheets take long, then the large one, then one for whom there is room.
+  const [slow, small] = [state.wear(0), state.wear(1)];
+  await rush(state, [[state.library, [slow]]], 2);
+  const crowd = [state.library, [slow, small]];
+  await rush(state, [[state.library, [slow]], [large, [ox]]], 1);
+  await rush(state, [crowd, [large, [ox]]], 8);
+  assert.equal(small.strip('stand', 4), undefined);
+  assert.equal(large.state().waitingForSheetRoom, 1);
+  await rush(state, [crowd, [large, []]], 8);
+  assert.ok(small.strip('stand', 4));
+  assert.deepEqual([large.state().waitingForSheetRoom, large.state().sheets], [0, 0]);
+});
+
+test('the page learns who waits for room for sheets, and who leaves does not wait', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 2 * SHEET });
+  const { fetchSheet } = state;
+  let arrive;
+  state.fetchSheet = async (address) => {
+    if (address.endsWith('/1.png')) {
+      await new Promise((resolve) => (arrive = resolve));
+    }
+    return fetchSheet(address);
+  };
+  const [first, second, third] = [0, 1, 2].map((cap) => state.wear(cap));
+  const waits = () => {
+    const { waiting, waitingForSheetRoom } = state.library.state();
+    return [waiting, waitingForSheetRoom];
+  };
+  await rush(state, [[state.library, [first, second, third]]], 3);
+  // One is loading; the others get nothing yet, as while they load.
+  assert.deepEqual(waits(), [3, 2]);
+  assert.equal(second.strip('stand', 4), undefined);
+  // The second goes away. The third turns and changes its look, and is next even so.
+  const newer = state.library.figure({ body: 'man', parts: [{ shape: 'cap_4' }] }, third);
+  const last = state.wear(5);
+  await rush(state, [[state.library, [first, last, newer]]], 3);
+  assert.deepEqual(waits(), [3, 2]);
+  arrive();
+  state.news();
+  for (let frame = 0; frame < 20 && !newer.strip('stand', 4); frame += 1) {
+    await rush(state, [[state.library, [first, last, newer]]], 1);
+  }
+  assert.equal(last.strip('stand', 4), undefined);
+  await rush(state, [[state.library, [first, last, newer]]], 12);
+  assert.ok(last.strip('stand', 4));
+  assert.deepEqual([waits(), state.news().filter((sheet) => sheet > 0)], [[0, 0], [1, 5, 6]]);
+});
+
+test('a picture whose sheets take more than there may be comes alone', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 1 });
+  const people = [0, 1, 2].map((cap) => state.wear(cap));
+  assert.equal(await rush(state, [[state.library, people]], 20), 2 * SHEET);
+  assert.ok(people.every((figure) => figure.strip('stand', 4)?.missing.length === 0));
+});
+
+test('who waits for something else keeps no room for sheets', async (context) => {
+  const cases = {
+    // A file that never comes, which gives way after some seconds.
+    slow: { fetch: () => new Promise(() => undefined), seconds: 5 },
+    // The body's own sheet, without which there is no picture.
+    failed: { fetch: () => Promise.reject(new Error('offline')), seconds: 0 },
+    // No room for the picture.
+    full: { maximumBytes: 1, seconds: 0 },
+  };
+  for (const [name, { fetch, maximumBytes, seconds }] of Object.entries(cases)) {
+    const state = await wardrobe(context, { maximumSheetBytes: 2 * SHEET });
+    const other = state.another();
+    if (maximumBytes) {
+      state.library.maximumBytes = maximumBytes;
+    }
+    const { fetchSheet } = state;
+    state.fetchSheet = fetch ?? fetchSheet;
+    const waiting = [state.library, [state.wear(0)]];
+    await rush(state, [waiting], 4);
+    state.fetchSheet = fetchSheet;
+    const figure = state.wear(1, other);
+    if (seconds > 0) {
+      await rush(state, [waiting, [other, [figure]]], 6);
+      assert.equal(figure.strip('stand', 4), undefined, name);
+      state.clock += seconds * 1_000;
+    }
+    await rush(state, [waiting, [other, [figure]]], 8);
+    assert.ok(figure.strip('stand', 4), name);
+    assert.equal(waiting[1][0].strip('stand', 4), undefined, name);
+  }
+});
+
+/**
+ * Lets every file take some seconds, or fail after `late` ones if `fails` says so of its
+ * address. Returns a function that runs frames of `millis` for the same crowds as `rush`.
+ */
+function slowly(state, seconds, fails = () => false, late = seconds) {
+  const { fetchSheet } = state;
+  const open = new Set();
+  state.fetchSheet = async (address, ...more) => {
+    const failed = fails(address);
+    const at = state.clock + (failed ? late : seconds) * 1_000;
+    await new Promise((come) => open.add({ at, come }));
+    if (failed) {
+      throw new Error('offline');
+    }
+    return fetchSheet(address, ...more);
+  };
+  return async (crowds, frames, millis = 500) => {
+    let most = 0;
+    for (let frame = 0; frame < frames; frame += 1) {
+      state.clock += millis;
+      for (const file of open) {
+        if (file.at <= state.clock) {
+          open.delete(file);
+          file.come();
+        }
+      }
+      await settle();
+      most = Math.max(most, await rush(state, crowds, 1));
+    }
+    return most;
+  };
+}
+
+test('files that take longer than somebody may keep the room come to an end', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 2 * SHEET });
+  const run = slowly(state, 6);
+  // Room for the sheets of one at a time.
+  const people = [0, 1, 2, 3, 4, 5, 6, 7].map((cap) => state.wear(cap));
+  assert.equal(await run([[state.library, people]], 250), 2 * SHEET);
+  assert.ok(people.every((figure) => figure.strip('stand', 4)));
+  // Once too late for their first turn, and once in the second.
+  assert.ok(state.news().filter((sheet) => sheet > 0).length <= 2 * people.length);
+});
+
+test('who has had a picture waits for the next one behind all others', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 2 * SHEET });
+  const run = slowly(state, 1);
+  const old = state.wear(7);
+  await run([[state.library, [old]]], 6);
+  assert.ok(old.strip('stand', 4));
+  const others = [0, 1, 2, 3, 4].map((cap) => state.wear(cap));
+  await run([[state.library, others]], 1);
+  // It turns once they wait, and somebody else never stops turning.
+  const restless = state.wear(5);
+  for (let frame = 0; frame < 60 && old.strip('stand', 5)?.facing !== 5; frame += 1) {
+    restless.strip('stand', 1 + (frame % 8));
+    await run([[state.library, others]], 1);
+  }
+  assert.equal(old.strip('stand', 5).facing, 5);
+  assert.ok(others.every((figure) => figure.strip('stand', 4)));
+});
+
+test('bodies that fail late, again and again, leave room for others', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 2 * SHEET });
+  const failing = Array.from({ length: 8 }, () => state.another({ base: 'https://bad.example/' }));
+  const run = slowly(state, 1, (address) => address.includes('bad'), 20);
+  const crowds = failing.map((library) => [library, [state.wear(0, library)]]);
+  await run(crowds, 300);
+  const figure = state.wear(1);
+  await run([...crowds, [state.library, [figure]]], 150);
+  assert.ok(figure.strip('stand', 4));
+});
+
+test('who comes back has no room left from before', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 2 * SHEET });
+  const run = slowly(state, 1);
+  const people = [0, 1, 2, 3, 4, 5].map((cap) => state.wear(cap));
+  // Each is let in alone and goes away before its sheets come.
+  for (const figure of people) {
+    await run([[state.library, [figure]]], 3, 16);
+  }
+  assert.equal(await run([[state.library, []]], 3), 2 * SHEET);
+  assert.equal(await run([[state.library, people]], 60), 2 * SHEET);
+  assert.ok(people.every((figure) => figure.strip('stand', 4)));
+});
+
+test('pieces that failed come again in turn, and stay until they are used', async (context) => {
+  for (const [sheets, early] of [[3, false], [1, false], [1, true]]) {
+    const state = await wardrobe(context, { maximumSheetBytes: sheets * SHEET });
+    let offline = true;
+    const run = slowly(state, 1, (address) => offline && !address.endsWith('/0.png'));
+    if (early) {
+      state.library.load('cap_0');
+    }
+    const people = [0, 1, 2, 3, 4, 5].slice(0, early ? 1 : 6).map((cap) => state.wear(cap));
+    await run([[state.library, people]], 40);
+    assert.ok(people.every((figure) => figure.strip('stand', 4).missing.length === 1));
+    offline = false;
+    state.news();
+    const most = await run([[state.library, people]], 100);
+    assert.ok(most <= Math.max(sheets, 2) * SHEET, `${most / SHEET} sheets at once`);
+    assert.ok(people.every((figure) => figure.strip('stand', 4).missing.length === 0));
+    const caps = state.news().filter((sheet) => sheet > 0);
+    assert.ok(caps.length <= 2 * people.length, `fetched ${caps}`);
+  }
+});
+
+test('a piece that failed is not fetched again while there is no room for all', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 3 * SHEET });
+  const { fetchSheet } = state;
+  state.fetchSheet = (address) =>
+    address.endsWith('/1.png') ? Promise.reject(new Error('offline')) : fetchSheet(address);
+  const figure = state.wear(0);
+  await rush(state, [[state.library, [figure]]], 5);
+  assert.deepEqual(figure.strip('stand', 4).missing, ['cap_0']);
+  // Another library needs two sheets, one of which does not come.
+  const other = state.another();
+  state.fetchSheet = (address) =>
+    address.endsWith('/2.png') ? new Promise(() => undefined) : fetchSheet(address);
+  const crowds = [[state.library, [figure]], [other, [state.wear(1, other)]]];
+  await rush(state, crowds, 2);
+  state.news();
+  state.clock += 4_999;
+  await rush(state, crowds, 1);
+  state.clock += 0.5;
+  await rush(state, crowds, 6);
+  assert.deepEqual(state.news(), []);
+  state.clock += 5_000;
+  await rush(state, crowds, 8);
+  assert.deepEqual(figure.strip('stand', 4).missing, []);
+});
+
+test('a sheet the store refuses takes the room of unused sheets, then of pictures', async (context) => {
+  const state = await wardrobe(context);
+  const [first, second] = [state.library, state.another()];
+  await state.run([state.wear(0), state.wear(1)]);
+  assert.deepEqual([first.state().sheets, first.state().strips], [3, 2]);
+  state.library = second;
+  // The store is full: a sheet of the other library goes for each new one.
+  state.store = 3 * SHEET + 4 * WORN;
+  await state.run([state.wear(2), state.wear(3)]);
+  assert.deepEqual([first.state().sheets, second.state().sheets], [0, 3]);
+  state.store = 3 * SHEET + 5 * WORN;
+  await state.run([state.wear(4)]);
+  assert.deepEqual([first.state().strips, second.state().strips], [2, 3]);
+  assert.deepEqual(state.errors, []);
+  // Both sheets are needed now, and only pictures are left to go.
+  state.store = 2 * SHEET + 4 * WORN;
+  second.maximumSheetBytes = 1;
+  state.frame([], 99);
+  state.frame([], 99);
+  assert.equal(second.state().sheets, 0);
+  state.store = 2 * SHEET + 3 * WORN;
+  await state.run([state.wear(5)]);
+  assert.deepEqual(state.errors, []);
+  assert.equal(second.state().strips, 1);
+});
+
+test('a picture the store refuses takes the room of unused sheets', async (context) => {
+  const state = await wardrobe(context);
+  const people = [0, 1, 2].map((cap) => state.wear(cap));
+  await state.run(people);
+  assert.equal(state.library.state().sheets, 4);
+  state.store = 4 * SHEET + 3 * WORN;
+  await state.run(people.slice(0, 1), 5);
+  const { sheets, strips } = state.library.state();
+  assert.deepEqual([sheets, strips, state.errors], [3, 4, []]);
+  // Not only while the store is full: it does not count as full.
+  await state.run(people, 5);
+  assert.deepEqual(state.errors, []);
+});
+
+test('what the page loaded beforehand goes last for a minute', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 4 * SHEET });
+  assert.equal(await state.library.load('cap_0'), true);
+  assert.equal(await state.library.load('cap_1'), true);
+  for (let frame = 0; frame < 5; frame += 1) {
+    state.frame([], 99);
+  }
+  await state.run([state.wear(2)]);
+  assert.deepEqual([state.news(), state.library.state().sheets], [[0, 1, 2, 3], 4]);
+  // Cap 2 makes room, though nobody has used the first two.
+  state.clock += 59_000;
+  await state.run([state.wear(3)]);
+  await state.run([state.wear(1)]);
+  assert.deepEqual(state.news(), [4]);
+  // Once more for one that is there already.
+  assert.equal(await state.library.load('cap_1'), true);
+  state.clock += 2_000;
+  // The minute of cap 0 is over, and nobody has used it for the longest time.
+  await state.run([state.wear(4)]);
+  await state.run([state.wear(3)], 5);
+  assert.deepEqual(state.news(), [5]);
+  // That of cap 1 is not, but only it is left to go.
+  state.library.maximumSheetBytes = 2 * SHEET;
+  await state.run([state.wear(5)]);
+  assert.deepEqual([state.news(), state.library.state().sheets], [[0, 6], 2]);
+  await state.run([state.wear(1)], 5);
+  assert.deepEqual(state.news(), [2]);
+});
+
+test('sheets loaded all at once stay as far as there is room, and push nobody aside', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 9 * SHEET });
+  await state.library.loadSheets();
+  state.news();
+  await state.run([0, 1, 2, 3, 4, 5, 6, 7].map((cap) => state.wear(cap)));
+  assert.deepEqual([state.news(), state.library.state().sheets], [[], 9]);
+
+  const small = await wardrobe(context, { maximumSheetBytes: 4 * SHEET });
+  const people = [small.wear(0), small.wear(1)];
+  small.frame(people, 99);
+  small.frame(people, 99);
+  await settle();
+  // They have their sheets, but no pictures yet.
+  assert.deepEqual(small.news(), [0, 1, 2]);
+  const other = small.another();
+  await other.loadSheets();
+  assert.equal(small.library.state().sharedSheetBytes, 4 * SHEET);
+  small.news();
+  // Room for sheets that nobody needs yet is not taken from who comes.
+  const late = small.wear(2);
+  await small.run([...people, late]);
+  assert.deepEqual(small.news(), [3]);
+});
+
+test('a sheet that failed once is waited for when it is loaded again', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 1 });
+  const figure = state.wear(0);
+  const { fetchSheet } = state;
+  state.fetchSheet = (address) =>
+    address.endsWith('/1.png') ? Promise.reject(new Error('offline')) : fetchSheet(address);
+  for (let frame = 0; frame < 4; frame += 1) {
+    state.frame([figure], 99);
+    await settle();
+  }
+  assert.deepEqual(figure.strip('stand', 4).missing, ['cap_0']);
+  state.fetchSheet = fetchSheet;
+  state.clock += 5_000;
+  await state.run([figure]);
+  state.frame([figure], 99);
+  state.frame([figure], 99);
+  assert.equal(state.library.state().sheets, 0);
+  // It has gone and comes again: no picture without it meanwhile.
+  for (let frame = 0; frame < 4; frame += 1) {
+    assert.deepEqual(state.frame([figure], 99, 5)[0].missing, []);
+    await settle();
+  }
+  assert.equal(figure.strip('stand', 5).facing, 5);
+});
+
+test('no sheet goes while a frame is read back or once the device is lost', async (context) => {
+  const state = await wardrobe(context);
+  const people = [state.wear(0), state.wear(1)];
+  const strips = await state.run(people);
+  state.library.maximumSheetBytes = 1;
+  state.fail = new Error('busy: reading');
+  state.frame(people, 99);
+  assert.deepEqual(state.frame(people, 99), strips);
+  assert.equal(state.library.state().sheets, 3);
+  state.fail = new Error('device-lost: gone');
+  assert.throws(() => state.library.work(), coded('device-lost'));
+  state.fail = new Error('destroyed: gone');
+  state.library.work();
+  assert.deepEqual([state.library.state().sheets, state.library.state().sharedSheetBytes], [0, 0]);
+  state.library.destroy();
 });
