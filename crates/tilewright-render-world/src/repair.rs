@@ -158,6 +158,7 @@ pub(crate) fn keeps_place(before: &WorldObject, after: &WorldObject) -> bool {
         shadow: _,
         contact,
         water: _,
+        cover: _,
         show_through: _,
         hidden_line,
         hides: _,

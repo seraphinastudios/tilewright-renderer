@@ -650,7 +650,7 @@ mod tests {
         // The tile (1, 2) of the second layer.
         tiles[6 + 5] = tile;
         SceneCover {
-            land: Arc::new(CoverLand::new(2, 3, 2, tiles).unwrap()),
+            land: Arc::new(CoverLand::new(2, 3, 2, &tiles).unwrap()),
             amounts: all,
             kinds: vec![kind(CoverJoints::None, [100, 0, 78])],
             look: CoverLook::default(),

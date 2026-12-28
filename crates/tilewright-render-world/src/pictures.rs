@@ -9,7 +9,7 @@ use crate::{
     WorldObject, WorldView, span_of, uneven,
 };
 use std::{cmp::Ordering, fmt};
-use tilewright_scene::{MAXIMUM_SHADE, Quad, SceneLimits, TextureRect};
+use tilewright_scene::{MAXIMUM_SHADE, Quad, QuadCover, SceneLimits, TextureRect};
 
 /// A picture of ground that lies over many tiles, such as grass or paving, and
 /// repeats in both directions. [`WorldObject::picture`] names it, and each tile
@@ -362,34 +362,46 @@ impl Projector {
         sight: Sight,
         quads: Option<&mut Vec<Quad>>,
     ) -> Result<u64, Error> {
+        let cover = self.ground_cover(object);
+        // As on other ground, what lies needs light, which then has the fog.
+        let covered = cover.kind().is_some();
+        let sight = if covered { sight.clear() } else { sight };
         let mut base = self.base_quad(object, picture.frame(), painter_order, repeat, sight);
         if object.cliff.is_some() {
             base.part += FACE_PARTS;
         }
-        // The colour of a quad is at most 1. Its shade takes the rest.
-        let bright = picture.tint.into_iter().fold(1.0, f32::max);
+        // The colour of a quad is at most 1, and its shade takes the rest. Where
+        // something can lie it is up to 2, as that takes the shade but no tint.
+        let bright = if covered {
+            1.0
+        } else {
+            picture.tint.into_iter().fold(1.0, f32::max)
+        };
         for (color, tint) in base.color.iter_mut().zip(picture.tint) {
             *color *= tint / bright;
         }
+        let paint = Paint {
+            base,
+            cover,
+            bright,
+        };
         match self.projection {
             Projection::Isometric { .. } => {
-                self.picture_diamond(view, object, picture, (base, bright), quads)
+                self.picture_diamond(view, object, picture, &paint, quads)
             }
             Projection::TopDown { .. } => {
-                self.picture_rectangles(view, object, picture, (base, bright), quads)
+                self.picture_rectangles(view, object, picture, &paint, quads)
             }
         }
     }
 
-    /// The light and water of a quad of ground whose corners lie at these
-    /// points of its tiles.
-    fn laid(&self, object: &WorldObject, at: [[f64; 2]; 4], base: &Quad) -> Quad {
-        let light = self.lighting.is_some();
-        let light = light.then(|| self.light(object, at.map(|[x, y]| [x, y, 0.0])));
+    /// The light, the water and what can lie on a quad of ground whose corners lie
+    /// at these points of its tiles.
+    fn laid(&self, object: &WorldObject, at: [[f64; 2]; 4], paint: &Paint) -> Quad {
         Quad {
-            light: light.flatten(),
+            light: self.ground_light(object, paint.cover, at),
             water: object.water.map(|water| self.water(object, water, at)),
-            ..*base
+            ..paint.base
         }
     }
 
@@ -398,7 +410,7 @@ impl Projector {
         view: &WorldView,
         object: &WorldObject,
         picture: &GroundPicture,
-        (base, bright): (Quad, f32),
+        paint: &Paint,
         mut quads: Option<&mut Vec<Quad>>,
     ) -> Result<u64, Error> {
         const CORNERS: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -420,9 +432,9 @@ impl Projector {
                 .map(|value| value * self.zoom)
         });
         let shades = shades.map(|shades| shades.map(|shade| [f64::from(shade)]));
-        let shade = |at| lit(shades.map_or(1.0, |shades| between(shades, at)[0]), bright);
+        let shade = |at| paint.lit(shades.map_or(1.0, |shades| between(shades, at)[0]));
         let mut samples = 0_u64;
-        let mut part = base.part;
+        let mut part = paint.base.part;
         for row in 0..steps {
             for column in 0..steps {
                 let cell = CORNERS.map(|[east, south]| {
@@ -438,7 +450,7 @@ impl Projector {
                         part,
                         uvs: at.map(|at| place.uv(half, at, picture.mirrored)),
                         shade: at.map(shade),
-                        ..self.laid(object, at, &base)
+                        ..self.laid(object, at, paint)
                     };
                     part += 1;
                     samples = samples.saturating_add(self.push(
@@ -462,7 +474,7 @@ impl Projector {
         view: &WorldView,
         object: &WorldObject,
         picture: &GroundPicture,
-        (base, bright): (Quad, f32),
+        paint: &Paint,
         mut quads: Option<&mut Vec<Quad>>,
     ) -> Result<u64, Error> {
         let rise = Self::tile_height(view, object) * f64::from(self.stretch.pixels_per_unit);
@@ -484,7 +496,7 @@ impl Projector {
             return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
         }
         let mut samples = 0_u64;
-        let mut part = base.part;
+        let mut part = paint.base.part;
         for down in rows {
             for across in columns.clone() {
                 let run = [across, down];
@@ -512,13 +524,13 @@ impl Projector {
                         (from[0] + east * size[0]) / footprint[0],
                         (from[1] + south * size[1]) / footprint[1],
                     ];
-                    lit(shades.map_or(1.0, |shades| between(shades, at)[0]), bright)
+                    paint.lit(shades.map_or(1.0, |shades| between(shades, at)[0]))
                 };
                 let quad = Quad {
                     part,
                     uvs,
                     shade: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(shade),
-                    ..self.laid(object, at, &base)
+                    ..self.laid(object, at, paint)
                 };
                 part += 1;
                 let whole = self.world(1.0, 1.0, 0.0).map(|side| side * self.zoom);
@@ -535,9 +547,18 @@ impl Projector {
     }
 }
 
-/// The shade of a corner of a picture that is this much `bright`er than the
-/// colour of its quads can be.
-#[allow(clippy::cast_possible_truncation, clippy::manual_clamp)] // As in `Place::uv`.
-fn lit(shade: f64, bright: f32) -> f32 {
-    (shade as f32 * bright).max(0.0).min(MAXIMUM_SHADE)
+/// What all quads of a tile that shows a picture have.
+struct Paint {
+    base: Quad,
+    cover: QuadCover,
+    /// How much brighter the picture is than the colour of these quads says.
+    bright: f32,
+}
+
+impl Paint {
+    /// The shade of a corner.
+    #[allow(clippy::cast_possible_truncation, clippy::manual_clamp)] // As in `Place::uv`.
+    fn lit(&self, shade: f64) -> f32 {
+        (shade as f32 * self.bright).max(0.0).min(MAXIMUM_SHADE)
+    }
 }

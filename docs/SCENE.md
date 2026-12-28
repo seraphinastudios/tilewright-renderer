@@ -52,7 +52,8 @@ carries:
   bottom-right, bottom-left);
 - `uvs`: the matching texture coordinates;
 - `frame`: an optional `TextureRect` of the texture (version 3);
-- depth, painter order, layer, tint colour with alpha, greyscale amount, an
+- depth, painter order, layer, tint colour from 0 to 1 with alpha, of which red,
+  green and blue may go to 2 on a quad that takes light, greyscale amount, an
   optional glow, sampling (`Nearest` or `Linear`), and a pickable flag;
 - `shade`: a brightness from 0 to 2 at each corner, multiplied with the
   colour before greyscale. It blends linearly across the two triangles the
@@ -113,16 +114,18 @@ like. It needs a light field, as `QuadLight::cover` names the kind of each quad'
 surface. A quad without a kind, such as the front of a wall, stays as it is.
 
 The CPU reference and the GPU renderer draw it, and [ARCHITECTURE.md](ARCHITECTURE.md)
-says how. The world compiler and the browser package do not make it yet.
+says how. The world compiler makes it for ground and for objects with faces, such as
+roofs and walls, and the [browser package](WEB.md#snow-ash-and-sand) has calls for it;
+pictures that stand are yet to come.
 
 ### Where it lies
 
 `CoverLand` holds layers of tiles, each as large as the light field and from the same
 first tile. A quad reads one layer. Two surfaces over the same tile need two: a floor
-under a roof is dry while the roof is white. The top of a wall belongs with the floor
-it stands on, so that it is dry in a room and not on a garden wall. A window sill takes
-the light of the tile in front of its wall, but what lies there is its own tile's:
-`QuadCover::behind` says so. That tile must be in the light field too.
+under a roof is dry while the roof is white. The top of a wall belongs with the less
+open of the floors beside it, so that it is dry around a room and not on a garden wall.
+A window sill takes the light of the tile in front of its wall, but what lies there is
+its own tile's: `QuadCover::behind` says so. That tile must be in the light field too.
 
 A `CoverTile` has at each of its corners:
 
@@ -140,7 +143,10 @@ corner the same numbers meet softly, and hard where they do not, as at a wall.
 
 Land belongs to the tiles of one light field. When the field begins at another tile or
 has another size, make the land anew for it. Another size is refused, but no check
-notices another first tile.
+notices another first tile. Land is made of squares of 4 × 4 tiles that lie on whole
+squares of the world, as the light field's do, and lands can share those:
+`CoverLand::from_squares` takes the ones of the last land with the new ones, and only
+the new ones are sent to the card.
 
 ### The rule
 

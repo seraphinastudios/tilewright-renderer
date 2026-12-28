@@ -6,7 +6,7 @@
 use super::{
     Anchor, BlockShape, Camera, EaveShape, Error, Frame, MAXIMUM_OBJECT_FACES, Material,
     MoundShape, ObjectFace, Opening, Pane, Projection, RetainedWorld, Shape, ShapeArt, ShapePlace,
-    Side, TextureRef, WallShape, WallSide, WorldObject, WorldView, compile, shape_faces,
+    Side, TextureRef, WallShape, WallSide, WallTop, WorldObject, WorldView, compile, shape_faces,
 };
 use tilewright_scene::{Digest256, ResourceId, Sampling, SceneLimits, SemanticId};
 
@@ -215,7 +215,7 @@ fn a_wall_shows_its_side_its_end_and_its_top() {
     // Only its top is marked as one.
     assert_eq!(
         [side, end, top].map(|face| face.wall_top),
-        [false, false, true]
+        [None, None, Some(WallTop::South)]
     );
 
     // Its foot covers the ground art that reaches past the tile's edge, without
@@ -252,7 +252,7 @@ fn a_wall_shows_its_side_its_end_and_its_top() {
     let tops = |shape| {
         build([5, 3], shape)
             .into_iter()
-            .filter(|face| face.wall_top)
+            .filter(|face| face.wall_top.is_some())
     };
     let post = Shape::Wall(wall(WallSide::Joined, WallSide::Joined));
     assert_eq!(tops(post).count(), 1);
@@ -294,9 +294,14 @@ fn walls_mark_all_of_their_tops_and_nothing_else() {
             let faces = build([-3, 7], Shape::Wall(shape));
             for face in &faces {
                 let level = face.corners.iter().all(|corner| corner[2] == 48.0);
-                assert_eq!(face.wall_top, level, "{south:?} {east:?} {face:?}");
+                assert_eq!(
+                    face.wall_top.is_some(),
+                    level,
+                    "{south:?} {east:?} {face:?}"
+                );
             }
-            assert!(faces.iter().any(|face| face.wall_top), "{south:?} {east:?}");
+            let marked = faces.iter().any(|face| face.wall_top.is_some());
+            assert!(marked, "{south:?} {east:?}");
         }
         for side in [Side::North, Side::East, Side::South, Side::West] {
             let eave = EaveShape {
@@ -310,7 +315,7 @@ fn walls_mark_all_of_their_tops_and_nothing_else() {
                 shade: 1.0,
             };
             let faces = build([-3, 7], Shape::Eave(eave));
-            assert!(faces.iter().all(|face| !face.wall_top), "{side:?}");
+            assert!(faces.iter().all(|face| face.wall_top.is_none()), "{side:?}");
         }
     }
 }

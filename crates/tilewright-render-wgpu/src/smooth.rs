@@ -206,7 +206,7 @@ fn create_target(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{can_smooth, target_extent};
     use crate::WgpuRenderer;
     use crate::tests::open_renderer;
@@ -396,7 +396,7 @@ mod tests {
     }
 
     /// Presents a scene into a texture of `format` and reads it back.
-    fn present(
+    pub(crate) fn present(
         renderer: &mut WgpuRenderer,
         scene: &SceneBundle,
         from: &Resources,

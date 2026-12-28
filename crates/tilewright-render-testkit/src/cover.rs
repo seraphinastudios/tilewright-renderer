@@ -377,7 +377,7 @@ fn face_cover(face: &ObjectFace, kind: u8) -> QuadCover {
     };
     // A sill takes the light in front of its wall, but lies on its own tile.
     let front = face.light_tile.map(|away| away > 0);
-    let of_wall = face.wall_top || front != [false; 2];
+    let of_wall = face.wall_top.is_some() || front != [false; 2];
     quad_cover(kind, if of_wall { GROUND } else { ABOVE }, way).behind(front)
 }
 
@@ -542,7 +542,7 @@ fn land(field: &LightField) -> Result<CoverLand, Error> {
             });
         }
     }
-    CoverLand::new(width, height, 2, tiles)
+    CoverLand::new(width, height, 2, &tiles)
 }
 
 fn kinds() -> Vec<CoverKind> {
@@ -703,7 +703,7 @@ pub fn cover_land_scene(
         place: [6, 7, 8, 9].map(|set| byte(tile, set)),
         open: [10, 11, 12, 13].map(|set| byte(tile, set) | 128),
     });
-    let land = CoverLand::new(across.into(), down.into(), layers, all.collect())?;
+    let land = CoverLand::new(across.into(), down.into(), layers, &all.collect::<Vec<_>>())?;
     let light = vec![[32_767, 32_767, 32_767, 0]; tiles as usize * 8];
     let light = LightField::new(across.into(), down.into(), 1, 2, light)?;
     let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -1094,7 +1094,7 @@ mod tests {
             ..CoverTile::default()
         };
         SceneCover {
-            land: Arc::new(CoverLand::new(1, 1, 1, vec![tile]).unwrap()),
+            land: Arc::new(CoverLand::new(1, 1, 1, &[tile]).unwrap()),
             amounts: [CoverAmount {
                 least: 20,
                 most: 190,
@@ -1288,7 +1288,7 @@ mod tests {
                 CoverWay::Falling,
             ][usize::try_from(below(4)).unwrap()];
             let cover = SceneCover {
-                land: Arc::new(CoverLand::new(1, 1, 1, vec![tile]).unwrap()),
+                land: Arc::new(CoverLand::new(1, 1, 1, &[tile]).unwrap()),
                 amounts,
                 kinds: vec![CoverKind { soft: 0, ..kind }, kind],
                 look: CoverLook::default(),

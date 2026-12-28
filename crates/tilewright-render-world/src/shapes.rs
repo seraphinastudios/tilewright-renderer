@@ -6,7 +6,7 @@
 
 use crate::{
     Error, MAXIMUM_OBJECT_FACES, MAXIMUM_TILE_COORDINATE, ObjectFace, Projection, SEAM_BLEED_PX,
-    TextureRef, faces::MAXIMUM_FACE_HEIGHT, finite,
+    TextureRef, WallTop, faces::MAXIMUM_FACE_HEIGHT, finite,
 };
 use tilewright_scene::{MAXIMUM_SHADE, TextureRect};
 
@@ -451,7 +451,7 @@ struct Look {
     alpha: f32,
     /// It stands on the ground where its floor is at height 0.
     standing: bool,
-    wall_top: bool,
+    wall_top: Option<WallTop>,
 }
 
 impl Look {
@@ -461,7 +461,7 @@ impl Look {
             light,
             alpha: 1.0,
             standing: false,
-            wall_top: false,
+            wall_top: None,
         }
     }
 
@@ -736,14 +736,17 @@ impl Builder {
         let (south, east) = (stands(&wall.south), stands(&wall.east));
         let back = 1.0 - thick;
         let areas = [
-            south.then_some([0.0, back, 1.0, 1.0]),
-            east.then_some([back, 0.0, 1.0, if south { back } else { 1.0 }]),
-            (!south && !east).then_some([back, back, 1.0, 1.0]),
+            south.then_some((WallTop::South, [0.0, back, 1.0, 1.0])),
+            east.then_some((
+                WallTop::East,
+                [back, 0.0, 1.0, if south { back } else { 1.0 }],
+            )),
+            (!south && !east).then_some((WallTop::South, [back, back, 1.0, 1.0])),
         ];
         let coping = wall.coping.unwrap_or(wall.material);
-        for area in areas.into_iter().flatten() {
+        for (top, area) in areas.into_iter().flatten() {
             let look = Look {
-                wall_top: true,
+                wall_top: Some(top),
                 ..Look::new(coping.top, [0, 0])
             };
             self.level(look, coping.tiles, area, height, CAP_SHADE)?;

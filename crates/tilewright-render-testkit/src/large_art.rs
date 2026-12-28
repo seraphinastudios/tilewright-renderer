@@ -104,8 +104,8 @@ mod tests {
     use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
     use tilewright_render_world::{
         Anchor, Camera, ContactShadow, CornerRule, GlowEffect, HeightField, Lighting, ObjectFace,
-        Projection, RetainedWorld, Sky, SkyLight, TextureRef, Wall, WallField, WorldObject,
-        WorldView, compile,
+        Projection, RetainedWorld, Sky, SkyLight, TextureRef, Wall, WallField, WallTop,
+        WorldObject, WorldView, compile,
     };
     use tilewright_scene::{ResourceId, Sampling, SceneLimits, SemanticId};
 
@@ -314,7 +314,7 @@ mod tests {
                         shade: [1.0; 4],
                         alpha: 1.0,
                         light_tile: [0, 0],
-                        wall_top,
+                        wall_top: wall_top.then_some(WallTop::South),
                     };
                     view.objects = vec![WorldObject {
                         footprint,
