@@ -10,9 +10,9 @@ use tilewright_render_testkit::{
     offscreen_target, particles_scene, relief_provider, relief_scene, texture_envelope,
 };
 use tilewright_scene::{
-    Layer, Particle, ParticleRun, ParticleShape, ParticleTexture, Quad, QuadCover, QuadRelief,
-    ResourceId, Sampling, SceneBundle, SceneLimits, SceneTables, SemanticId, Sprite, TextureRect,
-    Viewport,
+    Glow, Layer, Particle, ParticleRun, ParticleShape, ParticleTexture, Quad, QuadCover,
+    QuadRelief, ResourceId, Sampling, SceneBundle, SceneLimits, SceneTables, SemanticId, Sprite,
+    TextureRect, Viewport,
 };
 
 /// The blocks once the small one is outgrown.
@@ -892,6 +892,49 @@ fn particles_show_their_own_art() {
     let next = draw(&mut card, &scene, &resources);
     assert_eq!(alone(&card.pictures.art), 2);
     assert!(next == first, "another picture");
+}
+
+/// A picture with one texel glows in as many pixels as the shader reads for each.
+#[test]
+fn every_read_of_a_glow_shows() {
+    let Some(mut card) = card(192, 128) else {
+        return;
+    };
+    let mut texels = vec![[0; 4]; 64 * 64];
+    texels[32 * 64 + 32] = [255; 4];
+    let (bytes, digest) = texture_envelope(64, 64, &texels);
+    let (mut sprites, resources) = sprites(&[[64, 64]], 1);
+    let id = ResourceId(900);
+    resources.insert(id, 1, bytes).unwrap();
+    // A pixel for each texel, all inside the view.
+    sprites[0] = Sprite {
+        resource_id: id,
+        resource_digest: digest,
+        frame: None,
+        x: 40.0,
+        y: 30.0,
+        width: 64.0,
+        height: 64.0,
+        ..sprites[0]
+    };
+    let scene = scene_of(sprites);
+    let quad = Quad {
+        pickable: false,
+        glow: Some(Glow {
+            color: [1.0; 4],
+            // 20 texels, and 10 for the half ones.
+            radius_uv: [20.0 / 64.0; 2],
+        }),
+        ..scene.quads()[0]
+    };
+    let limits = SceneLimits::default();
+    let clear = [0.0, 0.0, 0.0, 1.0];
+    let scene = SceneBundle::from_quads(1, 0, scene.viewport(), clear, [quad], limits).unwrap();
+    let shown = draw(&mut card, &scene, &resources);
+    let (pixels, _) = shown.as_chunks::<4>();
+    let lit = pixels.iter().filter(|pixel| pixel[0] > 0).count();
+    assert_eq!(lit, 33);
+    assert_right(&shown, &scene, &resources);
 }
 
 /// If the card has no memory for a block, pictures have textures of their own, and
