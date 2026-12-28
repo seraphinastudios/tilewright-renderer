@@ -689,6 +689,30 @@ fn what_is_at_one_place_in_a_mesh_without_bones_may_move_apart() {
 }
 
 #[test]
+fn a_tip_may_be_rounded_in_another_way() {
+    // Tips that lie on the opposite side at rest, and hang down later.
+    let file = |rounded: f64| {
+        let mut made = Made::bare();
+        let mut ways = Vec::new();
+        for tip in 0..4 {
+            made.triangles
+                .push([0, 1, 2].map(|corner| tip * 3 + corner));
+            for (share, up, down) in [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.5, rounded, -0.1)] {
+                let place = [(number(tip) + share) * 0.03, 1.0 + up, 0.0];
+                made.places.push(place);
+                ways.push([0.0, down, 0.0]);
+            }
+        }
+        made.facings = vec![[0.0, 1.0, 0.0]; 12];
+        made.bones = vec![0; 12];
+        Figure::of_glb(&without_bones(&made, &ways).bytes(), None).expect("a figure")
+    };
+    let lines = compare(&rig(), &file(0.000_000_2), Some(&file(0.0)), &[]).expect("a report");
+    let refused = lines.iter().find(|line| line.outcome == Outcome::Refused);
+    assert!(refused.is_none(), "{:?}", refused.map(Line::text));
+}
+
+#[test]
 fn the_order_of_triangles_in_the_original_changes_nothing() {
     // Two layers at the same places, on bones that are far apart. The figure is on both.
     let tube = |bones: &[usize]| {
@@ -716,6 +740,244 @@ fn the_order_of_triangles_in_the_original_changes_nothing() {
     }
     texts.dedup();
     assert_eq!(texts.len(), 1, "{texts:#?}");
+}
+
+#[test]
+fn a_file_with_two_layers_at_one_place_is_like_itself() {
+    // One hangs on far bones in turn, the other as a whole on one of them.
+    for whole in [0, WRIST] {
+        let mut made = Made::bare();
+        for bone in [0, whole] {
+            made.tube(bone, [0.0, 0.76, 0.0], [0.0, 0.98, 0.0], 0.14);
+        }
+        let layer = made.places.len() / 2;
+        for (place, bone) in made.places.iter().zip(&mut made.bones).take(layer) {
+            *bone = if (0.82..0.92).contains(&place[1]) {
+                WRIST
+            } else {
+                0
+            };
+        }
+        let faults = faults(&made, Some(&made), &[]);
+        let refused = faults.iter().find(|line| line.contains("refused"));
+        assert!(refused.is_none(), "{whole} {refused:?}");
+    }
+}
+
+#[test]
+fn two_pieces_that_touch_in_the_original_may_not_grow_together() {
+    // The lower half on one bone, the upper on another. Where they meet, the figure has one
+    // row of points, on either of the two.
+    let (low, middle, high) = ([0.0, 0.7, 0.0], [0.0, 0.85, 0.0], [0.0, 1.0, 0.0]);
+    for bones in [[0, WRIST], [WRIST, 0]] {
+        let mut original = Made::bare();
+        // Twice, side by side, so that enough edges go across.
+        let mut figures = [Made::bare(), Made::bare()];
+        for aside in [0.0, 0.5] {
+            let at = |[x, y, z]: Point| [x + aside, y, z];
+            original.tube(bones[0], at(low), at(middle), 0.14);
+            original.tube(bones[1], at(middle), at(high), 0.14);
+            for (seam, figure) in figures.iter_mut().enumerate() {
+                figure.rows = 12;
+                let first = figure.places.len();
+                figure.tube(0, at(low), at(high), 0.14);
+                for (index, bone) in figure.bones[first..].iter_mut().enumerate() {
+                    *bone = match (index / 12).cmp(&6) {
+                        std::cmp::Ordering::Less => bones[0],
+                        std::cmp::Ordering::Equal => bones[seam],
+                        std::cmp::Ordering::Greater => bones[1],
+                    };
+                }
+            }
+        }
+        for figure in &figures {
+            let faults = faults(figure, Some(&original), &[]);
+            let ties = faults.iter().filter(|line| line.contains("check=ties"));
+            assert_eq!(ties.count(), 1, "{bones:?} {faults:#?}");
+        }
+    }
+}
+
+#[test]
+fn of_two_places_that_are_as_near_the_same_one_counts() {
+    // Two layers at one place, in either order. They hang on one bone each, or both go from one
+    // to the other and half way hang a little more on one of them.
+    let one_each = [([0.0, 1.0], [0; 3]), ([0.0, 1.0], [WRIST; 3])];
+    let half_way = [([0.0, 0.994], [0, WRIST, 0]), ([0.006, 1.0], [0, WRIST, 0])];
+    for (layers, places) in [(one_each, 2), (half_way, 1)] {
+        let mut made = Made::bare();
+        for (layer, ([from, to], bones)) in layers.into_iter().enumerate() {
+            let corners = [0, 1, 2].map(|corner| layer * 3 + corner);
+            made.triangles.push(corners);
+            made.places
+                .extend([[from, 1.0, 0.0], [to, 1.0, 0.0], [0.5, 1.0, 0.1]]);
+            made.bones.extend(bones);
+        }
+        made.facings = vec![[0.0, 1.0, 0.0]; 6];
+        let bone = |made: &Made| {
+            let figure = made.figure();
+            let near = Surface::new(figure.meshes.iter().enumerate())
+                .find([0.5, 1.0, 0.0], [0.0, 1.0, 0.0]);
+            let near = near.expect("a place");
+            assert_eq!(near.held().count(), places);
+            near.bone()
+        };
+        let first = bone(&made);
+        made.triangles.reverse();
+        assert_eq!(bone(&made), first, "{places}");
+    }
+}
+
+#[test]
+fn a_point_between_two_bones_belongs_to_both() {
+    // The figure has a point in the middle of each edge of the original.
+    let tube = |rows| {
+        let mut made = Made::bare();
+        made.rows = rows;
+        made.tube(0, [0.0, 0.76, 0.0], [0.0, 0.98, 0.0], 0.14);
+        made
+    };
+    let (mut original, mut figure) = (tube(30), tube(60));
+    for (index, bone) in original.bones.iter_mut().enumerate() {
+        *bone = if (index / 12) % 2 == 0 { 0 } else { WRIST };
+    }
+    for (index, bone) in figure.bones.iter_mut().enumerate() {
+        *bone = if (index / 12) % 4 < 2 { 0 } else { WRIST };
+    }
+    let mut texts = Vec::new();
+    for turned in 0..6 {
+        original.triangles.rotate_left(turned * 7);
+        let (figure, original) = (figure.figure(), original.figure());
+        let lines = compare(&rig(), &figure, Some(&original), &[]).expect("a report");
+        let ties = lines
+            .iter()
+            .map(Line::text)
+            .filter(|text| text.contains("check=ties"));
+        texts.push(ties.collect::<Vec<_>>());
+    }
+    texts.dedup();
+    assert_eq!(texts.len(), 1, "{texts:#?}");
+    assert!(
+        texts[0].iter().all(|text| text.ends_with("result=ok")),
+        "{texts:#?}"
+    );
+}
+
+/// Two tubes side by side, so that enough edges go across, with a bone for each row.
+fn rows_on(rows: usize, bone: impl Fn(usize) -> usize) -> Made {
+    let mut made = Made::bare();
+    made.rows = rows;
+    for aside in [0.0, 0.5] {
+        made.tube(0, [aside, 0.7, 0.0], [aside, 1.0, 0.0], 0.14);
+    }
+    let points = made.bones.len() / 2;
+    for (index, held) in made.bones.iter_mut().enumerate() {
+        *held = bone(index % points / 12);
+    }
+    made
+}
+
+#[test]
+fn a_small_share_of_a_bone_is_not_enough_to_go_across() {
+    // The original changes from one bone to the other over the whole length.
+    let original = rows_on(1, |row| [0, WRIST][row]);
+    let figure = |first| rows_on(10, move |row| if row < first { 0 } else { WRIST });
+    let ties = |figure: &Made, original: &Made| {
+        let faults = faults(figure, Some(original), &[]);
+        faults.iter().any(|line| line.contains("check=ties"))
+    };
+    assert!(!ties(&figure(5), &original));
+    assert!(ties(&figure(3), &original));
+    // Its lower half does, and at the upper end of that another piece begins.
+    let mut original = Made::bare();
+    for aside in [0.0, 0.5] {
+        let [low, middle, high] = [0.7, 0.85, 1.0].map(|up| [aside, up, 0.0]);
+        original.rows = 1;
+        let first = original.bones.len();
+        original.tube(0, low, middle, 0.14);
+        original.bones[first..first + 12].fill(WRIST);
+        original.tube(WRIST, middle, high, 0.14);
+    }
+    for seam in [0, WRIST] {
+        let figure = rows_on(12, |row| match row {
+            4 | 5 => 0,
+            6 => seam,
+            _ => WRIST,
+        });
+        assert!(ties(&figure, &original), "{seam}");
+    }
+}
+
+#[test]
+fn a_figure_may_have_longer_edges() {
+    // The original goes from bone to bone, the figure from the first to the last at once.
+    let original = rows_on(6, |row| [0, 0, 1, 2, 4, 5, WRIST][row]);
+    let figure = rows_on(1, |row| [0, WRIST][row]);
+    let faults = faults(&figure, Some(&original), &[]);
+    let ties = faults.iter().find(|line| line.contains("check=ties"));
+    assert!(ties.is_none(), "{ties:?}");
+}
+
+#[test]
+fn the_middle_of_an_edge_belongs_to_the_mesh_of_its_name_first() {
+    let half = || rows_on(6, |row| if row < 3 { 0 } else { WRIST });
+    let figure = |others: &[(Made, &str)]| {
+        let mut file = half().file(true);
+        for (other, name) in others {
+            other.put_on_bones(&mut file, name);
+        }
+        Figure::of_glb(&file.bytes(), None).expect("a figure")
+    };
+    let sleeve = figure(&[(half(), "sleeve")]);
+    let whole = |bone| rows_on(6, move |_| bone);
+    // Only the skin at the same place goes across. Without another sleeve that is enough.
+    let layers = figure(&[(whole(0), "sleeve"), (whole(WRIST), "sleeve")]);
+    let lining = figure(&[(whole(0), "lining")]);
+    for (original, good) in [(layers, false), (lining, true)] {
+        let lines = compare(&rig(), &sleeve, Some(&original), &[]).expect("a report");
+        let mut lines = lines.iter().map(Line::text);
+        let torn = lines.any(|line| line.contains("check=ties mesh=sleeve edges=48 "));
+        assert_ne!(torn, good);
+    }
+}
+
+#[test]
+fn a_point_between_two_bones_finds_the_same_one_in_any_order_of_triangles() {
+    // A flat sheet, half on each of two bones, and the points in the middle between them.
+    let (columns, rows) = (8, 100);
+    let mut sheet = Made::bare();
+    for column in 0..=columns {
+        for row in 0..=rows {
+            let place = [(number(column) - 3.5) * 0.03, 1.0, number(row) * 0.03];
+            sheet.places.push(place);
+            sheet.facings.push([0.0, 1.0, 0.0]);
+            sheet.bones.push(if column < 4 { 0 } else { WRIST });
+            if column > 0 && row > 0 {
+                let at = |column, row| column * (rows + 1) + row;
+                let (one, other) = (at(column - 1, row - 1), at(column, row));
+                sheet.triangles.push([one, at(column - 1, row), other]);
+                sheet.triangles.push([one, other, at(column, row - 1)]);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    for _ in 0..6 {
+        let figure = sheet.figure();
+        let surface = Surface::new(figure.meshes.iter().enumerate());
+        let bones = (0..rows * 2).map(|half| {
+            let place = [0.0, 1.0, number(half) * 0.015];
+            let near = surface.find(place, [0.0, 1.0, 0.0]);
+            near.and_then(|near| near.bone())
+        });
+        all.push(bones.collect::<Vec<_>>());
+        // As with cards: one of each half after the other.
+        let (one, other) = sheet.triangles.split_at(sheet.triangles.len() / 2);
+        sheet.triangles = (one.iter().zip(other))
+            .flat_map(|(one, other)| [*one, *other])
+            .collect();
+    }
+    all.dedup();
+    assert_eq!(all.len(), 1);
 }
 
 #[test]

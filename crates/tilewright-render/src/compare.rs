@@ -16,6 +16,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
 };
@@ -37,6 +38,9 @@ const SOONER: f64 = 0.05;
 /// So many edges of a mesh may have ends on bones that are farther apart, besides those
 /// that the original has too.
 const FEW_EDGES: usize = 24;
+/// An edge goes from one bone to another if both hold more than this of its middle. Whichever of
+/// at most four bones holds most of an end has at least a quarter of it, so an eighth of the middle.
+const REACHES: f64 = 0.1;
 /// Somebody sees it from so many metres on: how much deeper than the original a limb may
 /// be in the body, or a point in the ground.
 const SEEN: f64 = 0.025;
@@ -373,14 +377,19 @@ fn too_far(movement: &str) -> String {
     format!("clip \"{movement}\" moves a bone to a place that is too far away or no number")
 }
 
+/// The meshes of a figure with this name.
+fn named<'a>(figure: &'a Figure, name: &str) -> Surface<'a> {
+    let all = figure.meshes.iter().enumerate();
+    Surface::new(all.filter(|(_, mesh)| mesh.name == name))
+}
+
 /// Finds the place on the original that each point belongs to.
 fn matches(figure: &Figure, original: &Figure) -> Result<Vec<Option<Near>>> {
     let all = Surface::new(original.meshes.iter().enumerate());
     let mut found = Vec::new();
     for mesh in &figure.meshes {
         // Where a neck goes into a collar, two meshes have points at the same place.
-        let others = original.meshes.iter().enumerate();
-        let own = Surface::new(others.filter(|(_, other)| other.name == mesh.name));
+        let own = named(original, &mesh.name);
         for point in 0..mesh.places.len() {
             let (place, facing) = mesh.at_rest(point);
             let near = own.find(place, facing);
@@ -518,6 +527,7 @@ fn ties(
 ) {
     let mut first = 0;
     let (mut all, mut few) = (0, 0);
+    let everything = OnceCell::new();
     for mesh in &figure.meshes {
         let start = first;
         first += mesh.places.len();
@@ -533,15 +543,44 @@ fn ties(
             let two = (a?, b?);
             (rig.steps(two.0, two.1)? >= APART).then_some((two.0.min(two.1), two.0.max(two.1)))
         };
+        let own = OnceCell::new();
+        let in_original = |a: usize, b: usize| {
+            let Some(original) = original else {
+                return false;
+            };
+            let far = |a: usize, b: usize| {
+                far(original.bones.of_figure[a], original.bones.of_figure[b]).is_some()
+            };
+            let bones = |point: usize| matches[start + point].iter().flat_map(Near::bones);
+            let ways = bones(a).flat_map(|a| bones(b).map(move |b| far(a, b)));
+            let ways: BTreeSet<_> = ways.collect();
+            if ways.len() < 2 {
+                return ways.contains(&true);
+            }
+            // An end is on layers that hang on different bones, or between two bones. Then the
+            // middle of the edge tells whether one layer of the original goes across too.
+            let own = own.get_or_init(|| named(original.figure, &mesh.name));
+            let ((one, facing), (other, other_facing)) = (mesh.at_rest(a), mesh.at_rest(b));
+            let half = |one: Point, other: Point| {
+                std::array::from_fn(|axis| f64::midpoint(one[axis], other[axis]))
+            };
+            let (place, facing) = (half(one, other), half(facing, other_facing));
+            let near = own.find(place, facing).or_else(|| {
+                let meshes = original.figure.meshes.iter().enumerate();
+                let all = everything.get_or_init(|| Surface::new(meshes));
+                all.find(place, facing)
+            });
+            near.iter().flat_map(Near::held).any(|held| {
+                let held = || held.iter().filter(|(_, share)| *share > REACHES);
+                held().any(|(a, _)| held().any(|(b, _)| far(*a, *b)))
+            })
+        };
         let mut pairs = BTreeMap::new();
         for (a, b) in &edges {
-            let ends = [start + a, start + b];
-            let Some(pair) = far(holders[ends[0]], holders[ends[1]]) else {
+            let Some(pair) = far(holders[start + a], holders[start + b]) else {
                 continue;
             };
-            let there =
-                |point: usize| original?.bones.of_figure[matches[point].as_ref()?.bone()?];
-            if far(there(ends[0]), there(ends[1])).is_none() {
+            if !in_original(*a, *b) {
                 *pairs.entry(pair).or_insert(0_usize) += 1;
             }
         }

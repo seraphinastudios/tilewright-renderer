@@ -51,6 +51,14 @@ How each works:
   The inner side of cloth is left out. The line at the end says how many points could be
   compared. A mesh with more than 24 others is reported with the bones that hold them: they
   are the inner side of cloth, too far from the original, or inside out.
+- **`ties`.** An edge counts if the bones that hold most of its two ends are three or more
+  steps apart. The tool finds where both ends belong on the original. If the bones that hold most
+  there are as far apart, the original has it so. Where layers lie at one place, or a point is
+  between two bones, an end has several such bones. Then the middle of the edge decides: in one
+  layer there, two bones so far apart have to hold more than a tenth each.
+- **Pieces that only touch in the original** may have grown together in the figure. `ties` does
+  not find that if each piece already hangs on the far bone of the other by more than a tenth, or
+  if the figure has no points where the two touch.
 - **`inside`.** At rest the tool measures how thick the body is around each bone. In a
   pose it looks how far the points of a limb are below that surface. The fourth deepest
   place counts, so that a single one does not. Left out are the first half of a limb's first

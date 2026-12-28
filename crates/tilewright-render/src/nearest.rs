@@ -18,7 +18,12 @@ const FACING: f64 = 0.01;
 const INNER: f64 = 0.002;
 /// Places that are so near to each other are as good as one.
 const TOUCHING: f64 = 0.000_5;
-/// Of more places than this only the best count.
+/// A point that is so near to a corner is on it, in metres. Programs round in different ways.
+const ROUNDED: f64 = 0.000_001;
+/// Shares of a bone that differ by less are the same.
+const ALIKE: f64 = 0.01;
+/// Of more places than this only the best count. If more are equally good, the order of the
+/// triangles decides which of them stay.
 const MOST_PLACES: usize = 16;
 /// Most triangles that all searches together look at. A test would take long to get there.
 const MOST_LOOKS: u32 = if cfg!(test) { 1 << 21 } else { 1 << 30 };
@@ -106,6 +111,14 @@ impl Near {
         self.ties.iter().map(off).fold(f64::INFINITY, f64::min)
     }
 
+    /// For each place that bones hold, which ones hold it and how much each of them.
+    pub fn held(&self) -> impl Iterator<Item = &[(usize, f64)]> {
+        self.ties.iter().filter_map(|tie| match tie {
+            Tie::Bones(held) => Some(held.as_slice()),
+            Tie::Shape { .. } => None,
+        })
+    }
+
     /// The bone that holds most of the nearest place, if bones hold it.
     pub fn bone(&self) -> Option<usize> {
         let Some(Tie::Bones(held)) = self.ties.first() else {
@@ -113,6 +126,15 @@ impl Near {
         };
         let most = (held.iter()).max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
         most.map(|(bone, _)| *bone)
+    }
+
+    /// The bones that hold most of each place. If two hold as much, both of them.
+    pub fn bones(&self) -> impl Iterator<Item = usize> {
+        self.held().flat_map(|held| {
+            let most = held.iter().map(|(_, share)| *share).fold(0.0, f64::max);
+            let most = held.iter().filter(move |(_, share)| *share > most - ALIKE);
+            most.map(|(bone, _)| *bone)
+        })
     }
 }
 
@@ -177,7 +199,7 @@ fn alike(one: &Tie, other: &Tie) -> bool {
             .find(|(other, _)| *other == bone)
             .map_or(0.0, |(_, share)| *share)
     };
-    let close = |(bone, _): &(usize, f64)| (much(a, *bone) - much(b, *bone)).abs() < 0.01;
+    let close = |(bone, _): &(usize, f64)| (much(a, *bone) - much(b, *bone)).abs() < ALIKE;
     shape == other_shape && a.iter().all(close) && b.iter().all(close)
 }
 
@@ -189,13 +211,13 @@ fn better((good, one): &(f64, Tie), (other_good, other): &(f64, Tie)) -> Orderin
 }
 
 /// The places of a triangle that are nearest to a point, as how much each corner counts. A
-/// corner that is exactly there counts alone, and a folded triangle may have several there.
+/// corner that is there counts alone, and a folded triangle may have several there.
 fn nearest(corners: [Point; 3], point: Point) -> [Option<Point>; 3] {
     let there = [0, 1, 2].map(|at| {
         let way = less(corners[at], point);
         let mut alone = [0.0; 3];
         alone[at] = 1.0;
-        (dot(way, way) <= 0.0).then_some(alone)
+        (dot(way, way) <= ROUNDED * ROUNDED).then_some(alone)
     });
     if there.iter().any(Option::is_some) {
         return there;
@@ -402,10 +424,11 @@ impl<'a> Surface<'a> {
         let limit = (least.sqrt() + TOUCHING).powi(2);
         let mut places: Vec<(f64, Tie)> = Vec::new();
         self.search(point, same_side, limit, |(good, _, face, shares)| {
-            let tie = tie(face, shares, point);
-            match places.iter_mut().find(|(_, other)| alike(other, &tie)) {
-                Some((known, _)) => *known = known.min(good),
-                None => places.push((good, tie)),
+            let new = (good, tie(face, shares, point));
+            match places.iter_mut().find(|(_, tie)| alike(tie, &new.1)) {
+                Some(known) if better(&new, known).is_lt() => *known = new,
+                Some(_) => {}
+                None => places.push(new),
             }
             places.sort_by(better);
             places.truncate(MOST_PLACES);
