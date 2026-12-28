@@ -783,6 +783,44 @@ fn neighbours_show_their_own_art_and_map() {
     assert!(next == first, "another picture");
 }
 
+/// Particles whose art is in another texture than that of the quads around them.
+#[test]
+fn particles_show_their_own_art() {
+    let scene = particles_scene(192, 128).unwrap();
+    let Some(mut card) = card(192, 128) else {
+        return;
+    };
+    let resources = atlas_provider().unwrap();
+    let same = draw(&mut card, &scene, &resources);
+    let mut runs = scene.particle_runs().to_vec();
+    let texture = runs.iter_mut().find_map(|run| run.texture.as_mut());
+    let texture = texture.unwrap();
+    let name = (
+        texture.resource_id,
+        texture.resource_revision,
+        texture.resource_digest,
+    );
+    let image = &card.textures[&name].image;
+    let (texels, _) = image.pixels().as_chunks();
+    let texels: Vec<_> = texels.iter().rev().copied().collect();
+    let (bytes, digest) = texture_envelope(image.width(), image.height(), &texels);
+    texture.resource_id = ResourceId(900);
+    texture.resource_digest = digest;
+    resources
+        .insert(texture.resource_id, texture.resource_revision, bytes)
+        .unwrap();
+    let particles = scene.particles().to_vec();
+    let scene = scene.with_particles(particles, runs, SceneLimits::default());
+    let scene = scene.unwrap();
+    let first = draw(&mut card, &scene, &resources);
+    assert!(first != same);
+    outgrow(&mut card);
+    only(&mut card.pictures.art.shelves, None);
+    let next = draw(&mut card, &scene, &resources);
+    assert_eq!(alone(&card.pictures.art), 2);
+    assert!(next == first, "another picture");
+}
+
 /// If the card has no memory for a block, pictures have textures of their own, and
 /// blocks that are there stay.
 #[test]
