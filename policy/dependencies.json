@@ -13,6 +13,7 @@
   "allowed_registry_sources": ["registry+https://github.com/rust-lang/crates.io-index"],
   "direct_dependencies": [
     {"name":"bytemuck","purpose":"checked vertex byte views"},
+    {"name":"image-webp","purpose":"CLI world-view texture input, WebP without loss; never in the browser bundles"},
     {"name":"js-sys","purpose":"browser timers and promises for the wasm32 renderer"},
     {"name":"naga","purpose":"offline WGSL validation"},
     {"name":"png","purpose":"CLI world-view texture input and frame output"},

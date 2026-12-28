@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Decodes the sheets of figures to the exact numbers their PNG files hold. A
+ * Decodes the sheets of figures to the exact numbers their files hold. A
  * browser's own decoder corrects colours, and a canvas loses the colour of clear
  * and faint texels.
  */
 
 import { TilewrightError } from './errors.js';
 import { checkTextureSize } from './limits.js';
+import { inLine } from './turns.js';
+import { decodeWebp, isWebp } from './webp.js';
 
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 /** How many bytes a pixel of 8 bits a channel takes, by the PNG's colour type. */
@@ -185,18 +187,24 @@ function tableOf(depth: number, palette?: Uint8Array, clear?: Uint8Array): Uint8
 }
 
 /**
- * Decodes a sheet, a PNG, to the exact numbers it holds, for `uploadTexture`:
- * the same in every browser, with nothing lost where it is clear or faint. A
- * colour profile or gamma value in the file is ignored.
+ * Decodes a sheet, a PNG or a WebP saved without loss, to the exact numbers it
+ * holds, for `uploadTexture`: the same in every browser, with nothing lost where
+ * it is clear or faint. A colour profile or gamma value in the file is ignored.
+ * The first bytes tell the two apart, whatever the file is called.
  *
- * Fails with `invalid-figure` for a file that is no PNG, is cut off or damaged,
- * is interlaced or has 16 bits a channel, and with `limit-exceeded` for one too
- * large for a texture, before room is made for it.
+ * Fails with `invalid-figure` for any other file, one that is cut off or damaged,
+ * a PNG that is interlaced or has 16 bits a channel, and a WebP that has loss or is
+ * animated, and with `limit-exceeded` for one too large for a texture, before room
+ * is made for it. A WebP has no checksum, so damage can also change its pixels.
  */
-export async function decodeSheet(png: ArrayBuffer | Uint8Array): Promise<SheetPixels> {
-  const bytes = png instanceof Uint8Array ? png : new Uint8Array(png);
+export async function decodeSheet(sheet: ArrayBuffer | Uint8Array): Promise<SheetPixels> {
+  const bytes = sheet instanceof Uint8Array ? sheet : new Uint8Array(sheet);
+  return isWebp(bytes) ? inLine(() => decodeWebp(bytes)) : decodePng(bytes);
+}
+
+async function decodePng(bytes: Uint8Array): Promise<SheetPixels> {
   if (!SIGNATURE.every((byte, index) => bytes[index] === byte)) {
-    throw new TilewrightError('invalid-figure', 'a sheet must be a PNG');
+    throw new TilewrightError('invalid-figure', 'a sheet must be a PNG or a WebP');
   }
   const chunks = chunksOf(bytes);
   const [head, palette, clear] = ['IHDR', 'PLTE', 'tRNS'].map((type) => chunks.get(type)?.[0]);

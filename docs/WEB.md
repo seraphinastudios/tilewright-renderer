@@ -275,10 +275,10 @@ ordinary texture that quads and world objects draw like any other.
 [Figures](FIGURES.md) describes the sheets, which layer shows, and the dyes.
 
 ```ts
-// Colour and guide sheets alike: decodeSheet takes the bytes of a PNG.
+// Colour and guide sheets alike: decodeSheet takes the bytes of a PNG or WebP.
 const sheet = async (id, address) => {
-  const png = await (await fetch(address)).arrayBuffer();
-  return renderer.uploadTexture({ id, ...(await decodeSheet(png)) });
+  const file = await (await fetch(address)).arrayBuffer();
+  return renderer.uploadTexture({ id, ...(await decodeSheet(file)) });
 };
 const cape = await sheet(10, 'cape.png');
 const capeGuide = await sheet(11, 'cape.guide.png');
@@ -309,7 +309,7 @@ const walk = renderer.composeTexture({
 const frames = SpriteSheet.covering(walk, 56, 64);
 ```
 
-- Read colour and guide sheets with `decodeSheet`. It decodes the PNG itself, so
+- Read colour and guide sheets with `decodeSheet`. It decodes the file itself, so
   every browser gets exactly the numbers in the file. The ways around it do not:
   `uploadImage` reads an image through a canvas, which loses colour where a soft
   edge is faint, and WebKit applies a colour profile or gamma value even with
@@ -318,6 +318,14 @@ const frames = SpriteSheet.covering(walk, 56, 64);
 - `decodeSheet` takes PNG files with 8 bits a channel, or a palette or grey of 1
   to 8 bits, not interlaced. It refuses any other, and a cut off or damaged one,
   with `invalid-figure`, and one too large for a texture with `limit-exceeded`.
+- It also takes WebP files [saved without loss](FIGURES.md#saving-sheets), told
+  apart by their first bytes. One with loss or an animation, or one that is cut
+  off or damaged, is refused with `invalid-figure`, and one that is too large or
+  needs too much memory for its codes with `limit-exceeded`. A WebP has no
+  checksum, so some damage only changes pixels: compare the SHA-256 of files you
+  fetch.
+- WebP files are decoded one after another in pieces of about 4 ms, so a page keeps
+  its frames while a hundred sheets arrive.
 - `outline` is one colour or a shade: the line then takes the mean colour of what
   it touches times `shade` / 256, from 1 to 255. 165 gives a faint line. Without
   `outline` there is none.
@@ -424,7 +432,7 @@ renderer.submitWorld(world, { clockMillis });
   fit, it is tried again like any that fails.
 - **Sheets** stay in the texture store, where they and the pictures share its
   256 MiB. Those not loaded by `loadSheets` load when first needed. All must be
-  PNG files, which `decodeSheet` reads, so soft edges keep their colour. A sheet
+  files that `decodeSheet` reads, so soft edges keep their colour. A sheet
   that fails is tried again after five seconds if it is still needed. Until then
   the figure is drawn without the shape whose sheet it is; only the body's own
   sheet keeps a figure away.

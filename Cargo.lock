@@ -101,6 +101,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "byteorder-lite"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
+
+[[package]]
 name = "cc"
 version = "1.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -572,6 +578,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae293c039020f9ec10710af98d29ce6aa2051486638b49c9a6409f3b4a9e98ad"
 
 [[package]]
+name = "image-webp"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+dependencies = [
+ "byteorder-lite",
+ "quick-error",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1031,6 +1047,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
+name = "quick-error"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1461,8 +1483,9 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render"
-version = "0.57.0"
+version = "0.61.0"
 dependencies = [
+ "image-webp",
  "png",
  "rustix",
  "serde_core",
@@ -1480,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-api"
-version = "0.57.0"
+version = "0.61.0"
 dependencies = [
  "tilewright-render-resources",
  "tilewright-scene",
@@ -1488,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-resources"
-version = "0.57.0"
+version = "0.61.0"
 dependencies = [
  "sha2",
  "tilewright-scene",
@@ -1496,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-sdl3"
-version = "0.57.0"
+version = "0.61.0"
 dependencies = [
  "sdl3",
  "tilewright-render-api",
@@ -1506,7 +1529,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-testkit"
-version = "0.57.0"
+version = "0.61.0"
 dependencies = [
  "sha2",
  "tilewright-render-api",
@@ -1518,7 +1541,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-ui"
-version = "0.57.0"
+version = "0.61.0"
 dependencies = [
  "parley",
  "sha2",
@@ -1529,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-web"
-version = "0.57.0"
+version = "0.61.0"
 dependencies = [
  "js-sys",
  "sha2",
@@ -1546,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-wgpu"
-version = "0.57.0"
+version = "0.61.0"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -1564,14 +1587,14 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-world"
-version = "0.57.0"
+version = "0.61.0"
 dependencies = [
  "tilewright-scene",
 ]
 
 [[package]]
 name = "tilewright-scene"
-version = "0.57.0"
+version = "0.61.0"
 
 [[package]]
 name = "tinystr"

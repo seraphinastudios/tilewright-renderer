@@ -13,6 +13,13 @@ adapted form of the public `sdl3` 0.18.4
 example are MIT licensed. The destination narrows it to a private synchronous
 bridge, adds explicit safety invariants, and exposes no wgpu handle.
 
+## WebP textures
+
+The command-line tool `tilewright-render` decodes WebP textures with the unmodified
+crates.io packages `image-webp` (`MIT OR Apache-2.0`), `quick-error`
+(`MIT/Apache-2.0`) and `byteorder-lite` (`Unlicense OR MIT`), all used under MIT. They
+are not part of the browser bundles.
+
 ## Unicode text layout
 
 `tilewright-render-ui` shapes, lays out and rasterizes Unicode text with the

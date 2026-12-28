@@ -11,6 +11,9 @@ mod model;
 #[cfg(test)]
 mod model_tests;
 mod view_file;
+mod webp;
+#[cfg(test)]
+mod webp_tests;
 
 use std::{env, io::Write, path::Path, process::ExitCode};
 use tilewright_render_api::{
@@ -749,6 +752,31 @@ mod tests {
         assert_eq!(pixel(1, 1), [200, 40, 40, 255]);
         assert_eq!(pixel(6, 6), [0, 0, 255, 255]);
         assert!(render_world(&view, &output, true).is_err());
+    }
+
+    #[test]
+    fn a_webp_shows_what_the_same_png_does() {
+        let directory = tempfile::tempdir().unwrap();
+        let view = write_view(directory.path(), None);
+        let drawn = |output: &str| {
+            let output = directory.path().join(output);
+            render_world(&view, &output, true).unwrap();
+            fs::read(output).unwrap()
+        };
+        let png = drawn("png.png");
+        let mut webp = Vec::new();
+        let pixels: Vec<u8> = (0..16).flat_map(|_| [200, 40, 40, 255]).collect();
+        image_webp::WebPEncoder::new(&mut webp)
+            .encode(&pixels, 4, 4, image_webp::ColorType::Rgba8)
+            .unwrap();
+        // The first bytes tell what it is, not its name.
+        for name in ["square.webp", "other.png"] {
+            fs::write(directory.path().join(name), &webp).unwrap();
+            let sha = view_file::hex(&Sha256::digest(&webp));
+            let entry = format!("[{{\"id\": 7, \"path\": \"{name}\", \"sha256\": \"{sha}\"}}]");
+            set_textures(&view, &entry);
+            assert!(drawn(&format!("{name}.out")) == png, "{name}");
+        }
     }
 
     #[test]
