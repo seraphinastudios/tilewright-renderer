@@ -151,7 +151,8 @@ impl WgpuRenderer {
         format: wgpu::TextureFormat,
         writes: wgpu::ColorWrites,
     ) -> (Option<SmoothDraws>, u64) {
-        if !self.smooth.on {
+        // A solid world has one sample a pixel, and no quads that need more.
+        if !self.smooth.on || scene.solid().is_some() {
             return (None, 0);
         }
         let finish = has_finish(scene);
@@ -205,7 +206,7 @@ fn create_target(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{can_smooth, target_extent};
     use crate::WgpuRenderer;
     use crate::tests::open_renderer;
@@ -395,7 +396,7 @@ mod tests {
     }
 
     /// Presents a scene into a texture of `format` and reads it back.
-    fn present(
+    pub(crate) fn present(
         renderer: &mut WgpuRenderer,
         scene: &SceneBundle,
         from: &Resources,

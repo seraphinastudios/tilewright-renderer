@@ -34,6 +34,8 @@ mod sheet_frames;
 mod smooth;
 mod solid;
 mod solid_cases;
+mod solid_compare;
+mod solid_street;
 mod solid_world;
 mod storey_cut;
 mod surfaces;
@@ -69,6 +71,8 @@ pub use relief::{
 };
 pub use smooth::smooth_world_scene;
 pub use solid_cases::{FIRST_OBJECT, FIRST_PERSON, GROUND, SolidCase, SolidCases, draw_case};
+pub use solid_compare::SolidDifference;
+pub use solid_street::{SolidStreet, seen_from, solid_scene};
 pub use solid_world::{
     ISOMETRIC_SCALE, ISOMETRIC_TURN, isometric_camera, solid_probe_digest, solid_world,
     solid_world_provider, solid_world_scene,

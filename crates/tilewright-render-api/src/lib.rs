@@ -86,6 +86,9 @@ pub struct RecoveryMetrics {
     pub target_allocation_bytes: u64,
     pub readback_bytes: u64,
     pub frame_cpu_micros: u64,
+    /// Poses of models in a solid world that the frame was the first to need, or to
+    /// need again after a long time. Each is worked out on the processor.
+    pub poses_made: u64,
 }
 
 /// What a solid scene shows at each pixel. The interface leaves it as it is.

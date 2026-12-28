@@ -434,6 +434,12 @@ impl CoverPasses {
         }
     }
 
+    /// Whether it holds the land of a scene.
+    #[cfg(test)]
+    pub const fn has_land(&self) -> bool {
+        self.land.is_some()
+    }
+
     /// Bytes written since this was last asked, such as the pattern's.
     pub fn take_uploaded(&mut self) -> u64 {
         std::mem::take(&mut self.uploaded)

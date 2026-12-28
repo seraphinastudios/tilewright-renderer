@@ -48,7 +48,14 @@ export {
   type FigureLibraryState,
   type FigureStrip,
 } from './figure-library.js';
-export type { FigurePoint, LookInput, LookPartInput } from './figure-file.js';
+export {
+  type AgeGroup,
+  checkFigureFile,
+  type FigureBodyInfo,
+  type FigurePoint,
+  type LookInput,
+  type LookPartInput,
+} from './figure-file.js';
 export {
   type World,
   type AmbientInput,

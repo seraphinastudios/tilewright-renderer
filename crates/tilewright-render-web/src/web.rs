@@ -81,6 +81,8 @@ pub fn set_trap_handler(handler: js_sys::Function) {
 
 #[cfg(feature = "test-hooks")]
 mod cover_test;
+#[cfg(feature = "test-hooks")]
+mod solid_test;
 
 /// Test hooks, built only with the `test-hooks` feature: the browser tests
 /// make the module panic at a chosen point to check trap handling, and compare

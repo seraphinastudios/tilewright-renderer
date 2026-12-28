@@ -29,6 +29,7 @@ const MAXIMUM_FILES = 4_096;
 const MAXIMUM_POINTS = 64;
 const MAXIMUM_MILLIS = 60_000;
 const MODES = ['loop', 'ping-pong', 'once'] as const;
+const AGE_GROUPS = ['child', 'teen', 'adult'] as const;
 const MATERIALS = ['cloth', 'leather', 'metal'] as const;
 
 type Material = NonNullable<DyeInput['material']>;
@@ -59,9 +60,20 @@ export interface FigureArea {
   readonly level?: number;
 }
 
+/** A body is of one; shapes and actions are for one or more. */
+export type AgeGroup = (typeof AGE_GROUPS)[number];
+
+/** What a page and a game's checks may want to know of a body. */
+export interface FigureBodyInfo {
+  readonly ageGroup: AgeGroup;
+  /** Whether a player may choose it; never for a child or a teen. */
+  readonly playable: boolean;
+}
+
 export interface FigureAction {
   readonly millis: readonly number[];
   readonly mode: (typeof MODES)[number];
+  readonly ageGroups: readonly AgeGroup[];
 }
 
 export interface PlacedPart extends FigurePartInput {
@@ -92,7 +104,7 @@ export interface FigurePlace {
   readonly plain?: string;
 }
 
-export interface FigureBody {
+export interface FigureBody extends FigureBodyInfo {
   readonly build: string;
   readonly areas: readonly FigureArea[];
   /** Shapes it has on without being told, such as bare legs. */
@@ -103,6 +115,7 @@ export interface FigureBody {
 export interface FigureShape {
   /** The index of its place. */
   readonly place: number;
+  readonly ageGroups: readonly AgeGroup[];
   readonly areas: readonly FigureArea[];
   /** Indices of other places where it replaces what is there. */
   readonly takes: readonly number[];
@@ -140,6 +153,8 @@ export interface FigureFile {
   readonly shapes: Map<string, FigureShape>;
   /** By the name of each shape that is in a part, read or not. */
   readonly parts: ReadonlyMap<string, FigurePartFile>;
+  /** The same by label, with those that have no shapes. */
+  readonly partFiles: ReadonlyMap<string, FigurePartFile>;
 }
 
 function refuse(path: string, detail: string): never {
@@ -219,6 +234,30 @@ function choice<T extends string>(value: unknown, path: string, choices: readonl
     refuse(path, `must be one of ${choices.join(', ')}`);
   }
   return value as T;
+}
+
+/** Whom a shape or an action is for: adults only, unless it says so. */
+function ageGroups(value: unknown = ['adult'], path: string): AgeGroup[] {
+  return list(value, path, 1, AGE_GROUPS.length).map((group) =>
+    choice(group, path, AGE_GROUPS),
+  );
+}
+
+/** Refuses art for an action that is not for the age group of its body or build. */
+function checkActions(
+  { frames, points }: FigureArt,
+  group: AgeGroup,
+  actions: ReadonlyMap<string, FigureAction>,
+  path: string,
+): void {
+  for (const [name, byAction] of [['frames', frames] as const, ...points]) {
+    for (const action of byAction.keys()) {
+      if (!actions.get(action)?.ageGroups.includes(group)) {
+        const at = byAction === frames ? name : `points.${name}`;
+        refuse(`${path}.${at}.${action}`, `is of an action that is not for the age group ${group}`);
+      }
+    }
+  }
 }
 
 function size(value: unknown, path: string): Point {
@@ -355,13 +394,14 @@ interface ShapesOwner {
   readonly sheets: readonly FigureSheet[];
   readonly first?: number;
   readonly placeAt: PlaceAt;
-  readonly builds: ReadonlySet<string>;
+  readonly actions: ReadonlyMap<string, FigureAction>;
+  readonly builds: ReadonlyMap<string, AgeGroup>;
   readonly art: ReadArt;
 }
 
 function readShapes(
   value: unknown,
-  { sheets, first = 0, placeAt, builds, art }: ShapesOwner,
+  { sheets, first = 0, placeAt, actions, builds, art }: ShapesOwner,
 ): Map<string, FigureShape> {
   const likeness = (value: unknown, path: string): Likeness | undefined => {
     if (typeof value !== 'object' || value === null || !('like' in value)) {
@@ -387,8 +427,11 @@ function readShapes(
     return { like: text(entry.like, `${path}.like`), path, sheets: other };
   };
   const shapes = table(value, 'shapes', MAXIMUM_LOOKS, (entry, path) => {
-    const shape = fields(entry, path, ['place', 'areas', 'takes', 'hides', 'instead', 'art']);
+    const shape = fields(entry, path, [
+      'place', 'age_groups', 'areas', 'takes', 'hides', 'instead', 'art',
+    ]);
     const place = placeAt(shape.place, `${path}.place`);
+    const groups = ageGroups(shape.age_groups, `${path}.age_groups`);
     const others = (value: unknown, at: string): number[] =>
       list(value ?? [], at, 0, MAXIMUM_PLACES).map((name) => {
         const other = placeAt(name, at);
@@ -396,13 +439,18 @@ function readShapes(
       });
     return {
       place,
+      ageGroups: groups,
       areas: areas(shape.areas, `${path}.areas`),
       takes: others(shape.takes, `${path}.takes`),
       hides: others(shape.hides, `${path}.hides`),
       ...(shape.instead === undefined ? {} : { instead: text(shape.instead, `${path}.instead`) }),
       art: table<FigureArt | Likeness>(shape.art, `${path}.art`, MAXIMUM_LOOKS, (drawn, at) => {
-        if (!builds.has(at.slice(`${path}.art.`.length))) {
+        const group = builds.get(at.slice(`${path}.art.`.length));
+        if (group === undefined) {
           refuse(at, 'is not the build of any body');
+        }
+        if (!groups.includes(group)) {
+          refuse(at, `is for the age group ${group}, which its age_groups do not name`);
         }
         return likeness(drawn, at) ?? art(drawn, at);
       }),
@@ -425,6 +473,9 @@ function readShapes(
       const drawn = [...shape.art].map(
         ([build, one]) => [build, 'like' in one ? alike(build, one) : one] as const,
       );
+      for (const [build, art] of drawn) {
+        checkActions(art, builds.get(build) as AgeGroup, actions, `shapes.${name}.art.${build}`);
+      }
       return [name, { ...shape, art: new Map(drawn) }];
     }),
   );
@@ -446,12 +497,16 @@ export function readFigureFile(json: unknown): FigureFile {
 
   const sheets = readSheets(file.sheets);
   const actions = table(file.actions, 'actions', MAXIMUM_ACTIONS, (entry, path) => {
-    const action = fields(entry, path, ['millis', 'mode']);
+    const action = fields(entry, path, ['millis', 'mode', 'age_groups']);
     const millis = list(action.millis, `${path}.millis`, 1, MAXIMUM_FRAMES).map((time) =>
       whole(time, `${path}.millis`, 1, MAXIMUM_MILLIS),
     );
     holdable([millis.length * frame[0], frame[1]], `${path}.millis`);
-    return { millis, mode: choice(action.mode ?? 'loop', `${path}.mode`, MODES) };
+    return {
+      millis,
+      mode: choice(action.mode ?? 'loop', `${path}.mode`, MODES),
+      ageGroups: ageGroups(action.age_groups, `${path}.age_groups`),
+    };
   });
 
   const rest = text(file.rest, 'rest');
@@ -478,13 +533,39 @@ export function readFigureFile(json: unknown): FigureFile {
 
   const art = artReader({ frame, actions, sheets });
   const bodies = table(file.bodies, 'bodies', MAXIMUM_LOOKS, (entry, path) => {
-    const body = fields(entry, path, ['build', 'areas', 'wears', 'art']);
+    const body = fields(entry, path, ['build', 'age_group', 'playable', 'areas', 'wears', 'art']);
+    // Not for `null`, which may come from a mistake: that must not make an adult.
+    const { age_group: group = 'adult', playable = true } = body;
+    const ageGroup = choice(group, `${path}.age_group`, AGE_GROUPS);
+    if (typeof playable !== 'boolean') {
+      refuse(`${path}.playable`, 'must be true or false');
+    }
     const drawn = art(body.art, `${path}.art`);
     if (!drawn.frames.has(rest)) {
       refuse(`${path}.art.frames`, `lacks the action ${rest}, which is the file's rest`);
     }
+    checkActions(drawn, ageGroup, actions, `${path}.art`);
+    if (ageGroup !== 'adult') {
+      if (playable) {
+        refuse(`${path}.playable`, `must be false for the age group ${ageGroup}`);
+      }
+      // It is drawn dressed, so that nothing can take its clothes away.
+      if (body.wears !== undefined) {
+        refuse(`${path}.wears`, `must be left out for the age group ${ageGroup}`);
+      }
+      // Nothing at all is a facing that it does not have.
+      const gaps = (parts: readonly unknown[]) =>
+        parts.includes(null) && parts.some((one) => one !== null);
+      for (const [action, facings] of drawn.frames) {
+        if (facings.some(gaps)) {
+          refuse(`${path}.art.frames.${action}`, 'must show the body in every frame of a facing');
+        }
+      }
+    }
     return {
       build: text(body.build, `${path}.build`),
+      ageGroup,
+      playable,
       areas: areas(body.areas, `${path}.areas`),
       wears: list(body.wears ?? [], `${path}.wears`, 0, MAXIMUM_PARTS).map((name) =>
         text(name, `${path}.wears`),
@@ -492,8 +573,14 @@ export function readFigureFile(json: unknown): FigureFile {
       art: drawn,
     };
   });
-  const builds = new Set([...bodies.values()].map(({ build }) => build));
-  const shapes = readShapes(file.shapes, { sheets, placeAt, builds, art });
+  const builds = new Map<string, AgeGroup>();
+  for (const [name, { build, ageGroup }] of bodies) {
+    if ((builds.get(build) ?? ageGroup) !== ageGroup) {
+      refuse(`bodies.${name}.build`, `is ${build}, as of a body of another age group`);
+    }
+    builds.set(build, ageGroup);
+  }
+  const shapes = readShapes(file.shapes, { sheets, placeAt, actions, builds, art });
   for (const [name, { instead }] of shapes) {
     if (instead !== undefined && !shapes.has(instead)) {
       refuse(`shapes.${name}.instead`, `names an unknown shape ${instead}`);
@@ -507,7 +594,7 @@ export function readFigureFile(json: unknown): FigureFile {
     }
   }
   const parts = new Map<string, FigurePartFile>();
-  table(file.parts ?? {}, 'parts', MAXIMUM_FILES, (entry, path) => {
+  const partFiles = table(file.parts ?? {}, 'parts', MAXIMUM_FILES, (entry, path) => {
     const part = fields(entry, path, ['file', 'shapes']);
     const listed = {
       file: address(part.file, `${path}.file`),
@@ -519,6 +606,7 @@ export function readFigureFile(json: unknown): FigureFile {
       }
       parts.set(name, listed);
     }
+    return listed;
   });
   if (shapes.size + parts.size > MAXIMUM_LOOKS) {
     refuse('parts', `make more than ${MAXIMUM_LOOKS} shapes with those of the file`);
@@ -531,7 +619,7 @@ export function readFigureFile(json: unknown): FigureFile {
       refuse(`places[${index}].plain`, `names ${plain}, which is no shape of that place`);
     }
   });
-  return { pixels, frame, feet, sheets, actions, rest, places, bodies, shapes, parts };
+  return { pixels, frame, feet, sheets, actions, rest, places, bodies, shapes, parts, partFiles };
 }
 
 /**
@@ -563,7 +651,8 @@ export function readFigurePart(
     sheets,
     first,
     placeAt: placeReader(places),
-    builds: new Set([...bodies.values()].map(({ build }) => build)),
+    actions,
+    builds: new Map([...bodies.values()].map(({ build, ageGroup }) => [build, ageGroup])),
     art: artReader({ frame, actions, sheets, first }),
   });
   for (const [name, { place, instead }] of shapes) {
@@ -595,6 +684,43 @@ export interface LookInput {
   readonly parts?: readonly LookPartInput[];
 }
 
+/** What a file says of its bodies, by name. */
+export function bodiesOf({ bodies }: FigureFile): ReadonlyMap<string, FigureBodyInfo> {
+  return new Map(
+    [...bodies].map(([name, { ageGroup, playable }]) => [name, { ageGroup, playable }]),
+  );
+}
+
+/**
+ * Checks a parsed figure file and all its parts, by label, without a renderer or a
+ * browser, and returns what it says of its bodies. Throws `invalid-figure` for a
+ * fault in any of them, and for a part that is not given.
+ */
+export function checkFigureFile(
+  file: unknown,
+  parts: Readonly<Record<string, unknown>> = {},
+): ReadonlyMap<string, FigureBodyInfo> {
+  const read = readFigureFile(file);
+  for (const label of Object.keys(parts)) {
+    if (!read.partFiles.has(label)) {
+      refuse(`parts.${label}`, 'is not listed in the figure file');
+    }
+  }
+  for (const [label, part] of read.partFiles) {
+    if (!Object.hasOwn(parts, label)) {
+      refuse(`parts.${label}`, 'is not given');
+    }
+    try {
+      readFigurePart(parts[label], read, part, 0);
+    } catch (error) {
+      const { message } = TilewrightError.from(error);
+      const detail = `the part ${label}: ${message}`;
+      throw new TilewrightError('invalid-figure', detail, { cause: error });
+    }
+  }
+  return bodiesOf(read);
+}
+
 export interface LookPartInput {
   readonly shape: string;
   /** Whose `plain` shape to show if the file knows no form of `shape`. */
@@ -605,6 +731,8 @@ export interface LookPartInput {
 /** One layer of a look, once names are looked up and places are shared out. */
 export interface ResolvedLayer {
   readonly name: string;
+  /** What the look calls it; not for the body and what that wears. */
+  readonly asked?: string;
   /** Where a shape is; the body, always the first layer, has none. */
   readonly place?: string;
   readonly art: FigureArt;
@@ -628,14 +756,22 @@ function dyed(
   });
 }
 
+/** A piece of a look whose part is not read. */
+export interface UnreadPiece {
+  readonly asked: string;
+  readonly file: FigurePartFile;
+  /** Whether another piece hides its place. */
+  readonly hidden: boolean;
+}
+
 /**
  * The layers of a look from the first drawn, or `undefined` for an unknown body.
- * A shape whose part is not read yet is left out, and its part goes to `lacks`.
+ * A shape whose part is not read yet is left out and goes to `lacks`.
  */
 export function resolveLook(
   file: FigureFile,
   look: LookInput,
-  lacks?: Set<FigurePartFile>,
+  lacks?: UnreadPiece[],
 ): ResolvedLayer[] | undefined {
   const body = file.bodies.get(look.body);
   if (body === undefined) {
@@ -655,8 +791,9 @@ export function resolveLook(
     name === undefined || file.shapes.has(name) ? fitting(name) : file.parts.get(name);
   const bare = body.wears.flatMap((name) => {
     const found = fitting(name);
-    return found ? [{ ...found, colors: look.dyes, bare: true }] : [];
+    return found ? [{ ...found, colors: look.dyes, bare: true, asked: undefined }] : [];
   });
+  const unread: { asked: string; file: FigurePartFile; place: number }[] = [];
   const named = parts.flatMap(({ shape, place, dyes }) => {
     let name = NAME.test(shape) ? shape : '';
     let found = known(name);
@@ -664,16 +801,20 @@ export function resolveLook(
       name = name.slice(0, name.lastIndexOf('_'));
       found = known(name);
     }
-    found ??= known(file.places.find(({ name }) => name === place)?.plain);
+    if (!found) {
+      name = file.places.find(({ name }) => name === place)?.plain ?? '';
+      found = known(name);
+    }
     if (found && 'file' in found) {
-      lacks?.add(found);
+      unread.push({ asked: shape, file: found, place: found.shapes.get(name) as number });
       return [];
     }
-    return found ? [{ ...found, colors: dyes, bare: false }] : [];
+    return found ? [{ ...found, colors: dyes, bare: false, asked: shape }] : [];
   });
   const worn = [...bare, ...named];
   const taken = new Set(worn.flatMap(({ shape }) => shape.takes));
   const hidden = new Set(worn.flatMap(({ shape }) => shape.hides));
+  lacks?.push(...unread.map(({ place, ...piece }) => ({ ...piece, hidden: hidden.has(place) })));
   const shown = worn.flatMap((part) => {
     const { place, instead } = part.shape;
     if (hidden.has(place)) {
@@ -688,9 +829,10 @@ export function resolveLook(
   shown.sort((a, b) => Number(b.bare) - Number(a.bare) || a.shape.place - b.shape.place);
   return [
     { name: look.body, art: body.art, lift: NO_LIFT, dyes: dyed(body.areas, look.dyes) },
-    ...shown.map(({ name, shape, art, colors }) => {
+    ...shown.map(({ name, shape, art, colors, asked }) => {
       const { name: place, lift } = file.places[shape.place];
-      return { name, place, art, lift, dyes: dyed(shape.areas, colors) };
+      const own = asked === undefined ? {} : { asked };
+      return { name, ...own, place, art, lift, dyes: dyed(shape.areas, colors) };
     }),
   ];
 }

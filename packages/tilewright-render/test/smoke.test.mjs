@@ -4,9 +4,9 @@
 // Headless Chromium smoke tests: the corpus atlas scene, built with the
 // TypeScript API, and world views kept in the renderer, rendered with WebGPU
 // and with WebGL2, against the CPU reference; the page helpers; lost WebGL2
-// contexts; land under cover; traps; the poses of models; and cover. Both backends are required:
+// contexts; land under cover; traps; the poses of models; solid worlds; and cover. Both backends are required:
 // set TILEWRIGHT_REQUIRE_WEBGPU=0 to skip, rather than fail, WebGPU where the
-// browser offers no adapter. The last three need a full bundle built with
+// browser offers no adapter. The last four need a full bundle built with
 // TILEWRIGHT_WEB_TEST_HOOKS=1, as tools/validate-web.sh builds it; with that
 // variable set they fail rather than skip without the hooks.
 
@@ -511,7 +511,7 @@ for (const point of ['submit', 'readback', 'create']) {
 const MODEL_PROBE = 'bab792e6ef6df6288120d0deb1c015a59562d40c5ee241cf1d307d0b52a8e87f';
 // The same for `a_solid_world_is_the_same_everywhere` in
 // crates/tilewright-render-testkit/src/solid.rs.
-const SOLID_PROBE = '8a816002a70e62d77c4fb870b64e97c341a7840bf2a672c12e77534287c2c20a';
+const SOLID_PROBE = '710da8c602a8734d918ffd3e645087586a7e81b0f09ac0f923c9ea9da06ca0e4';
 // The same for `the_rule_is_the_same_everywhere` in
 // crates/tilewright-render-testkit/src/cover.rs.
 const COVER_PROBE = '1af4169a08f536c56021af27033404e2939b5987f907d0bc3f50ba7c610a3f6b';
@@ -530,6 +530,43 @@ test('models, solid pictures and cover are the same as natively, bit by bit', TI
 });
 
 for (const backend of ['webgl2', 'webgpu']) {
+  test(`${backend} draws solid worlds like the CPU reference`, TIMEOUT, async (context) => {
+    const { result, messages } = await visit(`solid.html?backend=${backend}`, 'solidResult');
+    if (result.hooks === false) {
+      assert.notEqual(process.env.TILEWRIGHT_WEB_TEST_HOOKS, '1', 'the full bundle has no test hooks');
+      context.skip('the full bundle has no test hooks; build it with TILEWRIGHT_WEB_TEST_HOOKS=1');
+      return;
+    }
+    if (result.unavailable && backend === 'webgpu' && process.env.TILEWRIGHT_REQUIRE_WEBGPU === '0') {
+      context.skip(`no WebGPU adapter: ${result.error}`);
+      return;
+    }
+    assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
+    assert.equal(result.backend, backend);
+    context.diagnostic(`${result.adapter}, bits of a pixel's sides: ${result.bits ?? 'not told'}`);
+    for (const [kind, { text }] of Object.entries(result.found)) {
+      context.diagnostic(`${kind}: ${text}`);
+    }
+    for (const [kind, { near, near4, text }] of Object.entries(result.found)) {
+      // Cards that keep 4 bits, the least they must, are allowed more. SwiftShader is
+      // one, and WebGPU does not tell.
+      assert.ok(result.bits === null || result.bits < 8 ? near4 : near, `${kind}: ${text}`);
+    }
+    // What is on the page is what is read back.
+    assert.equal(result.presented, 0);
+    assert.equal(result.finish.presented, 0);
+    assert.ok(result.finish.changed > 30_000, JSON.stringify(result.finish));
+    const { all, rest, camera, people, again } = result.sent;
+    assert.ok(all.bytes > 500_000 && all.poses === 24, JSON.stringify(all));
+    assert.deepEqual(rest, { bytes: 0, poses: 0 });
+    assert.deepEqual(camera, { bytes: 96, poses: 0 });
+    // 340 entries of 44 bytes, and 1,536 points of 16 bytes for each new pose.
+    assert.ok(people.poses > 0 && people.poses <= 20, JSON.stringify(people));
+    assert.equal(people.bytes, 340 * 44 + people.poses * 1_536 * 16);
+    assert.deepEqual(again, { bytes: 340 * 44, poses: 0 });
+    assert.equal(result.afterLoss, 0);
+  });
+
   test(`${backend} draws what lies on surfaces like the CPU reference`, TIMEOUT, async (context) => {
     const { result, messages } = await visit(`cover.html?backend=${backend}`, 'coverResult');
     if (result.hooks === false) {

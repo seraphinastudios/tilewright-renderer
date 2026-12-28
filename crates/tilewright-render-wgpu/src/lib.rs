@@ -11,6 +11,7 @@ mod particles;
 mod records;
 mod relief;
 mod smooth;
+mod solid;
 
 use cover::{CoverPasses, CoverViews, CoveredArt, CoveredQuad};
 use finish::{FinishFrame, FinishPasses};
@@ -18,6 +19,7 @@ use light::LightTexture;
 use particles::{ParticleDraws, ParticlePasses, key_of_run};
 use records::{FrameBinding, RecordTextures, create_frame_layout, records};
 use smooth::{SmoothDraws, SmoothEdges};
+use solid::{Charged, SolidDraws, SolidPasses};
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -30,7 +32,7 @@ use std::{
     task::{Context, Poll, Waker},
 };
 use tilewright_render_api::{
-    BackendPreference, Error, FrameOutput, RecoveryMetrics, RenderRequest, Renderer,
+    BackendPreference, Error, FrameOutput, RecoveryMetrics, RenderRequest, Renderer, SolidPlanes,
     TargetDescriptor, TargetKind, TargetLimits,
 };
 use tilewright_render_resources::{
@@ -107,6 +109,8 @@ pub struct WgpuRenderer {
     finish: Option<FinishPasses>,
     /// What particles draw with, made when a scene first has any.
     particles: Option<ParticlePasses>,
+    /// What solid worlds draw with, made when a scene first has one.
+    solid: Option<SolidPasses>,
     /// The option for smooth edges.
     smooth: SmoothEdges,
     textures: HashMap<TextureKey, TextureCacheEntry>,
@@ -494,6 +498,7 @@ impl WgpuRenderer {
             no_cover,
             finish: None,
             particles: None,
+            solid: None,
             smooth,
             textures: HashMap::new(),
             texture_bytes: 0,
@@ -702,8 +707,9 @@ impl WgpuRenderer {
         // before a frame is acquired, so a scene that fails presents nothing:
         // an acquired WebGPU canvas texture is presented even if dropped.
         self.check_records(request.scene)?;
-        let (prepared, run_uploads) =
-            self.prepare_sprites(request.scene, request.resources.as_ref())?;
+        let resources = request.resources.as_ref();
+        let (solid, charged) = self.load_solid(request.scene, resources)?;
+        let (prepared, run_uploads) = self.prepare_sprites(request.scene, resources, &charged)?;
         self.smooth.check(format);
         let records = records(request.scene, &prepared, self.smooth.on())?;
         let pipelines = self.scene_pipelines(request.scene, format, wgpu::ColorWrites::COLOR, 1);
@@ -716,6 +722,7 @@ impl WgpuRenderer {
         let shared = self.ensure_frame(request.scene, records)?;
         let finish = self.ensure_finish(request.scene, format, wgpu::ColorWrites::COLOR);
         let particles = self.ensure_particles(request.scene, format, wgpu::ColorWrites::COLOR)?;
+        let solid = self.ensure_solid(request.scene, solid, format, wgpu::ColorWrites::COLOR)?;
         let (depth_view, depth_allocated) = self.ensure_surface_depth();
         let mut encoder = self
             .device
@@ -736,11 +743,12 @@ impl WgpuRenderer {
                 sprites: &prepared,
                 particles: particles.as_ref(),
                 smooth: smooth.as_ref(),
+                solid: solid.as_ref(),
             },
             finish.as_ref(),
             [red, green, blue, 1.0],
         )?;
-        let work = FrameWork {
+        let mut work = FrameWork {
             resource_requests: prepared
                 .iter()
                 .map(|sprite| u64::from(sprite.resource_requests))
@@ -765,7 +773,9 @@ impl WgpuRenderer {
             } + smooth_allocated
                 + finish.map_or(0, |finish| finish.frame.allocated),
             readback_bytes: 0,
+            poses_made: 0,
         };
+        work.add_solid(&charged, solid.as_ref());
         Ok((encoder, frame, work))
     }
 
@@ -1098,17 +1108,18 @@ impl WgpuRenderer {
     }
 
     /// Draws a scene into the offscreen target, returning the unsubmitted
-    /// commands, the prepared quads and the frame's work counts (readback
-    /// excluded).
+    /// commands, the prepared quads, the solid world and the frame's work
+    /// counts (readback excluded).
     fn encode_offscreen(
         &mut self,
         scene: &SceneBundle,
         resources: &dyn ResourceProvider,
-    ) -> Result<(wgpu::CommandEncoder, Vec<PreparedSprite>, FrameWork), Error> {
+    ) -> Result<OffscreenFrame, Error> {
         // The device must be able to hold the quads' records before any
         // resource is loaded or the cache changes.
         self.check_records(scene)?;
-        let (prepared, run_uploads) = self.prepare_sprites(scene, resources)?;
+        let (solid, charged) = self.load_solid(scene, resources)?;
+        let (prepared, run_uploads) = self.prepare_sprites(scene, resources, &charged)?;
         let records = records(scene, &prepared, self.smooth.on())?;
         let shared = self.ensure_frame(scene, records)?;
         let pipelines = self.scene_pipelines(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL, 1);
@@ -1116,6 +1127,7 @@ impl WgpuRenderer {
             self.ensure_smooth(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
         let finish = self.ensure_finish(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL);
         let particles = self.ensure_particles(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL)?;
+        let solid = self.ensure_solid(scene, solid, OUTPUT_FORMAT, wgpu::ColorWrites::ALL)?;
         let allocated = self.ensure_offscreen_target()?;
         let target = self
             .offscreen
@@ -1136,6 +1148,7 @@ impl WgpuRenderer {
                 sprites: &prepared,
                 particles: particles.as_ref(),
                 smooth: smooth.as_ref(),
+                solid: solid.as_ref(),
             },
             finish.as_ref(),
             scene.clear_color(),
@@ -1148,7 +1161,7 @@ impl WgpuRenderer {
             .try_fold(shared.uploaded, u64::checked_add)
             .ok_or(Error::LimitExceeded)?;
         let pixel_count = u64::from(self.target.width) * u64::from(self.target.height);
-        let work = FrameWork {
+        let mut work = FrameWork {
             resource_requests: prepared
                 .iter()
                 .map(|sprite| u64::from(sprite.resource_requests))
@@ -1165,16 +1178,21 @@ impl WgpuRenderer {
             } + smooth_allocated
                 + finish.map_or(0, |finish| finish.frame.allocated),
             readback_bytes: 0,
+            poses_made: 0,
         };
-        Ok((encoder, prepared, work))
+        work.add_solid(&charged, solid.as_ref());
+        Ok((encoder, prepared, solid, work))
     }
 
     async fn render_frame(
         &mut self,
         scene: &SceneBundle,
         resources: &dyn ResourceProvider,
-    ) -> Result<(Vec<u8>, SemanticPlanes, FrameWork), Error> {
-        let (mut encoder, prepared, mut work) = self.encode_offscreen(scene, resources)?;
+    ) -> Result<ReadFrame, Error> {
+        let (mut encoder, prepared, solid, mut work) = self.encode_offscreen(scene, resources)?;
+        if let Some(solid) = &solid {
+            work.target_allocation_bytes += self.encode_planes(&mut encoder, solid)?;
+        }
         let target = self
             .offscreen
             .as_ref()
@@ -1221,12 +1239,19 @@ impl WgpuRenderer {
         }
         drop(mapped);
         target.readback.unmap();
-        let planes = semantic_planes(scene, &prepared)?;
+        let (ids, solid) = match solid {
+            Some(_) => self
+                .read_planes()
+                .await
+                .map(|(ids, solid)| (ids, Some(solid)))?,
+            None => (Vec::new(), None),
+        };
+        let planes = semantic_planes(scene, &prepared, ids)?;
         work.readback_bytes = u64::from(self.target.width)
             .checked_mul(u64::from(self.target.height))
             .and_then(|pixels| pixels.checked_mul(4))
             .ok_or(Error::LimitExceeded)?;
-        Ok((rgba, planes, work))
+        Ok((rgba, planes, solid, work))
     }
 
     /// Draws the scene into the offscreen target and submits it, without
@@ -1244,7 +1269,7 @@ impl WgpuRenderer {
             return Err(Error::InvalidTarget);
         }
         let started = Stopwatch::start();
-        let (encoder, _prepared, work) =
+        let (encoder, _prepared, _solid, work) =
             self.encode_offscreen(request.scene, request.resources.as_ref())?;
         self.submit(encoder);
         // WebGL2 reports errors while the frame is encoded and submitted.
@@ -1271,6 +1296,7 @@ impl WgpuRenderer {
         self.metrics.vertex_allocation_bytes = work.vertex_allocation_bytes;
         self.metrics.target_allocation_bytes = work.target_allocation_bytes;
         self.metrics.readback_bytes = work.readback_bytes;
+        self.metrics.poses_made = work.poses_made;
         self.metrics.frame_cpu_micros = started.elapsed_micros();
     }
 
@@ -1311,23 +1337,20 @@ impl WgpuRenderer {
         }
     }
 
-    /// Rejects a scene with a solid world, and one whose quads' records the
-    /// device cannot hold, before they are made.
+    /// Rejects a scene whose quads' records the device cannot hold, before they
+    /// are made.
     fn check_records(&self, scene: &SceneBundle) -> Result<(), Error> {
-        if scene.solid().is_some() {
-            return Err(Error::BackendUnavailable(
-                "graphics cards cannot draw solid scenes yet".to_owned(),
-            ));
-        }
         records::rows(scene, self.limits.maximum_dimension).map(|_| ())
     }
 
-    /// Loads every texture a scene names. Returns what its quads draw with, and
-    /// the bytes uploaded for each new texture that only particles show.
+    /// Loads every texture that the quads and particles of a scene name. Returns
+    /// what its quads draw with, and the bytes uploaded for each new texture that
+    /// only particles show. `charged` is what its solid world takes already.
     fn prepare_sprites(
         &mut self,
         scene: &SceneBundle,
         resources: &dyn ResourceProvider,
+        charged: &Charged,
     ) -> Result<(Vec<PreparedSprite>, Vec<u64>), Error> {
         let run_textures = || scene.particle_runs().iter().filter_map(|run| run.texture);
         let maps = scene
@@ -1357,6 +1380,8 @@ impl WgpuRenderer {
                         }
                 })
                 .sum::<u64>(),
+            working_set_bytes: charged.bytes,
+            charged: charged.textures.clone(),
             ..Staging::default()
         };
         // Quads are taken in scene order, exactly as the reference renders
@@ -1527,7 +1552,7 @@ impl WgpuRenderer {
         if let Some(size) = staging.size(key) {
             Ok(size)
         } else if let Some(cached) = self.textures.get(&key) {
-            staging.charge_cached(key, &cached.image)?;
+            staging.charge(key, cached.image.pixels().len() as u64)?;
             Ok((cached.image.width(), cached.image.height()))
         } else {
             self.stage_texture(key, frame, resources, distinct, staging)
@@ -1556,8 +1581,7 @@ impl WgpuRenderer {
         let blob = load_blob(key, resources)?;
         // An envelope holds a 12-byte header before its pixels.
         let incoming = (blob.bytes().len() as u64).saturating_sub(12);
-        staging.working_set_bytes = add_working_set_bytes(staging.working_set_bytes, incoming)
-            .map_err(|_| Error::LimitExceeded)?;
+        staging.charge(key, incoming)?;
         let (width, height) = Rgba8Image::envelope_dimensions(
             &blob,
             self.limits.maximum_dimension,
@@ -1753,6 +1777,9 @@ impl Renderer for WgpuRenderer {
         if let Some(passes) = &mut self.finish {
             passes.release();
         }
+        if let Some(passes) = &mut self.solid {
+            passes.release();
+        }
         // Counted above, so the next configuration is not a recovery too.
         if let Some(owned) = &mut self.owned_surface {
             owned.state = SurfaceState::Unconfigured;
@@ -1794,7 +1821,7 @@ impl WgpuRenderer {
             return Err(Error::InvalidTarget);
         }
         let started = Stopwatch::start();
-        let (rgba8, (semantic_ids, depth, coverage), work) = self
+        let (rgba8, (semantic_ids, depth, coverage), solid, work) = self
             .render_frame(request.scene, request.resources.as_ref())
             .await?;
         self.record(work, started);
@@ -1805,7 +1832,7 @@ impl WgpuRenderer {
             semantic_ids,
             depth,
             coverage,
-            solid: None,
+            solid,
             metrics: self.metrics,
         };
         output.validate()?;
@@ -2521,6 +2548,8 @@ struct SceneDraws<'a> {
     particles: Option<&'a ParticleDraws>,
     /// Where the world is drawn first, if edges are smooth.
     smooth: Option<&'a SmoothDraws>,
+    /// The world of a scene that has a solid one instead of quads.
+    solid: Option<&'a SolidDraws>,
 }
 
 /// Whether anything changes the finished world of a scene.
@@ -2550,14 +2579,25 @@ fn encode_frame(
 ) -> Result<(), Error> {
     let count = draws.sprites.len();
     let Some(finish) = finish else {
+        if let Some(solid) = draws.solid {
+            solid.encode(encoder, color_view, clear);
+            if count == 0 {
+                return Ok(());
+            }
+            let views = [color_view, depth_view];
+            let mut pass = begin_pass(encoder, views, None, wgpu::LoadOp::Load);
+            return draws.encode(&mut pass, pipelines, 0..count);
+        }
         if let Some(smooth) = draws.smooth {
             return smooth.encode(encoder, pipelines, color_view, depth_view, draws, clear);
         }
         let mut pass = begin_scene_pass(encoder, color_view, depth_view, clear);
         return draws.encode_world(&mut pass, pipelines, 0..count);
     };
-    {
-        let world = &finish.frame.world;
+    let world = &finish.frame.world;
+    if let Some(solid) = draws.solid {
+        solid.encode(encoder, world, clear);
+    } else {
         let mut pass = match draws.smooth {
             Some(smooth) => smooth.begin_world(encoder, world, clear),
             None => begin_scene_pass(encoder, world, depth_view, clear),
@@ -2778,6 +2818,20 @@ struct FrameWork {
     vertex_allocation_bytes: u64,
     target_allocation_bytes: u64,
     readback_bytes: u64,
+    poses_made: u64,
+}
+
+impl FrameWork {
+    /// Adds what a solid world took.
+    fn add_solid(&mut self, charged: &Charged, draws: Option<&SolidDraws>) {
+        let Some(draws) = draws else { return };
+        self.resource_requests += charged.requests;
+        self.uploaded_bytes += charged.uploaded + draws.uploaded;
+        self.vertex_count += draws.vertices;
+        self.vertex_allocation_bytes += draws.allocated;
+        self.target_allocation_bytes += draws.target_allocated;
+        self.poses_made = draws.posed;
+    }
 }
 
 /// Writes `contents` into the cached vertex buffer, first replacing it if it
@@ -2823,7 +2877,7 @@ fn runs(quads: &[Quad]) -> impl Iterator<Item = &[Quad]> {
 struct Staging {
     decoded: Vec<(TextureKey, Arc<Rgba8Image>)>,
     positions: HashMap<TextureKey, usize>,
-    /// Cached textures already charged to the working set.
+    /// Textures already charged to the working set.
     charged: HashSet<TextureKey>,
     /// Set once the scene's textures cannot all fit; later textures are
     /// checked but not decoded.
@@ -2851,12 +2905,11 @@ impl Staging {
             .or_else(|| self.sizes.get(&key).copied())
     }
 
-    /// Charges a cached texture to the working set at its first quad.
-    fn charge_cached(&mut self, key: TextureKey, image: &Rgba8Image) -> Result<(), Error> {
+    /// Charges a texture to the working set at its first quad.
+    fn charge(&mut self, key: TextureKey, bytes: u64) -> Result<(), Error> {
         if self.charged.insert(key) {
-            self.working_set_bytes =
-                add_working_set_bytes(self.working_set_bytes, image.pixels().len() as u64)
-                    .map_err(|_| Error::LimitExceeded)?;
+            self.working_set_bytes = add_working_set_bytes(self.working_set_bytes, bytes)
+                .map_err(|_| Error::LimitExceeded)?;
         }
         Ok(())
     }
@@ -2946,18 +2999,34 @@ fn effect_amount(quad: &Quad, clock_millis: u64) -> f32 {
 }
 
 type SemanticPlanes = (Vec<u32>, Vec<i16>, Vec<u8>);
+/// The commands of an offscreen frame, its quads and its solid world, and its work.
+type OffscreenFrame = (
+    wgpu::CommandEncoder,
+    Vec<PreparedSprite>,
+    Option<SolidDraws>,
+    FrameWork,
+);
+/// The picture of a frame, and its planes.
+type ReadFrame = (Vec<u8>, SemanticPlanes, Option<SolidPlanes>, FrameWork);
 
+/// The planes of a scene's quads. `solid` are the things of the solid world behind them,
+/// or empty without one.
 fn semantic_planes(
     scene: &SceneBundle,
     prepared: &[PreparedSprite],
+    solid: Vec<u32>,
 ) -> Result<SemanticPlanes, Error> {
     let viewport = scene.viewport();
     let pixels = (viewport.width as usize)
         .checked_mul(viewport.height as usize)
         .ok_or(Error::LimitExceeded)?;
-    let mut semantic = vec![0; pixels];
-    let mut depth = vec![i16::MIN; pixels];
     let mut coverage = vec![0; pixels];
+    for (coverage, id) in coverage.iter_mut().zip(&solid) {
+        *coverage = if *id == 0 { 0 } else { u8::MAX };
+    }
+    let mut semantic = solid;
+    semantic.resize(pixels, 0);
+    let mut depth = vec![i16::MIN; pixels];
     for (quad, prepared) in scene.quads().iter().zip(prepared) {
         // Scene validation rejects pickable glow quads, so `pickable` alone
         // selects the quads that mark these planes, as in the reference.
@@ -3015,10 +3084,9 @@ mod tests {
         hidden_line_scenes, hidden_line_world_scene, iso_world_scene, large_art_world_scene,
         levels_world_scene, lit_show_through_world_scene, lit_water_world_scene, lit_world_scene,
         moving_effects_world_scene, offscreen_target, pictures_world_scene, pivot_world_scene,
-        show_through_world_scene, sky_world_scene, solid_world_provider, solid_world_scene,
-        storey_cut_world_scene, storeys_world_scene, surfaces_world_scene, synthetic_provider,
-        synthetic_scene, terrain_world_scene, top_down_world_scene, water_world_scene,
-        world_provider,
+        show_through_world_scene, sky_world_scene, storey_cut_world_scene, storeys_world_scene,
+        surfaces_world_scene, synthetic_provider, synthetic_scene, terrain_world_scene,
+        top_down_world_scene, water_world_scene, world_provider,
     };
 
     /// Opens devices one at a time: the system's Vulkan loader crashes when a
@@ -3524,21 +3592,6 @@ mod tests {
             .unwrap();
             assert_matches_reference(&scene, &synthetic_provider().unwrap());
         }
-    }
-
-    #[test]
-    fn solid_scenes_are_refused_when_a_gpu_adapter_is_available() {
-        let Ok(mut renderer) = open_renderer(offscreen_target(16, 16)) else {
-            eprintln!("skipping the refusal test: no supported adapter");
-            return;
-        };
-        let error = renderer
-            .render(RenderRequest {
-                scene: &solid_world_scene(0, 16, 16).unwrap(),
-                resources: solid_world_provider().unwrap(),
-            })
-            .unwrap_err();
-        assert!(matches!(error, Error::BackendUnavailable(_)), "{error:?}");
     }
 
     #[test]

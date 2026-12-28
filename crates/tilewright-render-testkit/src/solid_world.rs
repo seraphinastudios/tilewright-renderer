@@ -175,15 +175,21 @@ impl Parts {
 /// # Panics
 /// If another test poisoned the provider's lock.
 pub fn solid_world_provider() -> Result<Arc<FakeResourceProvider>, ModelError> {
-    let parts = Parts::new()?;
     let provider = FakeResourceProvider::default();
+    insert_solid_world(&provider)?;
+    Ok(Arc::new(provider))
+}
+
+/// Puts the models and pictures into another provider. It panics as above.
+pub(crate) fn insert_solid_world(provider: &FakeResourceProvider) -> Result<(), ModelError> {
+    let parts = Parts::new()?;
     let models = (FIRST_MODEL..).zip(parts.models.iter().map(|model| model.bytes().to_vec()));
     for (id, bytes) in models.chain((FIRST_PICTURE..).zip(parts.pictures.clone())) {
         provider
             .insert(ResourceId(id), 1, bytes)
             .expect("nobody else holds this provider");
     }
-    Ok(Arc::new(provider))
+    Ok(())
 }
 
 /// A small solid world of the test models, for [`solid_world_provider`].
