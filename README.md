@@ -104,6 +104,13 @@ cargo run --locked --package tilewright-render -- model coat.json person.glb coa
 `check` tests finished files again: a body for a
 [child or a teen](docs/MODELS.md#children-and-teens) must be dressed.
 
+`compare` [checks a figure in every pose](docs/FIGURE-CHECKS.md), against the original it
+was made from: fingers that bend with the wrong bone, limbs that go through the body.
+
+```sh
+cargo run --locked --package tilewright-render -- compare rig.json person.glb --original source.glb
+```
+
 ## Browsers
 
 The same renderer runs in browsers, compiled to WebAssembly and drawing with

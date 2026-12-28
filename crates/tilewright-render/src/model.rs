@@ -5,6 +5,7 @@
 //! `docs/MODELS.md` describes both.
 
 use crate::{
+    clips::{Clip, Place, UNMOVED, turned},
     dressed,
     glb::{
         BYTE, BYTE_SHARE, FLOAT, Glb, LONG, MAXIMUM_GLB_BYTES, Node, SHORT, SHORT_SHARE,
@@ -175,7 +176,7 @@ struct Recipe {
     movements: Vec<RecipeMovement>,
 }
 
-fn text(object: &Object, key: &str, context: &str) -> Result<String> {
+pub fn text(object: &Object, key: &str, context: &str) -> Result<String> {
     field(object, key, context)?
         .as_str()
         .filter(|text| !text.is_empty())
@@ -546,163 +547,13 @@ fn whole<T: TryFrom<i64>>(value: f64, context: &str, what: &str) -> Result<T> {
 
 /// The letters a name may have in a model file: small ones, and `_` for what is
 /// not allowed.
-fn tidy(name: &str) -> String {
+pub fn tidy(name: &str) -> String {
     name.chars()
         .map(|letter| match letter.to_ascii_lowercase() {
             letter @ ('a'..='z' | '0'..='9' | '_' | '.' | '-') => letter,
             _ => '_',
         })
         .collect()
-}
-
-/// A turn and then a move, both of length one to one.
-#[derive(Clone, Copy, Debug)]
-struct Place {
-    turn: [f64; 4],
-    shift: [f64; 3],
-}
-
-/// Neither turned nor moved.
-const UNMOVED: Place = Place {
-    turn: [0.0, 0.0, 0.0, 1.0],
-    shift: [0.0; 3],
-};
-
-fn turned(turn: [f64; 4], place: [f64; 3]) -> [f64; 3] {
-    let cross = |a: [f64; 3], b: [f64; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
-    let axis = [turn[0], turn[1], turn[2]];
-    let once = cross(axis, place).map(|part| 2.0 * part);
-    let twice = cross(axis, once);
-    std::array::from_fn(|at| place[at] + turn[3] * once[at] + twice[at])
-}
-
-impl Place {
-    /// First `other`, then this.
-    fn after(self, other: Self) -> Self {
-        let ([ax, ay, az, aw], [bx, by, bz, bw]) = (self.turn, other.turn);
-        let shift = turned(self.turn, other.shift);
-        Self {
-            turn: [
-                aw * bx + ax * bw + ay * bz - az * by,
-                aw * by - ax * bz + ay * bw + az * bx,
-                aw * bz + ax * by - ay * bx + az * bw,
-                aw * bw - ax * bx - ay * by - az * bz,
-            ],
-            shift: std::array::from_fn(|axis| shift[axis] + self.shift[axis]),
-        }
-    }
-
-    fn back(self) -> Self {
-        let [x, y, z, w] = self.turn;
-        let turn = [-x, -y, -z, w];
-        Self {
-            turn,
-            shift: turned(turn, self.shift.map(|part| -part)),
-        }
-    }
-
-    /// Of a matrix column by column, if it only turns and moves.
-    fn of_matrix(m: &[f64; 16]) -> Option<Self> {
-        // The largest of the four gives the others without loss.
-        let trace = m[0] + m[5] + m[10];
-        let sizes = [
-            1.0 + 2.0 * m[0] - trace,
-            1.0 + 2.0 * m[5] - trace,
-            1.0 + 2.0 * m[10] - trace,
-            1.0 + trace,
-        ];
-        let largest = (0..4).max_by(|a, b| sizes[*a].total_cmp(&sizes[*b]))?;
-        let turn = unit(match largest {
-            0 => [sizes[0], m[1] + m[4], m[2] + m[8], m[6] - m[9]],
-            1 => [m[1] + m[4], sizes[1], m[6] + m[9], m[8] - m[2]],
-            2 => [m[2] + m[8], m[6] + m[9], sizes[2], m[1] - m[4]],
-            _ => [m[6] - m[9], m[8] - m[2], m[1] - m[4], sizes[3]],
-        })?;
-        for (column, axis) in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-            .into_iter()
-            .enumerate()
-        {
-            for (row, part) in turned(turn, axis).into_iter().enumerate() {
-                if (part - m[4 * column + row]).abs() > NEAR {
-                    return None;
-                }
-            }
-        }
-        Some(Self {
-            turn,
-            shift: [m[12], m[13], m[14]],
-        })
-    }
-}
-
-/// Between two turns, the short way and at an even speed. Halving needs no sine,
-/// so every machine makes the same file.
-fn between(mut from: [f64; 4], mut to: [f64; 4], mut share: f64) -> [f64; 4] {
-    let along: f64 = from.iter().zip(to).map(|(a, b)| a * b).sum();
-    if along < 0.0 {
-        to = to.map(|part| -part);
-    }
-    let mix = |from: [f64; 4], to: [f64; 4], share: f64| {
-        let mixed = std::array::from_fn(|at| from[at] * (1.0 - share) + to[at] * share);
-        unit(mixed).unwrap_or(from)
-    };
-    for _ in 0..8 {
-        let middle = mix(from, to, 0.5);
-        if share < 0.5 {
-            to = middle;
-            share *= 2.0;
-        } else {
-            from = middle;
-            share = share * 2.0 - 1.0;
-        }
-    }
-    mix(from, to, share)
-}
-
-/// What one channel of a clip does to a node.
-struct Track {
-    times: Vec<f64>,
-    /// Three numbers or four.
-    values: Vec<[f64; 4]>,
-    steps: bool,
-}
-
-impl Track {
-    /// The two keys around a time, and how far it is between them.
-    fn at(&self, time: f64) -> ([f64; 4], [f64; 4], f64) {
-        // The times of a .glb are rounded, so a step may seem to come a little late.
-        let reached = if self.steps { time + 1e-4 } else { time };
-        let next = self.times.partition_point(|key| *key <= reached);
-        let after = next.min(self.times.len() - 1);
-        let before = next.saturating_sub(1);
-        let span = self.times[after] - self.times[before];
-        let share = if span > 0.0 && !self.steps {
-            (time - self.times[before]) / span
-        } else {
-            0.0
-        };
-        (self.values[before], self.values[after], share)
-    }
-}
-
-#[derive(Default)]
-struct Tracks {
-    shift: Option<Track>,
-    turn: Option<Track>,
-}
-
-struct Clip {
-    /// For each node that moves.
-    tracks: HashMap<usize, Tracks>,
-    /// The times of its first key and its last.
-    start: f64,
-    end: f64,
 }
 
 /// A bone of the `.glb`.
@@ -1364,7 +1215,7 @@ impl<'a> Maker<'a> {
             }
             let mut above = next.and_then(|node| places.get(&node).copied());
             for node in way.into_iter().rev() {
-                let own = self.node_place(clip, node, time);
+                let own = clip.place(node, self.nodes[node], time);
                 let place = above.map_or(own, |above| above.after(own));
                 places.insert(node, place);
                 above = Some(place);
@@ -1386,23 +1237,6 @@ impl<'a> Maker<'a> {
         Ok(())
     }
 
-    fn node_place(&self, clip: &Clip, node: usize, time: f64) -> Place {
-        let rest = self.nodes[node];
-        let tracks = clip.tracks.get(&node);
-        let shift = tracks.and_then(|tracks| tracks.shift.as_ref());
-        let turn = tracks.and_then(|tracks| tracks.turn.as_ref());
-        Place {
-            shift: shift.map_or(rest.shift, |track| {
-                let (from, to, share) = track.at(time);
-                std::array::from_fn(|axis| from[axis] * (1.0 - share) + to[axis] * share)
-            }),
-            turn: turn.map_or(rest.turn, |track| {
-                let (from, to, share) = track.at(time);
-                between(from, to, share)
-            }),
-        }
-    }
-
     /// Reads the animation of a name.
     fn clip(&self, name: &str, context: &str) -> Result<Clip> {
         let mut found = self
@@ -1415,105 +1249,7 @@ impl<'a> Maker<'a> {
             (None, _) => return Err(format!("{context}: the .glb has no clip \"{name}\"")),
             _ => return Err(format!("{context}: more than one clip \"{name}\"")),
         };
-        let wrong = || format!("{context}: clip \"{name}\" is broken");
-        let array = |key: &str| {
-            animation
-                .get(key)
-                .and_then(Value::as_array)
-                .ok_or_else(wrong)
-        };
-        let samplers = array("samplers")?;
-        let mut clip = Clip {
-            tracks: HashMap::new(),
-            start: f64::INFINITY,
-            end: 0.0,
-        };
-        for channel in array("channels")? {
-            let target = channel.get("target").ok_or_else(wrong)?;
-            let node: usize = bounded(target.get("node").ok_or_else(wrong)?, context)?;
-            let part = target
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or_else(wrong)?;
-            let sampler: usize = bounded(channel.get("sampler").ok_or_else(wrong)?, context)?;
-            let sampler = as_object(samplers.get(sampler).ok_or_else(wrong)?, context)?;
-            let track = self.track(sampler, part, context)?;
-            if self.carries.get(node) != Some(&true) {
-                return Err(format!(
-                    "{context}: clip \"{name}\" moves node {node}, which holds no bone"
-                ));
-            }
-            for time in &track.times {
-                clip.start = clip.start.min(*time);
-                clip.end = clip.end.max(*time);
-            }
-            let tracks = clip.tracks.entry(node).or_default();
-            let slot = match part {
-                "translation" => &mut tracks.shift,
-                "rotation" => &mut tracks.turn,
-                _ => {
-                    let still = |row: &[f64; 4]| row[..3].iter().all(|s| (s - 1.0).abs() <= 1e-4);
-                    if track.values.iter().all(still) {
-                        continue;
-                    }
-                    return Err(format!("{context}: clip \"{name}\" scales a bone"));
-                }
-            };
-            if slot.replace(track).is_some() {
-                return Err(wrong());
-            }
-        }
-        // Without a channel there is no first key.
-        clip.start = clip.start.min(clip.end);
-        Ok(clip)
-    }
-
-    fn track(&self, sampler: &Object, part: &str, context: &str) -> Result<Track> {
-        let kind = match part {
-            "translation" | "scale" => "VEC3",
-            "rotation" => "VEC4",
-            _ => return Err(format!("{context}: \"{part}\" cannot be moved here")),
-        };
-        let steps = match sampler.get("interpolation").map(Value::as_str) {
-            None | Some(Some("LINEAR")) => false,
-            Some(Some("STEP")) => true,
-            _ => {
-                return Err(format!(
-                    "{context}: only straight and stepped keys can be read; bake the clip"
-                ));
-            }
-        };
-        let input = bounded(field(sampler, "input", context)?, context)?;
-        let output = bounded(field(sampler, "output", context)?, context)?;
-        let times: Vec<f64> = self
-            .glb
-            .accessor::<1>(input, &["SCALAR"], &[FLOAT])?
-            .into_iter()
-            .flatten()
-            .collect();
-        let formats: &[_] = if part == "rotation" {
-            &[FLOAT, SIGNED_BYTE_SHARE, SIGNED_SHORT_SHARE]
-        } else {
-            &[FLOAT]
-        };
-        let mut values = self.glb.accessor::<4>(output, &[kind], formats)?;
-        if times.is_empty()
-            || times.len() != values.len()
-            || times[0] < 0.0
-            || !times.windows(2).all(|pair| pair[0] < pair[1])
-        {
-            return Err(format!("{context}: the keys of a clip are out of order"));
-        }
-        if part == "rotation" {
-            for value in &mut values {
-                *value = unit(*value).ok_or_else(|| format!("{context}: a turn is nothing"))?;
-            }
-        }
-        Ok(Track {
-            times,
-            values,
-            steps,
-        })
+        Clip::read(self.glb, animation, name, Some(&self.carries), context)
     }
 }
 

@@ -73,7 +73,7 @@ impl File {
         self.numbers(kind, 5_126, false, rows)
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> Vec<u8> {
         let mut json = serde_json::to_vec(&self.json).expect("JSON");
         json.resize(json.len().next_multiple_of(4), b' ');
         let word = |number: usize| u32::try_from(number).expect("a short file").to_le_bytes();
