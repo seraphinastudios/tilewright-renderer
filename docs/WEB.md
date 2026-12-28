@@ -408,19 +408,22 @@ renderer.submitWorld(world, { clockMillis });
 - **Who comes first.** People wait, not pictures. Each figure has one wish, the
   picture it asked for last. Those who show nothing yet come first, then the
   others, each by how long they have waited; turning again does not lose the
-  place. Who did not ask since the last `work` does not wait.
+  place. When there is no room for more pictures, this order holds for the people of
+  all libraries together. Who did not ask since the last `work` does not wait.
 - **Until a picture is ready**, `strip` returns the one the figure showed last,
   and `undefined` for a newcomer: leave them out or fade them in.
 - **Ask every frame**, after `work` and before `submitWorld`, for everybody who
   is in the world, seen or not. A picture that nobody asked for may be removed,
   and a world object that still shows it fails the frame.
-- **Memory.** Pictures take at most `maximumBytes`, 64 MiB by default, which the
-  page may change at any time. A picture may go when nobody shows it, the least
-  recently shown first, or when everybody who shows it is to get the picture made
-  in its place. So a full crowd can still turn, but newcomers wait.
-  `state().waitingForRoom` says how many figures wait for room: raise the limit
-  then. 64 MiB hold 549 strips of 8 frames of 46 × 83. The renderer holds a
-  second copy of what it draws, and the GPU a third.
+- **Memory.** The pictures of all libraries of a renderer share one bound,
+  `maximumBytes`, 64 MiB by default. The page may set it at any time, on any library
+  or when it makes one; the last value given counts for all. A picture may go when
+  nobody shows it, the least recently shown first, of any library, or when everybody
+  who shows it is to get the picture made in its place. So a full crowd can still
+  turn, but newcomers wait. `state().waitingForRoom` says how many figures wait for
+  room: raise the bound then. 64 MiB hold 549 strips of 8 frames of 46 × 83. What has
+  gone is made again when somebody asks for it, and loads its sheets again if those
+  have gone too. The renderer holds a second copy of what it draws, and the GPU a third.
 - **Size.** A strip is cut to what shows in any of its frames, so an empty part
   of the file's box costs nothing. One clear pixel stays on each side for smooth
   sampling, and one more for an outline. Each frame has its pivot at the feet, so
@@ -428,9 +431,9 @@ renderer.submitWorld(world, { clockMillis });
   of other sizes: single pixels at zooms with many decimals, and 2 of 255 steps of
   colour with linear sampling.
 - **When the texture store is full**, sheets that nobody needs go first, those of
-  the renderer's other libraries too, then pictures of this library that nobody
-  shows, and what did not fit is offered again at once. If a picture still does not
-  fit, the library makes do with what it holds and tries for more after ten seconds.
+  the renderer's other libraries too, then pictures that nobody shows, of any
+  library, and what did not fit is offered again at once. If a picture still does not
+  fit, the libraries make do with what they hold and try for more after ten seconds.
   A sheet is tried again like any that fails.
 - **Memory of sheets.** All libraries of a renderer share one bound for their loaded
   sheets, `maximumSheetBytes`, 96 MiB by default. The page may set it at any time, on
@@ -456,11 +459,16 @@ renderer.submitWorld(world, { clockMillis });
   wait for files, or for `work` to make their picture.
 - **Room for the rest.** Sheets and pictures share the texture store's 256 MiB with
   everything else that the page uploads, whose uploads fail when it is full. So keep
-  the sheets well below half of it. `state()` has the bound, what the sheets of this
+  the sheets well below half of it. The defaults, 96 MiB for sheets and 64 MiB for
+  pictures, leave 96 MiB for the rest. If you need more for it, lower the sheets first,
+  as they only load again. The pictures of everybody in sight must fit under their
+  bound, best those of two actions, so that nobody has to be drawn anew after each
+  movement. `state()` has the bound, what the sheets of this
   library (`sheetBytes`) and of all (`sharedSheetBytes`) take, and how many this one has
   given back (`sheetsGivenBack`). If that number keeps rising while the same people are
   in sight, the bound is too low, or the store is full: then `sharedSheetBytes` stays
-  well below the bound. `maximumBytes`, for pictures, is for each library.
+  well below the bound. For pictures there are `bytes`, `sharedBytes` and
+  `maximumBytes`.
 - **Sheets** that `loadSheets` has not loaded load when first needed. All must be
   files that `decodeSheet` reads, so soft edges keep their colour. A sheet
   that fails is tried again after five seconds if it is still needed. Until then
@@ -522,9 +530,10 @@ renderer.submitWorld(world, { clockMillis });
   this name, or if the library ends. It reads the part at once, not in `work`.
 - **Many people.** Walls and floors in the same detail need a part of the store as
   well. Then there is room for about 200 people in sight at double detail. Above
-  that, change to a second set of art at half the size, with a library of its own,
-  and lower `maximumBytes` of the first before the change. Make each new figure
-  without the one before, which is of another library and would be refused with
+  that, change to a second set of art at half the size, with a library of its own. Its
+  pictures share `maximumBytes` with those of the first, which stay until the people
+  who show them change: raise the bound for that time if it is full. Make each new
+  figure without the one before, which is of another library and would be refused with
   `invalid-argument`. Keep asking the old figure and drawing its strip until the
   new one gives a strip.
 - **Errors.** `onError` is told once for each cause, not for each picture or try.

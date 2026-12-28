@@ -439,6 +439,7 @@ async function subject(context, options = {}, { json = file(), taken = [] } = {}
       state.removed.push(id);
     },
   };
+  state.renderer = renderer;
   state.fetchSheet = async () => blobOf(PNG);
   state.another = (more = {}, other = json) =>
     new FigureLibrary(renderer, other, {
@@ -1348,6 +1349,8 @@ test('destroying a library removes all it made and stops loading', async (contex
   assert.deepEqual(state.library.state(), {
     strips: 0,
     bytes: 0,
+    sharedBytes: 0,
+    maximumBytes: 64 * 1024 * 1024,
     waiting: 0,
     waitingForRoom: 0,
     waitingForSheetRoom: 0,
@@ -2335,6 +2338,247 @@ test('a strip names a piece for whose sheet the store has no room', async (conte
   assert.deepEqual(state.errors, ['limit-exceeded']);
 });
 
+test('all libraries of a renderer share the bound of their pictures', async (context) => {
+  const state = await subject(context, { maximumBytes: 6 * ONE });
+  const first = state.library;
+  const second = state.another();
+  await second.loadSheets();
+  const people = (library, from, count) =>
+    Array.from({ length: count }, (_, index) =>
+      library.figure({ body: 'man', dyes: [from + index] }),
+    );
+  /** One frame of both, in which these are seen. Returns how many have a picture. */
+  const frame = (...crowds) => {
+    [first, second].forEach((library) => library.work(99));
+    const strips = crowds.flat().map((figure) => figure.strip('stand', 4));
+    assert.ok(strips.every((strip) => !strip || state.held.has(strip.texture.id)));
+    return strips.filter(Boolean).length;
+  };
+  const [old, seen] = [people(first, 0, 2), people(first, 10, 2)];
+  frame(old, seen);
+  assert.equal(frame(old, seen), 4);
+  frame(seen);
+  frame(seen);
+  // Two more fit, and two take the place of those whom nobody sees any more.
+  const others = people(second, 20, 6);
+  frame(seen, others);
+  assert.equal(frame(seen, others), 6);
+  assert.deepEqual([first.state().strips, second.state().strips], [2, 4]);
+  assert.deepEqual([first.state().sharedBytes, first.state().bytes], [6 * ONE, 2 * ONE]);
+  assert.equal(second.state().waitingForRoom, 2);
+  // The first library stops: what it showed goes too, and everybody is seen.
+  for (let round = 0; round < 4; round += 1) {
+    second.work(99);
+    others.forEach((figure) => figure.strip('stand', 4));
+  }
+  assert.ok(others.every((figure) => figure.strip('stand', 4)));
+  assert.deepEqual([first.state().strips, second.state().strips], [0, 6]);
+  // It starts again and finds that they have gone.
+  second.maximumBytes = 8 * ONE;
+  assert.equal(first.maximumBytes, 8 * ONE);
+  assert.equal(first.state().maximumBytes, 8 * ONE);
+  frame(seen, others);
+  assert.equal(frame(seen, others), 8);
+  // One library more does not change what the page has set.
+  assert.equal(new FigureLibrary(state.renderer, file(), { firstId: 1 }).maximumBytes, 8 * ONE);
+  second.destroy();
+  assert.equal(first.state().sharedBytes, 2 * ONE);
+  first.destroy();
+  assert.equal(first.state().sharedBytes, 0);
+});
+
+test('a library takes no picture that another gave out in this frame', async (context) => {
+  const state = await subject(context, { maximumBytes: 2 * ONE });
+  const [first, second] = [state.library, state.another()];
+  await second.loadSheets();
+  const look = (library, dye) => library.figure({ body: 'man', dyes: [dye] });
+  const [one, two] = [look(first, 1), look(first, 2)];
+  state.frame([one, two], 99);
+  state.frame([one, two], 99);
+  // Nobody has seen them for a while. Now the first is asked for again, after `work`.
+  for (let round = 0; round < 3; round += 1) {
+    first.work(99);
+    second.work(99);
+  }
+  first.work(99);
+  const strip = look(first, 1).strip('stand', 4);
+  const newcomer = look(second, 3);
+  newcomer.strip('stand', 4);
+  second.work(99);
+  assert.ok(strip && state.held.has(strip.texture.id));
+  // The other one went.
+  assert.ok(newcomer.strip('stand', 4));
+  assert.equal(first.state().strips, 1);
+});
+
+test('whichever library works first, no picture goes that somebody shows', async (context) => {
+  const state = await subject(context, { maximumBytes: 4 * ONE });
+  const libraries = [state.library, state.another()];
+  await libraries[1].loadSheets();
+  const crowds = libraries.map((library, index) =>
+    [0, 1, 2, 3].map((dye) => library.figure({ body: 'man', dyes: [index * 10 + dye] })),
+  );
+  const shown = [];
+  for (let frame = 0; frame < 9; frame += 1) {
+    const order = frame < 4 ? [0, 1] : [1, 0];
+    const strips = order.flatMap((index) => {
+      libraries[index].work(99);
+      return crowds[index].map((figure) => figure.strip('stand', 4));
+    });
+    assert.ok(strips.every((strip) => !strip || state.held.has(strip.texture.id)));
+    shown.push(strips.filter(Boolean).length);
+  }
+  assert.deepEqual(shown.slice(1), Array(8).fill(4));
+  // Those of the first came first, and nobody took a place from them.
+  assert.equal(libraries[1].state().waitingForRoom, 4);
+  assert.deepEqual(state.removed, []);
+});
+
+test('with both bounds too low nothing is loaded or made again and again', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 3 * SHEET, maximumBytes: 5 * WORN });
+  const crowds = [state.library, state.another()].map((library) => [
+    library,
+    [0, 1, 2, 3].map((cap) => state.wear(cap, library)),
+  ]);
+  const people = crowds.flatMap(([, some]) => some);
+  const strips = () => people.map((figure) => figure.strip('stand', 4));
+  await rush(state, crowds, 60);
+  const [before, made] = [strips(), state.made.length];
+  assert.equal(before.filter(Boolean).length, 5);
+  state.news();
+  await rush(state, crowds, 60);
+  assert.deepEqual([strips(), state.made.length, state.news()], [before, made, []]);
+  assert.equal(crowds.reduce((sum, [library]) => sum + library.state().waitingForRoom, 0), 3);
+  // Those who wait come once others leave, whose pictures go.
+  const [[first, some], [second, others]] = crowds;
+  await rush(state, [[first, some.slice(3)], [second, others]], 30);
+  assert.ok(others.every((figure) => figure.strip('stand', 4)));
+  assert.ok(first.state().sharedBytes <= 5 * WORN);
+});
+
+test('the picture not shown for the longest time goes first, of any library', async (context) => {
+  const state = await subject(context, { maximumBytes: 3 * ONE });
+  const [first, second] = [state.library, state.another()];
+  await second.loadSheets();
+  const look = (library, dye) => library.figure({ body: 'man', dyes: [dye] });
+  /** Some frames in which one person is seen; returns the texture. */
+  const see = (library, figure) => {
+    let strip;
+    for (let frame = 0; frame < 4; frame += 1) {
+      first.work(99);
+      second.work(99);
+      strip = figure.strip('stand', 4);
+    }
+    return strip.texture.id;
+  };
+  const [one, two, three] = [look(first, 1), look(second, 2), look(first, 3)];
+  const [oldest, middle] = [see(first, one), see(second, two)];
+  see(first, three);
+  assert.equal(see(first, one), oldest);
+  for (let frame = 0; frame < 3; frame += 1) {
+    first.work(99);
+  }
+  see(second, look(second, 4));
+  assert.deepEqual(state.removed, [middle]);
+  // What the store has room for counts for all as well.
+  state.store = 3 * ONE;
+  first.maximumBytes = 9 * ONE;
+  see(first, look(first, 5));
+  see(second, look(second, 6));
+  assert.deepEqual([first.state().sharedBytes, state.errors], [3 * ONE, ['limit-exceeded']]);
+});
+
+test('who waited longest for room comes first, whatever library they are of', async (context) => {
+  const dressed = (library, dye) => library.figure({ body: 'man', dyes: [dye] });
+  for (const order of [[0, 1], [1, 0]]) {
+    // Somebody new comes to the first library all the time, or two turn there in turns.
+    for (const comes of [true, false]) {
+      const state = await subject(context, { maximumBytes: 3 * ONE });
+      const libraries = [state.library, state.another()];
+      await libraries[1].loadSheets();
+      const crowd = [0, 1, 2, 3].slice(comes ? 0 : 2).map((dye) => dressed(libraries[0], dye));
+      const other = dressed(libraries[1], 50);
+      // Waits before all others and leaves again.
+      const gone = dressed(libraries[1], 60);
+      let served;
+      for (let frame = 0; frame < 60 && !served; frame += 1) {
+        if (comes && frame % 4 === 0) {
+          crowd.shift();
+          crowd.push(dressed(libraries[0], 100 + frame));
+        }
+        order.forEach((index) => libraries[index].work(99));
+        crowd.forEach((figure, index) =>
+          figure.strip('stand', comes ? 4 : 1 + (((frame + index) >> 1) % 8)),
+        );
+        if (frame < 8) {
+          gone.strip('stand', 4);
+        } else {
+          served = other.strip('stand', 4);
+        }
+      }
+      assert.ok(served, `${order} ${comes}`);
+      libraries.forEach((library) => library.destroy());
+    }
+  }
+});
+
+test('a sheet takes no picture that somebody shows, also between two libraries', async (context) => {
+  const state = await wardrobe(context);
+  const [first, second] = [state.library, state.another()];
+  const [person, other] = [state.wear(0), state.wear(0, second)];
+  await rush(state, [[first, [person]], [second, [other]]], 6);
+  const strip = person.strip('stand', 4);
+  assert.ok(strip);
+  // The sheets go, and pictures fill the store.
+  first.maximumSheetBytes = 1;
+  await rush(state, [[first, [person]], [second, [other]]], 2);
+  assert.equal(first.state().sharedSheetBytes, 0);
+  state.store = 2 * WORN;
+  // A sheet of the first comes once the second has begun the next frame.
+  void first.load('cap_1');
+  second.work(99);
+  await settle();
+  first.work(99);
+  assert.equal(person.strip('stand', 4), strip);
+  assert.ok(state.held.has(strip.texture.id));
+});
+
+test('a lower bound takes unshown pictures of all libraries', async (context) => {
+  const state = await subject(context);
+  const [first, second] = [state.library, state.another()];
+  await second.loadSheets();
+  const look = (library, dye) => library.figure({ body: 'man', dyes: [dye] });
+  const crowds = [first, second].map((library) => [
+    library,
+    [1, 2, 3].map((dye) => look(library, dye)),
+  ]);
+  await rush(state, crowds, 4);
+  assert.equal(first.state().sharedBytes, 6 * ONE);
+  // Less than both have together, but more than either has.
+  first.maximumBytes = 4 * ONE;
+  await rush(state, [[first, []], [second, []]], 4);
+  assert.equal(first.state().sharedBytes, 4 * ONE);
+  // Of somebody of whom nothing shows, a clear texture is counted.
+  first.maximumBytes = 9 * ONE;
+  const ox = first.figure({ body: 'ox' });
+  for (let frame = 0; frame < 3; frame += 1) {
+    first.work(99);
+    ox.strip('stand', 1);
+  }
+  assert.equal(first.state().bytes % ONE, 4);
+  first.destroy();
+  assert.equal(second.state().sharedBytes, second.state().bytes);
+});
+
+test('a library that is refused changes no bound', async (context) => {
+  const { library, another } = await subject(context);
+  const before = library.state();
+  for (const [maximumBytes, maximumSheetBytes] of [[5, 0], [0, 5]]) {
+    assert.throws(() => another({ maximumBytes, maximumSheetBytes }), coded('invalid-argument'));
+    assert.deepEqual(library.state(), before);
+  }
+});
+
 /** What a sheet of the wardrobe takes. */
 const SHEET = 16 * 16 * 4;
 /** And what a picture of somebody with a cap takes. */
@@ -2633,8 +2877,8 @@ test('who waits for something else keeps no room for sheets', async (context) =>
     slow: { fetch: () => new Promise(() => undefined), seconds: 5 },
     // The body's own sheet, without which there is no picture.
     failed: { fetch: () => Promise.reject(new Error('offline')), seconds: 0 },
-    // No room for the picture.
-    full: { maximumBytes: 1, seconds: 0 },
+    // No room for the picture, but for that of somebody without a cap.
+    full: { maximumBytes: ONE, seconds: 0 },
   };
   for (const [name, { fetch, maximumBytes, seconds }] of Object.entries(cases)) {
     const state = await wardrobe(context, { maximumSheetBytes: 2 * SHEET });
@@ -2647,7 +2891,7 @@ test('who waits for something else keeps no room for sheets', async (context) =>
     const waiting = [state.library, [state.wear(0)]];
     await rush(state, [waiting], 4);
     state.fetchSheet = fetchSheet;
-    const figure = state.wear(1, other);
+    const figure = maximumBytes ? other.figure({ body: 'man' }) : state.wear(1, other);
     if (seconds > 0) {
       await rush(state, [waiting, [other, [figure]]], 6);
       assert.equal(figure.strip('stand', 4), undefined, name);
@@ -2814,7 +3058,8 @@ test('a sheet the store refuses takes the room of unused sheets, then of picture
   state.store = 2 * SHEET + 3 * WORN;
   await state.run([state.wear(5)]);
   assert.deepEqual(state.errors, []);
-  assert.equal(second.state().strips, 1);
+  // Those of the other library were shown last before all others.
+  assert.deepEqual([first.state().strips, second.state().strips], [0, 2]);
 });
 
 test('a picture the store refuses takes the room of unused sheets', async (context) => {
