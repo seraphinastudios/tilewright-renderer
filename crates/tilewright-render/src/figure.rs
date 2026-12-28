@@ -206,9 +206,13 @@ fn facing(place: Point, context: &str) -> Result<Point> {
     Ok(place.map(|part| part / length))
 }
 
+fn count(meshes: &[Mesh]) -> usize {
+    meshes.iter().map(|mesh| mesh.places.len()).sum()
+}
+
 /// Refuses what would take too long.
 fn bounds(meshes: &[Mesh], movements: &[Movement]) -> Result<()> {
-    let points: usize = meshes.iter().map(|mesh| mesh.places.len()).sum();
+    let points = count(meshes);
     let moments: usize = movements
         .iter()
         .map(|movement| movement.moments.len())
@@ -395,8 +399,13 @@ impl Figure {
         })
     }
 
+    /// Whether the original, which is moved at every moment of this figure, is too much.
+    pub fn bounds_with(&self, original: &Self) -> Result<()> {
+        bounds(&original.meshes, &self.movements).map_err(|error| format!("the original: {error}"))
+    }
+
     pub fn point_count(&self) -> usize {
-        self.meshes.iter().map(|mesh| mesh.places.len()).sum()
+        count(&self.meshes)
     }
 
     pub fn moment_count(&self) -> usize {

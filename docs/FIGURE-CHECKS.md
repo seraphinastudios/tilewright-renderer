@@ -155,4 +155,4 @@ a centimetre from where it rests in the original. `--report` writes the same as 
 | Meshes, points and triangles of a figure | 256, 262,144 and 524,288 |
 | Bones that hold a point | 8 |
 | Moments of all movements, and seconds of one | 16,384 and 3,600 |
-| Points in all moments together | 134,217,728 |
+| Points in all moments together, also those of the original at the figure's moments | 134,217,728 |

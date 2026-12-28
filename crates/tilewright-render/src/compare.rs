@@ -367,6 +367,9 @@ pub fn compare(
     original: Option<&Figure>,
     known: &[Known],
 ) -> Result<Vec<Line>> {
+    if let Some(original) = original {
+        figure.bounds_with(original)?;
+    }
     let bones = Bones::new(rig, figure);
     let original = original.map(|original| Original::new(rig, original, figure, &bones));
     let original = original.transpose()?;

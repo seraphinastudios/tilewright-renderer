@@ -550,6 +550,27 @@ fn figures_that_are_too_much_or_broken_are_refused() {
 }
 
 #[test]
+fn a_large_original_at_many_moments_is_refused() {
+    // Each of them alone is small enough.
+    let mut figure = Made::new();
+    figure.clips[0].1.truncate(1);
+    figure.clips[0].1[0].2 = vec![turn(2, 0.0); 16_000];
+    figure.clips.truncate(1);
+    let mut file = figure.file(true);
+    let times: Vec<_> = (0..16_000).map(|time| [number(time) / 20.0]).collect();
+    let times = file.floats("SCALAR", &times);
+    file.json["animations"][0]["samplers"][0]["input"] = json!(times);
+    let long = Figure::of_glb(&file.bytes(), None).expect("a figure");
+    let mut original = Made::new();
+    for _ in 0..100 {
+        original.tube(1, [0.0, 0.98, 0.0], [0.0, 1.14, 0.0], 0.14);
+    }
+    let result = compare(&rig(), &long, Some(&original.figure()), &[]);
+    let error = result.err().expect("an error");
+    assert!(error.contains("the original: 9576 points in"), "{error}");
+}
+
+#[test]
 fn more_than_four_bones_may_hold_a_point() {
     let mut file = Made::new().file(true);
     let count = Made::new().places.len();
