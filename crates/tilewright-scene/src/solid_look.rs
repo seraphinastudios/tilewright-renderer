@@ -41,7 +41,8 @@ pub struct SolidLook {
     /// What is left of a colour on the line along the edge of a thing, in
     /// [`LOOK_STEPS`]. All of it means no line. See [`SolidLine`].
     pub line: u16,
-    /// The same where two surfaces of a [`SolidLine::Map`] meet at an angle.
+    /// The same where two surfaces of a [`SolidLine::Map`] meet at an angle, or one
+    /// shows right behind another, to its left or below it.
     pub crease: u16,
     /// How bright models are that face east, up, south, west, down and north, in
     /// [`LOOK_STEPS`] up to twice as bright. What faces between them gets a mix. It
@@ -98,7 +99,8 @@ pub enum SolidLight {
         ground: u16,
         /// The tiles that it may take light from: the first one, east and south, and the
         /// one after the last. Without that the top of a wall would show a hair of the
-        /// light beside it. Only steep faces with `sides` look beyond them.
+        /// light beside it. Only steep faces with `sides` look beyond them, and only
+        /// the way that they face.
         tiles: [i32; 4],
         /// Where faces that are upright, or steep, take theirs instead. Without it they
         /// are like any other: right for roofs and hills, but on a wall light from
@@ -181,8 +183,8 @@ pub enum SolidLine {
     Map,
 }
 
-/// A soft round shadow under a thing, on whatever [`SolidMarks::takes_spots`] and does
-/// not lie further above or below the thing's place than the spot is wide.
+/// A soft round shadow under a thing, on whatever [`SolidMarks::takes_spots`]. It fades
+/// out up and down as it does around, like a ball around the thing's place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SolidSpot {
     /// Where it has faded out, in [`crate::PLACE_STEPS_PER_TILE`]: 1 to
@@ -200,7 +202,8 @@ pub struct SolidMarks {
     pub line: SolidLine,
     pub spot: Option<SolidSpot>,
     /// Whether the spots of others show on its faces that look up. For ground, floors
-    /// and stairs.
+    /// and stairs. A carpet that is a sprite needs a low rank: a spot on it is off by as
+    /// much as the rank brings it nearer.
     pub takes_spots: bool,
     /// Whether [`SolidLook::hold`] moves it. For who walks, with all they wear, and not
     /// for pieces that touch one another.

@@ -1039,6 +1039,44 @@ fn painted_and_solid_worlds_take_turns() {
 }
 
 #[test]
+fn a_look_or_a_mark_is_refused() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let resources = solid_world_provider().unwrap();
+    let plain = alone(solid_world().unwrap());
+    let before = beside.card.render(RenderRequest {
+        scene: &plain,
+        resources: resources.clone(),
+    });
+    let changes: [&dyn Fn(&mut SolidScene); 2] = [&|solid| solid.look.step = 2, &|solid| {
+        solid.things[0].marks.takes_spots = true;
+    }];
+    for change in changes {
+        let mut solid = solid_world().unwrap();
+        change(&mut solid);
+        let scene = alone(solid);
+        let [truth, shown] = beside.draw(&scene, resources.clone());
+        assert!(truth.is_ok() && matches!(shown, Err(Error::Resource(_))));
+        let request = RenderRequest {
+            scene: &scene,
+            resources: resources.clone(),
+        };
+        let presented = beside
+            .card
+            .encode_presented::<()>(&request, crate::OUTPUT_FORMAT, |_| {
+                unreachable!("no frame is taken")
+            });
+        assert!(matches!(presented.err(), Some(Error::Resource(_))));
+        let after = beside.card.render(RenderRequest {
+            scene: &plain,
+            resources: resources.clone(),
+        });
+        assert!(after.unwrap().solid == before.as_ref().unwrap().solid);
+    }
+}
+
+#[test]
 fn a_solid_world_comes_back_after_a_lost_card() {
     let Ok(mut card) = open_renderer(offscreen_target(SIZE[0], SIZE[1])) else {
         eprintln!("skipping a lost card: no supported adapter");

@@ -588,10 +588,11 @@ one in front. It names two more levels of the field, whose samples mean somethin
 | `back` | in front of faces to the north, from west to east | in front of faces to the west, from north to south |
 
 Each has a ground and a raised plane, as every level does. A face counts as upright within
-37 degrees of it. `out` is how far in front of a face its tile is looked for. For flat walls
-on the edge of a tile it is 0. The faces of round rock lie further in: with half a tile
-side they still find the tile in front. Without `sides`, steep faces take light like
-others, which is right for roofs and hills.
+37 degrees of it. It looks beyond the piece's own tiles only the way it faces, never past
+its ends. `out` is how far in front of a face its tile is looked for. For flat walls on the
+edge of a tile it is 0. The faces of round rock lie further in: with half a tile side they
+still find the tile in front. Without `sides`, steep faces take light like others, which is
+right for roofs and hills.
 
 `SolidLook::sides` makes faces brighter or darker by the way they face, so that the
 corner of a house shows in flat light too. It leaves sprites alone, as they are painted
@@ -601,11 +602,13 @@ with that.
 of two things, where what is behind is further away than its surface goes on: over 0.07 of a
 tile side for `SolidLine::Thing` and 0.16 for `SolidLine::Map`. Slanted surfaces have none
 against themselves, from whichever side they are seen. `Map` also darkens the bend between
-two of its faces to `crease`.
+two of its faces to `crease`, and what shows of it right behind another piece, to the left
+of that and below it.
 
 **A spot** is a soft round shadow around a thing's place. It lies on what
-`takes_spots` and looks up, so on ground, stairs and slopes, but never on people. It
-reaches as far up and down as it is wide: somebody on a bridge has none on the ground below.
+`takes_spots` and looks up, so on ground, stairs and slopes, but never on people. It fades
+out up and down as it does around: somebody on a high bridge has none on the ground below.
+The spot of who is `held` moves along the ground with their foot.
 
 ### On the graphics card
 

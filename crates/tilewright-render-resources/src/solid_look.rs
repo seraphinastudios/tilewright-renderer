@@ -9,8 +9,10 @@ use tilewright_scene::{
     SolidLight, SolidLine, SolidLook, SolidSides, SolidSpot, Vignette,
 };
 
-/// A face is steep if less than this of its facing looks up or down.
-const STEEP: f64 = 0.6;
+/// A face is steep if less than this of its facing looks up or down: the sine of 37
+/// degrees, moved to where no facing of three `i8`s comes within 3 millionths. So all
+/// points of a flat face count alike, on every machine.
+const STEEP: f64 = 0.601_987;
 
 /// A face that looks just between two sides counts as one to the north or south, on
 /// every machine.
@@ -120,13 +122,11 @@ pub fn light_at_place(
         return None;
     };
     let lift = (place[1] - steps(floor)) * f64::from(PLACE_STEPS_PER_TILE) / f64::from(tall);
-    let mut at = [0, 1].map(|axis| place[2 * axis] - f64::from(look.light_from[axis]));
+    let from = look.light_from.map(f64::from);
+    let mut at = [0, 1].map(|axis| place[2 * axis] - from[axis]);
+    let mut tiles: [f64; 4] = std::array::from_fn(|side| f64::from(tiles[side]) - from[side % 2]);
     let [east, up, south] = facing;
     let Some(SolidSides { front, back, out }) = sides.filter(|_| up.abs() < STEEP) else {
-        let [x, y] = look.light_from;
-        let [west, north, east, south] = tiles;
-        let from = |tile: i32, first: i32| f64::from(tile) - f64::from(first);
-        let tiles = [from(west, x), from(north, y), from(east, x), from(south, y)];
         return Some(light_of_tile(field, ground, at, tiles, |_| at, lift));
     };
     // The axis that it faces along, and whether towards higher numbers.
@@ -136,6 +136,8 @@ pub fn light_at_place(
     let out = steps(out.into()) + nudge;
     // The nudge of the lookup is towards higher numbers already.
     at[axis] += if ahead { out - nudge } else { -out - nudge };
+    // Beyond its own tiles only that way: the next face along may look into a room.
+    (tiles[axis], tiles[axis + 2]) = (f64::NEG_INFINITY, f64::INFINITY);
     let along = at[1 - axis];
     let kept = |tile: [f64; 2]| {
         // Along the first row for faces to the south and north, else along the last.
@@ -147,12 +149,16 @@ pub fn light_at_place(
         ]
     };
     let level = if ahead { front } else { back };
-    Some(light_of_tile(field, level, at, ANY, kept, lift))
+    Some(light_of_tile(field, level, at, tiles, kept, lift))
 }
 
-/// How bright [`SolidLook::sides`] make a surface that faces a way that is 1 long.
+/// How bright [`SolidLook::sides`] make a surface that faces a way that is 1 long, or
+/// all 0 where it faces nowhere: then they change nothing.
 #[must_use]
 pub fn side_share(sides: [u16; 6], facing: [f64; 3]) -> f64 {
+    if facing.iter().all(|part| *part == 0.0) {
+        return 1.0;
+    }
     let along = facing.iter().enumerate().map(|(axis, part)| {
         let side = sides[if *part < 0.0 { axis + 3 } else { axis }];
         part * part * f64::from(side)
@@ -173,15 +179,27 @@ pub fn lit_rgb(stored: [u8; 3], light: Light, share: f64) -> [u8; 3] {
     lit.map(|part| (part + (gray - part) * light[3]).round().clamp(0.0, 255.0) as u8)
 }
 
+/// Where the middle of the spot of a thing in a place lies, in tile sides: at its foot.
+/// If that is held on a whole pixel, by [`SolidLook::hold`], it is where that pixel shows
+/// the level of the foot. All else about the spot is seen with the view itself.
+#[must_use]
+pub fn spot_middle(view: &SolidView, place: [i32; 3], hold: u16) -> [f64; 3] {
+    let [free, moved] = [*view, view.holding(place, hold)].map(|view| view.place_at(0, 0, 0));
+    // Along the picture, and then along the way of sight. That has no end where the
+    // view is level.
+    let by: [f64; 3] = std::array::from_fn(|axis| free[axis] - moved[axis]);
+    let near = view.directions()[2];
+    let back = by[1] / near[1].max(0.1);
+    std::array::from_fn(|axis| steps(place[axis]) + by[axis] - near[axis] * back)
+}
+
 /// How much of a colour a spot leaves, at a place so far from its middle: east, up and
 /// south, in tile sides.
 #[must_use]
-pub fn spot_share(spot: SolidSpot, [east, up, south]: [f64; 3]) -> f64 {
+pub fn spot_share(spot: SolidSpot, off: [f64; 3]) -> f64 {
     let radius = f64::from(spot.radius) / f64::from(PLACE_STEPS_PER_TILE);
-    if up.abs() > radius {
-        return 1.0;
-    }
-    let left = (1.0 - (east * east + south * south) / (radius * radius)).max(0.0);
+    let away: f64 = off.iter().map(|part| part * part).sum();
+    let left = (1.0 - away / (radius * radius)).max(0.0);
     1.0 - left * left * f64::from(spot.strength) / f64::from(LOOK_STEPS)
 }
 
@@ -298,7 +316,11 @@ pub struct SmallPicture {
 }
 
 impl SmallPicture {
-    /// For a target of this size.
+    /// For a target of this size, and a camera and look that
+    /// [`SceneBundle::with_solid`](tilewright_scene::SceneBundle::with_solid) accepts.
+    ///
+    /// # Panics
+    /// It may for others, here or later.
     #[must_use]
     pub fn new(camera: &SolidCamera, look: &SolidLook, width: u32, height: u32) -> Self {
         let size = look.small_size(width, height);

@@ -13,8 +13,8 @@ use tilewright_render_resources::{
     BoneMatrix, Light, LineRule, LineSample, Model, PixelBounds, SUBPIXEL_STEPS, SmallPicture,
     SolidCorner, SolidPart, SolidPicture, SolidPoint, SolidTriangle, SolidView, Spot,
     SurfacePicture, check_surfaces, level_triangles, light_at_foot, light_at_height,
-    light_at_place, lined_rgb, lit_rgb, picture_place, side_share, solid_parts, spot_share,
-    spotted_rgb, surface_picture, surface_rgb, surface_tint, thing_pose,
+    light_at_place, lined_rgb, lit_rgb, picture_place, side_share, solid_parts, spot_middle,
+    spot_share, spotted_rgb, surface_picture, surface_rgb, surface_tint, thing_pose,
 };
 use tilewright_scene::{
     LOOK_STEPS, LightField, MAXIMUM_SOLID_TRIANGLES, PLACE_STEPS_PER_TILE, SceneBundle, SolidLight,
@@ -163,10 +163,8 @@ impl Frame<'_> {
         loaded: &Loaded,
         matrices: &[BoneMatrix],
     ) -> Result<(), RenderError> {
-        let Ok(steps) = self
-            .view_of(thing.place, &thing.marks)
-            .steps(thing.place, thing.turn)
-        else {
+        let view = self.view_of(thing.place, &thing.marks);
+        let Ok(steps) = view.steps(thing.place, thing.turn) else {
             return Ok(());
         };
         let light = self.light(&thing.marks, true);
@@ -205,6 +203,7 @@ impl Frame<'_> {
                 shades: [first, second, third].map(|point| f64::from(point.shade) / 255.0),
                 facings: [a, b, c].map(|point| point.facing),
                 tint,
+                view,
                 both_sides: surface.both_sides,
                 turns: !surface.keeps_facing,
                 semantic_id: thing.semantic_id.0,
@@ -230,6 +229,7 @@ impl Frame<'_> {
                     shades: [1.0; 3],
                     facings: [board.facing; 3],
                     tint: [1.0; 3],
+                    view,
                     both_sides: board.both_sides,
                     turns: false,
                     semantic_id: sprite.semantic_id.0,
@@ -260,7 +260,7 @@ impl Frame<'_> {
         });
         let behind = paint.turns && !triangle.front();
         let side: f64 = if behind { -127.0 } else { 127.0 };
-        let (look, field, view) = (&self.scene.look, self.field, &self.view);
+        let (look, field, view) = (&self.scene.look, self.field, &paint.view);
         let samples = &mut self.samples;
         let reading = self.scene.reading;
         triangle.for_each_pixel(width, height, |pixel| {
@@ -330,8 +330,11 @@ impl Frame<'_> {
 
     /// The view for what stands in a place.
     fn view_of(&self, place: [i32; 3], marks: &SolidMarks) -> SolidView {
-        let hold = if marks.held { self.scene.look.hold } else { 0 };
-        self.view.holding(place, hold)
+        self.view.holding(place, self.hold(marks))
+    }
+
+    fn hold(&self, marks: &SolidMarks) -> u16 {
+        if marks.held { self.scene.look.hold } else { 0 }
     }
 
     fn light(&self, marks: &SolidMarks, model: bool) -> Lit {
@@ -359,22 +362,19 @@ impl Frame<'_> {
         let sprites = sprites.map(|sprite| (sprite.place, sprite.marks));
         for (place, marks) in things.chain(sprites) {
             if let Some(spot) = marks.spot {
-                self.spot(place, &marks, spot)?;
+                self.spot(spot_middle(&self.view, place, self.hold(&marks)), spot)?;
             }
         }
         Ok(())
     }
 
-    fn spot(
-        &mut self,
-        place: [i32; 3],
-        marks: &SolidMarks,
-        spot: SolidSpot,
-    ) -> Result<(), RenderError> {
-        let view = self.view_of(place, marks);
+    fn spot(&mut self, foot: [f64; 3], spot: SolidSpot) -> Result<(), RenderError> {
+        let view = self.view;
         // A box around it.
         let radius = i64::from(spot.radius) * SPOT_STEPS;
-        let middle = place.map(|part| i64::from(part) * SPOT_STEPS);
+        #[allow(clippy::cast_possible_truncation)]
+        let middle =
+            foot.map(|part| (part * f64::from(PLACE_STEPS_PER_TILE)).round() as i64 * SPOT_STEPS);
         let ends = (0..8).map(|number| {
             let end = |axis: usize| {
                 let by = if number >> axis & 1 == 0 {
@@ -411,7 +411,6 @@ impl Frame<'_> {
             right,
             bottom,
         })?;
-        let foot = place.map(|part| f64::from(part) / f64::from(PLACE_STEPS_PER_TILE));
         let samples = &mut self.samples;
         for y in top..bottom {
             for x in left..right {
@@ -589,6 +588,8 @@ struct Paint<'a> {
     shades: [f64; 3],
     facings: [[f64; 3]; 3],
     tint: [f64; 3],
+    /// The view for what stands there.
+    view: SolidView,
     both_sides: bool,
     /// Whether it faces the other way when it is seen from behind.
     turns: bool,
@@ -631,7 +632,7 @@ mod tests {
     use tilewright_scene::{
         Grade, Layer, MAXIMUM_RANK, MAXIMUM_SCALE, Quad, ResourceId, SceneBundle, SceneLimits,
         SemanticId, SolidArt, SolidCamera, SolidLook, SolidMarks, SolidModel, SolidReading,
-        SolidScene, SolidSprite, SolidThing, Stands, TextureIdentity, TextureRect,
+        SolidScene, SolidSpot, SolidSprite, SolidThing, Stands, TextureIdentity, TextureRect,
     };
 
     const WIDTH: u32 = 240;
@@ -1161,13 +1162,20 @@ mod tests {
         let frame = world.render().unwrap();
         let bytes = Model::make(&wall).unwrap().bytes().len() as u64;
         assert_eq!(frame.metrics.uploaded_bytes, bytes);
-        let draw = |most| {
+        let draw = |world: &World, most| {
             let mut images = Images::new(world.provider.as_ref());
             let bundle = scene(0);
             super::draw(&bundle, &world.solid, &mut images, &mut frame.clone(), most)
         };
-        assert_eq!(draw(2 * 32 * 32), Ok(()));
-        assert_eq!(draw(2 * 32 * 32 - 1), Err(Error::LimitExceeded));
+        assert_eq!(draw(&world, 2 * 32 * 32), Ok(()));
+        assert_eq!(draw(&world, 2 * 32 * 32 - 1), Err(Error::LimitExceeded));
+        // A spot looks at pixels too.
+        world.solid.things[0].marks.spot = Some(SolidSpot {
+            radius: 1_024,
+            strength: 1,
+        });
+        assert_eq!(draw(&world, 2 * 32 * 32), Err(Error::LimitExceeded));
+        assert_eq!(draw(&world, 2 * 32 * 32 + 18 * 18), Ok(()));
     }
 
     const ALONG_SOUTH: Stands = Stands::Along {

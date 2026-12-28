@@ -12,7 +12,7 @@ use tilewright_render_resources::{Finish, Model, ModelKind, SUBPIXEL_STEPS, Smal
 use tilewright_scene::{
     Bloom, Layer, LightField, Quad, QuadCover, QuadLight, ResourceId, Sampling, SceneBundle,
     SceneLimits, SceneTables, SemanticId, SolidLight, SolidLine, SolidLook, SolidMarks, SolidModel,
-    SolidReading, SolidScene, SolidThing, Sprite, Vignette,
+    SolidReading, SolidScene, SolidSpot, SolidThing, Sprite, Stands, Vignette,
 };
 
 const SIZE: [u32; 2] = [420, 300];
@@ -200,6 +200,10 @@ fn the_picture_stays_the_same_while_the_camera_moves() {
 #[test]
 fn who_walks_keeps_their_pixels() {
     let yard = SolidYard::new().unwrap();
+    // Dark on the ground and bright above it, so the height of each point counts.
+    let planes = (0..6).flat_map(|plane| [[8_000 + plane % 2 * 24_000; 4]; 4]);
+    let field = planes.map(|[light, ..]| [light, light, light, 0]).collect();
+    let field = LightField::new(1, 1, 3, 2, field).unwrap();
     let shape = |hold: u16, samples: u8, step: i32| {
         let mut solid = yard.solid();
         solid
@@ -207,7 +211,7 @@ fn who_walks_keeps_their_pixels() {
             .retain(|thing| thing.semantic_id.0 == SolidYard::PEOPLE[0]);
         solid.things[0].place = [step * 61, 0, step * 23];
         (solid.look.hold, solid.look.samples) = (hold, samples);
-        let frame = draw(&yard, &solid);
+        let frame = draw_in(&yard, solid, field.clone(), SIZE);
         let shown = |at: &usize| frame.semantic_ids[*at] != 0;
         let all: Vec<_> = (0..frame.semantic_ids.len()).filter(shown).collect();
         // From the first pixel of the first row on.
@@ -220,6 +224,58 @@ fn who_walks_keeps_their_pixels() {
         assert!(first.len() > 300);
         assert!((1..30).all(|step| shape(256, samples, step) == first));
         assert!((1..30).any(|step| shape(0, samples, step) != first));
+    }
+}
+
+#[test]
+fn a_spot_keeps_its_place_under_who_walks() {
+    let yard = SolidYard::new().unwrap();
+    let mut solid = yard.solid();
+    let walks = |thing: &SolidThing| {
+        [SolidYard::GROUND, SolidYard::PEOPLE[0]].contains(&thing.semantic_id.0)
+    };
+    solid.things.retain(walks);
+    solid.look = SolidLook {
+        hold: 256,
+        ..SolidLook::default()
+    };
+    solid.camera.tilt = 1_500;
+    // What is left of the ground around the foot, in thousandths.
+    let around = |solid: &mut SolidScene, step: i32| {
+        let place = [step * 61, 0, step * 23];
+        solid.things[1].place = place;
+        solid.things[1].marks.spot = None;
+        for thing in &mut solid.things {
+            thing.marks.light = SolidLight::Full;
+        }
+        let without = draw(&yard, solid);
+        solid.things[1].marks.spot = Some(SolidSpot {
+            radius: 1_400,
+            strength: 256,
+        });
+        let with = draw(&yard, solid);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let [x, y] = small(solid)
+            .screen(place, place, 256)
+            .map(|at| at.round() as usize);
+        let near = (y - 6..y + 6).flat_map(move |y| (x - 16..x + 16).map(move |x| [x, y]));
+        let left = near.map(|[x, y]| {
+            let at = y * SIZE[0] as usize + x;
+            let ground = with.semantic_ids[at] == SolidYard::GROUND;
+            let [all, left] = [&without, &with].map(|frame| i32::from(pixel(frame, at)[1]));
+            ground.then(|| left * 1_000 / all)
+        });
+        left.collect::<Vec<_>>()
+    };
+    let first = around(&mut solid, 0);
+    assert!(first.iter().flatten().any(|left| *left < 500));
+    for step in 1..30 {
+        for (one, other) in first.iter().zip(around(&mut solid, step)) {
+            let (Some(one), Some(other)) = (one, other) else {
+                continue;
+            };
+            assert!((one - other).abs() < 30, "{step}: {one} {other}");
+        }
     }
 }
 
@@ -313,14 +369,47 @@ fn sprites_have_marks_too() {
     assert!(plain.semantic_ids.contains(&sprite.semantic_id.0));
     solid.look.sides = [0; 6];
     assert_eq!(render(&solid), plain);
-    solid.sprites[0].marks.light = SolidLight::At {
+    let light = SolidLight::At {
         level: 0,
         place: [0; 2],
         floor: 0,
         tall: 1,
     };
-    let (most, _) = differ(&render(&solid), &plain);
-    assert!(most > 50);
+    solid.sprites[0].marks.light = light;
+    let lit = render(&solid);
+    assert!(differ(&lit, &plain).0 > 50);
+    solid.look.sides = SolidLook::default().sides;
+    assert_eq!(render(&solid), lit);
+    // Held it stands on a whole pixel, wherever it is.
+    let shown = |held: bool, step: i32| {
+        let mut solid = solid.clone();
+        (solid.look.hold, solid.look.samples) = (256, 2);
+        solid.sprites[0].place[0] += step * 37;
+        solid.sprites[0].marks.held = held;
+        let frame = render(&solid);
+        let all = (0..frame.semantic_ids.len()).filter(|at| frame.semantic_ids[*at] != 0);
+        let all: Vec<_> = all.collect();
+        // From the first pixel of the first row on.
+        all.iter()
+            .map(|at| (at - all[0], pixel(&frame, *at)))
+            .collect::<Vec<_>>()
+    };
+    let first = shown(true, 0);
+    assert!((1..20).all(|step| shown(true, step) == first));
+    assert!((1..20).any(|step| shown(false, step) != first));
+    // A spot of its own, on itself: it lies there like a carpet.
+    let mut carpet = solid.clone();
+    carpet.sprites[0].stands = Stands::Flat;
+    carpet.sprites[0].marks = SolidMarks {
+        takes_spots: true,
+        ..SolidMarks::default()
+    };
+    let bare = render(&carpet);
+    carpet.sprites[0].marks.spot = Some(SolidSpot {
+        radius: 2_000,
+        strength: 256,
+    });
+    assert!(differ(&render(&carpet), &bare).0 > 50);
     solid.sprites[0].marks = SolidMarks {
         line: SolidLine::Thing,
         ..SolidMarks::default()
@@ -347,6 +436,109 @@ fn a_look_that_changes_nothing_is_none() {
     assert!(!lit.is_plain());
     let lit = draw_in(&yard, lit, white, SIZE);
     assert_eq!(lit, plain);
+}
+
+#[test]
+fn sides_darken_what_has_no_light() {
+    let yard = SolidYard::new().unwrap();
+    let mut solid = bare(&yard);
+    for thing in &mut solid.things {
+        thing.marks = SolidMarks::default();
+    }
+    solid.look.sides = [0; 6];
+    let frame = draw(&yard, &solid);
+    let shown = |at: &usize| frame.semantic_ids[*at] != 0;
+    let mut all = (0..frame.semantic_ids.len()).filter(shown);
+    assert!(all.all(|at| pixel(&frame, at)[..3] == [0; 3]));
+}
+
+#[test]
+fn a_thin_wall_takes_the_light_of_the_side_that_is_seen() {
+    let yard = SolidYard::new().unwrap();
+    let mut shapes = Shapes::new(1);
+    shapes.level();
+    let side = 4_096;
+    let corners = [[0, 0, 0], [side, 0, 0], [side, side, 0], [0, side, 0]];
+    shapes.side(0, [0, 0, 127], 255, corners);
+    let mut surface = surface(Finish::Plain, [200; 3]);
+    surface.both_sides = true;
+    let model = Model::make(&shapes.into_parts(ModelKind::Still, vec![surface])).unwrap();
+    let name = (ResourceId(953), 1, digest_of(model.bytes()));
+    let provider = yard.provider();
+    provider.insert(name.0, 1, model.bytes().to_vec()).unwrap();
+    let mut solid = bare(&yard);
+    solid.models = vec![SolidModel {
+        model: name,
+        textures: vec![None],
+    }];
+    solid.things.truncate(1);
+    // Red in `front` and blue in `back`.
+    let colors = [[0, 30_000, 0, 0], [30_000, 0, 0, 0], [0, 0, 30_000, 0]];
+    let field = colors.into_iter().flat_map(|color| [color; 8]).collect();
+    let field = LightField::new(1, 1, 3, 2, field).unwrap();
+    for (turn, channel) in [(0, 0), (32_768, 2)] {
+        solid.camera.turn = turn;
+        let frame = draw_in(&yard, solid.clone(), field.clone(), SIZE);
+        let mut shown = (0..frame.semantic_ids.len()).filter(|at| frame.semantic_ids[*at] != 0);
+        let mut color = [0, 0, 0, 255];
+        color[channel] = 183;
+        assert_eq!(shown.next().map(|at| pixel(&frame, at)), Some(color));
+        assert!(shown.all(|at| pixel(&frame, at) == color));
+    }
+}
+
+#[test]
+fn a_pixel_shows_its_four_samples() {
+    // The same picture twice as large has a pixel for each of them.
+    let yard = SolidYard::new().unwrap();
+    let mut solid = bare(&yard);
+    let mut large = solid.clone();
+    large.camera.scale *= 2;
+    solid.look.samples = 2;
+    let twice = SIZE.map(|side| side * 2);
+    let (frame, large) = (
+        draw(&yard, &solid),
+        draw_in(&yard, large, SolidYard::field(), twice),
+    );
+    let [planes, samples] = [&frame, &large].map(|frame| frame.solid.as_ref().unwrap());
+    let (width, mut edges) = (SIZE[0] as usize, 0);
+    for at in 0..frame.semantic_ids.len() {
+        let first = at / width * 2 * width * 2 + at % width * 2;
+        let four = [first, first + 1, first + width * 2, first + width * 2 + 1];
+        for channel in 0..4 {
+            let sum: u32 = (four.iter().map(|at| u32::from(pixel(&large, *at)[channel]))).sum();
+            assert_eq!(u32::from(pixel(&frame, at)[channel]), (sum + 2) / 4);
+        }
+        let depths = four.map(|at| samples.depth[at]);
+        let nearest = four.into_iter().rev().max_by_key(|at| samples.depth[*at]);
+        let nearest = nearest.unwrap();
+        assert_eq!(planes.depth[at], samples.depth[nearest]);
+        assert_eq!(planes.facing[at], samples.facing[nearest]);
+        assert_eq!(frame.semantic_ids[at], large.semantic_ids[nearest]);
+        edges += u32::from(depths.iter().max() != depths.iter().min());
+    }
+    assert!(edges > 1_000);
+}
+
+#[test]
+fn the_line_is_as_wide_with_two_samples() {
+    let yard = SolidYard::new().unwrap();
+    let black = |samples: u8| {
+        let mut solid = yard.solid();
+        solid.look = SolidLook {
+            samples,
+            line: 0,
+            ..bare(&yard).look
+        };
+        solid
+            .things
+            .retain(|thing| thing.semantic_id.0 == SolidYard::PEOPLE[0]);
+        let frame = draw(&yard, &solid);
+        let lined = |at: &usize| frame.semantic_ids[*at] != 0 && pixel(&frame, *at)[2] < 8;
+        (0..frame.semantic_ids.len()).filter(lined).count()
+    };
+    let [one, two] = [1, 2].map(black);
+    assert!(one > 60 && two * 10 > one * 8, "{one} {two}");
 }
 
 #[test]

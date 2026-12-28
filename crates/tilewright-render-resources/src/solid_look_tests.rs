@@ -3,11 +3,11 @@
 
 use crate::{
     LineRule, LineSample, MIDDLE_DEPTH, SUBPIXEL_STEPS, SmallPicture, SolidView, light_at_foot,
-    light_at_height, light_at_place, lined_rgb, lit_rgb, side_share, spot_share,
+    light_at_height, light_at_place, lined_rgb, lit_rgb, side_share, spot_middle, spot_share,
 };
 use tilewright_scene::{
-    LOOK_STEPS, LightField, SCALE_STEPS, SolidCamera, SolidLight, SolidLine, SolidLook, SolidSides,
-    SolidSpot,
+    Bloom, LOOK_STEPS, LightField, SCALE_STEPS, SolidCamera, SolidLight, SolidLine, SolidLook,
+    SolidSides, SolidSpot,
 };
 
 const CAMERA: SolidCamera = SolidCamera {
@@ -185,6 +185,22 @@ fn a_wall_takes_the_light_in_front_of_it() {
         let there = at(1.5, 1.5, [0.0, 1.0, 0.0]).unwrap();
         assert!(near(there, [0.0, 4.0, 4.0]), "{there:?}");
     }
+    // At its two ends it never takes that in front of the next wall.
+    let ends = [(0.999_6, 0.0), (1.0, 0.0), (1.999_6, 2.0), (2.000_4, 2.0)];
+    for (along, sample) in ends {
+        for ([x, z], facing, [layer, middle, row]) in sides {
+            let there = if facing[0].abs() > 0.5 {
+                at(x, along, facing)
+            } else {
+                at(along, z, facing)
+            };
+            let expected = [layer, middle - 1.0 + sample, row];
+            assert!(
+                near(there.unwrap(), expected),
+                "{facing:?} {along}: {there:?}"
+            );
+        }
+    }
     // Its top never takes that beside it.
     for x in [0.999, 1.0, 1.999, 2.0, 2.001] {
         let there = at(x, 1.5, [0.0, 1.0, 0.0]).unwrap();
@@ -197,6 +213,41 @@ fn a_wall_takes_the_light_in_front_of_it() {
     let way = std::f64::consts::FRAC_1_SQRT_2;
     let both = [1e-9, -1e-9].map(|off| at(2.0, 2.0, [way + off, 0.0, way - off]));
     assert_eq!(both[0], both[1]);
+}
+
+#[test]
+fn a_flat_slope_takes_one_light() {
+    // Of all slopes of whole numbers this one is nearest to the limit in plain sight. A
+    // graphics card is off by one in ten millions.
+    let field = field();
+    for facing in [[0.0, 0.6, 0.8], [0.8, 0.6, 0.0], [-0.48, 0.6, 0.64]] {
+        for off in [-5e-7, 0.0, 5e-7] {
+            let facing = [facing[0], facing[1] + off, facing[2]];
+            let look = SolidLook::default();
+            let light = light_at_place(&field, &look, WALL, [0.5; 3], facing).unwrap();
+            assert!(found(light)[0] > 1.9, "{facing:?} {off}");
+        }
+    }
+}
+
+#[test]
+fn a_piece_starts_at_its_floor() {
+    let SolidLight::Own { ground, tiles, .. } = WALL else {
+        unreachable!()
+    };
+    let light = SolidLight::Own {
+        ground,
+        tiles,
+        sides: None,
+        floor: 4_096,
+        tall: 8_192,
+    };
+    for (height, plane) in [(0.0, 0.0), (1.0, 0.0), (2.0, 0.5), (3.0, 1.0), (4.0, 1.0)] {
+        let place = [11.5, height, -3.5];
+        let up = [0.0, 1.0, 0.0];
+        let light = light_at_place(&field(), &SolidLook::default(), light, place, up);
+        assert!((found(light.unwrap())[0] - plane).abs() < 0.03, "{height}");
+    }
 }
 
 #[test]
@@ -299,6 +350,8 @@ fn light_and_sides_multiply_the_stored_colour() {
     assert_eq!(share([-1.0, 0.0, 0.0]), 40);
     assert_eq!(share([0.0, -1.0, 0.0]), 50);
     assert_eq!(share([-0.6, 0.0, -0.8]), 53);
+    // Where the facings of a surface cancel out.
+    assert_eq!(share([0.0; 3]), 256);
 }
 
 #[test]
@@ -309,14 +362,52 @@ fn a_spot_fades_and_ends() {
     };
     let share = |east, up, south| spot_share(spot, [east, up, south]);
     assert!((share(0.0, 0.0, 0.0) - 0.5).abs() < 1e-9);
-    assert!((share(0.0, 0.4, 0.0) - 0.5).abs() < 1e-9);
+    // Up and down as around: nothing hangs on whether ground is just within reach.
+    assert!((share(0.0, 0.4, 0.0) - share(0.0, 0.0, -0.4)).abs() < 1e-9);
+    assert!(share(0.0, -0.499_9, 0.0) > 0.999_9);
     assert!(share(0.1, 0.0, 0.0) > share(0.0, 0.0, 0.0));
     assert!((share(0.3, 0.0, 0.4) - 1.0).abs() < 1e-9);
     assert!((share(0.0, -0.6, 0.0) - 1.0).abs() < 1e-9);
 }
 
+#[test]
+#[allow(clippy::cast_possible_truncation)]
+fn a_spot_goes_with_the_foot() {
+    for camera in cameras().filter(|camera| camera.tilt > 600) {
+        for samples in [1, 2] {
+            let view = SmallPicture::new(&camera, &look(samples, 1), 320, 200).view;
+            for step in 0..40 {
+                let place = [40_000 + step * 37, step, -70_000 + step * 91];
+                let foot = place.map(|part| f64::from(part) / 4_096.0);
+                for (free, foot) in spot_middle(&view, place, 0).into_iter().zip(foot) {
+                    assert!((free - foot).abs() < 1e-12);
+                }
+                // On the ground, and there under the pixel on which the foot is held.
+                let middle = spot_middle(&view, place, 256);
+                assert!((middle[1] - foot[1]).abs() < 1e-9);
+                let shown = view.project(middle.map(|part| (part * 65_536.0).round() as i64));
+                let held = view.holding(place, 256).steps(place, 0).unwrap();
+                let held = held.corner([0; 3]);
+                let off = (shown.x - held.x).abs().max((shown.y - held.y).abs());
+                assert!(off <= 1, "{camera:?}: {off}");
+            }
+        }
+    }
+}
+
 /// What a plane through the camera's middle shows at pixels around the picture's.
-fn plane(view: &SolidView, facing: [i8; 3], line: SolidLine, [x, y]: [i32; 2]) -> LineSample {
+fn plane(view: &SolidView, facing: [i8; 3], line: SolidLine, at: [i32; 2]) -> LineSample {
+    plane_at(view, 48, facing, line, at)
+}
+
+/// The same with so many pixels for a tile side.
+fn plane_at(
+    view: &SolidView,
+    scale: u32,
+    facing: [i8; 3],
+    line: SolidLine,
+    [x, y]: [i32; 2],
+) -> LineSample {
     let ways = view.directions();
     let toward = |way: [f64; 3]| -> f64 {
         way.iter()
@@ -325,7 +416,7 @@ fn plane(view: &SolidView, facing: [i8; 3], line: SolidLine, [x, y]: [i32; 2]) -
             .sum()
     };
     let [right, down, near] = ways.map(toward);
-    let nearer = -(right * f64::from(x) + down * f64::from(y)) / 48.0 / near;
+    let nearer = -(right * f64::from(x) + down * f64::from(y)) / f64::from(scale) / near;
     #[allow(clippy::cast_possible_truncation)]
     let depth = MIDDLE_DEPTH + (nearer * 16_384.0) as i64;
     LineSample {
@@ -344,7 +435,12 @@ fn slanted_ground_has_no_line() {
         crease: 215,
         ..SolidLook::default()
     };
-    for camera in cameras() {
+    // Far away a pixel is wider than any limit of the line.
+    for (camera, scale) in cameras().flat_map(|camera| [4, 12, 48].map(|scale| (camera, scale))) {
+        let camera = SolidCamera {
+            scale: scale * SCALE_STEPS,
+            ..camera
+        };
         let view = SolidView::new(&camera, 64, 64);
         let rule = LineRule::new(&camera, &look, &view);
         for facing in [[0, 127, 0], [63, 110, 0], [-40, 100, 66]] {
@@ -355,8 +451,8 @@ fn slanted_ground_has_no_line() {
                 continue;
             }
             for line in [SolidLine::Thing, SolidLine::Map] {
-                let there = AROUND.map(|at| Some(plane(&view, facing, line, at)));
-                let left = rule.left(plane(&view, facing, line, [0; 2]), there);
+                let there = |at| plane_at(&view, scale, facing, line, at);
+                let left = rule.left(there([0; 2]), AROUND.map(|at| Some(there(at))));
                 assert_eq!(left, LOOK_STEPS, "{camera:?} {facing:?}");
             }
         }
@@ -400,6 +496,18 @@ fn the_line_is_on_what_is_in_front() {
     assert_eq!(rule.left(floor, [Some(thing), None, None, None]), 256);
     assert_eq!(lined_rgb([255, 100, 0], 165), [164, 64, 0]);
     assert_eq!(lined_rgb([255, 100, 1], 256), [255, 100, 1]);
+}
+
+#[test]
+fn bloom_counts_pixels_of_the_target() {
+    let bloom = Bloom {
+        threshold: 0.2,
+        strength: 1.0,
+        radius: 8.0,
+    };
+    let small = SmallPicture::new(&CAMERA, &look(1, 4), 320, 200);
+    let radius = 2.0;
+    assert_eq!(small.bloom(bloom), Bloom { radius, ..bloom });
 }
 
 #[test]

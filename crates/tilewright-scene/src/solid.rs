@@ -684,6 +684,15 @@ mod tests {
         };
         assert_eq!(spots(4_096), Ok(()));
         assert_eq!(spots(4_097), Err(Error::LimitExceeded));
+        // Those of sprites count too.
+        let mut both = solid();
+        both.things = (0..4_096).map(|id| thing(id + 9, 0)).collect();
+        for thing in &mut both.things {
+            thing.marks.spot = spot(1, 1);
+        }
+        assert_eq!(in_light(None, both.clone(), 8), Ok(()));
+        both.sprites[0].marks.spot = spot(1, 1);
+        assert_eq!(in_light(None, both, 8), Err(Error::LimitExceeded));
         // 2,896 squared times four is just below the limit. Larger pixels make fewer.
         let samples = |side: u32, samples: u8, step: u8| {
             let mut solid = solid();
@@ -693,6 +702,14 @@ mod tests {
         assert_eq!(samples(2_896, 2, 1), Ok(()));
         assert_eq!(samples(2_897, 2, 1), Err(Error::LimitExceeded));
         assert_eq!([samples(2_897, 1, 1), samples(2_897, 2, 2)], [Ok(()); 2]);
+        // The small picture counts, which is larger with a line.
+        let lined = |side: u32| {
+            let mut solid = solid();
+            (solid.look.samples, solid.look.line) = (2, 0);
+            in_light(None, solid, side)
+        };
+        assert_eq!(lined(2_894), Ok(()));
+        assert_eq!(lined(2_895), Err(Error::LimitExceeded));
     }
 
     #[test]
