@@ -3,11 +3,15 @@
 
 //! The pictures that quads and particles draw with, side by side in a few textures.
 //!
-//! Quads need no draw call of their own for another picture if all pictures are bound
-//! at once. So they lie in up to five textures, the blocks, which are made one after
-//! another as the room runs out. A block never grows, and nothing in it moves: on
-//! WebGL2 it takes many times as long to copy one as to draw a frame. What the cache
-//! forgets leaves its place to others.
+//! Quads need no draw call of their own for another picture if that lies in the same
+//! texture. So pictures lie in blocks: a small one, and once that is full a large one
+//! instead, which has room for what a scene needs and more. If one scene needs still
+//! more, there is a second. A shader reads the one texture that is bound and never
+//! chooses among several, which would cost time for every pixel.
+//!
+//! A block never grows, and nothing is copied between textures: on WebGL2 that takes
+//! many times as long as to draw a frame. What the cache forgets leaves its place to
+//! others.
 //!
 //! Shaders read whole texels and stay inside a picture, so neighbours may touch.
 
@@ -27,32 +31,50 @@ pub(crate) use pictures_shader;
 
 /// How wide and high a layer is at most. Every device allows it.
 const SIDE: u32 = 2_048;
-/// The side and the layers of each block of art: 8, 32 and three times 64 MiB. Never
-/// one layer, or a multiple of 6: on WebGL2, wgpu makes no array of those.
-const ART: &[[u32; 2]] = &[[1_024, 2], [SIDE, 2], [SIDE, 4], [SIDE, 4], [SIDE, 4]];
-/// The same for the rows of cover, with a byte for each texel: 16 MiB.
-const ROWS: &[[u32; 2]] = &[[SIDE, 4]];
-/// The numbers of layers that each block has for itself.
-const LAYERS: u32 = 4;
+/// The side and the layers of the blocks of art: 8 MiB at first, then 128 MiB, at most
+/// twice. Never one layer, or a multiple of 6: on WebGL2, wgpu makes no array of those.
+const ART: &[[u32; 2]] = &[[1_024, 2], [SIDE, 8], [SIDE, 8]];
+/// The same for the rows of cover, with a byte for each texel: 16 MiB, then 32 more.
+const ROWS: &[[u32; 2]] = &[[SIDE, 4], [SIDE, 8]];
+/// So many textures are blocks, from 0 on.
+const BLOCKS: u32 = 2;
+/// No layer of a block is so high that [`Place::fold`] would end it.
+const WHOLE: u32 = 16;
 
 /// Where a picture lies.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Place {
-    /// The layer, of which each block has [`LAYERS`], and after the last block's for a
-    /// texture of its own.
-    pub sheet: u32,
-    /// The picture's own texture, or 0 if it lies in a block.
-    pub own: u32,
+    /// The texture: 0 or 1 for a block, and more for one that it has for itself.
+    pub texture: u32,
+    pub layer: u32,
+    /// After 2 to the power of this many rows it goes on at the top of the next layer.
+    pub fold: u32,
     pub origin: [u32; 2],
 }
 
 impl Place {
+    /// The layer and the fold in 8 bits, as `unfold` in the shader reads them.
+    pub const fn sheet(&self) -> u32 {
+        self.layer | self.fold << 3
+    }
+
     /// Its first texel as `split` in the shader reads it, with the sheet above the
     /// 16 bits of the column. Both are exact.
     #[allow(clippy::cast_precision_loss)]
     pub fn numbers(&self) -> [f32; 2] {
         let [x, y] = self.origin;
-        [(x | self.sheet << 16) as f32, y as f32]
+        [(x | self.sheet() << 16) as f32, y as f32]
+    }
+
+    /// The rows on whole layers and those on one more, for a picture that is so high:
+    /// for each its first layer, its rows on a layer, and its layers.
+    const fn parts(&self, height: u32) -> [[u32; 3]; 2] {
+        let whole = height >> self.fold;
+        let rest = height - (whole << self.fold);
+        [
+            [self.layer, 1 << self.fold, whole],
+            [self.layer + whole, rest, 1],
+        ]
     }
 }
 
@@ -89,7 +111,9 @@ impl Shelf {
 
 #[derive(Clone, Debug)]
 struct Layer {
-    sheet: u32,
+    texture: u32,
+    /// Which layer of that.
+    at: u32,
     side: u32,
     /// From top to bottom, with nothing between them.
     shelves: Vec<Shelf>,
@@ -98,6 +122,7 @@ struct Layer {
 /// What is where in the blocks.
 #[derive(Clone, Debug)]
 struct Shelves {
+    /// The first block that there is, or will be, and those that may follow.
     blocks: &'static [[u32; 2]],
     /// How many of them there are so far.
     open: usize,
@@ -113,18 +138,46 @@ impl Shelves {
         }
     }
 
+    /// Whether a larger block takes the place of the first once that is full.
+    fn is_small(&self) -> bool {
+        self.blocks.first().is_some_and(|[side, _]| *side < SIDE)
+    }
+
+    /// Whether these are too many for the small block, if that is the first. Those that
+    /// are too large for any have no say.
+    fn outgrown(&self, all: impl Iterator<Item = [u32; 2]>) -> bool {
+        if !self.is_small() {
+            return false;
+        }
+        let mut small = Self::new(self.blocks);
+        small.open_next();
+        let [side, layers] = self.blocks[0];
+        let mut all: Vec<_> = all.filter(|size| size[0].max(size[1]) <= SIDE).collect();
+        let area = all
+            .iter()
+            .map(|size| u64::from(size[0]) * u64::from(size[1]));
+        if area.sum::<u64>() > u64::from(side * side * layers) {
+            return true;
+        }
+        // One that is too wide for the small one, such as a backdrop, may stay alone.
+        all.retain(|size| size[0].max(size[1]) <= side);
+        // As they are placed.
+        all.sort_by_key(|[_, height]| Reverse(*height));
+        !all.into_iter().all(|size| small.put_here(size).is_some())
+    }
+
     /// Finds room for one more, in a new block if need be.
     fn put(&mut self, size: [u32; 2]) -> Option<Place> {
-        if size[0].max(size[1]) > SIDE {
-            return None;
-        }
         loop {
             if let Some(place) = self.put_here(size) {
                 return Some(place);
             }
-            if !self.open_next() {
+            let [most, _] = self.blocks.get(self.open)?;
+            // Nothing follows the small one: a large one takes its place.
+            if size[0].max(size[1]) > *most || self.is_small() && self.open > 0 {
                 return None;
             }
+            self.open_next();
         }
     }
 
@@ -132,9 +185,10 @@ impl Shelves {
         let Some([side, layers]) = self.blocks.get(self.open) else {
             return false;
         };
-        let first = u32::try_from(self.open).unwrap_or(0) * LAYERS;
-        self.layers.extend((0..*layers).map(|layer| Layer {
-            sheet: first + layer,
+        let texture = u32::try_from(self.open).unwrap_or(0);
+        self.layers.extend((0..*layers).map(|at| Layer {
+            texture,
+            at,
             side: *side,
             shelves: vec![Shelf {
                 top: 0,
@@ -144,6 +198,13 @@ impl Shelves {
         }));
         self.open += 1;
         true
+    }
+
+    /// There are no more blocks than these, now or later.
+    fn close(&mut self, most: usize) {
+        self.blocks = &self.blocks[..most];
+        self.open = most;
+        self.layers.retain(|layer| (layer.texture as usize) < most);
     }
 
     /// The layer and the shelf for one more: the lowest that has others and is at most
@@ -182,17 +243,11 @@ impl Shelves {
             layer.shelves.insert(on + 1, rest);
         }
         Some(Place {
-            sheet: layer.sheet,
-            own: 0,
+            texture: layer.texture,
+            layer: layer.at,
+            fold: WHOLE,
             origin: [left, top],
         })
-    }
-
-    /// Whether the next block should be made while there is time for it, as no
-    /// picture half as wide and high as the last one's layers finds room.
-    fn is_short(&self) -> bool {
-        let last = self.open.checked_sub(1).map(|last| self.blocks[last][0]);
-        self.open < self.blocks.len() && last.is_some_and(|side| self.find([side / 2; 2]).is_none())
     }
 
     /// Forgets all but these.
@@ -200,7 +255,8 @@ impl Shelves {
         for layer in &mut self.layers {
             for shelf in &mut layer.shelves {
                 let held = kept.iter().filter(|(place, _)| {
-                    place.own == 0 && place.sheet == layer.sheet && place.origin[1] == shelf.top
+                    [place.texture, place.layer, place.origin[1]]
+                        == [layer.texture, layer.at, shelf.top]
                 });
                 let held = held.map(|(place, size)| [place.origin[0], place.origin[0] + size[0]]);
                 shelf.taken = held.collect();
@@ -220,16 +276,13 @@ impl Shelves {
 struct Sheets {
     label: &'static str,
     format: wgpu::TextureFormat,
-    /// Layers of a texture with one picture.
-    single: u32,
     shelves: Shelves,
-    /// The blocks that there are.
-    blocks: Vec<wgpu::Texture>,
-    /// Those of pictures on their own, which found no room or are too large.
-    own: HashMap<u32, wgpu::Texture>,
-    last_own: u32,
-    /// They stand for a block and for a picture's own texture that are not there.
-    none: [wgpu::Texture; 2],
+    /// The blocks that there are, and those of pictures on their own, which found no
+    /// room or are too large.
+    textures: HashMap<u32, wgpu::Texture>,
+    last: u32,
+    /// It stands for a texture that is not there.
+    none: wgpu::Texture,
 }
 
 impl Sheets {
@@ -238,42 +291,55 @@ impl Sheets {
         label: &'static str,
         format: wgpu::TextureFormat,
         blocks: &'static [[u32; 2]],
-        single: u32,
     ) -> Self {
         Self {
             label,
             format,
-            single,
             shelves: Shelves::new(blocks),
-            blocks: Vec::new(),
-            own: HashMap::new(),
-            last_own: 0,
-            none: [2, single]
-                .map(|layers| create_texture(device, label, format, extent([1; 2], layers))),
+            textures: HashMap::new(),
+            last: BLOCKS - 1,
+            none: create_texture(device, label, format, extent([1; 2], 2)),
         }
     }
 
-    /// Makes the blocks that the shelves have opened, and says if there were any.
-    fn make_blocks(&mut self, device: &wgpu::Device) -> bool {
-        let new = &self.shelves.blocks[self.blocks.len()..self.shelves.open];
-        self.blocks.extend(new.iter().map(|[side, layers]| {
-            create_texture(device, self.label, self.format, extent([*side; 2], *layers))
-        }));
-        !new.is_empty()
+    /// Makes the blocks that the shelves have opened. If the card has no memory for
+    /// one, there are no more, and what lies there needs another place.
+    fn make_blocks(&mut self, device: &wgpu::Device, memory: &Memory) {
+        for texture in 0..BLOCKS {
+            let at = texture as usize;
+            if at >= self.shelves.open || self.textures.contains_key(&texture) {
+                continue;
+            }
+            let [side, layers] = self.shelves.blocks[at];
+            let whole = extent([side; 2], layers);
+            let block = create_texture(device, self.label, self.format, whole);
+            if memory.ran_out() {
+                block.destroy();
+                self.shelves.close(at);
+            } else {
+                self.textures.insert(texture, block);
+            }
+        }
     }
 
-    fn place(&mut self, device: &wgpu::Device, size: [u32; 2]) -> Place {
-        if let Some(place) = self.shelves.put(size) {
-            return place;
-        }
-        let texture = create_texture(device, self.label, self.format, extent(size, self.single));
-        self.last_own += 1;
-        self.own.insert(self.last_own, texture);
-        Place {
-            sheet: u32::try_from(self.shelves.blocks.len()).unwrap_or(0) * LAYERS,
-            own: self.last_own,
+    /// Gives a picture a texture of its own. That is folded, as WebGL2 has no array
+    /// with one layer, and a second whole one would take as much again.
+    fn alone(&mut self, device: &wgpu::Device, [width, height]: [u32; 2]) -> Place {
+        self.last += 1;
+        let place = Place {
+            texture: self.last,
+            layer: 0,
+            fold: height.ilog2().saturating_sub(3),
             origin: [0; 2],
-        }
+        };
+        let high = 1 << place.fold;
+        let mut layers = height.div_ceil(high).max(2);
+        // See `ART`: with square layers, those would be cube maps.
+        layers += u32::from(width == high && layers.is_multiple_of(6));
+        let size = extent([width, high], layers);
+        let texture = create_texture(device, self.label, self.format, size);
+        self.textures.insert(self.last, texture);
+        place
     }
 
     /// Adds pictures, each with its size and its texels, and says if that took another
@@ -283,57 +349,94 @@ impl Sheets {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         added: &[([u32; 2], &[u8])],
+        memory: &Memory,
     ) -> (Vec<Place>, bool) {
         // A shelf is as high as the first on it.
         let mut order: Vec<usize> = (0..added.len()).collect();
         order.sort_by_key(|at| Reverse(added[*at].0[1]));
-        let mut places = vec![Place::default(); added.len()];
+        let mut places = vec![None; added.len()];
         for at in order {
-            places[at] = self.place(device, added[at].0);
+            places[at] = self.shelves.put(added[at].0);
         }
-        let more = self.make_blocks(device);
-        for (place, (size, texels)) in places.iter().zip(added) {
-            let bytes = self.format.block_copy_size(None);
+        let before = self.textures.len();
+        self.make_blocks(device, memory);
+        let more = self.textures.len() > before;
+        let places = places.iter().zip(added).map(|(place, (size, texels))| {
+            let there = place.filter(|place| self.textures.contains_key(&place.texture));
+            let place = there.unwrap_or_else(|| self.alone(device, *size));
+            self.write(queue, place, *size, texels);
+            place
+        });
+        (places.collect(), more)
+    }
+
+    fn write(&self, queue: &wgpu::Queue, place: Place, size: [u32; 2], texels: &[u8]) {
+        let row = size[0] * self.format.block_copy_size(None).unwrap_or(0);
+        let mut from = 0;
+        for part in place.parts(size[1]) {
+            let [_, rows, layers] = part;
+            if rows * layers == 0 {
+                continue;
+            }
             let layout = wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: bytes.map(|bytes| size[0] * bytes),
-                rows_per_image: Some(size[1]),
+                offset: from,
+                bytes_per_row: Some(row),
+                rows_per_image: Some(rows),
             };
-            queue.write_texture(self.at(*place), texels, layout, extent(*size, 1));
+            let size = extent([size[0], rows], layers);
+            queue.write_texture(self.at(place, part), texels, layout, size);
+            from += u64::from(row) * u64::from(rows * layers);
         }
-        (places, more)
     }
 
     /// Forgets all but these.
     fn keep(&mut self, kept: &[(Place, [u32; 2])]) {
         self.shelves.keep(kept);
-        let own: HashSet<_> = kept.iter().map(|(place, _)| place.own).collect();
-        self.own.retain(|name, _| own.contains(name));
+        let used: HashSet<_> = kept.iter().map(|(place, _)| place.texture).collect();
+        self.textures
+            .retain(|name, _| *name < BLOCKS || used.contains(name));
     }
 
-    fn block(&self, at: usize) -> &wgpu::Texture {
-        self.blocks.get(at).unwrap_or(&self.none[0])
+    fn texture(&self, name: u32) -> &wgpu::Texture {
+        self.textures.get(&name).unwrap_or(&self.none)
     }
 
-    fn own(&self, name: u32) -> &wgpu::Texture {
-        self.own.get(&name).unwrap_or(&self.none[1])
-    }
-
-    fn at(&self, place: Place) -> wgpu::TexelCopyTextureInfo<'_> {
+    fn at(&self, place: Place, [layer, ..]: [u32; 3]) -> wgpu::TexelCopyTextureInfo<'_> {
         wgpu::TexelCopyTextureInfo {
-            texture: if place.own > 0 {
-                self.own(place.own)
-            } else {
-                self.block((place.sheet / LAYERS) as usize)
-            },
+            texture: self.texture(place.texture),
             mip_level: 0,
             origin: wgpu::Origin3d {
                 x: place.origin[0],
                 y: place.origin[1],
-                z: place.sheet % LAYERS,
+                z: layer,
             },
             aspect: wgpu::TextureAspect::All,
         }
+    }
+}
+
+/// Tells if the card had no memory for a block. Only WebGL2 leaves that unsaid:
+/// elsewhere it is an uncaptured error, after which the renderer has to be made anew.
+#[derive(Default)]
+pub struct Memory {
+    /// The canvas's context, if it draws with WebGL2.
+    #[cfg(target_arch = "wasm32")]
+    pub webgl2: Option<js_sys::Object>,
+    #[cfg(test)]
+    pub full: bool,
+}
+
+impl Memory {
+    #[cfg_attr(not(any(test, target_arch = "wasm32")), expect(clippy::unused_self))]
+    fn ran_out(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(webgl2) = &self.webgl2 {
+            return crate::webgl2_out_of_memory(webgl2);
+        }
+        #[cfg(test)]
+        return self.full;
+        #[cfg(not(test))]
+        false
     }
 }
 
@@ -363,64 +466,65 @@ pub struct Pictures {
     pub layout: wgpu::BindGroupLayout,
     art: Sheets,
     rows: Sheets,
-    /// By the art, the relief map and the rows with textures of their own.
+    /// By the textures of the art, the relief map and the rows.
     bindings: HashMap<[u32; 3], wgpu::BindGroup>,
+    pub memory: Memory,
 }
 
 impl Pictures {
-    pub fn new(device: &wgpu::Device, backend: wgpu::Backend) -> Self {
-        const { assert!(ART.len() == 5 && ROWS.len() == 1) };
+    pub fn new(device: &wgpu::Device) -> Self {
         let entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
-                sample_type: if binding == 7 {
+                sample_type: if binding == 2 {
                     wgpu::TextureSampleType::Uint
                 } else {
                     wgpu::TextureSampleType::Float { filterable: true }
                 },
-                view_dimension: dimension_of(binding),
+                view_dimension: wgpu::TextureViewDimension::D2Array,
                 multisampled: false,
             },
             count: None,
         };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Tilewright pictures layout"),
-            entries: &[0, 1, 2, 3, 4, 5, 6, 7].map(entry),
+            entries: &[0, 1, 2].map(entry),
         });
-        // The shader reads rows from an array, and one layer is none there.
-        let single = 1 + u32::from(backend == wgpu::Backend::Gl);
         let art = wgpu::TextureFormat::Rgba8Unorm;
         let rows = wgpu::TextureFormat::R8Uint;
         Self {
             layout,
-            art: Sheets::new(device, "Tilewright pictures", art, ART, 1),
-            rows: Sheets::new(device, "Tilewright cover rows", rows, ROWS, single),
+            art: Sheets::new(device, "Tilewright pictures", art, ART),
+            rows: Sheets::new(device, "Tilewright cover rows", rows, ROWS),
             bindings: HashMap::new(),
+            memory: Memory::default(),
         }
     }
 
-    /// Whether the blocks can hold this art as well, but for what never goes there.
-    pub fn has_room(&self, sizes: impl Iterator<Item = [u32; 2]>) -> bool {
-        has_room(&self.art.shelves, sizes)
+    /// Whether the large block has to take the place of the small one. `all` are the
+    /// pictures that are there and the new ones.
+    pub fn outgrown(&self, all: impl Iterator<Item = [u32; 2]>) -> bool {
+        self.art.shelves.outgrown(all)
     }
 
-    pub fn has_room_for_rows(&self, sizes: impl Iterator<Item = [u32; 2]>) -> bool {
-        has_room(&self.rows.shelves, sizes)
+    /// Forgets all pictures and goes on with the large block.
+    pub fn outgrow(&mut self) {
+        self.keep(&[]);
+        self.art.shelves = Shelves::new(&self.art.shelves.blocks[1..]);
+        if let Some(small) = self.art.textures.remove(&0) {
+            // Browsers would keep it for a while.
+            small.destroy();
+        }
     }
 
-    /// Adds art. With none to add there is time to make the next block, which on
-    /// WebGL2 takes as long as many pictures.
     pub fn add_art(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         added: &[([u32; 2], &[u8])],
     ) -> Vec<Place> {
-        if added.is_empty() && self.art.shelves.is_short() {
-            self.art.shelves.open_next();
-        }
-        let (places, more) = self.art.add(device, queue, added);
+        let (places, more) = self.art.add(device, queue, added, &self.memory);
         if more {
             self.bindings.clear();
         }
@@ -433,7 +537,7 @@ impl Pictures {
         queue: &wgpu::Queue,
         added: &[([u32; 2], &[u8])],
     ) -> Vec<Place> {
-        let (places, more) = self.rows.add(device, queue, added);
+        let (places, more) = self.rows.add(device, queue, added, &self.memory);
         if more {
             self.bindings.clear();
         }
@@ -443,40 +547,30 @@ impl Pictures {
     /// Forgets all art but this, and all rows.
     pub fn keep(&mut self, kept: &[(Place, [u32; 2])]) {
         self.art.keep(kept);
-        self.forget_rows();
-    }
-
-    pub fn forget_rows(&mut self) {
         self.rows.keep(&[]);
         self.bindings.clear();
     }
 
-    /// Makes the binding with these textures of single pictures, unless it is there.
-    pub fn bind(&mut self, device: &wgpu::Device, own: [u32; 3]) {
-        self.bindings.entry(own).or_insert_with(|| {
-            let [art, map, rows] = own;
-            let rows = if rows > 0 {
-                self.rows.own(rows)
-            } else {
-                self.rows.block(0)
-            };
-            let blocks = (0..ART.len()).map(|at| self.art.block(at));
-            let textures = blocks.chain([self.art.own(art), self.art.own(map), rows]);
-            let views = (0..).zip(textures).map(|(binding, texture)| {
-                let view = texture.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(dimension_of(binding)),
+    /// Makes the binding with the textures of art, a relief map and rows, unless it is
+    /// there.
+    pub fn bind(&mut self, device: &wgpu::Device, textures: [u32; 3]) {
+        self.bindings.entry(textures).or_insert_with(|| {
+            let [art, map, rows] = textures;
+            let textures = [
+                self.art.texture(art),
+                self.art.texture(map),
+                self.rows.texture(rows),
+            ];
+            let views = textures.map(|texture| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
                     ..wgpu::TextureViewDescriptor::default()
-                });
-                (binding, view)
-            });
-            let views: Vec<_> = views.collect();
-            let entries: Vec<_> = views
-                .iter()
-                .map(|(binding, view)| wgpu::BindGroupEntry {
-                    binding: *binding,
-                    resource: wgpu::BindingResource::TextureView(view),
                 })
-                .collect();
+            });
+            let entries = [0, 1, 2].map(|binding| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(&views[binding as usize]),
+            });
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Tilewright pictures binding"),
                 layout: &self.layout,
@@ -486,32 +580,10 @@ impl Pictures {
     }
 
     /// The binding that [`Self::bind`] made.
-    pub fn binding(&self, own: [u32; 3]) -> Result<&wgpu::BindGroup, Error> {
-        let binding = self.bindings.get(&own);
+    pub fn binding(&self, textures: [u32; 3]) -> Result<&wgpu::BindGroup, Error> {
+        let binding = self.bindings.get(&textures);
         binding.ok_or_else(|| Error::Internal("pictures not bound".to_owned()))
     }
-}
-
-/// What each binding of the pictures' group is: art and a relief map on their own are
-/// no arrays.
-const fn dimension_of(binding: u32) -> wgpu::TextureViewDimension {
-    match binding {
-        5 | 6 => wgpu::TextureViewDimension::D2,
-        _ => wgpu::TextureViewDimension::D2Array,
-    }
-}
-
-fn has_room(shelves: &Shelves, sizes: impl Iterator<Item = [u32; 2]>) -> bool {
-    let mut sizes: Vec<_> = sizes
-        .filter(|[width, height]| *width.max(height) <= SIDE)
-        .collect();
-    if sizes.is_empty() {
-        return true;
-    }
-    // As they are placed.
-    sizes.sort_by_key(|[_, height]| Reverse(*height));
-    let mut shelves = shelves.clone();
-    sizes.into_iter().all(|size| shelves.put(size).is_some())
 }
 
 #[cfg(test)]

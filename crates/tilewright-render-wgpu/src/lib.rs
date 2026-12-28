@@ -240,6 +240,17 @@ fn webgl2_lost(context: &js_sys::Object) -> bool {
     call_method(context, "isContextLost").is_some_and(|lost| lost.is_truthy())
 }
 
+/// Whether a WebGL2 context ran out of memory since it was asked last. wgpu reports
+/// that nowhere.
+#[cfg(target_arch = "wasm32")]
+fn webgl2_out_of_memory(context: &js_sys::Object) -> bool {
+    const OUT_OF_MEMORY: f64 = 1_285.0;
+    let next = || call_method(context, "getError")?.as_f64();
+    // It keeps one error of each kind until asked, and then tells 0.
+    let errors = std::iter::from_fn(|| next().filter(|error| *error > 0.0));
+    errors.take(8).any(|error| error == OUT_OF_MEMORY)
+}
+
 #[cfg(target_arch = "wasm32")]
 impl OwnedCanvas {
     fn new(element: CanvasElement) -> Self {
@@ -432,7 +443,9 @@ impl WgpuRenderer {
     #[cfg(target_arch = "wasm32")]
     fn watch_canvas(&mut self, element: CanvasElement) -> Result<(), Error> {
         let owned = self.owned_surface.as_mut().ok_or(Error::InvalidTarget)?;
-        owned.canvas = Some(OwnedCanvas::new(element));
+        let canvas = OwnedCanvas::new(element);
+        self.pictures.memory.webgl2.clone_from(&canvas.webgl2);
+        owned.canvas = Some(canvas);
         Ok(())
     }
 
@@ -462,7 +475,7 @@ impl WgpuRenderer {
         };
         let target = target.validate(limits)?;
         let smooth = SmoothEdges::new(&adapter_handle);
-        let pictures = Pictures::new(&device, adapter_handle.get_info().backend);
+        let pictures = Pictures::new(&device);
         let frame_layout = create_frame_layout(&device);
         let no_cover = CoverViews::none(&device);
         let pipelines = create_pipelines(
@@ -1418,28 +1431,25 @@ impl WgpuRenderer {
             // Unreachable: the working set always overflows first.
             return Err(Error::LimitExceeded);
         }
-        // The entry bound works the same way. So does the room for pictures, if that
-        // makes enough of it to be worth the while.
-        let sizes = staging.decoded.iter().map(|(_, image)| size_of(image));
+        // The entry bound works the same way.
         if texture_cache_must_evict(
             self.textures.len(),
             self.texture_bytes,
             staging.decoded.len(),
             staging.staged_bytes,
-        ) || staging.unused_bytes > self.texture_bytes / 4 && !self.pictures.has_room(sizes)
-        {
+        ) {
             self.evict_unused(&distinct);
         }
-        let mut rows = 0;
+        let mut more = self.outgrow_blocks(&distinct, &staging.decoded);
         let mut uploads = self.upload_textures(staging.decoded);
         if scene.cover().is_some() {
             self.cover
                 .get_or_insert_with(|| CoverPasses::new(&self.device, &self.queue));
-            rows = self.ensure_rows(&staging.rows)?;
+            more += self.ensure_rows(&staging.rows)?;
         }
         let mut sprites = self.prepared_sprites(scene, frames, &mut uploads)?;
         if let Some(first) = sprites.first_mut() {
-            first.uploaded_bytes += rows;
+            first.uploaded_bytes += more;
         }
         Ok((sprites, uploads.into_values().collect()))
     }
@@ -1484,23 +1494,6 @@ impl WgpuRenderer {
         }
         if added.is_empty() {
             return Ok(0);
-        }
-        // If they are full, those of frames that show no longer make room, once they
-        // take the most.
-        let sizes = added
-            .iter()
-            .map(|(_, frame, _)| [frame.width, frame.height]);
-        let held = self.textures.values().map(|cached| cached.bytes()[1]);
-        let needed = rows
-            .iter()
-            .map(|(_, frame)| u64::from(frame.width) * u64::from(frame.height));
-        if !self.pictures.has_room_for_rows(sizes) && held.sum::<u64>() > needed.sum::<u64>() * 2 {
-            for cached in self.textures.values_mut() {
-                self.texture_bytes -= cached.bytes()[1];
-                cached.rows.clear();
-            }
-            self.pictures.forget_rows();
-            return self.ensure_rows(rows);
         }
         let texels = added
             .iter()
@@ -1663,18 +1656,19 @@ impl WgpuRenderer {
         self.pictures.bind(&self.device, [0; 3]);
         let mut last = [0; 3];
         for sprite in &prepared {
-            let own = sprite.own();
-            if own != last {
+            let textures = sprite.textures();
+            if textures != last {
                 // Those that share a call with it may have rows where it has none.
-                self.pictures.bind(&self.device, own);
-                self.pictures.bind(&self.device, [own[0], own[1], 0]);
-                last = own;
+                self.pictures.bind(&self.device, textures);
+                self.pictures
+                    .bind(&self.device, [textures[0], textures[1], 0]);
+                last = textures;
             }
         }
         for run in scene.particle_runs() {
             if let Some(texture) = &run.texture {
-                let own = self.cached(key_of_run(texture))?.place.own;
-                self.pictures.bind(&self.device, [own, 0, 0]);
+                let art = self.cached(key_of_run(texture))?.place.texture;
+                self.pictures.bind(&self.device, [art, 0, 0]);
             }
         }
         Ok(prepared)
@@ -1698,6 +1692,26 @@ impl WgpuRenderer {
         let kept: Vec<_> = kept.collect();
         self.pictures.keep(&kept);
         self.texture_bytes = bytes;
+    }
+
+    /// If the pictures with these new ones are too many for the small block, moves those
+    /// that the scene needs into the large one, and returns their bytes.
+    fn outgrow_blocks(
+        &mut self,
+        used: &HashSet<TextureKey>,
+        added: &[(TextureKey, Arc<Rgba8Image>)],
+    ) -> u64 {
+        let there = self.textures.values().map(|cached| &cached.image);
+        let all = there.chain(added.iter().map(|(_, image)| image));
+        if added.is_empty() || !self.pictures.outgrown(all.map(|image| size_of(image))) {
+            return 0;
+        }
+        self.textures.retain(|key, _| used.contains(key));
+        let there = self.textures.drain();
+        let moved = there.map(|(key, cached)| (key, cached.image)).collect();
+        self.texture_bytes = 0;
+        self.pictures.outgrow();
+        self.upload_textures(moved).values().sum()
     }
 
     /// Uploads textures into the cache, and returns the bytes of each.
@@ -2255,8 +2269,8 @@ struct MarkingPipelines {
     copy: Pipelines,
 }
 
-/// Lines along the edge of art, as [`tilewright_scene::EdgeLine`] says.
 const SHADER: &str = pictures_shader!("shader.wgsl");
+/// Lines along the edge of art, as [`tilewright_scene::EdgeLine`] says.
 const LINE_SHADER: &str = pictures_shader!("shader.wgsl", "line.wgsl");
 
 /// Without `marking`, marks do not matter.
@@ -2491,7 +2505,7 @@ fn encode_frame(
             }
             let views = [color_view, depth_view];
             let mut pass = begin_pass(encoder, views, None, wgpu::LoadOp::Load);
-            return draws.encode(&mut pass, pipelines, 0..count);
+            return draws.encode(&mut pass, pipelines, 0..count, &mut None);
         }
         if let Some(smooth) = draws.smooth {
             return smooth.encode(encoder, pipelines, color_view, depth_view, draws, clear);
@@ -2512,7 +2526,7 @@ fn encode_frame(
     finish.frame.encode_blocks(encoder);
     let mut pass = begin_scene_pass(encoder, color_view, depth_view, clear);
     finish.frame.draw(&mut pass);
-    draws.encode(&mut pass, pipelines, finish.world..count)
+    draws.encode(&mut pass, pipelines, finish.world..count, &mut None)
 }
 
 fn begin_scene_pass<'encoder>(
@@ -2582,38 +2596,58 @@ impl SceneDraws<'_> {
         range: std::ops::Range<usize>,
     ) -> Result<(), Error> {
         let mut start = range.start;
+        let mut bound = None;
         if let Some(particles) = self.particles {
-            for (run, quads) in particles.places().enumerate() {
-                if quads > start {
-                    self.encode(pass, pipelines, start..quads)?;
-                    start = quads;
+            for run in particles.runs() {
+                if run.quads > start {
+                    self.encode(pass, pipelines, start..run.quads, &mut bound)?;
+                    start = run.quads;
                 }
+                // Particles read only the art.
+                let same = bound.filter(|[art, ..]| *art == run.texture);
+                self.bind(pass, same.unwrap_or([run.texture, 0, 0]), &mut bound)?;
                 particles.draw(pass, run);
             }
         }
-        self.encode(pass, pipelines, start..range.end)
+        self.encode(pass, pipelines, start..range.end, &mut bound)
     }
 
-    /// Draws a range of the quads.
+    /// Binds the textures of the art, the relief map and the rows, and at first what the
+    /// whole frame shares. What is `bound` stays: each time costs on WebGL2, though
+    /// nothing changes.
+    fn bind(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        textures: [u32; 3],
+        bound: &mut Option<[u32; 3]>,
+    ) -> Result<(), Error> {
+        if bound.is_none() {
+            pass.set_bind_group(0, &self.shared.group, &[]);
+        }
+        if *bound != Some(textures) {
+            pass.set_bind_group(1, self.pictures.binding(textures)?, &[]);
+            *bound = Some(textures);
+        }
+        Ok(())
+    }
+
+    /// Draws a range of the quads. `bound` is as for [`Self::bind`].
     fn encode(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         pipelines: &ScenePipelines,
         range: std::ops::Range<usize>,
+        bound: &mut Option<[u32; 3]>,
     ) -> Result<(), Error> {
-        pass.set_bind_group(0, &self.shared.group, &[]);
         let sprites = &self.sprites[..range.end];
         // Without copies nothing reads the marks, so no quad writes them.
         let marks_of = |sprite: &PreparedSprite| match pipelines.plain.marking {
             Some(_) => sprite.marks,
             None => (Marks::Keep, 0),
         };
-        // Consecutive quads share one draw call if all their pictures are bound at
-        // once and they sample them the same way; order is unchanged.
+        // Consecutive quads share one draw call if their pictures lie in the same
+        // texture and they sample them the same way; order is unchanged.
         let mut current = None;
-        // What is bound and set already. Each time costs on WebGL2, though
-        // nothing changes.
-        let mut bound = None;
         let mut reference = None;
         let mut start = range.start;
         // Whether the last draw was of quads on which something can lie.
@@ -2622,7 +2656,7 @@ impl SceneDraws<'_> {
             let mut end = start + 1;
             let mut covers = cover::Batch::new(&sprites[start].cover);
             while end < sprites.len()
-                && sprites[end].place.own == sprites[start].place.own
+                && sprites[end].place.texture == sprites[start].place.texture
                 && sprites[end].map() == sprites[start].map()
                 && sprites[end].sampling == sprites[start].sampling
                 && marks_of(&sprites[end]) == marks_of(&sprites[start])
@@ -2638,7 +2672,7 @@ impl SceneDraws<'_> {
             let between = covered_before && next.as_ref().is_some_and(|(_, next)| next.lies());
             let (marks, mark) = marks_of(&sprites[start]);
             let sampling = sprites[start].sampling;
-            let art = sprites[start].place.own;
+            let art = sprites[start].place.texture;
             let map = sprites[start].map();
             let covered = covers.covered(between);
             covered_before = covered;
@@ -2654,11 +2688,8 @@ impl SceneDraws<'_> {
                 pass.set_stencil_reference(mark);
                 reference = Some(mark);
             }
-            let own = [art, map.unwrap_or(0), covers.rows()];
-            if bound != Some(own) {
-                pass.set_bind_group(1, self.pictures.binding(own)?, &[]);
-                bound = Some(own);
-            }
+            let textures = [art, map.unwrap_or(0), covers.rows()];
+            self.bind(pass, textures, bound)?;
             pass.draw(vertex_index(start)?..vertex_index(end)?, 0..1);
             start = end;
         }
@@ -2700,15 +2731,16 @@ struct PreparedSprite {
 }
 
 impl PreparedSprite {
-    /// The texture that its relief map has for itself, or 0 if that lies with others.
+    /// The texture with its relief map.
     fn map(&self) -> Option<u32> {
-        self.relief.map(|place| place.own)
+        self.relief.map(|place| place.texture)
     }
 
-    /// The textures that its art, its relief map and its rows have for themselves.
-    fn own(&self) -> [u32; 3] {
-        let rows = self.cover.rows.map_or(0, |place| place.own);
-        [self.place.own, self.map().unwrap_or(0), rows]
+    /// The textures with its art, its relief map and its rows. The first of each stands
+    /// for what it has not.
+    fn textures(&self) -> [u32; 3] {
+        let rows = self.cover.rows.map_or(0, |place| place.texture);
+        [self.place.texture, self.map().unwrap_or(0), rows]
     }
 }
 

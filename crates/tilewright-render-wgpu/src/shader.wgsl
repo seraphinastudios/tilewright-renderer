@@ -167,7 +167,8 @@ fn bytes(value: vec4<f32>) -> vec4<f32> {
 }
 
 fn texel(frame: vec4<f32>, point: vec2<f32>) -> vec4<f32> {
-    return bytes(stored_art(split(frame.xy + point)) * 255.0);
+    let at = split(frame.xy + point);
+    return bytes(textureLoad(pictures, at.xy, at.z, 0) * 255.0);
 }
 
 // Matches sample_frame_rgba8: clamp to the frame, round horizontal blends,
@@ -250,13 +251,14 @@ fn water(texel: vec4<f32>, values: vec3<f32>, at: vec2<f32>) -> vec4<f32> {
 fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     let uv = pixel_uv(input);
     if ((input.flags & FLAG_GLOW) != 0u) {
-        var alpha = sample_inside(uv, input.frame).a;
-        if (any(input.glow_radius > vec2<f32>(0.0))) {
-            for (var index = 0u; index < 16u; index = index + 1u) {
-                let direction = GLOW_DIRECTIONS[index] * input.glow_radius;
-                alpha = max(alpha, sample_inside(uv + direction, input.frame).a);
-                alpha = max(alpha, sample_inside(uv + direction * 0.5, input.frame).a);
-            }
+        // The pixel itself, then each direction whole and half. One read serves all:
+        // drivers without a graphics card go through this for quads without glow too.
+        var alpha = 0.0;
+        let count = select(1u, 33u, any(input.glow_radius > vec2<f32>(0.0)));
+        for (var index = 0u; index < count; index = index + 1u) {
+            let reach = select(select(0.5, 1.0, (index & 1u) != 0u), 0.0, index == 0u);
+            let direction = GLOW_DIRECTIONS[((index + 31u) >> 1u) & 15u] * input.glow_radius;
+            alpha = max(alpha, sample_inside(uv + direction * reach, input.frame).a);
         }
         return bytes(vec4<f32>(input.glow_color.rgb * 255.0, input.glow_color.a * alpha)) / 255.0;
     }

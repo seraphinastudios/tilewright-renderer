@@ -5,8 +5,14 @@
 // step as particle_rgba8 in tilewright-render-resources does; the two must
 // stay the same.
 
-// The view's width and height in pixels.
-@group(0) @binding(0) var<uniform> view: vec4<f32>;
+struct Frame {
+    // Not for particles.
+    light_room: vec4<f32>,
+    // The view's width and height in pixels.
+    view: vec2<f32>,
+}
+// The first group is that of quads.
+@group(0) @binding(2) var<uniform> shared_by_all: Frame;
 
 // Must match tilewright_scene::PARTICLE_STEPS.
 const STEPS: i32 = 8;
@@ -47,6 +53,7 @@ fn vertex_main(
                            reach.x * axis.y + reach.y * axis.x);
     let at = (vec2<f32>(center) + offset) / f32(STEPS);
     var output: VertexOutput;
+    let view = shared_by_all.view;
     output.position = vec4<f32>(at.x * 2.0 / view.x - 1.0, 1.0 - at.y * 2.0 / view.y, 0.0, 1.0);
     output.center = center;
     output.half_size = vec2<i32>(half_size);
@@ -99,7 +106,8 @@ fn art_color(way: vec2<i32>, input: VertexOutput) -> vec4<i32> {
         return vec4<i32>(0);
     }
     let frame = vec4<i32>(input.frame);
-    let texel = stored_art(vec3<i32>(frame.xy + at * frame.zw / size, i32(input.look.z)));
+    let spot = unfold(frame.xy + at * frame.zw / size, i32(input.look.z));
+    let texel = textureLoad(pictures, spot.xy, spot.z, 0);
     let bytes = vec4<i32>(floor(texel * 255.0 + 0.5));
     let color = vec4<i32>(input.color);
     return vec4<i32>(part(color.r, bytes.r), part(color.g, bytes.g),

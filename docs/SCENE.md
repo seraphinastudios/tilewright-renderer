@@ -723,8 +723,9 @@ Sheets with irregular frames list their `TextureRect`s directly.
 
 A layered character draws one quad per layer from the same frame position
 of each layer's sheet: body, then clothing, then hair, each a `part` of one
-semantic ID with increasing painter order. Consecutive quads with the same sampling are
-drawn in one GPU batch, whatever their textures and frames
+semantic ID with increasing painter order. Consecutive quads are drawn in one GPU batch,
+whatever their textures and frames, unless their sampling or their effect on the marks
+differs, only one has a relief map, or one lies in another block or a texture of its own
 ([ARCHITECTURE.md](ARCHITECTURE.md#pictures-on-the-card)). The corpus scenario
 `atlas-layered-characters` draws such characters from a procedural atlas.
 

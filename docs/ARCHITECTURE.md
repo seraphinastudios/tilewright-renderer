@@ -962,8 +962,8 @@ so what the scene itself needs always stays. A solid world also takes a texture 
 for posed points from the first one on, and a depth buffer of 4 bytes a pixel, which goes
 with the next painted scene. Reading a frame back takes 16 bytes a pixel more, twice.
 Consecutive quads with the same sampling, all with a relief map or all without, and, in
-a scene with copies, the same effect on the marks share a draw call, whatever pictures
-they show: see [Pictures on the card](#pictures-on-the-card).
+a scene with copies, the same effect on the marks share a draw call if their pictures lie in
+the same texture, as nearly all do: see [Pictures on the card](#pictures-on-the-card).
 
 The records of a scene's quads are in a texture, which the vertex shaders read by
 the number of the vertex (`records.rs`). There are no vertex buffers for quads: on
@@ -975,7 +975,8 @@ with more are rejected before anything is loaded. Three such textures take turns
 that none is written while the graphics card may still read it. They are reused
 until a scene needs a larger one. Bind groups go from what stays longest to what
 changes most, as wgpu binds a group again after any before it changes: first the
-records, the light and what lies on surfaces for the whole frame, then the pictures.
+records, the light and what lies on surfaces for the whole frame, then the texture with
+the pictures. Particles between quads have the same groups, and what is bound stays.
 All pipelines for quads share both groups, though most read only a part of them, so
 that none binds them again.
 
@@ -990,45 +991,51 @@ or for which a new texture would be less than a quarter as large, gets a new one
 
 ### Pictures on the card
 
-A quad would need a draw call of its own for each other texture. So all art, the relief
-maps and the art of particles lie side by side on the layers of up to five textures, the
-*blocks*, which are always bound together (`pictures.rs`, `pictures.wgsl`). A record says
-on which layer its frame is, and the shader picks the block. The solid world keeps the
-textures of its models, which it reads with smaller sizes of them.
+A quad needs a draw call of its own when its picture lies in another texture than the
+one before. So all art, the relief maps and the art of particles lie side by side on the
+layers of one texture, a *block* (`pictures.rs`, `pictures.wgsl`). A record says on which
+layer its frame is. The solid world keeps the textures of its models, which it reads with
+smaller sizes of them.
 
-- **Blocks.** They have 8, 32 and three times 64 MiB, which is 232 MiB in all, and are
-  made one after another as the room runs out. A small game has the first and no more.
-  Where one is not there yet, a texture of 2 texels stands for it. A block stays as long
-  as the renderer does.
-- **Nothing is copied.** No block grows and no picture moves. On WebGL2 the first copy
-  from a texture takes about 6 ms for each 16 MiB of it, so that a texture that grows
-  would stop a game for up to a tenth of a second.
-- **When the next one is made.** In a frame that sends no art, once no picture half as
-  wide and high as a layer finds room. WebGL2 clears a new block, which takes a few
-  milliseconds, and that way it does not come on top of what a frame sends. Only when
-  a scene needs more at once than that leaves, such as the first one, does it make blocks
-  in the same frame.
+- **Blocks.** The first has 8 MiB. Once all pictures take more than that or find no room
+  there, a block of 128 MiB takes its place at once. What the scene needs is sent again,
+  from memory, and the small one goes. A second of 128 MiB comes when that is full, also of
+  pictures that no scene needs any more. Blocks then stay as long as the renderer does.
+- **One texture for each draw call.** A shader never chooses among several. Without a
+  graphics card, each texture that a pixel might come from costs time, whether it is used
+  or not: with a choice of five, a street took a fifth longer. So a draw call ends between
+  quads whose pictures lie in different blocks.
+- **Nothing is copied.** No block grows, and no picture moves on the card. On WebGL2 the
+  first copy from a texture takes about 6 ms for each 16 MiB of it, so that a texture that
+  grows would stop a game for up to a tenth of a second.
 - **Places.** A layer is divided into shelves. A picture goes on the lowest shelf that is
   high enough and at most twice as high, or takes a new one. With a usual mix of sizes
   more than three quarters of the texels are in use. Pictures a little wider and higher
   than half a layer waste the most: of 1,100 × 1,100 texels, one fits on each.
 - **When they are full.** The cache forgets what the scene does not need when it would
-  hold more than its 256 MiB or 4,096 textures, as ever. It also does when new art finds
-  no room and more than a quarter of what it holds is not needed. That leaves gaps, which
-  the next pictures fill.
-- **Textures of their own.** A picture that finds no room even so, or is wider or higher
-  than 2,048 texels, gets one, until the cache forgets it. A draw call ends between
-  quads that use different ones, or of which only one uses any.
+  hold more than its 256 MiB or 4,096 textures, and not before, so that scenes that take
+  turns are sent once. What goes leaves gaps, which the next pictures fill.
+- **Textures of their own.** A picture that finds no room in either, or is wider or higher
+  than 2,048 texels, gets one, until the cache forgets it. So does one above 1,024 texels
+  while the small block lasts, such as a backdrop. wgpu makes no array with one layer on
+  WebGL2, so such a picture is folded: it goes on at the top of the next layer after an
+  eighth to a sixteenth of its rows. That way it takes about an eighth more than its texels
+  at most, where a second layer as high as the picture would take as much again.
+- **No memory.** On WebGL2 the renderer asks after making a block whether the card had room for
+  it. If not, there are no more blocks, and pictures get textures of their own. Elsewhere it
+  is an error, and the renderer has to be made anew.
 - **What counts.** The 256 MiB count texels, as in the CPU reference. What is empty in a
-  block does not count.
+  block does not count. So one picture of 1,280 × 720 texels takes 4 MiB on the card, but
+  three take 128 MiB. The worst are 52 pictures of 1,100 × 1,100: 16 lie in the blocks and
+  the others in textures of their own, which is 430 MiB for 240 MiB of texels.
 
-WebGL2 allows a pipeline 16 textures. Those for quads bind 12, with cover and relief
-maps too, so four are free:
+WebGL2 allows a pipeline 16 textures. Those for quads bind 7, with cover and relief
+maps too, so nine are free:
 
 | Group | Textures |
 |---|---|
 | Frame | the records, the light, the land and the pattern of cover |
-| Pictures | five blocks, a picture and a relief map with textures of their own, the rows of cover |
+| Pictures | the art, the relief maps, the rows of cover |
 
 ### Cover on the card
 
@@ -1062,10 +1069,7 @@ machines without a graphics card too.
   that moves, and the 15 kinds are 240. Nothing is sent at rest.
 - **Rows.** The numbers for roofs are worked out once a frame of a texture, a byte for
   each texel, and lie side by side in a block of 16 MiB of their own, which is made for the
-  first of them. When it is full and all that are kept take more than twice the texels
-  that the scene needs, all go and those of the scene are worked out again. Otherwise the
-  new ones that find no room get textures of their own, which on WebGL2 take twice the
-  room, and their quads more calls. The rows count towards the
+  first of them. When that is full, one of 32 MiB follows. The rows count towards the
   256 MiB where the CPU reference counts them, even while nothing lies.
 - **Reads.** A covered pixel reads three texels more than one that is lit, which reads
   nine: one of the land and two of the pattern. A roof reads one more for its rows, and

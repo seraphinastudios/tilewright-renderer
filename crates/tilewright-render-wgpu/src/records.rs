@@ -104,7 +104,7 @@ impl ReliefRecord {
             corners: relief.ways.map(|ways| ReliefCorner {
                 ways: ways.map(packed_way),
                 origin,
-                sheet: map.sheet,
+                sheet: map.sheet(),
             }),
         }
     }
@@ -217,7 +217,7 @@ pub fn records(
             depth: depth_value(quad),
             effect: effect_amount(quad, scene.clock_millis()),
             grayscale,
-            flags: flags | prepared.place.sheet << 8,
+            flags: flags | prepared.place.sheet() << 8,
             frame: halves(prepared.frame, prepared.place.origin)?,
             light_tiles: quad.light.map_or([0; 4], |light| light.tiles),
             light_layer: quad
@@ -382,7 +382,7 @@ const fn extent(rows: u32) -> wgpu::Extent3d {
     }
 }
 
-/// The first bind group of every pipeline that draws quads: what stays the same
+/// The first bind group of every pipeline that draws quads or particles: what stays the same
 /// for a whole frame. wgpu binds a group again after any before it changes, so
 /// what changes with each draw comes after this one. All pipelines share the
 /// layout, those too that do not read all of it, so that none binds it again.
@@ -409,9 +409,9 @@ pub fn create_frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         label: Some("Tilewright frame layout"),
         entries: &[
             entry(0, wgpu::ShaderStages::VERTEX, flat),
-            // The light, and where it begins.
+            // The light, and where it begins with the view's size for particles.
             entry(1, wgpu::ShaderStages::FRAGMENT, layers),
-            entry(2, wgpu::ShaderStages::FRAGMENT, uniform),
+            entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT, uniform),
             // The land, the pattern and the numbers of what lies.
             entry(3, wgpu::ShaderStages::FRAGMENT, layers),
             entry(4, wgpu::ShaderStages::FRAGMENT, flat),

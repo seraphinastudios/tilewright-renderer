@@ -66,13 +66,7 @@ fn vertex_relief(@builtin(vertex_index) vertex: u32) -> ReliefVertexOutput {
 // How far a texel leans right and up, in steps of 1/127.
 fn map_texel(origin: vec2<f32>, point: vec2<f32>) -> vec2<f32> {
     let at = split(origin + point);
-    var texel: vec4<f32>;
-    if (at.z >= OWN) {
-        texel = textureLoad(own_map, at.xy, 0);
-    } else {
-        texel = stored(at);
-    }
-    return bytes(texel * 255.0).xy - vec2<f32>(128.0);
+    return bytes(textureLoad(maps, at.xy, at.z, 0) * 255.0).xy - vec2<f32>(128.0);
 }
 
 // Matches relief_lean. Linear sampling does not round, and between equal

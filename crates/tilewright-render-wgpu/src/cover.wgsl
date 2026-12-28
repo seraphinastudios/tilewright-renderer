@@ -9,7 +9,7 @@
 
 // The rows of the art's frames, side by side as the art is. A quad's record says
 // where its own are.
-@group(1) @binding(7) var cover_rows: texture_2d_array<u32>;
+@group(1) @binding(2) var cover_rows: texture_2d_array<u32>;
 // For each tile four numbers: `second`, `place` and `open`, a byte for each corner,
 // and the two areas.
 @group(0) @binding(3) var cover_land: texture_2d_array<u32>;
@@ -186,7 +186,7 @@ fn covered(position: vec2<f32>, texel: vec4<f32>, uv: vec2<f32>, frame: vec4<f32
         let last = frame.zw - vec2<f32>(1.0);
         let point = min(floor(clamp(uv, vec2<f32>(0.0), vec2<f32>(BELOW_ONE)) * frame.zw), last);
         let at = split(rows + point);
-        joint = textureLoad(cover_rows, at.xy, at.z % LAYERS, 0).x;
+        joint = textureLoad(cover_rows, at.xy, at.z, 0).x;
     }
     let threshold = cover_share(patches * shares.y + joint * shares.z + grain * shares.w);
     if (lies <= threshold) {

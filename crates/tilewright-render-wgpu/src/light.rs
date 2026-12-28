@@ -125,7 +125,7 @@ pub struct LightTexture {
     squares: Vec<Option<LightSquare>>,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    /// Where the last field begins, for the shader.
+    /// Where the last field begins, and the view's size, for the shaders.
     place: wgpu::Buffer,
     /// Room to put together what is written.
     samples: Vec<[u16; 4]>,
@@ -151,7 +151,7 @@ impl LightTexture {
         });
         let place = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Tilewright light field place"),
-            size: std::mem::size_of::<[f32; 4]>() as wgpu::BufferAddress,
+            size: std::mem::size_of::<[[f32; 4]; 2]>() as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -177,6 +177,12 @@ impl LightTexture {
 
     pub const fn place(&self) -> &wgpu::Buffer {
         &self.place
+    }
+
+    /// Writes the view's width and height in pixels, which only particles need.
+    pub fn write_view(&self, queue: &wgpu::Queue, view: [f32; 2]) {
+        let place = std::mem::size_of::<[f32; 4]>() as wgpu::BufferAddress;
+        queue.write_buffer(&self.place, place, bytemuck::cast_slice(&view));
     }
 
     /// Writes what of a field that fits is not there yet, and returns how many

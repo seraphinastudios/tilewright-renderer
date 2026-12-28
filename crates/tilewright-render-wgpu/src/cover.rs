@@ -97,7 +97,7 @@ pub struct Batch {
     can: bool,
     /// Whether something can lie on any of them.
     lies: bool,
-    /// The texture of their rows if any needs some, or 0 for the one that they share.
+    /// The texture of their rows if any needs some.
     rows: Option<u32>,
 }
 
@@ -106,7 +106,7 @@ impl Batch {
         Self {
             can: first.lies != Lies::Never,
             lies: first.lies == Lies::Kind,
-            rows: first.rows.map(|rows| rows.own),
+            rows: first.rows.map(|rows| rows.texture),
         }
     }
 
@@ -120,7 +120,7 @@ impl Batch {
         if next.lies == Lies::Nothing {
             return true;
         }
-        let rows = next.rows.map(|rows| rows.own);
+        let rows = next.rows.map(|rows| rows.texture);
         if !self.can || (self.rows.is_some() && rows.is_some() && self.rows != rows) {
             return false;
         }
@@ -1357,7 +1357,7 @@ mod tests {
             let bytes = card.textures.values().flat_map(TextureCacheEntry::bytes);
             assert_eq!(bytes.sum::<u64>(), card.texture_bytes, "{count}");
             let mut rows = card.textures.values().flat_map(|entry| entry.rows.values());
-            assert!(rows.all(|place| place.own == 0), "{count}");
+            assert!(rows.all(|place| place.texture == 0), "{count}");
         }
     }
 
@@ -1425,7 +1425,7 @@ mod tests {
                 let expected = draw(&mut reference, &scene, &resources).rgba8;
                 assert!(furthest(&shown, &expected) <= 1, "{count}");
                 let mut rows = card.textures.values().flat_map(|entry| entry.rows.values());
-                assert!(rows.all(|place| place.own == 0), "{count}");
+                assert!(rows.all(|place| place.texture == 0), "{count}");
             }
         }
     }

@@ -4,8 +4,8 @@
 //! Draws the particles of a scene, in runs between its quads.
 
 use crate::{
-    DEPTH_FORMAT, OUTPUT_FORMAT, TextureKey, VertexCache, WgpuRenderer, fill_vertex_buffer,
-    has_finish,
+    DEPTH_FORMAT, OUTPUT_FORMAT, TextureKey, VertexCache, WgpuRenderer, bind_layouts,
+    fill_vertex_buffer, has_finish,
     pictures::{Place, pictures_shader},
 };
 use bytemuck::{Pod, Zeroable};
@@ -63,7 +63,7 @@ impl Instance {
             color: particle.color,
             shine: particle.shine,
             shape,
-            sheet: u8::try_from(art.sheet).unwrap_or(0),
+            sheet: u8::try_from(art.sheet()).unwrap_or(0),
             unused: 0,
         }
     }
@@ -77,29 +77,26 @@ pub(crate) struct ParticlePasses {
     layout: wgpu::PipelineLayout,
     /// By format, what is written and samples a pixel.
     pipelines: HashMap<PipelineKey, wgpu::RenderPipeline>,
-    /// The view's size.
-    view: wgpu::Buffer,
-    view_binding: wgpu::BindGroup,
     instances: Option<VertexCache>,
 }
 
 /// One frame's particles.
 pub(crate) struct ParticleDraws {
     pipeline: wgpu::RenderPipeline,
-    view: wgpu::BindGroup,
     instances: wgpu::Buffer,
     runs: Vec<Run>,
     /// Bytes allocated for `instances` this frame.
     pub(crate) allocated: u64,
 }
 
-struct Run {
+pub(crate) struct Run {
     /// How many quads are drawn before it.
-    quads: usize,
+    pub(crate) quads: usize,
     /// Its bytes of the instances.
     bytes: std::ops::Range<u64>,
     count: u32,
-    texture: wgpu::BindGroup,
+    /// The one with its art.
+    pub(crate) texture: u32,
 }
 
 /// The texture identity a run names.
@@ -112,34 +109,9 @@ pub(crate) const fn key_of_run(texture: &ParticleTexture) -> TextureKey {
 }
 
 impl ParticlePasses {
-    fn new(device: &wgpu::Device, pictures: &wgpu::BindGroupLayout) -> Self {
-        let view_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Tilewright particle view layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let view = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Tilewright particle view"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let view_binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Tilewright particle view binding"),
-            layout: &view_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: view.as_entire_binding(),
-            }],
-        });
+    /// The layouts of the bind groups are those of quads, so that both draw with what is
+    /// bound.
+    fn new(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 2]) -> Self {
         Self {
             shader: device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Tilewright particle shader"),
@@ -147,12 +119,10 @@ impl ParticlePasses {
             }),
             layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Tilewright particle pipeline layout"),
-                bind_group_layouts: &[Some(&view_layout), Some(pictures)],
+                bind_group_layouts: &layouts.map(Some),
                 immediate_size: 0,
             }),
             pipelines: HashMap::new(),
-            view,
-            view_binding,
             instances: None,
         }
     }
@@ -238,9 +208,10 @@ impl WgpuRenderer {
         if scene.particles().is_empty() {
             return Ok(None);
         }
-        let passes = self
-            .particles
-            .get_or_insert_with(|| ParticlePasses::new(&self.device, &self.pictures.layout));
+        let passes = self.particles.get_or_insert_with(|| {
+            let layouts = bind_layouts(&self.frame_layout, &self.pictures);
+            ParticlePasses::new(&self.device, layouts)
+        });
         // Particles belong to the world, which has a target of its own when
         // something changes the finished world.
         let (format, writes) = if has_finish(scene) {
@@ -250,11 +221,9 @@ impl WgpuRenderer {
         };
         let pipeline = passes.pipeline(&self.device, (format, writes, self.smooth.samples()));
         let viewport = scene.viewport();
-        self.queue.write_buffer(
-            &passes.view,
-            0,
-            bytemuck::cast_slice(&[viewport.width as f32, viewport.height as f32, 0.0, 0.0]),
-        );
+        let light = self.light.as_ref();
+        let light = light.ok_or_else(|| Error::Internal("no light for particles".to_owned()))?;
+        light.write_view(&self.queue, [viewport.width as f32, viewport.height as f32]);
         let mut instances: Vec<Instance> = Vec::with_capacity(scene.particles().len());
         let mut from = 0;
         let mut particles = scene.particles();
@@ -278,7 +247,7 @@ impl WgpuRenderer {
                 quads: run.quads,
                 bytes: start..from,
                 count,
-                texture: self.pictures.binding([place.own, 0, 0])?.clone(),
+                texture: place.texture,
             })
         });
         let runs = runs.collect::<Result<_, Error>>()?;
@@ -291,7 +260,6 @@ impl WgpuRenderer {
         )?;
         Ok(Some(ParticleDraws {
             pipeline,
-            view: passes.view_binding.clone(),
             instances,
             runs,
             allocated,
@@ -300,18 +268,14 @@ impl WgpuRenderer {
 }
 
 impl ParticleDraws {
-    /// How many quads are drawn before each run.
-    pub(crate) fn places(&self) -> impl Iterator<Item = usize> {
-        self.runs.iter().map(|run| run.quads)
+    pub(crate) fn runs(&self) -> &[Run] {
+        &self.runs
     }
 
-    /// Draws one run. It changes the pipeline, both bind groups and the first
+    /// Draws one run, whose texture is bound. It changes the pipeline and the first
     /// vertex buffer.
-    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, run: usize) {
-        let run = &self.runs[run];
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, run: &Run) {
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.view, &[]);
-        pass.set_bind_group(1, &run.texture, &[]);
         // Its own part of the buffer instead of a first instance, which WebGL2
         // does not have.
         pass.set_vertex_buffer(0, self.instances.slice(run.bytes.clone()));
