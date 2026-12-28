@@ -2,19 +2,23 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Decodes the sheets of figures to the exact numbers their PNG files hold. A
+ * Decodes the sheets of figures to the exact numbers their files hold. A
  * browser's own decoder corrects colours, and a canvas loses the colour of clear
  * and faint texels.
  */
 
 import { TilewrightError } from './errors.js';
 import { checkTextureSize } from './limits.js';
+import { due, inLine, turn } from './turns.js';
+import { decodeWebp, isWebp } from './webp.js';
 
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 /** How many bytes a pixel of 8 bits a channel takes, by the PNG's colour type. */
 const CHANNELS: Readonly<Record<number, number>> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 /** How much of a file is inflated at a time: at most about 4 MB come out. */
 const PIECE_BYTES = 4_096;
+/** How much of a file is checked before looking whether the page needs a turn. */
+const CHECKED_BYTES = 65_536;
 
 /** A sheet's pixels, as `uploadTexture` takes them. */
 export interface SheetPixels {
@@ -33,10 +37,15 @@ const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, byte) => {
 });
 
 /** The checksum that a PNG keeps for the type and data of each chunk. */
-function crc32(bytes: Uint8Array): number {
+async function crc32(bytes: Uint8Array): Promise<number> {
   let crc = 0xffff_ffff;
-  for (const byte of bytes) {
-    crc = (crc >>> 8) ^ (CRC_TABLE[(crc ^ byte) & 255] as number);
+  for (let at = 0; at < bytes.length; at += CHECKED_BYTES) {
+    if (due()) {
+      await turn();
+    }
+    for (const byte of bytes.subarray(at, at + CHECKED_BYTES)) {
+      crc = (crc >>> 8) ^ (CRC_TABLE[(crc ^ byte) & 255] as number);
+    }
   }
   return ~crc >>> 0;
 }
@@ -49,7 +58,7 @@ const viewOf = (bytes: Uint8Array): DataView =>
   new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 /** The data of every chunk that says something about the pixels, by type. */
-function chunksOf(bytes: Uint8Array): Map<string, Uint8Array<ArrayBuffer>[]> {
+async function chunksOf(bytes: Uint8Array<ArrayBuffer>): Promise<Map<string, Uint8Array<ArrayBuffer>[]>> {
   const view = viewOf(bytes);
   const chunks = new Map<string, Uint8Array<ArrayBuffer>[]>(
     ['IHDR', 'PLTE', 'tRNS', 'IDAT'].map((type) => [type, []]),
@@ -63,12 +72,12 @@ function chunksOf(bytes: Uint8Array): Map<string, Uint8Array<ArrayBuffer>[]> {
     }
     type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
     // Also for what is left out: damage may have changed the type.
-    if (crc32(bytes.subarray(at + 4, end - 4)) !== view.getUint32(end - 4)) {
+    if ((await crc32(bytes.subarray(at + 4, end - 4))) !== view.getUint32(end - 4)) {
       throw refused('is damaged');
     }
     const known = chunks.get(type);
     if (known) {
-      known.push(bytes.slice(at + 8, end - 4));
+      known.push(bytes.subarray(at + 8, end - 4));
     } else if (type !== 'IEND' && /^[A-Z]/.test(type)) {
       // A capital first letter marks a chunk that a decoder cannot do without.
       throw refused(`needs ${type}, which is not known`);
@@ -109,6 +118,10 @@ async function inflate(data: Uint8Array<ArrayBuffer>[], length: number): Promise
   const reader = source.pipeThrough(new DecompressionStream('deflate')).getReader();
   let at = 0;
   for (;;) {
+    // What comes out is ready at once, so waiting for it is no turn for the page.
+    if (due()) {
+      await turn();
+    }
     let part: ReadableStreamReadResult<Uint8Array>;
     try {
       part = await reader.read();
@@ -185,20 +198,28 @@ function tableOf(depth: number, palette?: Uint8Array, clear?: Uint8Array): Uint8
 }
 
 /**
- * Decodes a sheet, a PNG, to the exact numbers it holds, for `uploadTexture`:
- * the same in every browser, with nothing lost where it is clear or faint. A
- * colour profile or gamma value in the file is ignored.
+ * Decodes a sheet, a PNG or a WebP saved without loss, to the exact numbers it
+ * holds, for `uploadTexture`: the same in every browser, with nothing lost where
+ * it is clear or faint. A colour profile or gamma value in the file is ignored.
+ * The first bytes tell the two apart, whatever the file is called. They are copied,
+ * so their memory may be used again at once.
  *
- * Fails with `invalid-figure` for a file that is no PNG, is cut off or damaged,
- * is interlaced or has 16 bits a channel, and with `limit-exceeded` for one too
- * large for a texture, before room is made for it.
+ * Fails with `invalid-figure` for any other file, one that is cut off or damaged,
+ * a PNG that is interlaced or has 16 bits a channel, and a WebP that has loss or is
+ * animated, and with `limit-exceeded` for one too large for a texture, before room
+ * is made for it. A WebP has no checksum, so damage can also change its pixels.
  */
-export async function decodeSheet(png: ArrayBuffer | Uint8Array): Promise<SheetPixels> {
-  const bytes = png instanceof Uint8Array ? png : new Uint8Array(png);
+export async function decodeSheet(sheet: ArrayBuffer | Uint8Array): Promise<SheetPixels> {
+  // A copy, as the caller may use its memory again before this file's turn comes.
+  const bytes = new Uint8Array(sheet instanceof Uint8Array ? sheet : new Uint8Array(sheet));
+  return inLine(() => (isWebp(bytes) ? decodeWebp(bytes) : decodePng(bytes)));
+}
+
+async function decodePng(bytes: Uint8Array<ArrayBuffer>): Promise<SheetPixels> {
   if (!SIGNATURE.every((byte, index) => bytes[index] === byte)) {
-    throw new TilewrightError('invalid-figure', 'a sheet must be a PNG');
+    throw new TilewrightError('invalid-figure', 'a sheet must be a PNG or a WebP');
   }
-  const chunks = chunksOf(bytes);
+  const chunks = await chunksOf(bytes);
   const [head, palette, clear] = ['IHDR', 'PLTE', 'tRNS'].map((type) => chunks.get(type)?.[0]);
   if (head?.length !== 13) {
     throw refused('has no header');
@@ -230,6 +251,9 @@ export async function decodeSheet(png: ArrayBuffer | Uint8Array): Promise<SheetP
   let before: Uint8Array = new Uint8Array(stride);
   let out = 0;
   for (let y = 0; y < height; y += 1) {
+    if (due()) {
+      await turn();
+    }
     const start = y * (stride + 1);
     const row = rows.subarray(start + 1, start + 1 + stride);
     unfilter(rows[start] as number, row, before, channels);

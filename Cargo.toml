@@ -38,6 +38,7 @@ tilewright-render-wgpu = { path = "crates/tilewright-render-wgpu", version = "=0
 tilewright-render-world = { path = "crates/tilewright-render-world", version = "=0.60.0" }
 tilewright-scene = { path = "crates/tilewright-scene", version = "=0.60.0" }
 bytemuck = { version = "1.25.2", features = ["derive"] }
+image-webp = "0.2.5"
 naga = { version = "30.0.1", features = ["wgsl-in"] }
 png = "0.18.1"
 pollster = "1.0.1"

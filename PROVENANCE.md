@@ -50,6 +50,21 @@ and `pictures`) are new; the cases follow `web/test/version.test.ts`,
 `web/test/grid.test.ts` and the fading cases of `web/test/scene.test.ts` at the
 same revision. No art, game data or other file of that repository was used.
 
+## WebP reader
+
+`packages/tilewright-render/src/webp.ts` is new MIT code, written from the text of
+[RFC 9649](https://www.rfc-editor.org/rfc/rfc9649), "WebP Image Format", alone. So is
+the writer for its tests, `packages/tilewright-render/test/webp.mjs`. No source of a
+WebP library was read for either. The tables of fixed numbers, such as the order of
+code lengths and the near distances, are the format's own, from the RFC.
+
+The command-line tool reads WebP with the crates.io package `image-webp` 0.2.5, an
+ordinary dependency that is neither copied nor modified, and that
+`tools/check-architecture.sh` keeps out of the browser bundles. The two readers are
+tested against each other with `packages/tilewright-render/test/webp-files.json`:
+small pictures of random texels, and damaged forms of them, all made by
+`webp-files.mjs` beside it.
+
 ## Bundled UI font data
 
 The 20 px common-Latin bitmap UI font candidate in

@@ -430,6 +430,84 @@ fn clear_pixels_keep_their_color() {
     assert_eq!(row(&[layer, farther], 4).unwrap().pixels(), faint.rgba);
 }
 
+/// Sheets may be saved without the colours of their clear texels, and guides
+/// without what lies below them: docs/FIGURES.md says so.
+#[test]
+fn what_clear_texels_hold_never_shows() {
+    let mut state = 7_u32;
+    let mut byte = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state.to_be_bytes()[0]
+    };
+    let [width, height] = [24_u32, 18];
+    let mut clear = 0;
+    for outline in [
+        None,
+        Some(Outline::Color([1, 2, 3, 255])),
+        Some(Outline::Shade(165)),
+    ] {
+        // Mostly clear, so that much of the figure is an edge.
+        let sheets: [[Sheet; 2]; 3] = std::array::from_fn(|_| {
+            let texels = |of: &mut dyn FnMut() -> [u8; 4]| {
+                let texels: Vec<_> = (0..width * height).map(|_| of()).collect();
+                sheet(width, &texels)
+            };
+            let color = texels(&mut || {
+                let alpha = [0, 0, 0, 0, 0, 3, 130, 255][usize::from(byte() >> 5)];
+                [byte(), byte(), byte(), alpha]
+            });
+            let guide = texels(&mut || [byte() % 5, byte(), byte(), 255]);
+            [color, guide]
+        });
+        let cleared = sheets.each_ref().map(|[color, guide]| {
+            let [mut color, mut guide] = [color, guide].map(|sheet| sheet.rgba.clone());
+            for (color, guide) in color.chunks_exact_mut(4).zip(guide.chunks_exact_mut(4)) {
+                if color[3] == 0 {
+                    color.fill(0);
+                    guide.fill(0);
+                }
+            }
+            [color, guide].map(|rgba| Sheet {
+                width,
+                height,
+                rgba,
+            })
+        });
+        let parts = [part([0, 0], [width, height], [0, 0])];
+        let [full, bare] = [&sheets, &cleared].map(|sheets| {
+            let layers = sheets.each_ref().map(|[color, guide]| FigureLayer {
+                guide: Some(guide),
+                dyes: [Some(RED), Some(BLUE), None, Some(RED)],
+                ..plain(color, &parts)
+            });
+            compose_figure(&Figure {
+                frame: [width, height],
+                frames: 1,
+                layers: &layers,
+                outline,
+            })
+            .unwrap()
+        });
+        assert_eq!(full.winners(), bare.winners());
+        let shows = |x: usize, y: usize| full.winners()[y * width as usize + x] != NO_LAYER;
+        let [across, down] = [width as usize, height as usize];
+        for (index, (full, bare)) in (full.pixels().chunks_exact(4))
+            .zip(bare.pixels().chunks_exact(4))
+            .enumerate()
+        {
+            let [x, y] = [index % across, index / across];
+            // Smooth sampling reaches one pixel past what shows, corners included.
+            let reached = (y.saturating_sub(1)..down.min(y + 2))
+                .any(|y| (x.saturating_sub(1)..across.min(x + 2)).any(|x| shows(x, y)));
+            if reached {
+                assert_eq!(full, bare, "{x}, {y}");
+            }
+            clear += usize::from(reached && !shows(x, y));
+        }
+    }
+    assert!(clear > 20, "{clear} clear pixels beside the figure");
+}
+
 #[test]
 fn the_outline_lies_under_a_soft_edge_and_is_as_soft() {
     let solid = [200, 100, 0, 255];

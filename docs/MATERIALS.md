@@ -8,7 +8,8 @@ light is.
 
 A map is an ordinary RGBA8 texture in the `ATX1` envelope, with an identity,
 revision and digest of its own. Its numbers are used as they are, without any
-colour conversion.
+colour conversion. As a file it is a PNG, or a WebP without loss saved with all its
+numbers, also where the art is clear: see [Saving sheets](FIGURES.md#saving-sheets).
 
 | Channel | Meaning |
 | --- | --- |
