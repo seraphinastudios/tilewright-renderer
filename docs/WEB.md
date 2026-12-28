@@ -1559,7 +1559,11 @@ decoded quads then pass the full scene validation.
 - Each renderer has its own texture store, holding at most 256 MiB of
   envelopes and 16,384 textures; handles do not cross renderers. The
   renderer keeps its own decoded copy of each texture a scene uses, within
-  the native 256 MiB working set, plus the GPU copy.
+  the native 256 MiB working set, plus the GPU copy: 8 MiB as long as they find room
+  there, then 128 MiB at once, on phones too, and 256 MiB when those are full. Another
+  16 or 48 MiB come once snow or the like can lie on roofs. A texture that is wider or
+  higher than 2,048 pixels or finds no room there comes on top
+  ([ARCHITECTURE.md](ARCHITECTURE.md#pictures-on-the-card)).
 - Devices use wgpu's downlevel limits, WebGL2's for WebGL2, with the
   adapter's 2D texture size up to 8,192, not every limit the adapter
   offers.
@@ -1607,11 +1611,16 @@ before the first frame and during a readback, each expecting `device-lost`;
 and with the loss hidden from the renderer, where only `destroy` ends the
 waiting readback, with `destroyed`. It checks that `create` on a lost canvas
 fails with `device-lost`, and that renderers created and destroyed 20 times
-on one canvas draw each time while another keeps drawing. Three trap tests
-make the module panic in `submit`, inside a readback and inside `create`,
-and expect `internal` from every renderer of the `full` bundle while a
-`webgpu` bundle renderer keeps working; they need the test hooks. Each test
-fails after two minutes rather than hanging.
+on one canvas draw each time while another keeps drawing. Two more, one for
+each backend, lose the context or the device as the large block of pictures
+is made, and expect the next renderers, of either bundle, to draw everything
+without blocks. A loss long after a block was made, or `destroy` soon after,
+leaves the next renderer its blocks. A third loses the context after a frame
+and destroys the renderer without another call.
+Three trap tests make the module panic in `submit`, inside a readback and
+inside `create`, and expect `internal` from every renderer of the `full`
+bundle while a `webgpu` bundle renderer keeps working; they need the test
+hooks. Each test fails after two minutes rather than hanging.
 
 The browser is never downloaded. `TILEWRIGHT_CHROMIUM` names a Chromium
 executable; otherwise `PLAYWRIGHT_BROWSERS_PATH` selects Playwright's

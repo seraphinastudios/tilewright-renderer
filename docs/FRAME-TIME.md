@@ -22,12 +22,15 @@ holds 5,040 quads.
 
 `--sheets` picks how the character layers are stored:
 
-- `atlas` packs the three layer sheets into one 832 × 4,032 atlas. A
-  character's layers then share a texture, and the whole crowd draws in a
-  handful of batches.
+- `atlas` packs the three layer sheets into one 832 × 4,032 atlas. That is
+  too high for the textures that pictures share, so it has one of its own.
 - `layers` keeps one 832 × 1,344 sheet per layer, as layered sheets
-  usually ship. Characters draw whole, layer by layer, so each character
-  switches texture three times: about 3,000 draws for 1,000 characters.
+  usually ship. They lie side by side in a shared texture
+  ([ARCHITECTURE.md](ARCHITECTURE.md#pictures-on-the-card)).
+
+The whole crowd draws in a handful of batches either way. The results below are
+older: each sheet was a texture then, so with `layers` each character switched
+texture three times, about 3,000 draws for 1,000 characters.
 
 All texels are generated from constants.
 
@@ -133,8 +136,8 @@ which renders on the CPU.
 On 2026-10-20, on an idle host, lavapipe's atlas p95 was 14.8 ms, and at
 1,280 × 720 the integrated GPU's p95 was 5.2 ms and lavapipe's 11.8 ms
 (atlas). The CPU part is scene building (about 0.5 ms) plus drawing and
-submission (1 to 1.5 ms), the same on every device; per-layer sheets add
-about 0.5 ms for their extra draws.
+submission (1 to 1.5 ms), the same on every device; per-layer sheets
+added about 0.5 ms for their extra draws.
 
 ### Chrome 154 (WebAssembly)
 
