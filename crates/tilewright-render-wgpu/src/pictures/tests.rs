@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{ART, BLOCKS, Memory, Pictures, Place, ROWS, SIDE, Sheets, Shelf, Shelves};
-use crate::{TextureCacheEntry, WgpuRenderer, tests::open_renderer};
+use crate::{OUTPUT_FORMAT, TextureCacheEntry, WgpuRenderer, tests::open_renderer};
 use std::{collections::HashMap, sync::Arc};
 use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
 use tilewright_render_testkit::{
@@ -460,16 +460,16 @@ fn many_pictures_outgrow_the_small_block() {
     assert_eq!(again.metrics.uploaded_bytes, 0);
 }
 
-/// What moves along is counted without quads too.
+/// What moves along is counted without quads too, and in presented frames as well.
 #[test]
 fn particles_alone_count_what_moves() {
-    let Some(mut card) = card(192, 128) else {
+    let [Some(mut read), Some(mut presented)] = [(); 2].map(|()| card(192, 128)) else {
         return;
     };
     let sizes = [[1_024, 1_000], [1_024, 1_000], [700, 400]];
     let (sprites, resources) = sprites(&sizes, 3);
     let any = particles_scene(192, 128).unwrap().particles()[0];
-    let shown = |card: &mut WgpuRenderer, count: usize| {
+    let shown = |card: &mut WgpuRenderer, count: usize, present: bool| {
         let run = |sprite: &Sprite| ParticleRun {
             quads: 0,
             count: 1,
@@ -487,20 +487,36 @@ fn particles_alone_count_what_moves() {
         let particles = sprites[..count].iter().map(art).collect();
         let scene = scene_of(Vec::new());
         let scene = scene.with_particles(particles, runs, SceneLimits::default());
-        let metrics = render(card, &scene.unwrap(), &resources).metrics;
-        (metrics.uploaded_bytes, metrics.resource_requests)
+        let scene = scene.unwrap();
+        if !present {
+            let metrics = render(card, &scene, &resources).metrics;
+            return (metrics.uploaded_bytes, metrics.resource_requests);
+        }
+        let request = RenderRequest {
+            scene: &scene,
+            resources: resources.clone(),
+        };
+        let shown = card.encode_presented(&request, OUTPUT_FORMAT, |card| {
+            card.ensure_offscreen_target()?;
+            Ok(((), card.offscreen.as_ref().unwrap().color_view.clone()))
+        });
+        let (encoder, (), work) = shown.unwrap();
+        card.submit(encoder);
+        (work.uploaded_bytes, work.resource_requests)
     };
-    let (_, requests) = shown(&mut card, 2);
-    assert_eq!(
-        (card.pictures.art.texture(0).width(), requests),
-        (ART[0][0], 2)
-    );
-    let (still, _) = shown(&mut card, 2);
-    let (moved, requests) = shown(&mut card, 3);
-    assert_eq!((card.pictures.art.texture(0).width(), requests), (SIDE, 1));
-    let bytes = sizes.iter().map(|size| area(*size) * 4).sum::<u64>();
-    assert!(moved >= bytes, "{moved} of {bytes}");
-    assert!(still < 4_096, "{still}");
+    for (card, present) in [(&mut read, false), (&mut presented, true)] {
+        let (_, requests) = shown(card, 2, present);
+        assert_eq!(
+            (card.pictures.art.texture(0).width(), requests),
+            (ART[0][0], 2)
+        );
+        let (still, _) = shown(card, 2, present);
+        let (moved, requests) = shown(card, 3, present);
+        assert_eq!((card.pictures.art.texture(0).width(), requests), (SIDE, 1));
+        let bytes = sizes.iter().map(|size| area(*size) * 4).sum::<u64>();
+        assert!(moved >= bytes, "{moved} of {bytes}");
+        assert!(still < 4_096, "{still}");
+    }
 }
 
 /// A picture that is too wide for the small block does not end it.

@@ -492,10 +492,18 @@ for (const backend of ['webgl2', 'webgpu']) {
     }
     assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
     assert.deepEqual(result.codes, ['device-lost', 'device-lost']);
-    assert.deepEqual(result.wrong, [0, 0, 0, 0]);
-    assert.deepEqual(result.blocks, [['1024x2'], ['1024x2', '2048x8'], []]);
+    assert.deepEqual(result.wrong, [0, 0, 0, 0, 0, 0, 0]);
+    assert.deepEqual(result.blocks, [['1024x2'], ['1024x2'], ['1024x2', '2048x8'], [], []]);
   });
 }
+
+test('a context lost after a block counts if the page gives the renderer up at once', TIMEOUT, async () => {
+  const { result, messages } = await visit('loss.html?refused=webgl2&unseen', 'lossResult');
+  assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
+  assert.deepEqual(result.codes, ['device-lost']);
+  assert.deepEqual(result.wrong, [0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(result.blocks, [['1024x2'], ['1024x2'], ['1024x2'], [], []]);
+});
 
 for (const point of ['submit', 'readback', 'create']) {
   test(`a trap in ${point} stops its bundle's renderers with internal`, TIMEOUT, async (context) => {

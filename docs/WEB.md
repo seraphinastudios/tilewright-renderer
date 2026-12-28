@@ -1601,8 +1601,10 @@ waiting readback, with `destroyed`. It checks that `create` on a lost canvas
 fails with `device-lost`, and that renderers created and destroyed 20 times
 on one canvas draw each time while another keeps drawing. Two more, one for
 each backend, lose the context or the device as the large block of pictures
-is made, and expect the next renderer to draw everything without blocks. A
-loss long after a block was made leaves the next renderer its blocks.
+is made, and expect the next renderers, of either bundle, to draw everything
+without blocks. A loss long after a block was made, or `destroy` soon after,
+leaves the next renderer its blocks. A third loses the context after a frame
+and destroys the renderer without another call.
 Three trap tests make the module panic in `submit`, inside a readback and
 inside `create`, and expect `internal` from every renderer of the `full`
 bundle while a `webgpu` bundle renderer keeps working; they need the test

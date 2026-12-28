@@ -151,11 +151,11 @@ impl DeviceHealth {
 
     /// After a loss or an error of memory soon after a new block, the next renderer
     /// would end the same way, so it makes none. A context's loss is noticed only when
-    /// the renderer is called again.
+    /// the renderer is called again or dropped.
     #[cfg(target_arch = "wasm32")]
     fn look_back(&self) {
         if self.suspect.load(Ordering::Relaxed) > 0 {
-            pictures::NO_BLOCKS.store(true, Ordering::Relaxed);
+            pictures::no_blocks::mark();
         }
     }
 
@@ -307,6 +307,8 @@ fn call_method(object: &wasm_bindgen::JsValue, name: &str) -> Option<wasm_bindge
 #[cfg(target_arch = "wasm32")]
 impl Drop for WgpuRenderer {
     fn drop(&mut self) {
+        // The page may know of a lost context before the renderer does.
+        let _ = self.check_device();
         self.health.mark_lost();
         self.device.destroy();
     }

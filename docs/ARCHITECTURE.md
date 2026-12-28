@@ -1034,9 +1034,11 @@ smaller sizes of them.
   pictures get textures of their own. Chrome ends the context or the WebGPU device instead,
   and the frame fails with `device-lost`. So in a browser, after a loss or an error of memory
   within 120 frames of a new block, renderers made from then on have no blocks, until the page
-  is loaded again: the next one draws everything. If the loss had another reason, they draw
-  the same, with a draw call for each change of picture. Natively missing memory is an error,
-  and the renderer has to be made anew.
+  is loaded again: the next one draws everything. If the loss had another reason, such as
+  Chrome ending the oldest of more than 16 contexts, they draw the same, with a draw call for
+  each change of picture. The mark is on the page's global object, so both bundles read it,
+  and a worker has its own. Natively missing memory is an error, and the renderer has to be
+  made anew.
 - **What counts.** The 256 MiB count texels, as in the CPU reference. What is empty in a
   block does not count. So one picture of 1,280 × 720 texels takes 4 MiB on the card, but
   three take 128 MiB. The worst are 52 pictures of 1,100 × 1,100: 16 lie in the blocks and

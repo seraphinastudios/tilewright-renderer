@@ -418,9 +418,25 @@ impl Sheets {
 
 /// Whether a browser ended a context or a device soon after a block was made, as Chrome
 /// does if there is no memory. Later renderers in the page make none, until it is loaded
-/// again.
+/// again. The page keeps the mark, as each bundle is a module of its own, and after a loss
+/// pages go on with the other one.
 #[cfg(target_arch = "wasm32")]
-pub static NO_BLOCKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub mod no_blocks {
+    use wasm_bindgen::JsValue;
+
+    fn name() -> JsValue {
+        js_sys::Symbol::for_("tilewright-render: no memory for blocks of pictures").into()
+    }
+
+    pub fn mark() {
+        // Without it the next renderer tries again.
+        let _ = js_sys::Reflect::set(&js_sys::global(), &name(), &JsValue::TRUE);
+    }
+
+    pub fn marked() -> bool {
+        js_sys::Reflect::has(&js_sys::global(), &name()).unwrap_or(false)
+    }
+}
 
 /// Tells if the card had no memory for a block. Only WebGL2 leaves that unsaid:
 /// elsewhere it is an uncaptured error, after which the renderer has to be made anew.
@@ -529,7 +545,7 @@ impl Pictures {
     #[cfg(target_arch = "wasm32")]
     pub fn watched_by(mut self, health: &std::sync::Arc<crate::DeviceHealth>) -> Self {
         self.memory.health = std::sync::Arc::clone(health);
-        if NO_BLOCKS.load(std::sync::atomic::Ordering::Relaxed) {
+        if no_blocks::marked() {
             self.art.shelves.close(0);
             self.rows.shelves.close(0);
         }
