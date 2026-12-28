@@ -132,7 +132,8 @@ The numbers differ from body to body, so each has a list of its own. At most 64 
 
 ## What it prints
 
-One line for each fault and one for each check that is fine:
+One line for each fault, and one for all that is fine in a check. So a check can have both:
+what `ok` says there is about the rest.
 
 ```text
 check=bones bones=53 folded=12 unknown=0 result=ok
