@@ -145,11 +145,11 @@ pub struct Flicker {
 }
 
 /// What of a tile stops light, each from 0, nothing, to 255, all of it.
-/// Ambient light passes anything short of 255.
+/// Ambient light passes anything short of 255, and round bodies.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Wall {
-    /// The whole tile. A tile of 255 is solid: it shows the light that falls
-    /// on its sides towards the viewer.
+    /// The whole tile. A tile of 255 is solid, unless its body is round: it
+    /// shows the light that falls on its sides towards the viewer.
     pub body: u8,
     /// Thin walls along its sides: towards lower y, higher x, higher y and
     /// lower x. The neighbour's wall on the same line counts too.
@@ -1133,7 +1133,8 @@ impl Mask {
 
     /// How much light passes from a point in a storey to one in the light's.
     /// The tile the first lies in does not count, nor does the second's.
-    /// But for the light's own tile, a round body counts wherever it is.
+    /// A round body counts wherever it is, but less in the light's own tile:
+    /// see [`Maze::own`].
     fn passes(&self, maze: &Maze, from: ([f32; 3], usize), to: [f32; 3]) -> f32 {
         self.passes_by::<true>(maze, from, to)
     }
@@ -1143,14 +1144,15 @@ impl Mask {
     #[allow(clippy::cast_precision_loss)]
     fn past(
         &self,
-        (storey, tile, round): (usize, [i64; 2], u8),
+        maze: &Maze,
+        (storey, tile, at): (usize, [i64; 2], usize),
         (from, way): ([f32; 3], [f32; 3]),
         along: [f32; 2],
     ) -> f32 {
         // Most rays pass it by.
         let [x, y] = [0, 1].map(|axis| from[axis] - tile[axis] as f32 - 0.5);
         let away = x * way[1] - y * way[0];
-        let [_, outer] = Wall::rounds(round);
+        let [_, outer] = Wall::rounds(maze.cells[storey][at].round);
         if away * away >= outer * outer * (way[0] * way[0] + way[1] * way[1]) {
             return 1.0;
         }
@@ -1158,7 +1160,13 @@ impl Mask {
             let along = along.clamp(0.0, 1.0);
             [x + way[0] * along, y + way[1] * along]
         });
-        self.wall(storey, tile).around(from, to)
+        let light = self.wall(storey, tile).around(from, to);
+        let (own, share) = maze.own;
+        if storey == self.stack.home && at == own {
+            1.0 - (1.0 - light) * share
+        } else {
+            light
+        }
     }
 
     /// [`Self::passes`], with round bodies or without.
@@ -1204,8 +1212,7 @@ impl Mask {
         let mut at = maze.place(tile);
         let mut entered = 0.0;
         if ROUND && maze.cells[storey][at].round > 0 {
-            let round = maze.cells[storey][at].round;
-            light *= self.past((storey, tile, round), (from, way), [entered, next_floor]);
+            light *= self.past(maze, (storey, tile, at), (from, way), [entered, next_floor]);
         }
         while left != [0, 0] || storey != last {
             let axis = usize::from(left[0] == 0 || (left[1] != 0 && next[1] < next[0]));
@@ -1253,8 +1260,7 @@ impl Mask {
                 }
             }
             if ROUND && maze.cells[storey][at].round > 0 {
-                let round = maze.cells[storey][at].round;
-                light *= self.past((storey, tile, round), (from, way), [entered, next_floor]);
+                light *= self.past(maze, (storey, tile, at), (from, way), [entered, next_floor]);
             }
         }
         light
@@ -1574,6 +1580,10 @@ struct Maze {
     /// the source lies less than 2 tiles from the light.
     cells: Vec<Vec<Cell>>,
     size: [usize; 2],
+    /// The place of the light's own tile, and how much a round body there counts:
+    /// fully at the edge of the tile, and not at all from a quarter of a tile
+    /// further in, so that a lamp on a post shines all around it.
+    own: (usize, f32),
 }
 
 impl Maze {
@@ -1585,6 +1595,7 @@ impl Maze {
         let mut maze = Self {
             cells: vec![vec![Cell::default(); size[0] * size[1]]; mask.walls.len()],
             size,
+            own: (0, 1.0),
         };
         let [across, down] = mask.reach.size.map(|side| side as i64);
         let tiles = || (-1..=down).flat_map(|y| (-1..=across).map(move |x| [x, y]));
@@ -1618,9 +1629,12 @@ impl Maze {
                 }
             }
         }
-        // A lamp on a post shines all around it.
-        if !maze.cells[mask.stack.home].is_empty() {
-            let own = maze.goal(mask.lamp());
+        let lamp = mask.lamp();
+        let own = maze.goal(lamp);
+        let inside = lamp.map(|value| (value - value.floor()).min(value.ceil() - value));
+        let inside = (inside[0].min(inside[1]) / ROUND_EDGE).min(1.0);
+        maze.own = (own, 1.0 - inside * inside * (3.0 - 2.0 * inside));
+        if inside >= 1.0 {
             maze.cells[mask.stack.home][own].round = 0;
         }
         maze

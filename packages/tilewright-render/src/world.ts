@@ -439,7 +439,7 @@ export interface WallsInput {
   readonly origin: Point;
   readonly width: number;
   readonly height: number;
-  /** Row by row, whole tiles; those at 255 are solid. None when absent. */
+  /** Row by row, whole tiles; those at 255 are solid unless they are round. None when absent. */
   readonly bodies?: ArrayLike<number>;
   /**
    * Row by row, four numbers a tile: thin walls along its sides towards lower

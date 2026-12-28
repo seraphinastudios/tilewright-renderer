@@ -703,6 +703,10 @@ test('every number of a grid is checked, whatever holds it', () => {
     refused(() => world.setWalls(0, { ...place, floors: [value] }));
     refused(() => world.setWalls(0, { ...place, bodies: [255], rounds: [value] }));
   }
+  // A round body reaches no further than 8, and each tile has its number.
+  for (const rounds of [[9], [255], Uint8Array.of(9), [], [6, 6]]) {
+    refused(() => world.setWalls(0, { ...place, bodies: [255], rounds }));
+  }
   for (const value of [undefined, null]) {
     refused(() => world.setFog(0, { ...place, tiles: [value] }));
     refused(() => world.setAmbient(0, { ...place, tiles: [0, value, 0] }));
@@ -724,7 +728,7 @@ test('grids reach the bindings as they were given', () => {
     world.setAmbient(0, { ...place, tiles: of([0, 1, 2, 253, 254, 255]) });
     world.setWalls(0, { ...place, bodies: of([1, 255]), sides: of([2, 3, 4, 5, 6, 7, 8, 9]), floors: of([10, 11]) });
     world.setWalls(1, { ...place, sides: of([2, 3, 4, 5, 6, 7, 8, 9]) });
-    world.setWalls(2, { ...place, bodies: of([255, 1]), rounds: of([6, 0]) });
+    world.setWalls(2, { ...place, bodies: of([255, 1]), rounds: of([8, 0]) });
     world.setHeights({ ...place, values: [null, 2 ** 31 - 1] });
     renderer.submitWorld(world);
     const last = (name, level) => {
@@ -735,7 +739,7 @@ test('grids reach the bindings as they were given', () => {
     assert.deepEqual(last('setAmbient'), [0, 1, 2, 253, 254, 255]);
     assert.deepEqual(last('setWalls', 0), [1, 2, 3, 4, 5, 10, 255, 6, 7, 8, 9, 11]);
     assert.deepEqual(last('setWalls', 1), [0, 2, 3, 4, 5, 0, 0, 6, 7, 8, 9, 0]);
-    assert.deepEqual(last('setWalls', 2), [255, 0, 0, 0, 0, 0, 6, 1, 0, 0, 0, 0, 0, 0]);
+    assert.deepEqual(last('setWalls', 2), [255, 0, 0, 0, 0, 0, 8, 1, 0, 0, 0, 0, 0, 0]);
     assert.deepEqual(last('setHeights'), [-(2 ** 31), 2 ** 31 - 1]);
   }
 });

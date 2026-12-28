@@ -127,6 +127,60 @@ fn the_sun_casts_a_slim_shadow_of_a_round_body() {
     near(at([7, 6], [1, 1]), 1.0);
     near(at([5, 6], [1, 0]), 1.0);
     near(at([4, 6], [3, 0]), 1.0);
+    // It shades what is behind its middle in its own tile as well.
+    near(at([4, 6], [3, 1]), 0.0);
+}
+
+#[test]
+fn a_round_body_shades_nothing_above_the_top_of_the_walls() {
+    let trunk = Wall {
+        round: 6,
+        ..solid()
+    };
+    for toward in [[-1.0, 0.0, 1.0], [0.5, -0.5, 0.7], [0.2, 0.45, 1.3]] {
+        let mut view = under(sky(&[sun(toward)]));
+        view.lighting.as_mut().unwrap().fade_height = 48.0;
+        view.walls = BTreeMap::from([(0, field(&[([4, 6], trunk)]))]);
+        let lit = scene(&view);
+        for at in (0..16).map(|index| [index % 4, index / 4]) {
+            near(sample(&lit, [4, 6], at, 1)[0], 1.0);
+        }
+    }
+}
+
+#[test]
+fn the_sun_passes_a_round_body_on_its_own_level_only() {
+    let trunk = Wall {
+        round: 6,
+        ..solid()
+    };
+    let mut view = under(sky(&[sun([-1.0, 0.0, 1.0])]));
+    add_storey(&mut view, |_| false);
+    view.walls.insert(1, field(&[([4, 6], trunk)]));
+    let lit = scene(&view);
+    // The light comes up to the trunk's level past its middle for the first tile,
+    // and before it for the second.
+    near(sample(&lit, [6, 6], [1, 1], 0)[0], 1.0);
+    near(sample(&lit, [7, 6], [1, 1], 0)[0], 0.0);
+}
+
+#[test]
+fn a_kept_sky_minds_how_far_a_round_body_reaches() {
+    for (from, to) in [(0, 6), (6, 0), (6, 2), (2, 8)] {
+        let trunk = |round| field(&[([4, 6], Wall { round, ..solid() })]);
+        let mut view = under(sky(&[sun([-1.0, 0.3, 0.8])]));
+        view.walls = BTreeMap::from([(0, trunk(from))]);
+        let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+        let mut first = changes(&view);
+        first.sky = Some(view.sky);
+        first.walls.insert(0, Some(trunk(from)));
+        world.frame(first, view.camera, 0).unwrap();
+        view.walls.insert(0, trunk(to));
+        let mut update = crate::WorldUpdate::default();
+        update.walls.insert(0, Some(trunk(to)));
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        assert_eq!(kept.light(), scene(&view).light(), "{from} to {to}");
+    }
 }
 
 #[test]

@@ -605,25 +605,22 @@ impl<'a> Walls<'a> {
         };
         let mut light = 1.0;
         let mut wall = self.get(floor, tile);
+        let leaves = |floor: usize| (self.space.floors[floor].top - height) / toward[2];
         // Past a round body, between where the ray comes to its floor and where
-        // it leaves it.
+        // it leaves it. A point above the top of the walls has left it already.
         let first = tile;
-        let around = |light: f32, wall: Wall, tile: [i64; 2], along: [f32; 2]| {
-            if wall.round == 0 || wall.body == 0 {
-                return light;
-            }
-            let [from, to] = along.map(|along| {
+        let around = |wall: Wall, (floor, tile): (usize, [i64; 2]), entered: f32| {
+            let [from, to] = [entered, leaves(floor)].map(|along| {
                 [0, 1].map(|axis| {
                     let from = (first[axis] - tile[axis]) as f32 + at[axis] - 0.5;
-                    from + toward[axis] * along.min(end)
+                    from + toward[axis] * along.clamp(0.0, end)
                 })
             });
-            light * wall.around(from, to)
+            wall.around(from, to)
         };
-        let leaves = |floor: usize| (self.space.floors[floor].top - height) / toward[2];
         let mut entered = 0.0;
-        if need & 1 == 1 && floor < self.used {
-            light = around(light, wall, tile, [entered, leaves(floor)]);
+        if need & 1 == 1 && wall.round > 0 {
+            light = around(wall, (floor, tile), entered);
         }
         while floor < self.used {
             let axis = usize::from(next[1] < next[0]);
@@ -659,9 +656,10 @@ impl<'a> Walls<'a> {
                 wall = self.get(floor, tile);
                 light = past(light, wall.floor);
             }
-            light = past(light, wall.fills());
-            if floor < self.used {
-                light = around(light, wall, tile, [entered, leaves(floor)]);
+            if wall.round == 0 {
+                light = past(light, wall.body);
+            } else {
+                light *= around(wall, (floor, tile), entered);
             }
             if light <= 0.0 {
                 return 0.0;
