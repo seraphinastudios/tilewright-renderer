@@ -277,6 +277,9 @@ bodies and shapes there are, where their art lies, and how they go together.
 | `places` | In the order of their layers, the first listed drawn first. `lift` is one number, or one for each facing; 0 by default. `plain` is the shape shown there for one the file does not know |
 | `bodies` | By name: the `build`, which says whose clothes fit; `areas`, for dye areas 1 to 4; `wears`, shapes it has on without being told; and `art` |
 | `shapes` | By name: `place`, `areas`, `takes`, `hides`, `instead` and `art`, by build |
+| `parts` | Files with further shapes, if there are any; see [below](#parts) |
+
+Bodies, shapes and actions may also say [whom they are for](#children-and-teens).
 
 **Art** is `frames`, by action, and `points`, by name and then by action. Both
 hold a list of the eight facings, each a list with one entry for each frame of
@@ -343,6 +346,9 @@ again without its last word until one fits: `sword_long_flame`, `sword_long`,
 `sword`. Then the `plain` shape of its place is taken, and without one it is
 left out. A body is never replaced.
 
+Names of shapes in [parts](#parts) count like those of the file itself, whether
+their part is loaded or not.
+
 **What a body wears** is part of it, such as bare legs, but gives way to clothes:
 trousers with `"hides": ["legs"]` leave out `bare_legs`, so that no skin shows at
 their edge. These shapes are drawn right after the body, in the order of their
@@ -360,21 +366,161 @@ names, and a page that drops the last word learns that a variant exists. A
 sender must use only names that everybody may know: if nobody is to learn that
 a sword is enchanted, it must be called `sword_long`, not `sword_long_flame`.
 
+### Children and teens
+
+A game may have people of the world who are not grown up. These words keep them
+apart from the bodies that players choose, and always dressed:
+
+| Word | At | Values | Without it |
+| --- | --- | --- | --- |
+| `age_group` | a body | `child`, `teen` or `adult` | `adult` |
+| `playable` | a body | whether a player may choose it, `true` or `false` | `true`; a child or teen must say `false` |
+| `age_groups` | a shape, an action | a list of those it is for, at least one | `["adult"]` |
+
+```json
+{
+  "actions": {
+    "stand": { "millis": [1000], "age_groups": ["child", "teen", "adult"] },
+    "strike": { "millis": [80, 80, 120], "mode": "once" }
+  },
+  "bodies": {
+    "child": {
+      "build": "child",
+      "age_group": "child",
+      "playable": false,
+      "areas": ["leather", "cloth", "cloth", "leather"],
+      "art": {
+        "frames": {
+          "stand": [
+            [[0, 0, 64, 20, 48, 18, 7]],
+            null, null, null, null, null, null, null
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+**A child or teen is drawn dressed**, as one layer: its plain clothes are in the
+art of its body. So no look, no `takes` or `hides` and no missing file can take
+them off. Other clothes are drawn over them. For quite different ones, make another
+body of the same build, which the same hair and hats fit.
+
+A reader refuses a file, or a part, that breaks one of these rules:
+
+- A child or teen has `"playable": false`, and no `wears`.
+- Its art shows it in every frame of each facing in which it shows at all.
+- All bodies of one build are of one age group.
+- A shape has art for a build only if its `age_groups` name the group of that build.
+- Art of a body or a shape for an action needs the group in the `age_groups` of that
+  action. So the action at `rest` is for everybody in the file.
+
+Drawing needs no rule of its own. A shape that a child cannot wear is not found for
+its build, so it is looked up by a shorter name and then left out. For an action
+that is not for it, it shows `rest`.
+
+A reader cannot see whether art shows clothes: whoever draws it has to look. And
+`playable` is only a word in a file: a server decides what a player may be.
+
+### Parts
+
+A file may leave shapes to files of their own, so that a page loads only what
+somebody wears. It lists them all with their places:
+
+```json
+{
+  "parts": {
+    "braid": {
+      "file": "human.braid.json",
+      "shapes": { "hair_braid": "hair", "hair_braid_tips": "hair" }
+    }
+  }
+}
+```
+
+The name of a part is only a label, and how its file is called means nothing.
+`file` is relative to the figure file, and the sheets of a part are relative to the
+part. A part is JSON as well:
+
+```json
+{
+  "format": "tilewright.figure-part/1",
+  "pixels": 1,
+  "frame": [56, 64],
+  "feet": [28, 54],
+  "sheets": [
+    { "size": [128, 64], "color": "human.braid.png", "guide": "human.braid.guide.png" },
+    { "size": [128, 64], "color": "human.braid_tips.png", "guide": "human.braid.guide.png" }
+  ],
+  "shapes": {
+    "hair_braid": {
+      "place": "hair",
+      "areas": ["cloth"],
+      "art": {
+        "human": {
+          "frames": {
+            "stand": [
+              [[0, 24, 0, 14, 14, 21, 9]],
+              null, null, null, null, null, null, null
+            ]
+          }
+        }
+      }
+    },
+    "hair_braid_tips": {
+      "place": "hair",
+      "areas": ["cloth"],
+      "art": { "human": { "like": "hair_braid", "sheets": { "0": 1 } } }
+    }
+  }
+}
+```
+
+- `pixels`, `frame` and `feet` are those of the figure file. Rectangles count the
+  part's own `sheets`. Actions, places and builds are those of the figure file.
+- A part holds exactly the shapes that the figure file lists for it, at the places
+  it lists. No name is in two parts, or in a part and the figure file.
+- An `instead` in a part names a shape of the same part or of the figure file. In
+  the figure file it names a shape of that file, and so does `wears`. `plain` may
+  name any.
+- A new shape changes its part and the list in the figure file. A new place needs a
+  new figure file.
+- Give a part whose shapes change a new file name, and keep the old file while
+  pages may still have the old figure file: they refuse a part that does not match
+  its list, with all its shapes.
+- Sheets are not shared between files. One that two files name is loaded and stored
+  twice, so keep shapes on the same sheet in the same part.
+- Readers from before parts refuse a figure file with `parts` or `like`, although its
+  `format` is the same. A page needs a newer reader before such files.
+
+**Like another.** Art on the same rectangles as that of another shape, such as
+streaks over hair, may say so instead of repeating them:
+`{ "like": "hair_braid", "sheets": { "0": 1 } }` has the frames and points of the
+art of `hair_braid` for the same build, from sheet 1 wherever that takes sheet 0.
+`sheets` names one for each sheet that the other art uses, of the same size. The
+other shape is in the same file and has art of its own. Where nothing is to show,
+leave the sheet clear. A figure file may use this for its own shapes as well.
+
+### What a reader refuses
+
 A reader refuses a file with a field it does not know, a rectangle outside its
 sheet or box, or a name that leads nowhere, which includes a build that no body
-has and a `plain` that belongs to another place. It also refuses a file beyond
+has and a `plain` that belongs to another place. It refuses a [part](#parts) by the
+same rules, all of it or nothing. It also refuses a file beyond
 these limits:
 
 | What | Limit |
 | --- | --- |
-| Sheets | 4,096 |
+| Sheets | 4,096 in the figure file and in each part |
 | A sheet | 8,192 pixels a side, and 16 MiB less 12 bytes at 4 bytes a pixel: 2,048 × 2,048 is just too large, 2,048 × 2,047 fits |
 | Actions | 64, each of 1 to 64 frames |
 | An action's picture, its frames side by side | the same as a sheet |
 | The time of a frame | 1 to 60,000 whole milliseconds |
 | Places | 64 |
 | `lift` | whole numbers from -255 to 255 |
-| Bodies, shapes | 4,096 each |
+| Bodies, shapes | 4,096 each, with the shapes of all parts counted |
+| Parts | 4,096, each of at most 16 MiB |
 | Shapes a body wears, and shapes a look names | 32 each |
 | Layers of a look: the body and all that is left once hidden shapes are gone | 32 |
 | Names of points | 64 for each art |

@@ -91,8 +91,9 @@ cargo run --locked --package tilewright-render -- world view.json /tmp/ref.png -
 
 ## Models
 
-`model` makes a [model file](docs/MODELS.md) from a `.glb` and a recipe. The
-renderer does not draw these files yet:
+`model` makes a [model file](docs/MODELS.md) from a `.glb` and a recipe. The Rust
+crates draw these files in [solid worlds](docs/SCENE.md#solid-worlds). The other
+commands and the browser package cannot show them yet:
 
 ```sh
 cargo run --locked --package tilewright-render -- model body.json person.glb body.twmodel

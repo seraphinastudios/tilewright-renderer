@@ -4,9 +4,10 @@ A model file, `tilewright.model/1`, holds one model with real depth: a body with
 its movements, a piece of gear, or a still thing such as a chest or a tree. It
 is small and binary, and its numbers go to a graphics card as they are.
 
-**The format is a draft** until the first release in which the GPU renderer
-draws it. Until then it can change without a new number. Keep the art a file was
-made from, and make the file again after an update.
+**The format is a draft.** `tilewright.model/1` stays a draft until the first
+release in which a page can show models. Until then it can change without a new
+number. Keep the art a file was made from, and make the file again after an
+update.
 
 The reader is in `tilewright-render-resources`. This page says everything a
 reader in another language needs.

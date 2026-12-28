@@ -898,7 +898,13 @@ also capped at 256 MiB, and prepared quads share decoded immutable pixels
 instead of cloning them. For a solid world the CPU reference makes copies of
 pictures with all smaller sizes, which do not count towards that: at most four of a
 texture for its models, and one of each different frame of its sprites. The scene
-allows those frames 256 MiB together, before their smaller sizes. Per-texture nearest/linear bind
+allows those frames 256 MiB together, before their smaller sizes. The GPU renderer keeps
+the same copies as textures, with the models and the sheets of its frames. It frees what a
+frame did not need, the oldest first, while all of it is over 256 MiB or 4,096 entries,
+so what the scene itself needs always stays. A solid world also takes a texture of 32 MiB
+for posed points from the first one on, and a depth buffer of 4 bytes a pixel, which goes
+with the next painted scene. Reading a frame back takes 16 bytes a pixel more, twice.
+Per-texture nearest/linear bind
 groups are created only on cache misses, and consecutive quads of one texture
 with the same sampling, the same relief map, or none, and, in a scene with copies,
 the same effect on the marks, such as layered characters drawn from one atlas, share

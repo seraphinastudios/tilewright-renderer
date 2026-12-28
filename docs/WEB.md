@@ -23,8 +23,8 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,756 KB | 642 KB |
-| `full` | WebGPU and WebGL2 | 3,969 KB | 1,420 KB |
+| `webgpu` | WebGPU | 1,907 KB | 689 KB |
+| `full` | WebGPU and WebGL2 | 4,121 KB | 1,468 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
@@ -353,7 +353,7 @@ const library = new FigureLibrary(renderer, await (await fetch(address)).json(),
   firstId: 1_000_000, // the library counts texture IDs up from here
   outline: { shade: 165 }, // or one colour; none if left out
 });
-await library.loadSheets(); // behind the loading screen
+await library.loadSheets(); // and all parts; behind the loading screen
 
 // When a look arrives or changes; undefined if the file lacks the body.
 person.figure = library.figure(
@@ -390,10 +390,10 @@ renderer.submitWorld(world, { clockMillis });
 ```
 
 - **Time.** `workMillis` is the limit for a frame, 2 ms by default, which the
-  page may change at any time. `work` makes one picture if any can be made, even
-  for a limit of 0; otherwise a slow machine would never show anybody. It starts no other that
-  would probably outlast its limit. The limit is a target: a picture under way
-  is not stopped if it takes longer than expected
+  page may change at any time. `work` reads one part or makes one picture if any can
+  be, even for a limit of 0; otherwise a slow machine would never show anybody. It
+  starts no other that would probably outlast its limit. The limit is a target: a
+  picture under way is not stopped if it takes longer than expected
   ([measurements](FRAME-TIME.md#a-crowd-of-figures)). A new picture's upload to
   the GPU happens when it is first drawn, outside this limit.
 - **Who comes first.** People wait, not pictures. Each figure has one wish, the
@@ -428,6 +428,57 @@ renderer.submitWorld(world, { clockMillis });
   that fails is tried again after five seconds if it is still needed. Until then
   the figure is drawn without the shape whose sheet it is; only the body's own
   sheet keeps a figure away.
+- **Parts.** The library fetches a [part](FIGURES.md#parts) of the file once, when
+  somebody first wears a shape in it. Until it is there a picture waits as for a
+  sheet, and one that needs several parts is made once, when all are there. A part
+  that fails is told to `onError` and tried again after five seconds if it is still
+  needed; until then its shapes are left out. `work` reads at most one part in a
+  call, however many have arrived. `library.places` has the places of all shapes by
+  name, whether their part is loaded or not. Names, and dyes and layers of shapes
+  that are known, are checked by `figure`; if a look turns out wrong once a part is
+  read, `onError` is told and this figure keeps to the shapes known before that.
+- **What a picture lacks.** `strip.missing` lists the pieces that were left out
+  because their part or sheet, or that of what stands in for them, failed or found
+  no room in the texture store. They have the names in the look, `sword_long` even if
+  the file only has `sword`. The list is empty as a rule and belongs to the action
+  and facing of the strip. Not in it are a piece that is still loading, as `strip`
+  then gives the picture before; a name for which the file has nothing; what another
+  piece hides; and what the body wears by itself, which has no name in the look. A
+  piece whose part failed is listed even if another takes its place and it would show
+  nothing, as that is known only once the part is read. When a missing piece has
+  loaded, `strip` gives a new picture with it, without a new `figure`. But a figure
+  whose look turned out wrong keeps to the shapes known before: pieces whose parts
+  were not read by then are no longer listed, and come only with a new `figure`.
+- **Bodies.** `library.bodies` has the [age group](FIGURES.md#children-and-teens) of
+  every body by name, and whether it is `playable`. Leave out those that are not
+  where players choose.
+- **Checking files.** `checkFigureFile(file, parts)` checks a parsed figure file and
+  its parsed parts, given by their labels, and returns the same table of bodies. It
+  throws `invalid-figure` and says where the fault is. It needs neither a renderer
+  nor a browser, so a build can run it in Node:
+
+  ```js
+  const parts = {};
+  for (const [label, part] of Object.entries(file.parts ?? {})) {
+    parts[label] = JSON.parse(await readFile(new URL(part.file, address)));
+  }
+  const bodies = checkFigureFile(file, parts);
+  ```
+- **Fetching yourself.** `fetchSheet(address, signal, info)` replaces `fetch`, for
+  example to try again on a bad connection. `info`, a `FigureFetchInfo`, says what
+  the file is for: `kind` is `part` or `sheet`, and `shapes` names the shapes that
+  miss something without it. For a part these are all its shapes. For a sheet they
+  are those known by then that use it, themselves or through their `instead`: the
+  sheet of `hair_braid_low` names `hair_braid` as well. The list is empty if only a
+  body uses the sheet. All files that are needed load side by side, and one that
+  takes minutes holds up only the looks that need it. A sheet counts as failed only
+  once its colour, guide and relief files have all come or failed.
+- **Before somebody buys a piece**, `await library.load('hair_braid')` tells whether
+  all its files can be loaded: the part and every sheet of that shape and of its
+  `instead`, for all actions and builds. What a guide marks is checked only when a
+  picture is made. It gives `false`, and never rejects, if one of them fails or has
+  failed in the last five seconds, if the file has no shape of exactly this name, or
+  if the library ends. It reads the part at once, not in `work`.
 - **Many people.** Walls and floors in the same detail need a part of the store as
   well. Then there is room for about 200 people in sight at double detail. Above
   that, change to a second set of art at half the size, with a library of its own,
