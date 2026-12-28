@@ -25,6 +25,7 @@ scenes through the Rust API; the renderer never parses a scene file.
 | 14 | An optional solid world: models in real space, sorted by depth. |
 | 15 | Sprites in solid worlds: pictures with four ways to stand. |
 | 16 | Optional cover: what lies on ground, roofs and wall tops, such as snow. |
+| 17 | The look of solid worlds: light, a line, spots under feet, larger pixels and more samples. |
 
 Version 3 is a superset of version 2. A quad without a frame renders exactly
 as it did in version 2, byte for byte, on the CPU reference, and the corpus
@@ -40,8 +41,9 @@ unless `SceneBundle::with_vignette` gives it one, version 11, as a scene has no
 particles unless `SceneBundle::with_particles` gives it some, version 12, with
 `relief: None`, version 13, with `line: None`, version 14, as a scene has no solid
 world unless `SceneBundle::with_solid` gives it one, version 15, with no `sprites`,
-and version 16, with `cover: None` in `SceneTables` and `cover: QuadCover::NONE` in
-`QuadLight`.
+version 16, with `cover: None` in `SceneTables` and `cover: QuadCover::NONE` in
+`QuadLight`, and version 17, with `look: SolidLook::default()` in `SolidScene` and
+`marks: SolidMarks::default()` in its things and sprites.
 
 ## Quads
 
@@ -415,7 +417,8 @@ then be `Layer::Interface`, and it can have no particles and no `cover`. None of
 quads can have a `line`, as only copies have one and the interface has no copies. Bloom,
 the vignette and grading cover a solid world as they do a painted one.
 
-Solid worlds have no light, no finishes and one sample a pixel yet.
+Without more they show their colours as they are. [The look](#the-look-of-a-solid-world)
+adds light, a line and shadows, and says how large their pixels are.
 
 A `SolidScene` holds no shapes, only the names of [model files](MODELS.md), which
 the resource provider supplies like textures. Ground and walls are still models that
@@ -531,6 +534,78 @@ a model before the camera may turn.
 The different frames of a scene may have 67,108,864 texels together, as many as its
 textures: a renderer keeps a copy of each with its smaller sizes. Frames that do not
 overlap never come to more.
+
+### The look of a solid world
+
+`SolidScene::look` says how the picture is made, and `marks` how each thing and sprite
+takes part. The defaults change nothing. The graphics card refuses everything else with
+`Error::Resource` for now; only the CPU reference draws it.
+
+A picture is made in this order:
+
+1. **Things and sprites** are drawn small, with `samples` x `samples` samples a pixel.
+   Dyes and shades come first, then the light.
+2. **Spots** darken the samples under them.
+3. **The line** darkens samples along edges.
+4. A small pixel gets the mean of its samples. What it shows, its depth and its facing
+   are those of its sample nearest to the viewer.
+5. **Bloom, vignette and grade** cover the small picture. They still count pixels of the
+   target.
+6. Each small pixel becomes a square of `step` x `step` pixels.
+7. **The interface** lies over it in pixels of the target.
+
+`SolidCamera::scale` counts small pixels, so a tile is `step` times as wide in the target.
+With `step` above 1 the small picture still moves by whole small pixels, which keeps it
+the same while the view scrolls, and its squares move by single pixels of the target.
+`SmallPicture::screen` says where a place shows, for names and bars.
+
+- **Two samples across** calm the edges of things and of texels while the camera turns.
+  They cost four times the samples: more than 33,554,432 together are
+  `Error::LimitExceeded`.
+- **`hold`** moves whatever is `held` by up to half a small pixel, so that its foot is
+  always on a whole one. Then somebody who walks keeps their pixels from step to step. Give
+  a body and all its pieces the same mark, and leave it off things that touch each other.
+
+**Light** comes from the scene's `LightField`, the one that quads use, and multiplies the
+stored colour as it does there: level ground looks the same painted and solid, to 1 of 255.
+`light_from` is the tile at which the field begins.
+
+| `SolidLight` | For | Light |
+|---|---|---|
+| `Full` | what shines by itself | none is taken |
+| `At` | people, furniture, plants, sprites | that of one place, usually the foot, over the whole thing |
+| `Own` | pieces of the map | each point that of its own place |
+
+A light without a field, or with a level that the field lacks, and a sprite with `Own` are
+refused with `InvalidValue`. `At` never looks at more than the tile of its place, and `Own` at no more than its `tiles`,
+so no light leaks in from the other side of a wall. Give a piece of the map the tiles that
+it covers. The upright faces of a wall lie between two tiles, and `sides` gives them the
+one in front. It names two more levels of the field, whose samples mean something else:
+
+| Level | First row of a tile | Last row of a tile |
+|---|---|---|
+| `front` | in front of faces to the south, from west to east | in front of faces to the east, from north to south |
+| `back` | in front of faces to the north, from west to east | in front of faces to the west, from north to south |
+
+Each has a ground and a raised plane, as every level does. A face counts as upright within
+37 degrees of it. `out` is how far in front of a face its tile is looked for. For flat walls
+on the edge of a tile it is 0. The faces of round rock lie further in: with half a tile
+side they still find the tile in front. Without `sides`, steep faces take light like
+others, which is right for roofs and hills.
+
+`SolidLook::sides` makes faces brighter or darker by the way they face, so that the
+corner of a house shows in flat light too. It leaves sprites alone, as they are painted
+with that.
+
+**The line** is the thing's own colour, darkened to `line` of 256. It lies on the nearer
+of two things, where what is behind is further away than its surface goes on: over 0.07 of a
+tile side for `SolidLine::Thing` and 0.16 for `SolidLine::Map`. Slanted surfaces have none
+against themselves, from whichever side they are seen. `Map` also darkens the bend between
+two of its faces to `crease`.
+
+**A spot** is a soft round shadow around a thing's place. It lies on what
+`takes_spots` and looks up, so on ground, stairs and slopes, but never on people. It
+reaches as far up and down as it is wide: somebody on a bridge has none on the ground below.
 
 ### On the graphics card
 

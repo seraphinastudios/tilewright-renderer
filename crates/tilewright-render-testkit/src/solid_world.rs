@@ -37,8 +37,8 @@ pub const fn isometric_camera(middle: [i32; 3]) -> SolidCamera {
     }
 }
 
-/// Gives sides that face different ways different shades, as solid scenes have
-/// no light yet.
+/// Gives sides that face different ways different shades, to tell them apart without
+/// light.
 pub(crate) fn with_shaded_sides(model: &Model) -> Result<Model, ModelError> {
     let mut parts = model.parts();
     for point in &mut parts.points {

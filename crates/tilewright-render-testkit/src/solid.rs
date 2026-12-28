@@ -139,8 +139,9 @@ pub fn draw(
         samples.line(&rule, small.samples);
     }
     let mut picture = samples.mean(&small);
+    let bloom = bundle.bloom().map(|bloom| small.bloom(bloom));
     let vignette = bundle.vignette().map(|vignette| small.vignette(vignette));
-    crate::finish(&mut picture.rgba8, picture.width, bundle, vignette);
+    crate::finish(&mut picture.rgba8, picture.width, bundle, bloom, vignette);
     picture.enlarge(&small, output);
     Ok(())
 }

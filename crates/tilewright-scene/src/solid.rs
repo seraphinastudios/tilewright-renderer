@@ -386,7 +386,12 @@ impl SceneBundle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Layer, Quad, Sampling, SceneLimits, Sprite, Viewport};
+    use crate::{
+        Layer, LightField, MAXIMUM_LIGHT_OUT, MAXIMUM_PIXEL_STEP, MAXIMUM_SPOT_RADIUS, Quad,
+        Sampling, SceneLimits, SceneTables, SolidLight, SolidLine, SolidSides, SolidSpot, Sprite,
+        Viewport,
+    };
+    use std::sync::Arc;
 
     fn quad(semantic_id: u32, layer: Layer) -> Quad {
         Quad::from(Sprite {
@@ -575,6 +580,139 @@ mod tests {
         let under = quad(3, Layer::Interface);
         let over = whole.with_overlay([Quad { part: 2, ..under }], SceneLimits::default());
         assert_eq!(over, Err(Error::DuplicateSemanticId));
+    }
+
+    #[test]
+    fn the_look_and_the_marks_are_checked() {
+        let field = Arc::new(LightField::new(1, 1, 2, 2, vec![[0; 4]; 16]).unwrap());
+        let in_light = |light: Option<&Arc<LightField>>, solid: SolidScene, side: u32| {
+            let viewport = Viewport {
+                width: side,
+                height: side,
+                scale_milli: 1_000,
+            };
+            let tables = SceneTables {
+                light: light.cloned(),
+                ..SceneTables::default()
+            };
+            let limits = SceneLimits::default();
+            SceneBundle::from_tables(1, 0, viewport, [0.0; 4], tables, [], limits)
+                .and_then(|scene| scene.with_solid(Some(solid)))
+                .map(|_| ())
+        };
+        let with = |change: &dyn Fn(&mut SolidScene)| {
+            let mut solid = solid();
+            change(&mut solid);
+            in_light(Some(&field), solid, 8)
+        };
+        let at = |level, tall| SolidLight::At {
+            level,
+            place: [0; 2],
+            floor: 0,
+            tall,
+        };
+        let own = |tiles, tall, front, back, out| SolidLight::Own {
+            ground: 0,
+            tiles,
+            sides: Some(SolidSides { front, back, out }),
+            floor: 0,
+            tall,
+        };
+        let tile = [0, 0, 1, 1];
+        let spot = |radius, strength| Some(SolidSpot { radius, strength });
+        let fine: [&dyn Fn(&mut SolidScene); 10] = [
+            &|solid| solid.look.samples = 2,
+            &|solid| solid.look.step = MAXIMUM_PIXEL_STEP,
+            &|solid| (solid.look.line, solid.look.crease) = (0, 0),
+            &|solid| solid.look.sides = [512; 6],
+            &|solid| solid.look.hold = 256,
+            &|solid| solid.look.light_from = [i32::MIN, i32::MAX],
+            &|solid| solid.sprites[0].marks.light = at(1, 1),
+            &|solid| solid.things[0].marks.light = own(tile, 1, 1, 1, MAXIMUM_LIGHT_OUT),
+            &|solid| solid.things[0].marks.spot = spot(MAXIMUM_SPOT_RADIUS, 256),
+            &|solid| {
+                solid.look.samples = 2;
+                solid.camera.scale = MAXIMUM_SCALE / 2;
+            },
+        ];
+        for (number, fine) in fine.into_iter().enumerate() {
+            assert_eq!(with(fine), Ok(()), "{number}");
+        }
+        let wrong: [&dyn Fn(&mut SolidScene); 22] = [
+            &|solid| solid.look.samples = 0,
+            &|solid| solid.look.samples = 3,
+            &|solid| solid.look.step = 0,
+            &|solid| solid.look.step = MAXIMUM_PIXEL_STEP + 1,
+            &|solid| solid.look.line = 257,
+            &|solid| solid.look.crease = 257,
+            &|solid| solid.look.hold = 257,
+            &|solid| solid.look.sides[5] = 513,
+            &|solid| {
+                solid.look.samples = 2;
+                solid.camera.scale = MAXIMUM_SCALE / 2 + 1;
+            },
+            &|solid| solid.sprites[0].marks.light = at(2, 1),
+            &|solid| solid.sprites[0].marks.light = at(0, 0),
+            &|solid| solid.sprites[0].marks.light = own(tile, 1, 1, 1, 0),
+            &|solid| solid.things[0].marks.light = own(tile, 0, 1, 1, 0),
+            &|solid| solid.things[0].marks.light = own(tile, 1, 2, 1, 0),
+            &|solid| solid.things[0].marks.light = own(tile, 1, 1, 2, 0),
+            &|solid| solid.things[0].marks.light = own(tile, 1, 1, 1, MAXIMUM_LIGHT_OUT + 1),
+            &|solid| solid.things[0].marks.light = own([0, 0, 0, 1], 1, 1, 1, 0),
+            &|solid| solid.things[0].marks.light = own([0, 1, 1, 1], 1, 1, 1, 0),
+            &|solid| solid.things[0].marks.spot = spot(0, 1),
+            &|solid| solid.things[0].marks.spot = spot(MAXIMUM_SPOT_RADIUS + 1, 1),
+            &|solid| solid.things[0].marks.spot = spot(1, 257),
+            &|solid| solid.sprites[0].marks.spot = spot(0, 1),
+        ];
+        for (number, wrong) in wrong.into_iter().enumerate() {
+            assert_eq!(with(wrong), Err(Error::InvalidValue), "{number}");
+        }
+        // Light needs a field.
+        let mut lit = solid();
+        lit.things[0].marks.light = at(0, 1);
+        assert_eq!(in_light(None, lit, 8), Err(Error::InvalidValue));
+
+        let spots = |count: u32| {
+            let things = (0..count).map(|id| {
+                let mut thing = thing(id + 9, 0);
+                thing.marks.spot = spot(1, 1);
+                thing
+            });
+            let things: Vec<_> = things.collect();
+            with(&|solid| solid.things.clone_from(&things))
+        };
+        assert_eq!(spots(4_096), Ok(()));
+        assert_eq!(spots(4_097), Err(Error::LimitExceeded));
+        // 2,896 squared times four is just below the limit. Larger pixels make fewer.
+        let samples = |side: u32, samples: u8, step: u8| {
+            let mut solid = solid();
+            (solid.look.samples, solid.look.step) = (samples, step);
+            in_light(None, solid, side)
+        };
+        assert_eq!(samples(2_896, 2, 1), Ok(()));
+        assert_eq!(samples(2_897, 2, 1), Err(Error::LimitExceeded));
+        assert_eq!([samples(2_897, 1, 1), samples(2_897, 2, 2)], [Ok(()); 2]);
+    }
+
+    #[test]
+    fn only_the_defaults_are_plain() {
+        let mut plain = solid();
+        plain.look.light_from = [3, -4];
+        assert!(plain.is_plain());
+        let changes: [&dyn Fn(&mut SolidScene); 6] = [
+            &|solid| solid.look.samples = 2,
+            &|solid| solid.look.step = 2,
+            &|solid| solid.look.sides[1] = 255,
+            &|solid| solid.things[1].marks.held = true,
+            &|solid| solid.sprites[1].marks.line = SolidLine::Thing,
+            &|solid| solid.things[2].marks.takes_spots = true,
+        ];
+        for (number, change) in changes.into_iter().enumerate() {
+            let mut solid = plain.clone();
+            change(&mut solid);
+            assert!(!solid.is_plain(), "{number}");
+        }
     }
 
     #[test]

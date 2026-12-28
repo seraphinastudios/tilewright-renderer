@@ -60,7 +60,7 @@ fn the_small_picture_always_covers_the_target() {
                         ..CAMERA
                     };
                     let mut look = look(samples, step);
-                    look.line = 256 - 91 * (east.cast_unsigned() as u16 % 2);
+                    look.line = if east % 2 == 0 { 256 } else { 165 };
                     let small = SmallPicture::new(&camera, &look, side, side);
                     // With a line there is a pixel around all that shows.
                     let edge = u32::from(look.draws_line());
@@ -403,6 +403,7 @@ fn the_line_is_on_what_is_in_front() {
 }
 
 #[test]
+#[allow(clippy::cast_precision_loss)]
 fn a_sample_is_as_wide_as_its_share_of_a_pixel() {
     let one = SmallPicture::new(&CAMERA, &look(1, 2), 320, 200);
     let two = SmallPicture::new(&CAMERA, &look(2, 2), 320, 200);

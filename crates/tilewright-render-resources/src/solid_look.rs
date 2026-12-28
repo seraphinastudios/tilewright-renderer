@@ -5,8 +5,8 @@
 
 use crate::{DEPTH_STEPS, GRAYSCALE_WEIGHTS, SUBPIXEL_STEPS, SolidView, sample_light};
 use tilewright_scene::{
-    LOOK_STEPS, LightField, PLACE_STEPS_PER_TILE, QuadCover, QuadLight, SolidCamera, SolidLight,
-    SolidLine, SolidLook, SolidSides, SolidSpot, Vignette,
+    Bloom, LOOK_STEPS, LightField, PLACE_STEPS_PER_TILE, QuadCover, QuadLight, SolidCamera,
+    SolidLight, SolidLine, SolidLook, SolidSides, SolidSpot, Vignette,
 };
 
 /// A face is steep if less than this of its facing looks up or down.
@@ -342,11 +342,21 @@ impl SmallPicture {
             .map(|(at, axis)| at as f64 / side * f64::from(self.step) - f64::from(self.shift[axis]))
     }
 
+    /// A bloom of the scene, which counts pixels of the target, for the small picture.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn bloom(&self, bloom: Bloom) -> Bloom {
+        Bloom {
+            radius: bloom.radius / self.step as f32,
+            ..bloom
+        }
+    }
+
     /// A vignette of the scene, which counts pixels of the target, for the small picture.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
     pub fn vignette(&self, vignette: Vignette) -> Vignette {
-        if self.step == 1 {
+        if self.step == 1 && self.shift == [0; 2] {
             return vignette;
         }
         let step = self.step as f32;

@@ -1,12 +1,18 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-use crate::{ReferenceRenderer, SolidYard, offscreen_target};
+use crate::{
+    ReferenceRenderer, SolidYard, digest_of,
+    models::{Shapes, surface},
+    offscreen_target, texture_envelope,
+};
+use std::sync::Arc;
 use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
-use tilewright_render_resources::{SUBPIXEL_STEPS, SmallPicture};
+use tilewright_render_resources::{Finish, Model, ModelKind, SUBPIXEL_STEPS, SmallPicture};
 use tilewright_scene::{
-    Bloom, LightField, SceneBundle, SolidLight, SolidLine, SolidLook, SolidMarks, SolidReading,
-    SolidScene, Vignette,
+    Bloom, Layer, LightField, Quad, QuadCover, QuadLight, ResourceId, Sampling, SceneBundle,
+    SceneLimits, SceneTables, SemanticId, SolidLight, SolidLine, SolidLook, SolidMarks, SolidModel,
+    SolidReading, SolidScene, SolidThing, Sprite, Vignette,
 };
 
 const SIZE: [u32; 2] = [420, 300];
@@ -428,4 +434,276 @@ fn enlarged_pixels_are_squares() {
             assert_eq!(planes.depth[at], planes.depth[from]);
         }
     }
+}
+
+/// How often spots on surfaces jump and jump back while the camera turns by a degree a
+/// picture, of 1,000: on ground, on what else looks up, and on steep sides.
+fn jumps(yard: &SolidYard, calm: u16, samples: u8) -> [f64; 3] {
+    const PICTURES: u16 = 14;
+    let white = LightField::new(1, 1, 3, 2, vec![[32_767, 32_767, 32_767, 0]; 24]).unwrap();
+    let width = SIZE[0] as usize;
+    let mut counts = [[0_u32; 2]; 3];
+    for start in [57_344_u16, 9_000, 25_000, 41_500] {
+        let at_turn = |number: u16| {
+            let mut solid = yard.solid();
+            solid.camera.turn = start.wrapping_add(number * 182);
+            (solid.reading.calm, solid.look.samples) = (calm, samples);
+            solid
+        };
+        let frames: Vec<_> = (0..PICTURES)
+            .map(|number| {
+                let solid = at_turn(number);
+                (draw_in(yard, solid.clone(), white.clone(), SIZE), solid)
+            })
+            .collect();
+        // Spots all over the first picture, followed as long as they show.
+        let mut first = bare(yard);
+        first.camera = frames[0].1.camera;
+        let shown = draw_in(yard, first.clone(), white.clone(), SIZE);
+        for from in (0..shown.semantic_ids.len()).step_by(3) {
+            let id = shown.semantic_ids[from];
+            let up = shown.solid.as_ref().unwrap().facing[from][1];
+            let kind = match id {
+                SolidYard::GROUND => 0,
+                _ if id < SolidYard::WALLS && id > SolidYard::ROCK || id == 0 => continue,
+                _ => 1 + usize::from(up < 76),
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let spot = place(&first, &shown, from).map(|part| (part * 4_096.0).round() as i32);
+            let colors: Vec<_> = frames
+                .iter()
+                .map(|(frame, solid)| color_at(frame, solid, spot, id, width))
+                .collect();
+            for three in colors.windows(3) {
+                let [Some(one), Some(two), Some(three)] = [three[0], three[1], three[2]] else {
+                    continue;
+                };
+                let far = |one: [f64; 3], other: [f64; 3]| {
+                    let apart = one.into_iter().zip(other);
+                    apart
+                        .map(|(one, other)| (one - other).abs())
+                        .fold(0.0, f64::max)
+                };
+                counts[kind][0] += 1;
+                let jumped = far(one, two) > 24.0 && far(two, three) > 24.0;
+                counts[kind][1] += u32::from(jumped && far(one, three) < 12.0);
+            }
+        }
+    }
+    counts.map(|[seen, back]| {
+        assert!(seen > 10_000, "{seen}");
+        f64::from(back) / f64::from(seen) * 1_000.0
+    })
+}
+
+/// The colour at a spot of a surface, between the four pixels around it, or `None` near
+/// an edge or behind something.
+fn color_at(
+    frame: &FrameOutput,
+    solid: &SolidScene,
+    spot: [i32; 3],
+    id: u32,
+    width: usize,
+) -> Option<[f64; 3]> {
+    let there = small(solid).screen(spot, [0; 3], 0).map(|at| at - 0.5);
+    let [x, y] = there.map(f64::floor);
+    let [right, down] = [there[0] - x, there[1] - y];
+    let inside = |at: f64, side: u32| at >= 2.0 && at < f64::from(side) - 3.0;
+    if !inside(x, SIZE[0]) || !inside(y, SIZE[1]) {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let at = y as usize * width + x as usize;
+    let planes = frame.solid.as_ref()?;
+    let around = [at, at + 1, at + width, at + width + 1];
+    let wider = [at - 1, at - width, at + 2, at + 2 * width];
+    let same = |other: &usize| {
+        frame.semantic_ids[*other] == id && planes.facing[*other] == planes.facing[at]
+    };
+    if !around.iter().chain(&wider).all(same) {
+        return None;
+    }
+    let shares = [
+        (1.0 - right) * (1.0 - down),
+        right * (1.0 - down),
+        (1.0 - right) * down,
+        right * down,
+    ];
+    Some([0, 1, 2].map(|part| {
+        let parts = around.iter().zip(shares);
+        parts
+            .map(|(at, share)| f64::from(pixel(frame, *at)[part]) * share)
+            .sum()
+    }))
+}
+
+#[test]
+fn surfaces_stay_calm_while_the_camera_turns() {
+    let yard = SolidYard::new().unwrap();
+    let calm = jumps(&yard, 256, 2);
+    let crisp = jumps(&yard, 0, 2);
+    let one = jumps(&yard, 0, 1);
+    println!("of 1,000 spots jump: calm {calm:.2?}, crisp {crisp:.2?}, one sample {one:.2?}");
+    assert!(calm.iter().all(|part| *part <= 2.0), "{calm:?}");
+    assert!(calm.iter().sum::<f64>() < crisp.iter().sum::<f64>());
+}
+
+/// Four by four tiles, and a field whose light changes all over each of them.
+#[test]
+#[allow(clippy::too_many_lines)] // It builds the same ground twice.
+fn flat_ground_takes_light_as_painted_ground_does() {
+    const TILES: u16 = 4;
+    let yard = SolidYard::new().unwrap();
+    let provider = yard.provider();
+    let (bytes, texture) = texture_envelope(1, 1, &[[200, 170, 140, 255]]);
+    provider.insert(ResourceId(950), 1, bytes).unwrap();
+    let mut shapes = Shapes::new(1);
+    shapes.level();
+    let side = 4_096;
+    let corners = [[0, 0, side], [side, 0, side], [side, 0, 0], [0, 0, 0]];
+    shapes.side(0, [0, 127, 0], 255, corners);
+    let surfaces = vec![surface(Finish::Plain, [200, 170, 140])];
+    let model = Model::make(&shapes.into_parts(ModelKind::Still, surfaces)).unwrap();
+    let name = (ResourceId(951), 1, digest_of(model.bytes()));
+    provider.insert(name.0, 1, model.bytes().to_vec()).unwrap();
+
+    // Two samples a side for each tile: the ground plane and the raised one.
+    let samples = (0..2 * 64_u16).map(|at| {
+        let light = |by: u16| 6_000 + at * by % 41 * 600;
+        [light(17), light(29), light(7), 0]
+    });
+    let field = LightField::new(TILES.into(), TILES.into(), 1, 2, samples.collect()).unwrap();
+    let mut solid = yard.solid();
+    solid.look = SolidLook {
+        light_from: [-2; 2],
+        ..SolidLook::default()
+    };
+    solid.models = vec![SolidModel {
+        model: name,
+        textures: vec![None],
+    }];
+    let tiles = (0..TILES).flat_map(|z| (0..TILES).map(move |x| [x, z]));
+    let first = solid.things[0];
+    solid.things = (1..)
+        .zip(tiles.clone())
+        .map(|(id, tile)| {
+            let [x, z] = tile.map(|at| i32::from(at) - 2);
+            SolidThing {
+                semantic_id: SemanticId(id),
+                model: 0,
+                place: [x * 4_096, 0, z * 4_096],
+                marks: SolidMarks {
+                    light: SolidLight::Own {
+                        ground: 0,
+                        tiles: [x, z, x + 1, z + 1],
+                        sides: None,
+                        floor: 0,
+                        tall: 4_096,
+                    },
+                    ..SolidMarks::default()
+                },
+                ..first
+            }
+        })
+        .collect();
+    let quads = (1..).zip(tiles).map(|(id, [x, z])| {
+        let corners = [[x, z], [x + 1, z], [x + 1, z + 1], [x, z + 1]];
+        let sprite = Quad::from(Sprite {
+            semantic_id: SemanticId(id),
+            resource_id: ResourceId(950),
+            resource_revision: 1,
+            resource_digest: texture,
+            frame: None,
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            depth: 0,
+            painter_order: id,
+            color: [1.0; 4],
+            sampling: Sampling::Nearest,
+            layer: Layer::World,
+        });
+        #[allow(clippy::cast_possible_truncation)]
+        let positions = corners.map(|corner| {
+            let [x, z] = corner.map(|at| (i32::from(at) - 2) * 4_096);
+            small(&solid)
+                .screen([x, 0, z], [0; 3], 0)
+                .map(|at| at as f32)
+        });
+        Quad {
+            positions,
+            light: Some(QuadLight {
+                level: 0,
+                tiles: [x, z, x + 1, z + 1],
+                at: corners.map(|[x, z]| [f32::from(x), f32::from(z), 0.0]),
+                cover: QuadCover::NONE,
+            }),
+            ..sprite
+        }
+    });
+    let quads: Vec<_> = quads.collect();
+    let ours = SolidYard::bundle(solid, field.clone(), SIZE).unwrap();
+    let tables = SceneTables {
+        light: Some(Arc::new(field)),
+        ..SceneTables::default()
+    };
+    let (viewport, clear) = (ours.viewport(), ours.clear_color());
+    let limits = SceneLimits::default();
+    let painted = SceneBundle::from_tables(1, 0, viewport, clear, tables, quads, limits).unwrap();
+    let [ours, painted] = [&ours, &painted].map(|scene| draw_bundle(&yard, scene).unwrap());
+    keep("flat-solid", &ours);
+    keep("flat-painted", &painted);
+    let mut seen = 0;
+    for at in 0..ours.semantic_ids.len() {
+        // Along an edge the two may round to different tiles.
+        if ours.semantic_ids[at] == 0 || ours.semantic_ids[at] != painted.semantic_ids[at] {
+            continue;
+        }
+        seen += 1;
+        let pair = pixel(&ours, at).into_iter().zip(pixel(&painted, at));
+        let most = pair.map(|(one, other)| one.abs_diff(other)).max().unwrap();
+        assert!(
+            most <= 1,
+            "{at}: {:?} {:?}",
+            pixel(&ours, at),
+            pixel(&painted, at)
+        );
+    }
+    let all = ours.semantic_ids.iter().filter(|id| **id != 0).count();
+    assert!(seen * 100 > all * 97, "{seen} of {all}");
+}
+
+#[test]
+fn the_interface_keeps_its_own_pixels() {
+    let yard = SolidYard::new().unwrap();
+    let mut solid = yard.solid();
+    solid.look.step = 4;
+    let (bytes, digest) = texture_envelope(2, 1, &[[255, 0, 255, 255], [0, 255, 0, 255]]);
+    let provider = yard.provider();
+    provider.insert(ResourceId(952), 1, bytes).unwrap();
+    let world = SolidYard::bundle(solid, SolidYard::field(), SIZE).unwrap();
+    let quad = Quad::from(Sprite {
+        semantic_id: SemanticId(700),
+        resource_id: ResourceId(952),
+        resource_revision: 1,
+        resource_digest: digest,
+        frame: None,
+        x: 201.0,
+        y: 153.0,
+        width: 2.0,
+        height: 1.0,
+        depth: 0,
+        painter_order: 0,
+        color: [1.0; 4],
+        sampling: Sampling::Nearest,
+        layer: Layer::Interface,
+    });
+    let without = draw_bundle(&yard, &world).unwrap();
+    let with = world.with_overlay([quad], SceneLimits::default()).unwrap();
+    let with = draw_bundle(&yard, &with).unwrap();
+    let at = (153 * SIZE[0] + 201) as usize;
+    assert_eq!(differ(&with, &without).1, [at, at + 1]);
+    assert_eq!(pixel(&with, at), [255, 0, 255, 255]);
+    assert_eq!(pixel(&with, at + 1), [0, 255, 0, 255]);
 }

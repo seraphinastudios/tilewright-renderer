@@ -471,7 +471,13 @@ fn resource_error(error: ResourceError) -> RenderError {
 /// Finishes a painted world. A solid one is finished already.
 fn finish_painted(output: &mut FrameOutput, scene: &SceneBundle) {
     if scene.solid().is_none() {
-        finish(&mut output.rgba8, output.width, scene, scene.vignette());
+        finish(
+            &mut output.rgba8,
+            output.width,
+            scene,
+            scene.bloom(),
+            scene.vignette(),
+        );
     }
 }
 
@@ -481,10 +487,11 @@ fn finish(
     rgba8: &mut [u8],
     width: u32,
     scene: &SceneBundle,
+    bloom: Option<tilewright_scene::Bloom>,
     vignette: Option<tilewright_scene::Vignette>,
 ) {
     let height = u32::try_from(rgba8.len() / 4 / (width as usize).max(1)).unwrap_or(0);
-    if let Some(bloom) = scene.bloom() {
+    if let Some(bloom) = bloom {
         bloom_rgba8(rgba8, width, height, &bloom);
     }
     if let Some(vignette) = vignette {
