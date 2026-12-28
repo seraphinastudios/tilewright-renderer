@@ -324,8 +324,8 @@ const frames = SpriteSheet.covering(walk, 56, 64);
   needs too much memory for its codes with `limit-exceeded`. A WebP has no
   checksum, so some damage only changes pixels: compare the SHA-256 of files you
   fetch.
-- WebP files are decoded one after another in pieces of about 4 ms, so a page keeps
-  its frames while a hundred sheets arrive.
+- Files are decoded one after another in pieces of about 4 ms, so a page keeps its
+  frames while a hundred sheets arrive. They must not change until then.
 - `outline` is one colour or a shade: the line then takes the mean colour of what
   it touches times `shade` / 256, from 1 to 255. 165 gives a faint line. Without
   `outline` there is none.
