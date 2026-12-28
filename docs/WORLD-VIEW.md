@@ -36,14 +36,20 @@ The output path must not exist; the write is atomic and never overwrites.
   over several tiles: about 20 for 2 × 2 tiles), counted before off-screen
   objects are culled. Counts are checked before their entries are read. Each
   image is at most 8,192 px per side and decodes to at most 16 MiB; all textures
-  together decode to at most 256 MiB. Sizes are checked from the PNG header
-  before decoding. The GPU device may impose a lower bound, which is reported as
+  together decode to at most 256 MiB. Sizes are checked from the image's
+  header before decoding. The GPU device may impose a lower bound, which is reported as
   an error. The compiled scene must also fit the default scene limits, including
   268,435,456 raster samples of overdraw and glow work, charged for every object
   as if it were in view.
 - PNG input may be RGBA, RGB, greyscale, greyscale with alpha, or indexed;
   16-bit channels are reduced to 8 bits. Text and ICC metadata chunks are
   skipped unread, so no compressed metadata is inflated.
+- A texture may also be a WebP [saved without loss](FIGURES.md#saving-sheets), told
+  apart by its first bytes, whatever its `path` ends in. One with loss or an
+  animation is refused. A WebP has no checksum of its own; its `sha256` in the view
+  finds any damage. The decoder can take hundreds of megabytes for a file made to
+  need them, so draw only views whose files you trust. It is exact for files from
+  the usual encoders, but reads some rare valid ones otherwise than a browser does.
 - Every object is validated whether or not it is in view, and every animation
   frame whether or not the clock selects it, so panning or advancing the clock
   never turns a valid view into an invalid one. Object IDs are nonzero and
@@ -315,7 +321,7 @@ Rust API (`tilewright-render-world` 0.10):
   `Quad.frame`.
 - A consumer that builds only `Animation::still`, as the editor's preview
   does with 0.9, needs no change beyond pinning every renderer crate to
-  `=0.59.0`; consumers that only pin the renderer crates, such as the shared
+  `=0.60.0`; consumers that only pin the renderer crates, such as the shared
   UI crates, bump their pins with it. Sheets, per-frame durations and modes are
   then available to it without a further renderer release.
 

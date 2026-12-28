@@ -167,6 +167,7 @@ fn solid() -> Wall {
         body: OPAQUE,
         sides: [0; 4],
         floor: 0,
+        round: 0,
     }
 }
 
@@ -255,6 +256,192 @@ fn bright_light_keeps_its_hue() {
 }
 
 #[test]
+fn a_round_body_leaves_its_tile_lit_and_a_slim_shadow_behind_it() {
+    let trunk = Wall {
+        round: 6,
+        ..solid()
+    };
+    let light = Light {
+        softness: 0.3,
+        ..Light::new([2.5, 6.5], 9.0, [1.0; 3])
+    };
+    let mut view = with_light(light);
+    let open = scene(&view);
+    view.walls = walls(&[([5, 6], trunk)]);
+    let shown = scene(&view);
+    let share = |tile, at| sample(&shown, tile, at, 0)[0] / sample(&open, tile, at, 0)[0];
+    // In front of it, beside it and well beside what is behind it.
+    for (tile, at) in [
+        ([4, 6], [2, 1]),
+        ([5, 6], [0, 1]),
+        ([5, 6], [1, 0]),
+        ([5, 5], [3, 1]),
+        ([7, 5], [0, 1]),
+    ] {
+        near(share(tile, at), 1.0);
+    }
+    for (tile, at) in [([6, 6], [0, 1]), ([6, 6], [0, 2])] {
+        assert!(share(tile, at) < 0.3, "{tile:?} {at:?}");
+    }
+    assert!((0.1..0.95).contains(&share([7, 6], [1, 0])));
+    // A lamp on a post shines all around it, and so does one in front of it on
+    // what is in front.
+    view.walls = walls(&[([2, 6], trunk)]);
+    assert_eq!(scene(&view).light(), open.light());
+}
+
+/// How much the light of any sample changes at most from one step of a lamp to
+/// the next, as it walks past a body.
+fn most_change(body: Wall, softness: f32) -> f32 {
+    let mut view = dark();
+    view.walls = walls(&[([6, 6], body)]);
+    let mut before: Option<Vec<[u16; 4]>> = None;
+    let mut most = 0;
+    for step in 0..=6 * 64_u16 {
+        let along = f64::from(step) / 64.0;
+        let light = Light {
+            softness,
+            ..Light::new([3.03 + along, 4.5 + along / 8.0], 7.0, [1.0; 3])
+        };
+        view.lights.insert(1, light);
+        let shown = scene(&view).light().unwrap().samples().to_vec();
+        for (old, new) in before.iter().flatten().zip(&shown) {
+            most = most.max(old[0].abs_diff(new[0]));
+        }
+        before = Some(shown);
+    }
+    f32::from(most) / LIGHT_STEPS
+}
+
+#[test]
+fn the_shadow_of_a_round_body_does_not_jump_while_a_lamp_walks_past() {
+    for round in [1, 2, 6, 8] {
+        let most = most_change(Wall { round, ..solid() }, 0.4);
+        println!("{round}: {most}");
+        assert!(most < 0.1, "{round}: {most}");
+    }
+    println!(
+        "filled: {} open: {}",
+        most_change(solid(), 0.4),
+        most_change(Wall::default(), 0.4)
+    );
+}
+
+#[test]
+fn a_round_body_comes_and_goes_gently_as_a_lamp_crosses_its_tile() {
+    let post = |round| Wall { round, ..solid() };
+    // Into its tile, and across a corner of it.
+    for (from, by) in [([5.5, 6.45], [1.0, 0.0]), ([5.5, 6.7], [0.8, -0.8])] {
+        for (round, softness) in [(2, 0.0), (6, 0.3), (8, 0.6)] {
+            let mut view = dark();
+            view.walls = walls(&[([6, 6], post(round))]);
+            let mut before: Option<Vec<[u16; 4]>> = None;
+            for step in 0..=64_u16 {
+                let along = f64::from(step) / 64.0;
+                let at = [from[0] + by[0] * along, from[1] + by[1] * along];
+                let light = Light {
+                    softness,
+                    ..Light::new(at, 7.0, [1.0; 3])
+                };
+                view.lights.insert(1, light);
+                let shown = scene(&view).light().unwrap().samples().to_vec();
+                for (old, new) in before.iter().flatten().zip(&shown) {
+                    let change = f32::from(old[0].abs_diff(new[0])) / LIGHT_STEPS;
+                    assert!(change < 0.15, "{round} {softness} {at:?}: {change}");
+                }
+                before = Some(shown);
+            }
+        }
+    }
+    // Right between two of them, both cast their shadows.
+    let mut view = with_light(Light {
+        softness: 0.0,
+        ..Light::new([6.0, 6.5], 7.0, [1.0; 3])
+    });
+    view.walls = walls(&[([5, 6], post(6)), ([6, 6], post(6))]);
+    let shown = scene(&view);
+    for (tile, at) in [([3, 6], [1, 1]), ([8, 6], [2, 1])] {
+        assert!(sample(&shown, tile, at, 0)[0] < 0.1, "{tile:?}");
+    }
+}
+
+#[test]
+fn a_round_body_shades_what_is_behind_its_middle_as_far_as_it_stops_light() {
+    let light = Light {
+        softness: 0.0,
+        ..Light::new([2.5, 6.5], 9.0, [1.0; 3])
+    };
+    let mut view = with_light(light);
+    let open = scene(&view);
+    let shares = |view: &WorldView, tile, at| {
+        sample(&scene(view), tile, at, 0)[0] / sample(&open, tile, at, 0)[0]
+    };
+    let post = |body, round| Wall {
+        body,
+        round,
+        ..Wall::default()
+    };
+    // In its own tile too, from a quarter of a tile behind the middle in full.
+    view.walls = walls(&[([5, 6], post(OPAQUE, 6))]);
+    near(shares(&view, [5, 6], [1, 1]), 1.0);
+    near(shares(&view, [5, 6], [3, 1]), 0.0);
+    // Half clear, it lets half of the light through.
+    view.walls = walls(&[([5, 6], post(128, 6))]);
+    near(shares(&view, [7, 6], [0, 1]), (127.0_f32 / 255.0).sqrt());
+    // None reaches further than 8.
+    view.walls = walls(&[([5, 6], post(OPAQUE, 8))]);
+    let widest = scene(&view);
+    view.walls = walls(&[([5, 6], post(OPAQUE, 200))]);
+    assert_eq!(scene(&view).light(), widest.light());
+}
+
+#[test]
+fn a_soft_source_reaches_into_the_tile_of_a_round_body() {
+    let light = Light {
+        softness: 0.9,
+        ..Light::new([5.2, 6.5], 7.0, [1.0; 3])
+    };
+    let mut view = with_light(light);
+    let open = scene(&view);
+    let trunk = Wall {
+        round: 6,
+        ..solid()
+    };
+    view.walls = walls(&[([4, 6], trunk)]);
+    let shown = scene(&view);
+    // Part of the source is behind the trunk, and lights what is there.
+    let share = |tile, at| sample(&shown, tile, at, 0)[0] / sample(&open, tile, at, 0)[0];
+    for tile in [[3, 6], [2, 6]] {
+        let share = share(tile, [1, 1]);
+        assert!((0.8..0.95).contains(&share), "{tile:?}: {share}");
+    }
+}
+
+#[test]
+fn a_round_body_counts_on_its_own_level_only() {
+    let mut view = with_light(Light {
+        level: 1,
+        height: 32.0,
+        softness: 0.0,
+        ..Light::new([1.5, 6.5], 14.0, [1.0; 3])
+    });
+    add_storey(&mut view, |_| false);
+    let open = scene(&view);
+    let trunk = Wall {
+        round: 6,
+        ..solid()
+    };
+    let upper = walls(&[([4, 6], trunk)]).remove(&0).unwrap();
+    view.walls.insert(1, upper);
+    let shown = scene(&view);
+    let share = |tile| sample(&shown, tile, [1, 1], 0)[0] / sample(&open, tile, [1, 1], 0)[0];
+    // The light comes up to the trunk's level past its middle for the first tile,
+    // and before it for the second.
+    near(share([6, 6]), 1.0);
+    near(share([8, 6]), 0.0);
+}
+
+#[test]
 fn walls_stop_light_and_soft_sources_soften_their_shadows() {
     let light = Light {
         softness: 0.0,
@@ -278,6 +465,7 @@ fn walls_stop_light_and_soft_sources_soften_their_shadows() {
         body: 128,
         sides: [0; 4],
         floor: 0,
+        round: 0,
     };
     view.walls = walls(&[([5, 6], half)]);
     let dimmed = sample(&scene(&view), [8, 6], [1, 1], 0)[0];
@@ -361,6 +549,7 @@ fn ambient_shares_blend_between_open_tiles_only() {
                     body: 0,
                     sides: [0, OPAQUE, 0, 0],
                     floor: 0,
+                    round: 0,
                 },
             )
         })
@@ -522,6 +711,7 @@ fn kept_light_is_the_light_of_a_fresh_view() {
                             body: if next(2) == 0 { OPAQUE } else { 0 },
                             sides: [0; 4].map(|_: u8| if next(3) == 0 { OPAQUE } else { 0 }),
                             floor: if next(2) == 0 { OPAQUE } else { 90 },
+                            round: [0, 6][next(2) as usize],
                         };
                         ([i64::from(next(12)), i64::from(next(12))], wall)
                     })
@@ -762,6 +952,7 @@ fn nearly_opaque_tiles_and_wall_lamps_let_no_light_through() {
             body,
             sides: [0; 4],
             floor: 0,
+            round: 0,
         };
         let column: Vec<_> = (0..SIDE).map(|y| ([4, y], wall)).collect();
         view.walls = walls(&column);

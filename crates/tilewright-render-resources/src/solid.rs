@@ -6,7 +6,7 @@
 
 use crate::{BoneMatrix, Model, ModelSurface, PixelBounds, SUBPIXEL_STEPS, covers};
 use std::ops::Range;
-use tilewright_scene::{PLACE_STEPS_PER_TILE, SolidCamera, SolidScene};
+use tilewright_scene::{LOOK_STEPS, PLACE_STEPS_PER_TILE, SolidCamera, SolidScene};
 
 /// Steps of a tile side in the depth of a solid picture.
 pub const DEPTH_STEPS: i64 = 16_384;
@@ -172,6 +172,8 @@ pub struct SolidView {
     /// What the ways give for the camera's middle, held on a whole pixel and a whole
     /// step of depth, less the middle of the picture and a half for rounding.
     middle: [i128; 3],
+    /// Bits of a whole pixel above [`FINE`], on which feet can be held.
+    whole: u32,
 }
 
 /// A point of a model that holds a pose, before the model stands anywhere: its place in
@@ -243,10 +245,22 @@ impl SolidSteps {
 impl SolidView {
     #[must_use]
     pub fn new(camera: &SolidCamera, width: u32, height: u32) -> Self {
+        Self::with_samples(camera, [width, height], 0).0
+    }
+
+    /// The same with `1 << doubled` samples across a pixel, each a pixel of this view:
+    /// what is held on a whole pixel is held on that many. The size counts pixels. Also
+    /// how far the middle is from there, in steps of 2 to the power of -8 of a pixel,
+    /// rounded down.
+    pub(crate) fn with_samples(
+        camera: &SolidCamera,
+        [width, height]: [u32; 2],
+        doubled: u32,
+    ) -> (Self, [i64; 2]) {
         let (turn, tilt) = (turned(camera.turn), sine_cosine(tilt_angle(camera.tilt)));
         let [sine, cosine] = turn.map(i128::from);
         let [down, level] = tilt.map(i128::from);
-        let scale = i128::from(camera.scale);
+        let scale = i128::from(camera.scale) << doubled;
         // 30 bits of each angle, 22 of the scale, 16 of a tile side; 8 for the parts.
         let across = |way: i128| shifted(way * scale, 30 + 22 + 16 - 8 - FINE[0]);
         let along = |way: i128| shifted(way * scale, 60 + 22 + 16 - 8 - FINE[1]);
@@ -262,17 +276,60 @@ impl SolidView {
         ];
         let middle = camera.middle.map(in_world);
         let held = [width, height, 0].map(|side| i128::from(side / 2));
-        Self {
+        // A whole pixel has 8 bits of parts, as a whole step of depth.
+        let whole = [FINE[0] + 8 + doubled, FINE[1] + 8 + doubled, FINE[2] + 8];
+        let at: [i128; 3] = std::array::from_fn(|axis| sum(ways[axis], middle));
+        let rest = [0, 1].map(|axis| {
+            let rest = at[axis] & ((1 << whole[axis]) - 1);
+            i64::try_from(rest >> (whole[axis] - 8)).unwrap_or(0)
+        });
+        let view = Self {
             turn,
             tilt,
             ways,
             middle: std::array::from_fn(|axis| {
-                // A whole pixel has 8 bits of parts, as a whole step of depth.
-                let whole = FINE[axis] + 8;
-                (((sum(ways[axis], middle) >> whole) - held[axis]) << whole)
-                    - (1 << (FINE[axis] - 1))
+                (((at[axis] >> whole[axis]) - held[axis]) << whole[axis]) - (1 << (FINE[axis] - 1))
             }),
+            whole: 8 + doubled,
+        };
+        (view, rest)
+    }
+
+    /// This view with the picture moved so that `place` comes nearer to a whole pixel,
+    /// by `hold` of [`LOOK_STEPS`]. For all that stands there.
+    #[must_use]
+    pub fn holding(&self, place: [i32; 3], hold: u16) -> Self {
+        let mut view = *self;
+        for axis in [0, 1] {
+            let bits = FINE[axis] + self.whole;
+            // Without the half for rounding.
+            let at = sum(self.ways[axis], place.map(in_world))
+                - self.middle[axis]
+                - (1 << (FINE[axis] - 1));
+            let nearest = ((at + (1 << (bits - 1))) >> bits) << bits;
+            view.middle[axis] -= (nearest - at) * i128::from(hold) / i128::from(LOOK_STEPS);
         }
+        view
+    }
+
+    /// The place in the world, in tile sides, that shows at a point of the picture,
+    /// which is in [`SUBPIXEL_STEPS`], and is so near, in [`DEPTH_STEPS`].
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn place_at(&self, x: i64, y: i64, depth: u32) -> [f64; 3] {
+        let depth = (i64::from(depth) - MIDDLE_DEPTH) * DEPTH_PARTS;
+        let mut place = [0.0; 3];
+        // The three ways stand at right angles to one another.
+        for (axis, at) in [x, y, depth].into_iter().enumerate() {
+            let at = (i128::from(at) << FINE[axis]) + self.middle[axis] + (1 << (FINE[axis] - 1));
+            let ways = self.ways[axis].map(f64::from);
+            let length: f64 = ways.iter().map(|way| way * way).sum();
+            let along = at as f64 / length / WORLD as f64;
+            for (part, way) in place.iter_mut().zip(ways) {
+                *part += way * along;
+            }
+        }
+        place
     }
 
     pub(crate) const fn turn(&self) -> [i64; 2] {
@@ -281,6 +338,16 @@ impl SolidView {
 
     pub(crate) const fn tilt(&self) -> [i64; 2] {
         self.tilt
+    }
+
+    /// The ways to the right, down and towards the viewer: east, up and south, 1 long.
+    #[must_use]
+    pub fn directions(&self) -> [[f64; 3]; 3] {
+        self.ways.map(|way| {
+            let way = way.map(f64::from);
+            let length = way.iter().map(|part| part * part).sum::<f64>().sqrt();
+            way.map(|part| part / length)
+        })
     }
 
     /// Where a place in the world shows. It is in steps of 1/65,536 tile side.

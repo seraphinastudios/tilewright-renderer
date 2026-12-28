@@ -10,11 +10,16 @@ use std::{
 };
 use tilewright_render_api::{Error as RenderError, FrameOutput, SolidPlanes};
 use tilewright_render_resources::{
-    BoneMatrix, Model, SolidCorner, SolidPart, SolidPicture, SolidPoint, SolidTriangle, SolidView,
-    Spot, SurfacePicture, check_surfaces, level_triangles, picture_place, solid_parts,
-    surface_picture, surface_rgb, surface_tint, thing_pose,
+    BoneMatrix, Light, LineRule, LineSample, Model, PixelBounds, SUBPIXEL_STEPS, SmallPicture,
+    SolidCorner, SolidPart, SolidPicture, SolidPoint, SolidTriangle, SolidView, Spot,
+    SurfacePicture, check_surfaces, level_triangles, light_at_foot, light_at_height,
+    light_at_place, lined_rgb, lit_rgb, picture_place, side_share, solid_parts, spot_middle,
+    spot_share, spotted_rgb, surface_picture, surface_rgb, surface_tint, thing_pose,
 };
-use tilewright_scene::{MAXIMUM_SOLID_TRIANGLES, SolidModel, SolidScene, SolidSprite, SolidThing};
+use tilewright_scene::{
+    LOOK_STEPS, LightField, MAXIMUM_SOLID_TRIANGLES, PLACE_STEPS_PER_TILE, SceneBundle, SolidLight,
+    SolidLine, SolidMarks, SolidModel, SolidScene, SolidSpot, SolidSprite, SolidThing,
+};
 
 /// How many points of a thing are kept while its triangles are drawn.
 const RECENT: usize = 256;
@@ -62,8 +67,9 @@ fn load(
 /// A body and one of its poses. `None` for a still thing.
 type Pose = Option<(u32, u16)>;
 
-/// Its triangles may look at `most` pixels together.
+/// Its triangles and spots may look at `most` samples together.
 pub fn draw(
+    bundle: &SceneBundle,
     scene: &SolidScene,
     images: &mut Images<'_>,
     output: &mut FrameOutput,
@@ -85,15 +91,12 @@ pub fn draw(
         return Err(RenderError::LimitExceeded);
     }
     let mut frames = HashMap::new();
-    let pixels = output.semantic_ids.len();
+    let small = SmallPicture::new(&scene.camera, &scene.look, output.width, output.height);
     let mut frame = Frame {
-        view: SolidView::new(&scene.camera, output.width, output.height),
+        samples: Samples::new(&small, output.rgba8[..4].try_into().unwrap_or_default()),
+        view: small.view,
         scene,
-        planes: SolidPlanes {
-            depth: vec![0; pixels],
-            facing: vec![[0; 3]; pixels],
-        },
-        output,
+        field: bundle.light().map(Arc::as_ref),
         left: most,
     };
     let poses = scene
@@ -129,17 +132,26 @@ pub fn draw(
         };
         frame.draw_sprite(sprite, picture)?;
     }
-    let Frame { planes, .. } = frame;
-    output.solid = Some(planes);
+    frame.spots()?;
+    let mut samples = frame.samples;
+    if scene.look.draws_line() {
+        let rule = LineRule::new(&scene.camera, &scene.look, &small.view);
+        samples.line(&rule, small.samples);
+    }
+    let mut picture = samples.mean(&small);
+    let bloom = bundle.bloom().map(|bloom| small.bloom(bloom));
+    let vignette = bundle.vignette().map(|vignette| small.vignette(vignette));
+    crate::finish(&mut picture.rgba8, picture.width, bundle, bloom, vignette);
+    picture.enlarge(&small, output);
     Ok(())
 }
 
 struct Frame<'a> {
     view: SolidView,
     scene: &'a SolidScene,
-    planes: SolidPlanes,
-    output: &'a mut FrameOutput,
-    /// How many more pixels its triangles may look at.
+    field: Option<&'a LightField>,
+    samples: Samples,
+    /// How many more samples its triangles and spots may look at.
     left: u64,
 }
 
@@ -151,9 +163,11 @@ impl Frame<'_> {
         loaded: &Loaded,
         matrices: &[BoneMatrix],
     ) -> Result<(), RenderError> {
-        let Ok(steps) = self.view.steps(thing.place, thing.turn) else {
+        let view = self.view_of(thing.place, &thing.marks);
+        let Ok(steps) = view.steps(thing.place, thing.turn) else {
             return Ok(());
         };
+        let light = self.light(&thing.marks, true);
         let model = &loaded.model;
         let surface = &model.surfaces()[part.surface];
         let picture = loaded.pictures[part.surface].as_deref();
@@ -189,9 +203,12 @@ impl Frame<'_> {
                 shades: [first, second, third].map(|point| f64::from(point.shade) / 255.0),
                 facings: [a, b, c].map(|point| point.facing),
                 tint,
+                view,
                 both_sides: surface.both_sides,
                 turns: !surface.keeps_facing,
                 semantic_id: thing.semantic_id.0,
+                marks: thing.marks,
+                light,
             })?;
         }
         Ok(())
@@ -202,7 +219,9 @@ impl Frame<'_> {
         sprite: &SolidSprite,
         picture: &SolidPicture,
     ) -> Result<(), RenderError> {
-        for board in self.view.boards(sprite, self.scene.art) {
+        let light = self.light(&sprite.marks, false);
+        let view = self.view_of(sprite.place, &sprite.marks);
+        for board in view.boards(sprite, self.scene.art) {
             for corners in [[0, 1, 2], [0, 2, 3]] {
                 self.triangle(&Paint {
                     corners: corners.map(|corner| board.corners[corner]),
@@ -210,9 +229,12 @@ impl Frame<'_> {
                     shades: [1.0; 3],
                     facings: [board.facing; 3],
                     tint: [1.0; 3],
+                    view,
                     both_sides: board.both_sides,
                     turns: false,
                     semantic_id: sprite.semantic_id.0,
+                    marks: sprite.marks,
+                    light,
                 })?;
             }
         }
@@ -226,14 +248,8 @@ impl Frame<'_> {
         if !triangle.front() && !paint.both_sides {
             return Ok(());
         }
-        let (width, height) = (self.output.width, self.output.height);
-        let bounds = triangle.bounds(width, height);
-        let seen = u64::from(bounds.right.saturating_sub(bounds.left))
-            * u64::from(bounds.bottom.saturating_sub(bounds.top));
-        self.left = self
-            .left
-            .checked_sub(seen)
-            .ok_or(RenderError::LimitExceeded)?;
+        let (width, height) = (self.samples.width, self.samples.height);
+        self.charge(triangle.bounds(width, height))?;
 
         let picture = paint.picture.map(|(picture, places)| {
             let sides = picture.sides();
@@ -243,12 +259,13 @@ impl Frame<'_> {
             (picture, places, spot)
         });
         let behind = paint.turns && !triangle.front();
-        let side = if behind { -127.0 } else { 127.0 };
-        let (planes, output) = (&mut self.planes, &mut *self.output);
+        let side: f64 = if behind { -127.0 } else { 127.0 };
+        let (look, field, view) = (&self.scene.look, self.field, &paint.view);
+        let samples = &mut self.samples;
         let reading = self.scene.reading;
         triangle.for_each_pixel(width, height, |pixel| {
             let at = pixel.y as usize * width as usize + pixel.x as usize;
-            if pixel.depth < planes.depth[at] {
+            if pixel.depth < samples.depth[at] {
                 return;
             }
             let blend = |values: [f64; 3]| -> f64 {
@@ -267,16 +284,299 @@ impl Frame<'_> {
                 }
                 art = [red, green, blue];
             }
-            let [red, green, blue] = surface_rgb(art, blend(paint.shades), paint.tint);
-            output.rgba8[at * 4..at * 4 + 4].copy_from_slice(&[red, green, blue, 255]);
-            output.semantic_ids[at] = paint.semantic_id;
-            output.coverage[at] = 255;
-            planes.depth[at] = pixel.depth;
             let facing: [f64; 3] =
                 std::array::from_fn(|axis| blend(paint.facings.map(|facing| facing[axis])));
-            planes.facing[at] = whole_facing(facing, side);
+            let mut color = surface_rgb(art, blend(paint.shades), paint.tint);
+            if !matches!(paint.light, Lit::Full) {
+                let way = unit(facing, side.signum());
+                let share = match paint.light {
+                    Lit::Full | Lit::Foot { model: false, .. } => 1.0,
+                    _ => side_share(look.sides, way),
+                };
+                let place = || {
+                    let [x, y] = [pixel.x, pixel.y].map(middle_of);
+                    view.place_at(x, y, pixel.depth)
+                };
+                let light = match paint.light {
+                    Lit::Full | Lit::Sides => None,
+                    Lit::Foot {
+                        planes, heights, ..
+                    } => Some(light_at_height(planes, heights, place()[1])),
+                    Lit::Own => field.and_then(|field| {
+                        light_at_place(field, look, paint.marks.light, place(), way)
+                    }),
+                };
+                color = lit_rgb(color, light.unwrap_or(NO_LIGHT), share);
+            }
+            samples.rgba8[at] = [color[0], color[1], color[2], 255];
+            samples.ids[at] = paint.semantic_id;
+            samples.depth[at] = pixel.depth;
+            samples.facing[at] = whole_facing(facing, side);
+            samples.marks[at] = (paint.marks.line, paint.marks.takes_spots);
         });
         Ok(())
+    }
+
+    /// Takes the samples of a rectangle from what is left.
+    fn charge(&mut self, bounds: PixelBounds) -> Result<(), RenderError> {
+        let seen = u64::from(bounds.right.saturating_sub(bounds.left))
+            * u64::from(bounds.bottom.saturating_sub(bounds.top));
+        self.left = self
+            .left
+            .checked_sub(seen)
+            .ok_or(RenderError::LimitExceeded)?;
+        Ok(())
+    }
+
+    /// The view for what stands in a place.
+    fn view_of(&self, place: [i32; 3], marks: &SolidMarks) -> SolidView {
+        self.view.holding(place, self.hold(marks))
+    }
+
+    fn hold(&self, marks: &SolidMarks) -> u16 {
+        if marks.held { self.scene.look.hold } else { 0 }
+    }
+
+    fn light(&self, marks: &SolidMarks, model: bool) -> Lit {
+        let look = &self.scene.look;
+        let foot = self
+            .field
+            .and_then(|field| light_at_foot(field, look, marks.light));
+        match (foot, marks.light) {
+            (Some((planes, heights)), _) => Lit::Foot {
+                planes,
+                heights,
+                model,
+            },
+            (None, SolidLight::Own { .. }) => Lit::Own,
+            _ if model && look.sides != [LOOK_STEPS; 6] => Lit::Sides,
+            _ => Lit::Full,
+        }
+    }
+
+    /// Darkens what takes spots under all things and sprites that have one.
+    fn spots(&mut self) -> Result<(), RenderError> {
+        let scene = self.scene;
+        let things = scene.things.iter().map(|thing| (thing.place, thing.marks));
+        let sprites = scene.sprites.iter();
+        let sprites = sprites.map(|sprite| (sprite.place, sprite.marks));
+        for (place, marks) in things.chain(sprites) {
+            if let Some(spot) = marks.spot {
+                self.spot(spot_middle(&self.view, place, self.hold(&marks)), spot)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn spot(&mut self, foot: [f64; 3], spot: SolidSpot) -> Result<(), RenderError> {
+        let view = self.view;
+        // A box around it.
+        let radius = i64::from(spot.radius) * SPOT_STEPS;
+        #[allow(clippy::cast_possible_truncation)]
+        let middle =
+            foot.map(|part| (part * f64::from(PLACE_STEPS_PER_TILE)).round() as i64 * SPOT_STEPS);
+        let ends = (0..8).map(|number| {
+            let end = |axis: usize| {
+                let by = if number >> axis & 1 == 0 {
+                    -radius
+                } else {
+                    radius
+                };
+                middle[axis] + by
+            };
+            view.project([end(0), end(1), end(2)])
+        });
+        let ends: Vec<_> = ends.collect();
+        let span = |at: fn(&SolidCorner) -> i64, side: u32| {
+            let low = ends
+                .iter()
+                .map(at)
+                .min()
+                .unwrap_or(0)
+                .div_euclid(SUBPIXEL_STEPS);
+            let high = ends
+                .iter()
+                .map(at)
+                .max()
+                .unwrap_or(0)
+                .div_euclid(SUBPIXEL_STEPS)
+                + 1;
+            [low, high].map(|at| u32::try_from(at.clamp(0, i64::from(side))).unwrap_or(0))
+        };
+        let [left, right] = span(|corner| corner.x, self.samples.width);
+        let [top, bottom] = span(|corner| corner.y, self.samples.height);
+        self.charge(PixelBounds {
+            left,
+            top,
+            right,
+            bottom,
+        })?;
+        let samples = &mut self.samples;
+        for y in top..bottom {
+            for x in left..right {
+                let at = y as usize * samples.width as usize + x as usize;
+                if !samples.marks[at].1 || samples.facing[at][1] < LOOKS_UP {
+                    continue;
+                }
+                let there = view.place_at(middle_of(x), middle_of(y), samples.depth[at]);
+                let share = spot_share(spot, std::array::from_fn(|axis| there[axis] - foot[axis]));
+                let [red, green, blue, alpha] = samples.rgba8[at];
+                let [red, green, blue] = spotted_rgb([red, green, blue], share);
+                samples.rgba8[at] = [red, green, blue, alpha];
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Steps of [`SolidView::project`] in one of a place.
+const SPOT_STEPS: i64 = 16;
+
+/// The least that a face looks up on which a spot shows: half of 127.
+const LOOKS_UP: i8 = 64;
+
+const NO_LIGHT: Light = [1.0, 1.0, 1.0, 0.0];
+
+/// The middle of a sample, in [`SUBPIXEL_STEPS`].
+fn middle_of(pixel: u32) -> i64 {
+    i64::from(pixel) * SUBPIXEL_STEPS + SUBPIXEL_STEPS / 2
+}
+
+/// Where the light of a triangle comes from.
+#[derive(Clone, Copy)]
+enum Lit {
+    Full,
+    /// Only from [`SolidLook::sides`](tilewright_scene::SolidLook::sides).
+    Sides,
+    /// From the foot, with those sides for a model.
+    Foot {
+        planes: [Light; 2],
+        heights: [f64; 2],
+        model: bool,
+    },
+    Own,
+}
+
+/// What each sample of the small picture shows.
+struct Samples {
+    width: u32,
+    height: u32,
+    rgba8: Vec<[u8; 4]>,
+    ids: Vec<u32>,
+    depth: Vec<u32>,
+    facing: Vec<[i8; 3]>,
+    /// Its line, and whether it takes spots.
+    marks: Vec<(SolidLine, bool)>,
+}
+
+impl Samples {
+    fn new(small: &SmallPicture, clear: [u8; 4]) -> Self {
+        let [width, height] = small.size.map(|side| side * small.samples);
+        let count = width as usize * height as usize;
+        Self {
+            width,
+            height,
+            rgba8: vec![clear; count],
+            ids: vec![0; count],
+            depth: vec![0; count],
+            facing: vec![[0; 3]; count],
+            marks: vec![(SolidLine::None, false); count],
+        }
+    }
+
+    /// Draws the line, where a sample is so many `apart` from what it is drawn against.
+    fn line(&mut self, rule: &LineRule, apart: u32) {
+        let at = |x: u32, y: u32| y as usize * self.width as usize + x as usize;
+        let sample = |x: Option<u32>, y: Option<u32>| {
+            let (x, y) = (x?, y?);
+            (x < self.width && y < self.height).then(|| LineSample {
+                line: self.marks[at(x, y)].0,
+                depth: self.depth[at(x, y)],
+                facing: self.facing[at(x, y)],
+            })
+        };
+        let mut lined = self.rgba8.clone();
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let Some(own) = sample(Some(x), Some(y)) else {
+                    continue;
+                };
+                let left = rule.left(
+                    own,
+                    [
+                        sample(x.checked_add(apart), Some(y)),
+                        sample(x.checked_sub(apart), Some(y)),
+                        sample(Some(x), y.checked_sub(apart)),
+                        sample(Some(x), y.checked_add(apart)),
+                    ],
+                );
+                let [red, green, blue, alpha] = self.rgba8[at(x, y)];
+                let [red, green, blue] = lined_rgb([red, green, blue], left);
+                lined[at(x, y)] = [red, green, blue, alpha];
+            }
+        }
+        self.rgba8 = lined;
+    }
+
+    /// The small picture: the mean of the colours, and all else from the nearest sample.
+    fn mean(&self, small: &SmallPicture) -> Small {
+        let [width, height] = small.size;
+        let mut picture = Small {
+            width,
+            rgba8: Vec::with_capacity(width as usize * height as usize * 4),
+            ids: Vec::new(),
+            depth: Vec::new(),
+            facing: Vec::new(),
+        };
+        let side = small.samples;
+        for y in 0..height {
+            for x in 0..width {
+                let own = (0..side * side).map(|number| {
+                    let (x, y) = (x * side + number % side, y * side + number / side);
+                    y as usize * self.width as usize + x as usize
+                });
+                for channel in 0..4 {
+                    let colors = own.clone().map(|at| u32::from(self.rgba8[at][channel]));
+                    let mean = (colors.sum::<u32>() + side * side / 2) / (side * side);
+                    picture.rgba8.push(u8::try_from(mean).unwrap_or(u8::MAX));
+                }
+                // The first of equally near ones.
+                let nearest = own.rev().max_by_key(|at| self.depth[*at]).unwrap_or(0);
+                picture.ids.push(self.ids[nearest]);
+                picture.depth.push(self.depth[nearest]);
+                picture.facing.push(self.facing[nearest]);
+            }
+        }
+        picture
+    }
+}
+
+/// The small picture.
+struct Small {
+    width: u32,
+    rgba8: Vec<u8>,
+    ids: Vec<u32>,
+    depth: Vec<u32>,
+    facing: Vec<[i8; 3]>,
+}
+
+impl Small {
+    fn enlarge(&self, small: &SmallPicture, output: &mut FrameOutput) {
+        let mut planes = SolidPlanes {
+            depth: Vec::with_capacity(output.semantic_ids.len()),
+            facing: Vec::with_capacity(output.semantic_ids.len()),
+        };
+        for at in 0..output.semantic_ids.len() {
+            let number = u32::try_from(at).unwrap_or(0);
+            let [x, y] = small.pixel([number % output.width, number / output.width]);
+            let from = y as usize * self.width as usize + x as usize;
+            output.rgba8[at * 4..at * 4 + 4].copy_from_slice(&self.rgba8[from * 4..from * 4 + 4]);
+            output.semantic_ids[at] = self.ids[from];
+            output.coverage[at] = if self.ids[from] == 0 { 0 } else { 255 };
+            planes.depth.push(self.depth[from]);
+            planes.facing.push(self.facing[from]);
+        }
+        output.solid = Some(planes);
     }
 }
 
@@ -288,20 +588,29 @@ struct Paint<'a> {
     shades: [f64; 3],
     facings: [[f64; 3]; 3],
     tint: [f64; 3],
+    /// The view for what stands there.
+    view: SolidView,
     both_sides: bool,
     /// Whether it faces the other way when it is seen from behind.
     turns: bool,
     semantic_id: u32,
+    marks: SolidMarks,
+    light: Lit,
 }
 
 /// A direction as three bytes, `side` long.
 #[allow(clippy::cast_possible_truncation)]
 fn whole_facing(facing: [f64; 3], side: f64) -> [i8; 3] {
+    unit(facing, side).map(|part| part.round() as i8)
+}
+
+/// A direction `side` long, or all 0 if it has none.
+fn unit(facing: [f64; 3], side: f64) -> [f64; 3] {
     let length = facing.iter().map(|part| part * part).sum::<f64>().sqrt();
     if length > 0.0 {
-        facing.map(|part| (part / length * side).round() as i8)
+        facing.map(|part| part / length * side)
     } else {
-        [0; 3]
+        [0.0; 3]
     }
 }
 
@@ -322,8 +631,8 @@ mod tests {
     };
     use tilewright_scene::{
         Grade, Layer, MAXIMUM_RANK, MAXIMUM_SCALE, Quad, ResourceId, SceneBundle, SceneLimits,
-        SemanticId, SolidArt, SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite,
-        SolidThing, Stands, TextureIdentity, TextureRect,
+        SemanticId, SolidArt, SolidCamera, SolidLook, SolidMarks, SolidModel, SolidReading,
+        SolidScene, SolidSpot, SolidSprite, SolidThing, Stands, TextureIdentity, TextureRect,
     };
 
     const WIDTH: u32 = 240;
@@ -442,6 +751,7 @@ mod tests {
                     things: Vec::new(),
                     art: SolidArt::ISOMETRIC,
                     sprites: Vec::new(),
+                    look: SolidLook::default(),
                 },
                 names: 0,
             }
@@ -481,6 +791,7 @@ mod tests {
                     place: *place,
                     turn: 0,
                     dyes: [None; 4],
+                    marks: SolidMarks::default(),
                 });
             }
             self.solid.models.push(SolidModel {
@@ -500,6 +811,7 @@ mod tests {
                 place: [0; 3],
                 stands,
                 rank: 0,
+                marks: SolidMarks::default(),
             });
         }
 
@@ -850,12 +1162,20 @@ mod tests {
         let frame = world.render().unwrap();
         let bytes = Model::make(&wall).unwrap().bytes().len() as u64;
         assert_eq!(frame.metrics.uploaded_bytes, bytes);
-        let draw = |most| {
+        let draw = |world: &World, most| {
             let mut images = Images::new(world.provider.as_ref());
-            super::draw(&world.solid, &mut images, &mut frame.clone(), most)
+            let bundle = scene(0);
+            super::draw(&bundle, &world.solid, &mut images, &mut frame.clone(), most)
         };
-        assert_eq!(draw(2 * 32 * 32), Ok(()));
-        assert_eq!(draw(2 * 32 * 32 - 1), Err(Error::LimitExceeded));
+        assert_eq!(draw(&world, 2 * 32 * 32), Ok(()));
+        assert_eq!(draw(&world, 2 * 32 * 32 - 1), Err(Error::LimitExceeded));
+        // A spot looks at pixels too.
+        world.solid.things[0].marks.spot = Some(SolidSpot {
+            radius: 1_024,
+            strength: 1,
+        });
+        assert_eq!(draw(&world, 2 * 32 * 32), Err(Error::LimitExceeded));
+        assert_eq!(draw(&world, 2 * 32 * 32 + 18 * 18), Ok(()));
     }
 
     const ALONG_SOUTH: Stands = Stands::Along {

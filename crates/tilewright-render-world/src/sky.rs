@@ -565,7 +565,8 @@ impl<'a> Walls<'a> {
     }
 
     /// How much light comes down a way to a point of a tile, at a height
-    /// over a floor. The body of the point's own tile does not count there.
+    /// over a floor. The body of the point's own tile does not count there,
+    /// unless it is round.
     /// Only the floors in `need` may stop any.
     #[inline(never)]
     fn passes(
@@ -604,9 +605,26 @@ impl<'a> Walls<'a> {
         };
         let mut light = 1.0;
         let mut wall = self.get(floor, tile);
+        let leaves = |floor: usize| (self.space.floors[floor].top - height) / toward[2];
+        // Past a round body, between where the ray comes to its floor and where
+        // it leaves it. A point above the top of the walls has left it already.
+        let first = tile;
+        let around = |wall: Wall, (floor, tile): (usize, [i64; 2]), entered: f32| {
+            let [from, to] = [entered, leaves(floor)].map(|along| {
+                [0, 1].map(|axis| {
+                    let from = (first[axis] - tile[axis]) as f32 + at[axis] - 0.5;
+                    from + toward[axis] * along.clamp(0.0, end)
+                })
+            });
+            wall.around(from, to)
+        };
+        let mut entered = 0.0;
+        if need & 1 == 1 && wall.round > 0 {
+            light = around(wall, (floor, tile), entered);
+        }
         while floor < self.used {
             let axis = usize::from(next[1] < next[0]);
-            let up = (self.space.floors[floor].top - height) / toward[2];
+            let up = leaves(floor);
             if next[axis] < up {
                 if next[axis] > end {
                     break;
@@ -628,6 +646,7 @@ impl<'a> Walls<'a> {
             } else {
                 floor += 1;
                 need >>= 1;
+                entered = up;
                 if need == 0 {
                     break;
                 }
@@ -637,7 +656,11 @@ impl<'a> Walls<'a> {
                 wall = self.get(floor, tile);
                 light = past(light, wall.floor);
             }
-            light = past(light, wall.body);
+            if wall.round == 0 {
+                light = past(light, wall.body);
+            } else {
+                light *= around(wall, (floor, tile), entered);
+            }
             if light <= 0.0 {
                 return 0.0;
             }
@@ -1087,7 +1110,7 @@ impl Passed<'_> {
         for index in 0..kept.stale.len() {
             let place = [index as i64 % CHUNK, index as i64 / CHUNK];
             let tile = [first[0] + place[0], first[1] + place[1]];
-            let is_solid = self.tracing.walls.get(self.tracing.floor, tile).body == u8::MAX;
+            let is_solid = self.tracing.walls.get(self.tracing.floor, tile).fills() == u8::MAX;
             solid |= TileBits::from(is_solid) << index;
         }
         let any = |changed: &Changed, [from, to]: Area, by: i64| {
@@ -1564,9 +1587,10 @@ fn changes(
                     [wall.body, wall.floor, a, b, c, d]
                 };
                 let parts = || parts(old).into_iter().zip(parts(new));
+                let other = old.round != new.round;
                 [
-                    parts().any(|(old, new)| new > old),
-                    parts().any(|(old, new)| new < old),
+                    other || parts().any(|(old, new)| new > old),
+                    other || parts().any(|(old, new)| new < old),
                 ]
             } else {
                 // It stands elsewhere.

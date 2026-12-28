@@ -16,9 +16,9 @@ use std::sync::Arc;
 use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
 use tilewright_render_resources::{Finish, Model, ModelKind, place_on_sprite};
 use tilewright_scene::{
-    ResourceId, SceneBundle, SceneLimits, SemanticId, SolidArt, SolidCamera, SolidModel,
-    SolidReading, SolidScene, SolidSprite, SolidThing, Stands, TextureIdentity, TextureRect,
-    Viewport,
+    ResourceId, SceneBundle, SceneLimits, SemanticId, SolidArt, SolidCamera, SolidLook, SolidMarks,
+    SolidModel, SolidReading, SolidScene, SolidSprite, SolidThing, Stands, TextureIdentity,
+    TextureRect, Viewport,
 };
 
 const SOUTH: u16 = 32_768;
@@ -479,6 +479,7 @@ impl SolidCases {
             models,
             art: SolidArt::ISOMETRIC,
             sprites: Vec::new(),
+            look: SolidLook::default(),
         };
         let mut frame = render(&bundle(scene, [BAKED; 2])?, self.provider())?;
         if let Some(piece) = piece {
@@ -558,6 +559,7 @@ impl SolidCases {
                     place,
                     stands: shown.stands,
                     rank: shown.rank,
+                    marks: SolidMarks::default(),
                 };
                 if let Some(stands) = object.end {
                     let left = u32::try_from(foot[0]).ok()?;
@@ -580,6 +582,7 @@ impl SolidCases {
             things,
             art: SolidArt::ISOMETRIC,
             sprites,
+            look: SolidLook::default(),
         })
     }
 }
@@ -595,6 +598,7 @@ fn thing(semantic_id: u32, model: u32, place: [i32; 3]) -> SolidThing {
         place,
         turn: 0,
         dyes: [None; 4],
+        marks: SolidMarks::default(),
     }
 }
 

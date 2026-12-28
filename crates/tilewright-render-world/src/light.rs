@@ -145,11 +145,11 @@ pub struct Flicker {
 }
 
 /// What of a tile stops light, each from 0, nothing, to 255, all of it.
-/// Ambient light passes anything short of 255.
+/// Ambient light passes anything short of 255, and round bodies.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Wall {
-    /// The whole tile. A tile of 255 is solid: it shows the light that falls
-    /// on its sides towards the viewer.
+    /// The whole tile. A tile of 255 is solid, unless its body is round: it
+    /// shows the light that falls on its sides towards the viewer.
     pub body: u8,
     /// Thin walls along its sides: towards lower y, higher x, higher y and
     /// lower x. The neighbour's wall on the same line counts too.
@@ -157,6 +157,50 @@ pub struct Wall {
     /// The floor under the tile, in both directions: a floor, or the roof of
     /// the level below. It counts with [`Lighting::tile_height`].
     pub floor: u8,
+    /// Makes the body a round post in the middle of the tile, such as a tree's
+    /// trunk or a pillar: how far it reaches from there, in 32nds of a tile up
+    /// to 8. Its shadow is soft and leaves the rest of the tile lit. 0 for a
+    /// body that fills the tile.
+    pub round: u8,
+}
+
+/// Over how much of a tile the shadow of a round body fades at its edge, and
+/// begins behind its middle. Less would show the samples it falls between.
+const ROUND_EDGE: f32 = 0.25;
+
+impl Wall {
+    /// How much light its body stops all over the tile.
+    pub(crate) fn fills(self) -> u8 {
+        if self.round == 0 { self.body } else { 0 }
+    }
+
+    /// How far from the tile's middle a round body stops all light it can, and
+    /// from where on it stops none.
+    fn rounds(round: u8) -> [f32; 2] {
+        let radius = f32::from(round.min(8)) / 32.0;
+        [radius, radius + ROUND_EDGE]
+    }
+
+    /// How much light a round body lets through on a straight way between two
+    /// points, counted from the tile's middle. It stops what goes past the
+    /// middle, not what begins or ends in front of it.
+    pub(crate) fn around(self, from: [f32; 2], to: [f32; 2]) -> f32 {
+        let way = [to[0] - from[0], to[1] - from[1]];
+        let [inner, outer] = Self::rounds(self.round);
+        let square = way[0] * way[0] + way[1] * way[1];
+        let before = -(from[0] * way[0] + from[1] * way[1]);
+        let away = (from[0] * way[1] - from[1] * way[0]).abs();
+        // Most pass it by. So does a way without a length.
+        if before <= 0.0 || before >= square || away * away >= outer * outer * square {
+            return 1.0;
+        }
+        let length = square.sqrt();
+        let (before, away) = (before / length, away / length);
+        let past = (before.min(length - before) / ROUND_EDGE).clamp(0.0, 1.0);
+        let deep = ((outer - away) / (outer - inner)).clamp(0.0, 1.0);
+        let stops = deep * deep * (3.0 - 2.0 * deep) * past;
+        1.0 - stops * f32::from(self.body) / f32::from(u8::MAX)
+    }
 }
 
 /// The walls of a rectangle of one level's tiles; there are none outside it.
@@ -468,7 +512,7 @@ pub(crate) fn edge_samples(steps: usize) -> impl Iterator<Item = (usize, [usize;
 const SIDES: [[i64; 2]; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
 pub(crate) fn solid(wall: Wall) -> bool {
-    wall.body == u8::MAX
+    wall.fills() == u8::MAX
 }
 
 pub(crate) fn beside(tile: [i64; 2], side: usize) -> [i64; 2] {
@@ -917,8 +961,9 @@ impl Mask {
         SOURCE.map(|[x, y]| {
             let point = [lamp[0] + x * self.softness, lamp[1] + y * self.softness];
             let beside =
-                point.map(f32::floor) != lamp.map(f32::floor) && self.beside(point).body > 0;
-            if beside || self.passes(maze, (raise(lamp), home), raise(point)) < 1.0 {
+                point.map(f32::floor) != lamp.map(f32::floor) && self.beside(point).fills() > 0;
+            let ends = ((raise(lamp), home), raise(point));
+            if beside || self.passes_by::<false>(maze, ends.0, ends.1) < 1.0 {
                 raise(lamp)
             } else {
                 raise(point)
@@ -1088,8 +1133,50 @@ impl Mask {
 
     /// How much light passes from a point in a storey to one in the light's.
     /// The tile the first lies in does not count, nor does the second's.
+    /// A round body counts wherever it is, but less in the light's own tile:
+    /// see [`Maze::own`].
+    fn passes(&self, maze: &Maze, from: ([f32; 3], usize), to: [f32; 3]) -> f32 {
+        self.passes_by::<true>(maze, from, to)
+    }
+
+    /// How much light passes a round body of a tile on a way from a point,
+    /// between where it comes to the tile's storey and where it leaves that.
+    #[allow(clippy::cast_precision_loss)]
+    fn past(
+        &self,
+        maze: &Maze,
+        (storey, tile, at): (usize, [i64; 2], usize),
+        (from, way): ([f32; 3], [f32; 3]),
+        along: [f32; 2],
+    ) -> f32 {
+        // Most rays pass it by.
+        let [x, y] = [0, 1].map(|axis| from[axis] - tile[axis] as f32 - 0.5);
+        let away = x * way[1] - y * way[0];
+        let [_, outer] = Wall::rounds(maze.cells[storey][at].round);
+        if away * away >= outer * outer * (way[0] * way[0] + way[1] * way[1]) {
+            return 1.0;
+        }
+        let [from, to] = along.map(|along| {
+            let along = along.clamp(0.0, 1.0);
+            [x + way[0] * along, y + way[1] * along]
+        });
+        let light = self.wall(storey, tile).around(from, to);
+        let (own, share) = maze.own;
+        if storey == self.stack.home && at == own {
+            1.0 - (1.0 - light) * share
+        } else {
+            light
+        }
+    }
+
+    /// [`Self::passes`], with round bodies or without.
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-    fn passes(&self, maze: &Maze, (from, mut storey): ([f32; 3], usize), to: [f32; 3]) -> f32 {
+    fn passes_by<const ROUND: bool>(
+        &self,
+        maze: &Maze,
+        (from, mut storey): ([f32; 3], usize),
+        to: [f32; 3],
+    ) -> f32 {
         let last = self.stack.home;
         let mut tile = [from[0], from[1]].map(|value| value.floor() as i64);
         let end = [to[0], to[1]].map(|value| value.floor() as i64);
@@ -1123,6 +1210,10 @@ impl Mask {
         // looked up where one lets part of the light through.
         let mut light = 1.0;
         let mut at = maze.place(tile);
+        let mut entered = 0.0;
+        if ROUND && maze.cells[storey][at].round > 0 {
+            light *= self.past(maze, (storey, tile, at), (from, way), [entered, next_floor]);
+        }
         while left != [0, 0] || storey != last {
             let axis = usize::from(left[0] == 0 || (left[1] != 0 && next[1] < next[0]));
             if left == [0, 0] || next_floor < next[axis] {
@@ -1139,6 +1230,7 @@ impl Mask {
                 } else {
                     storey - 1
                 };
+                entered = next_floor;
                 next_floor = floor(storey);
             } else {
                 let side = sides[axis];
@@ -1166,6 +1258,9 @@ impl Mask {
                 if cell.dim & BODY != 0 {
                     light *= clear(self.wall(storey, tile).body);
                 }
+            }
+            if ROUND && maze.cells[storey][at].round > 0 {
+                light *= self.past(maze, (storey, tile, at), (from, way), [entered, next_floor]);
             }
         }
         light
@@ -1338,6 +1433,8 @@ struct Cell {
     dim: u8,
     /// Whether the tile's walls changed.
     changed: bool,
+    /// [`Wall::round`], if its body counts.
+    round: u8,
 }
 
 /// A direction as a number that grows as it turns from x to y: from 0 to 4 all
@@ -1483,6 +1580,10 @@ struct Maze {
     /// the source lies less than 2 tiles from the light.
     cells: Vec<Vec<Cell>>,
     size: [usize; 2],
+    /// The place of the light's own tile, and how much a round body there counts:
+    /// fully at the edge of the tile, and not at all from a quarter of a tile
+    /// further in, so that a lamp on a post shines all around it.
+    own: (usize, f32),
 }
 
 impl Maze {
@@ -1494,6 +1595,7 @@ impl Maze {
         let mut maze = Self {
             cells: vec![vec![Cell::default(); size[0] * size[1]]; mask.walls.len()],
             size,
+            own: (0, 1.0),
         };
         let [across, down] = mask.reach.size.map(|side| side as i64);
         let tiles = || (-1..=down).flat_map(|y| (-1..=across).map(move |x| [x, y]));
@@ -1506,12 +1608,15 @@ impl Maze {
                     cell.shut |= if opacity == u8::MAX { bit } else { 0 };
                     cell.dim |= if opacity > 0 { bit } else { 0 };
                 };
-                stop(at, BODY, wall.body);
+                stop(at, BODY, wall.fills());
                 stop(at, FLOOR, wall.floor);
                 for (side, opacity) in wall.sides.into_iter().enumerate() {
                     stop(at, 1 << side, opacity);
                     let next = Self::step(size[0], at, side);
                     stop(next, 1 << ((side + 2) % 4), opacity);
+                }
+                if wall.body > 0 {
+                    maze.cells[storey][at].round = wall.round;
                 }
             }
             if let Some(old) = old.map(|old| &old[storey])
@@ -1523,6 +1628,14 @@ impl Maze {
                     maze.cells[storey][at].changed = wall(old) != wall(walls);
                 }
             }
+        }
+        let lamp = mask.lamp();
+        let own = maze.goal(lamp);
+        let inside = lamp.map(|value| (value - value.floor()).min(value.ceil() - value));
+        let inside = (inside[0].min(inside[1]) / ROUND_EDGE).min(1.0);
+        maze.own = (own, 1.0 - inside * inside * (3.0 - 2.0 * inside));
+        if inside >= 1.0 {
+            maze.cells[mask.stack.home][own].round = 0;
         }
         maze
     }
@@ -1610,7 +1723,7 @@ impl Maze {
     /// of the source, and the edges of the tiles towards it along x and y, which
     /// are the same on every storey.
     fn ways_home(&self, home: usize, part: [f32; 3], area: Cells) -> (Vec<Ways>, Vec<[Span; 2]>) {
-        let goal = self.goal(part);
+        let goal = self.goal([part[0], part[1]]);
         let end = self.tile(goal);
         let mut edges = vec![[Span::ALL; 2]; self.cells[home].len()];
         self.outwards(goal, area, |here, sides| {
@@ -1621,7 +1734,7 @@ impl Maze {
                 }
             }
         });
-        (self.ways(home, None, &edges, goal, area), edges)
+        (self.ways(home, None, &edges, (part, goal), area), edges)
     }
 
     /// The same for a storey away from the light's `home`, from what is known of
@@ -1635,13 +1748,14 @@ impl Maze {
     ) -> Vec<Ways> {
         let next = if at > home { at - 1 } else { at + 1 };
         let before = Some((next, before, next == home));
-        self.ways(at, before, edges, self.goal(part), area)
+        let goal = self.goal([part[0], part[1]]);
+        self.ways(at, before, edges, (part, goal), area)
     }
 
     /// The place of the tile a part of the source is in.
     #[allow(clippy::cast_possible_truncation)]
-    fn goal(&self, part: [f32; 3]) -> usize {
-        self.place([part[0], part[1]].map(|value| value.floor() as i64))
+    fn goal(&self, part: [f32; 2]) -> usize {
+        self.place(part.map(|value| value.floor() as i64))
     }
 
     /// What is known of the ways from every tile of a storey to a place in the
@@ -1657,7 +1771,7 @@ impl Maze {
         at: usize,
         before: Option<(usize, &[Ways], bool)>,
         edges: &[[Span; 2]],
-        goal: usize,
+        (part, goal): ([f32; 3], usize),
         area: Cells,
     ) -> Vec<Ways> {
         let end = self.tile(goal);
@@ -1714,9 +1828,32 @@ impl Maze {
             } else if here == goal {
                 found.open = Span::ALL;
             }
+            if cells[here].round > 0 {
+                let round = Self::round(tile, cells[here].round, part, wraps);
+                found.dim = found.dim.and(round);
+            }
             ways[here] = found;
         });
         ways
+    }
+
+    /// The directions in which a part of the source sees a round body in a tile,
+    /// with its soft edge and a little more.
+    #[allow(clippy::cast_precision_loss)]
+    fn round(tile: [i64; 2], round: u8, part: [f32; 3], wraps: bool) -> Span {
+        let [_, radius] = Wall::rounds(round);
+        let [x, y] = [0, 1].map(|axis| tile[axis] as f32 + 0.5 - part[axis]);
+        let away = (x * x + y * y).sqrt();
+        if away < 1.0 {
+            return Span::ALL;
+        }
+        // To the two points where lines from the part touch it.
+        let along = (away * away - radius * radius).sqrt() / away;
+        let across = radius / away;
+        let [a, b] = [across, -across]
+            .map(|across| turn([x * along - y * across, y * along + x * across], wraps));
+        let slack = 4.0 * SLACK / away + SLACK;
+        Span([a.min(b) - slack, a.max(b) + slack])
     }
 
     /// The directions in which a part of the source sees the edge on a side of
@@ -3304,6 +3441,7 @@ mod tests {
                 body: some(8),
                 sides: [(); 4].map(|()| some(5)),
                 floor: some(2),
+                round: [0, 0, 3, 8][usize::from(self.roll(4))],
             }
         }
 

@@ -366,7 +366,11 @@ between pixels has its quads made for that frame alone.
     a light stands in, never stands in its way. A tile whose body stops
     everything is solid: it shows the light beside its open sides towards the
     viewer, the brightest if there are two, or beside the others if those are
-    solid too.
+    solid too. A *round* body is a post in the middle of its tile instead, which
+    is never solid and lets ambient light pass. Its slim, soft shadow falls on
+    what is behind its middle, in its own tile as well. In a light's own tile it
+    counts less the further inside the light is, and not at all from a quarter
+    of a tile on.
   - *Ambient light* can reach each tile in part, to darken a cave or a room.
     A corner takes the mean of the tiles around it that open onto each other,
     so shares blend across open ground and not through walls. The light of
@@ -1082,7 +1086,7 @@ crate edges from Cargo metadata and rejects forbidden sibling sources.
 All ten crates are one compatibility set: they share one SemVer version and
 are packaged/released from one tag. Consumers pin the same exact version of
 every renderer crate. `SceneBundle::version` is the serialized logical-scene
-contract (version 16; see [scene contract](SCENE.md)); the embedded shader ships
+contract (version 17; see [scene contract](SCENE.md)); the embedded shader ships
 in the matching `render-wgpu` crate.
 
 - A scene field, identity, ordering, semantic mask, or serialized bundle change

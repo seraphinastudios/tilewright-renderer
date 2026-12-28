@@ -80,7 +80,8 @@ rm /tmp/tilewright-proof.rgba
 `tilewright-render-world` compiles a tile world (camera, height field, and
 objects) into a scene: isometric or top-down projection, terrain stretching,
 draw order, multi-tile footprints, and effects. The CLI renders a
-[world-view file](docs/WORLD-VIEW.md) whose textures are digest-verified PNGs:
+[world-view file](docs/WORLD-VIEW.md) whose textures are digest-verified PNG or
+lossless WebP files:
 
 ```sh
 cargo run --locked --package tilewright-render -- world view.json /tmp/frame.png
