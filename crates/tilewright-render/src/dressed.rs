@@ -25,17 +25,17 @@ const MOST_AT_COLLAR: usize = 5;
 /// How many may meet only what may be bare, such as a hand that rests at a thigh.
 const MOST_BARE: usize = 30;
 
-type Point = [f64; 3];
+pub type Point = [f64; 3];
 
-fn less(a: Point, b: Point) -> Point {
+pub fn less(a: Point, b: Point) -> Point {
     std::array::from_fn(|axis| a[axis] - b[axis])
 }
 
-fn dot(a: Point, b: Point) -> f64 {
+pub fn dot(a: Point, b: Point) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-fn cross(a: Point, b: Point) -> Point {
+pub fn cross(a: Point, b: Point) -> Point {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -43,7 +43,7 @@ fn cross(a: Point, b: Point) -> Point {
     ]
 }
 
-fn scaled(a: Point, by: f64) -> Point {
+pub fn scaled(a: Point, by: f64) -> Point {
     a.map(|part| part * by)
 }
 

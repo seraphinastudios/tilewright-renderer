@@ -1,0 +1,763 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! A figure made of tubes, clean and with one fault each.
+
+use crate::{
+    compare::{Outcome, compare, run},
+    figure::Figure,
+    model_tests::{File, made},
+    rig::{Known, Rig, read_known},
+};
+use serde_json::{Value, json};
+use std::fs;
+
+type Point = [f64; 3];
+
+/// Name, number of the parent, and place at rest.
+const BONES: [(&str, Option<usize>, Point); 16] = [
+    ("Hips", None, [0.0, 0.8, 0.0]),
+    ("Back", Some(0), [0.0, 1.0, 0.0]),
+    ("Chest", Some(1), [0.0, 1.15, 0.0]),
+    ("Neck", Some(2), [0.0, 1.3, 0.0]),
+    ("Arm.L", Some(2), [0.2, 1.2, 0.0]),
+    ("Elbow.L", Some(4), [0.45, 1.2, 0.0]),
+    ("Wrist.L", Some(5), [0.7, 1.2, 0.0]),
+    ("Finger.L", Some(6), [0.8, 1.2, 0.0]),
+    ("FingerEnd.L", Some(7), [0.88, 1.2, 0.0]),
+    ("Leg.L", Some(0), [0.1, 0.75, 0.0]),
+    ("Knee.L", Some(9), [0.1, 0.4, 0.0]),
+    ("Ankle.L", Some(10), [0.1, 0.08, 0.0]),
+    ("Leg.R", Some(0), [-0.1, 0.75, 0.0]),
+    ("Knee.R", Some(12), [-0.1, 0.4, 0.0]),
+    ("Ankle.R", Some(13), [-0.1, 0.08, 0.0]),
+    ("Thing.L", Some(6), [0.75, 1.15, 0.0]),
+];
+const WRIST: usize = 6;
+const FINGER: usize = 7;
+const FINGER_END: usize = 8;
+const LEG: usize = 9;
+const OTHER_LEG: usize = 12;
+
+/// The bone, where the tube begins and ends, and how thick it is.
+const TUBES: [(usize, Point, Point, f64); 14] = [
+    (0, [0.0, 0.76, 0.0], [0.0, 0.98, 0.0], 0.14),
+    (1, [0.0, 0.98, 0.0], [0.0, 1.14, 0.0], 0.14),
+    (2, [0.0, 1.14, 0.0], [0.0, 1.3, 0.0], 0.14),
+    (3, [0.0, 1.3, 0.0], [0.0, 1.5, 0.0], 0.08),
+    (4, [0.2, 1.2, 0.0], [0.45, 1.2, 0.0], 0.04),
+    (5, [0.45, 1.2, 0.0], [0.7, 1.2, 0.0], 0.04),
+    (WRIST, [0.7, 1.2, 0.0], [0.8, 1.2, 0.0], 0.03),
+    (FINGER, [0.8, 1.2, 0.0], [0.88, 1.2, 0.0], 0.01),
+    (LEG, [0.1, 0.75, 0.0], [0.1, 0.4, 0.0], 0.06),
+    (10, [0.1, 0.4, 0.0], [0.1, 0.08, 0.0], 0.06),
+    (11, [0.1, 0.08, 0.0], [0.1, 0.0, 0.0], 0.06),
+    (OTHER_LEG, [-0.1, 0.75, 0.0], [-0.1, 0.4, 0.0], 0.06),
+    (13, [-0.1, 0.4, 0.0], [-0.1, 0.08, 0.0], 0.06),
+    (14, [-0.1, 0.08, 0.0], [-0.1, 0.0, 0.0], 0.06),
+];
+
+fn number(index: usize) -> f64 {
+    f64::from(u32::try_from(index).expect("a small number"))
+}
+
+/// A turn around x or z, in degrees.
+fn turn(axis: usize, degrees: f64) -> Vec<f64> {
+    let (sin, cos) = (degrees.to_radians() / 2.0).sin_cos();
+    let mut turn = vec![0.0; 4];
+    (turn[axis], turn[3]) = (sin, cos);
+    turn
+}
+
+/// The bone, "rotation" or "translation", and for each second its value.
+type Channel = (usize, &'static str, Vec<Vec<f64>>);
+
+struct Made {
+    names: Vec<&'static str>,
+    places: Vec<Point>,
+    facings: Vec<Point>,
+    bones: Vec<usize>,
+    triangles: Vec<[usize; 3]>,
+    clips: Vec<(&'static str, Vec<Channel>)>,
+}
+
+impl Made {
+    fn new() -> Self {
+        let mut made = Self {
+            names: BONES.iter().map(|(name, _, _)| *name).collect(),
+            places: Vec::new(),
+            facings: Vec::new(),
+            bones: Vec::new(),
+            triangles: Vec::new(),
+            clips: vec![
+                (
+                    "Walk",
+                    vec![
+                        (
+                            4,
+                            "rotation",
+                            vec![turn(2, -75.0), turn(2, -70.0), turn(2, -75.0)],
+                        ),
+                        (
+                            FINGER,
+                            "rotation",
+                            vec![turn(2, 0.0), turn(2, -80.0), turn(2, 0.0)],
+                        ),
+                        (
+                            LEG,
+                            "rotation",
+                            vec![turn(0, 25.0), turn(0, -25.0), turn(0, 25.0)],
+                        ),
+                        (
+                            OTHER_LEG,
+                            "rotation",
+                            vec![turn(0, -25.0), turn(0, 25.0), turn(0, -25.0)],
+                        ),
+                    ],
+                ),
+                ("Stand", vec![(4, "rotation", vec![turn(2, -75.0)])]),
+            ],
+        };
+        for (bone, from, to, radius) in TUBES {
+            made.tube(bone, from, to, radius);
+        }
+        made
+    }
+
+    fn tube(&mut self, bone: usize, from: Point, to: Point, radius: f64) {
+        const ROWS: usize = 6;
+        const AROUND: usize = 12;
+        let first = self.places.len();
+        // Those along y have x and z around them, those along x have y and z.
+        let side = usize::from(from[1].total_cmp(&to[1]).is_eq());
+        for row in 0..=ROWS {
+            for column in 0..AROUND {
+                let share = number(row) / number(ROWS);
+                let (sin, cos) =
+                    (number(column) / number(AROUND) * std::f64::consts::TAU).sin_cos();
+                let mut facing = [0.0; 3];
+                (facing[side], facing[2]) = (cos, sin);
+                self.facings.push(facing);
+                self.places.push(std::array::from_fn(|axis| {
+                    from[axis] + (to[axis] - from[axis]) * share + facing[axis] * radius
+                }));
+                self.bones.push(bone);
+                if row > 0 {
+                    let at = |row: usize, column: usize| first + row * AROUND + column % AROUND;
+                    let below = [at(row - 1, column), at(row - 1, column + 1)];
+                    let above = [at(row, column), at(row, column + 1)];
+                    self.triangles.push([below[0], below[1], above[1]]);
+                    self.triangles.push([below[0], above[1], above[0]]);
+                }
+            }
+        }
+    }
+
+    /// The bones and the clips, and the mesh if `on_bones`.
+    fn file(&self, on_bones: bool) -> File {
+        let mut file = File::new();
+        file.json["animations"] = json!([]);
+        file.push("materials", json!({"name": "Skin"}));
+        let mut matrices = Vec::new();
+        for (index, (_, parent, place)) in BONES.iter().enumerate() {
+            let from = parent.map_or([0.0; 3], |parent| BONES[parent].2);
+            let shift: Point = std::array::from_fn(|axis| place[axis] - from[axis]);
+            let children: Vec<_> = (0..BONES.len())
+                .filter(|b| BONES[*b].1 == Some(index))
+                .collect();
+            let mut node = json!({"name": self.names[index], "translation": shift});
+            if !children.is_empty() {
+                node["children"] = json!(children);
+            }
+            file.push("nodes", node);
+            let mut matrix = [0.0; 16];
+            for at in [0, 5, 10, 15] {
+                matrix[at] = 1.0;
+            }
+            for (slot, part) in matrix[12..15].iter_mut().zip(place) {
+                *slot = -part;
+            }
+            matrices.push(matrix);
+        }
+        let matrices = file.floats("MAT4", &matrices);
+        let joints: Vec<_> = (0..BONES.len()).collect();
+        file.json["skins"] = json!([{"joints": joints, "inverseBindMatrices": matrices}]);
+        for (name, channels) in &self.clips {
+            let (mut samplers, mut moved) = (Vec::new(), Vec::new());
+            for (node, path, values) in channels {
+                let times: Vec<_> = (0..values.len()).map(|time| [number(time) / 2.0]).collect();
+                let input = file.floats("SCALAR", &times);
+                let kind = if *path == "rotation" { "VEC4" } else { "VEC3" };
+                let output = file.floats(kind, values);
+                let target = json!({"node": node, "path": path});
+                moved.push(json!({"sampler": samplers.len(), "target": target}));
+                samplers.push(json!({"input": input, "output": output}));
+            }
+            let animation = json!({"name": name, "samplers": samplers, "channels": moved});
+            file.push("animations", animation);
+        }
+        if on_bones {
+            let mut primitive = self.shape(&mut file);
+            let held: Vec<_> = self
+                .bones
+                .iter()
+                .map(|bone| [number(*bone), 0.0, 0.0, 0.0])
+                .collect();
+            let joints = file.numbers("VEC4", 5_121, false, &held);
+            let weights = file.floats("VEC4", &vec![[1.0, 0.0, 0.0, 0.0]; held.len()]);
+            primitive["attributes"]["JOINTS_0"] = json!(joints);
+            primitive["attributes"]["WEIGHTS_0"] = json!(weights);
+            let mesh = file.push("meshes", json!({"primitives": [primitive]}));
+            file.push("nodes", json!({"name": "skin", "mesh": mesh, "skin": 0}));
+        }
+        file
+    }
+
+    fn shape(&self, file: &mut File) -> Value {
+        let place = file.floats("VEC3", &self.places);
+        let facing = file.floats("VEC3", &self.facings);
+        let corners: Vec<_> = self
+            .triangles
+            .iter()
+            .flatten()
+            .map(|c| [number(*c)])
+            .collect();
+        let corners = file.numbers("SCALAR", 5_123, false, &corners);
+        json!({"indices": corners, "material": 0,
+            "attributes": {"POSITION": place, "NORMAL": facing}})
+    }
+
+    fn figure(&self) -> Figure {
+        Figure::of_glb(&self.file(true).bytes(), None).expect("a figure")
+    }
+
+    /// Turns the left leg up through the trunk in a movement of its own.
+    fn with_leg_in_trunk(mut self, degrees: f64) -> Self {
+        self.clips.push((
+            "Sit",
+            vec![(LEG, "rotation", vec![turn(0, 0.0), turn(0, degrees)])],
+        ));
+        self
+    }
+}
+
+fn rig_file() -> Value {
+    let bones = BONES.iter().map(|(name, parent, _)| match parent {
+        Some(parent) => json!({"name": name, "parent": BONES[*parent].0}),
+        None => json!({"name": name}),
+    });
+    json!({
+        "format": "tilewright.rig/1",
+        "bones": bones.collect::<Vec<_>>(),
+        "folds": {"FingerEnd.L": "Finger.L"},
+        "fine": ["Finger.L", "Thing.L"],
+        "trunk": ["Hips", "Back", "Chest", "Neck"],
+        "limbs": {
+            "arm_l": ["Arm.L", "Elbow.L", "Wrist.L"],
+            "leg_l": ["Leg.L", "Knee.L", "Ankle.L"],
+            "leg_r": ["Leg.R", "Knee.R", "Ankle.R"],
+        },
+    })
+}
+
+fn rig() -> Rig {
+    Rig::read(rig_file().to_string().as_bytes()).expect("a rig")
+}
+
+fn known(cm: f64) -> Vec<Known> {
+    let faults = json!({"format": "tilewright.known-faults/1", "faults": [
+        {"name": "sits in itself", "repair": "2027-01-31", "between": ["leg_l", "trunk"],
+         "movements": ["Sit"], "cm": cm}]});
+    read_known(faults.to_string().as_bytes(), &rig()).expect("a list")
+}
+
+/// The lines about what is not good.
+fn faults(figure: &Made, original: Option<&Made>, known: &[Known]) -> Vec<String> {
+    let original = original.map(Made::figure);
+    let lines = compare(&rig(), &figure.figure(), original.as_ref(), known).expect("a report");
+    let faults = lines.iter().filter(|line| line.outcome != Outcome::Ok);
+    faults.map(crate::compare::Line::text).collect()
+}
+
+fn assert_one(faults: &[String], parts: &[&str]) {
+    let [fault] = faults else {
+        panic!("one fault and not {faults:#?}");
+    };
+    for part in parts {
+        assert!(fault.contains(part), "{part} is not in: {fault}");
+    }
+}
+
+#[test]
+fn a_clean_figure_is_silent() {
+    let none: [String; 0] = [];
+    assert_eq!(faults(&Made::new(), Some(&Made::new()), &[]), none);
+    assert_eq!(faults(&Made::new(), None, &[]), none);
+}
+
+#[test]
+fn a_bone_may_be_missing_if_another_takes_its_points() {
+    let mut figure = Made::new();
+    figure.names[FINGER_END] = "something";
+    assert!(faults(&figure, Some(&Made::new()), &[]).is_empty());
+    figure.names[FINGER] = "something.else";
+    let faults = faults(&figure, None, &[]);
+    assert_one(
+        &faults,
+        &[
+            "check=bones",
+            "unknown=2",
+            "missing=finger.l",
+            "result=refused",
+        ],
+    );
+}
+
+#[test]
+fn points_on_the_wrong_bone_are_found() {
+    let mut figure = Made::new();
+    let hand = figure
+        .bones
+        .iter()
+        .position(|bone| *bone == WRIST)
+        .expect("a hand");
+    // Two rings in the middle of the hand.
+    figure.bones[hand + 24..hand + 48].fill(OTHER_LEG);
+    let alone = faults(&figure, None, &[]);
+    let ties = [
+        "check=ties",
+        "mesh=skin",
+        "most_between=wrist.l,leg.r",
+        "result=refused",
+    ];
+    assert_one(&alone, &ties);
+    let compared = faults(&figure, Some(&Made::new()), &[]);
+    let of = |check: &str| {
+        compared
+            .iter()
+            .filter(|line| line.starts_with(check))
+            .count()
+    };
+    assert_eq!(
+        (of("check=ties"), of("check=like")),
+        (1, 1),
+        "{compared:#?}"
+    );
+    // As the original has it, it is not a fault of the figure.
+    assert!(faults(&figure, Some(&figure), &[]).is_empty());
+}
+
+#[test]
+fn a_finger_that_does_not_bend_is_found() {
+    let mut figure = Made::new();
+    for bone in &mut figure.bones {
+        if *bone == FINGER {
+            *bone = WRIST;
+        }
+    }
+    assert!(faults(&figure, None, &[]).is_empty());
+    let parts = [
+        "check=like mesh=skin points=",
+        "movement=walk seconds=0.5",
+        "bones=wrist.l:",
+        "result=refused",
+    ];
+    assert_one(&faults(&figure, Some(&Made::new()), &[]), &parts);
+}
+
+#[test]
+fn a_limb_in_the_trunk_is_found() {
+    let bad = Made::new().with_leg_in_trunk(180.0);
+    let parts = [
+        "check=inside between=trunk,leg_l",
+        "movements=sit",
+        "result=refused",
+    ];
+    let alone = faults(&bad, None, &[]);
+    assert_one(&alone, &parts);
+    assert_one(&alone, &["why=\"too deep\""]);
+    let compared = faults(&bad, Some(&Made::new().with_leg_in_trunk(0.0)), &[]);
+    let compared: Vec<_> = compared
+        .into_iter()
+        .filter(|line| !line.contains("check=like"))
+        .collect();
+    assert_one(&compared, &parts);
+    assert_one(
+        &compared,
+        &["why=\"deeper than the original\"", "original_cm=0.0"],
+    );
+    // An original with the same fault does not make it good.
+    assert_one(&faults(&bad, Some(&bad), &[]), &parts);
+}
+
+#[test]
+fn a_known_fault_may_stay_but_not_grow() {
+    let bad = Made::new().with_leg_in_trunk(180.0);
+    let listed = faults(&bad, Some(&bad), &known(12.0));
+    assert_one(&listed, &["faults=\"sits in itself\":8.3", "result=known"]);
+    let grown = faults(&bad, Some(&bad), &known(6.0));
+    assert!(
+        grown.iter().any(|line| line.contains("result=refused")),
+        "{grown:#?}"
+    );
+    let gone = faults(&Made::new(), None, &known(12.0));
+    assert_one(&gone, &["not there any more", "result=reported"]);
+}
+
+#[test]
+fn a_foot_in_the_ground_is_found() {
+    let mut figure = Made::new();
+    let low = vec![vec![0.0, 0.75, 0.0]];
+    figure.clips[1].1.push((0, "translation", low));
+    let alone = faults(&figure, None, &[]);
+    assert_one(
+        &alone,
+        &["check=ground cm=5.0", "movements=stand", "result=reported"],
+    );
+    let compared = faults(&figure, Some(&Made::new()), &[]);
+    let ground: Vec<_> = compared
+        .into_iter()
+        .filter(|line| line.contains("ground"))
+        .collect();
+    assert_one(&ground, &["cm=5.0", "original_cm=0.0", "result=refused"]);
+}
+
+#[test]
+fn a_mesh_that_another_program_moved_is_compared_too() {
+    for (more, good) in [(0.0, true), (0.03, false)] {
+        let made = Made::new();
+        let mut file = made.file(false);
+        // The shape of the only moment of "Stand": the left arm hangs down.
+        let (sin, cos) = (-75.0_f64).to_radians().sin_cos();
+        let ways: Vec<Point> = (made.places.iter().zip(&made.bones))
+            .map(|(place, bone)| {
+                if !(4..=8).contains(bone) {
+                    return [0.0; 3];
+                }
+                let [x, y] = [place[0] - 0.2, place[1] - 1.2];
+                [x * cos - y * sin - x, x * sin + y * cos - y + more, 0.0]
+            })
+            .collect();
+        let mut primitive = made.shape(&mut file);
+        let target = file.floats("VEC3", &ways);
+        primitive["targets"] = json!([{"POSITION": target}]);
+        let mesh = file.push("meshes", json!({"primitives": [primitive]}));
+        let node = file.push("nodes", json!({"name": "gloves", "mesh": mesh}));
+        let (input, output) = (
+            file.floats("SCALAR", &[[0.0]]),
+            file.floats("SCALAR", &[[1.0]]),
+        );
+        let walk = file.json["animations"].as_array_mut().expect("a list");
+        walk.remove(0);
+        let stand = &mut walk[0];
+        let steps = json!({"input": input, "output": output, "interpolation": "STEP"});
+        stand["samplers"]
+            .as_array_mut()
+            .expect("a list")
+            .push(steps);
+        let shapes = json!({"sampler": 1, "target": {"node": node, "path": "weights"}});
+        stand["channels"]
+            .as_array_mut()
+            .expect("a list")
+            .push(shapes);
+        let figure = Figure::of_glb(&file.bytes(), None).expect("a figure");
+        let lines = compare(&rig(), &figure, Some(&Made::new().figure()), &[]).expect("a report");
+        let refused: Vec<_> = lines
+            .iter()
+            .filter(|line| line.outcome == Outcome::Refused)
+            .collect();
+        assert_eq!(refused.is_empty(), good, "{}", lines[2].text());
+        assert!(refused.iter().all(|line| line.check == "like"));
+    }
+}
+
+#[test]
+fn a_finished_file_is_tested_without_an_original() {
+    let recipe = json!({
+        "format": "tilewright.model-recipe/1", "kind": "body", "license": "CC0-1.0",
+        "author": "Somebody", "source": "tubes", "scale": 0.5, "looks": "+z",
+        "levels": [["skin"]], "surfaces": [{"material": "Skin"}],
+        "movements": [{"name": "walk", "clip": "Walk"}, {"name": "sit", "clip": "Sit", "stops": true}],
+    });
+    for (degrees, good) in [(20.0, true), (180.0, false)] {
+        let file = Made::new().with_leg_in_trunk(degrees).file(true);
+        let model = made(&recipe, &file, None).expect("a model");
+        let figure = Figure::of_models(&[("tubes".to_owned(), model)], 0.5).expect("a figure");
+        let lines = compare(&rig(), &figure, None, &[]).expect("a report");
+        let lines = lines.iter().filter(|line| line.outcome != Outcome::Ok);
+        let lines: Vec<_> = lines.map(crate::compare::Line::text).collect();
+        assert_eq!(lines.is_empty(), good, "{lines:#?}");
+        assert!(good || lines[0].contains("between=trunk,leg_l"));
+    }
+}
+
+#[test]
+fn what_cannot_be_compared_is_an_error() {
+    let mut other = Made::new();
+    let error = |figure: &Made, original: &Made| {
+        compare(&rig(), &figure.figure(), Some(&original.figure()), &[]).err()
+    };
+    for (name, _) in &mut other.clips {
+        *name = if *name == "Walk" { "Fly" } else { "Swim" };
+    }
+    let none = error(&Made::new(), &other).expect("an error");
+    assert!(none.contains("none of the movements"), "{none}");
+    other.clips[0].0 = "Walk";
+    let line = faults(&Made::new(), Some(&other), &[]);
+    assert_one(&line, &["without_movements=stand", "result=reported"]);
+    let mut file = Made::new().file(true);
+    // The finger rests somewhere else.
+    file.json["skins"][0]["joints"][FINGER] = json!(FINGER_END);
+    file.json["skins"][0]["joints"][FINGER_END] = json!(FINGER);
+    let moved = Figure::of_glb(&file.bytes(), None).expect("a figure");
+    let error = compare(&rig(), &moved, Some(&Made::new().figure()), &[])
+        .err()
+        .expect("an error");
+    assert!(error.contains("rests 8.0 cm from"), "{error}");
+}
+
+fn refused(change: impl FnOnce(&mut File)) -> String {
+    let mut file = Made::new().file(true);
+    change(&mut file);
+    Figure::of_glb(&file.bytes(), None).err().expect("an error")
+}
+
+#[test]
+fn figures_that_are_too_much_or_broken_are_refused() {
+    let long = refused(|file| {
+        let times = file.floats("SCALAR", &[[0.0], [1.0], [1.0e30]]);
+        file.json["animations"][0]["samplers"][0]["input"] = json!(times);
+    });
+    assert!(long.contains("too long"), "{long}");
+    let empty = refused(|file| file.json["animations"] = json!([]));
+    assert!(empty.contains("no movements"), "{empty}");
+    let bone = refused(|file| {
+        let count = Made::new().places.len();
+        let joints = file.numbers("VEC4", 5_121, false, &vec![[200.0, 0.0, 0.0, 0.0]; count]);
+        file.json["meshes"][0]["primitives"][0]["attributes"]["JOINTS_0"] = json!(joints);
+    });
+    assert!(bone.contains("there is no bone 200"), "{bone}");
+    let twice = refused(|file| file.json["nodes"][3]["name"] = json!("hips"));
+    assert!(twice.contains("two bones are called"), "{twice}");
+    let corner = refused(|file| {
+        let corners = file.numbers("SCALAR", 5_123, false, &[[0.0], [1.0], [65_535.0]]);
+        file.json["meshes"][0]["primitives"][0]["indices"] = json!(corners);
+    });
+    assert!(corner.contains("there is no point 65535"), "{corner}");
+    let named = Figure::of_glb(&Made::new().file(true).bytes(), Some(&["hat".to_owned()]));
+    let named = named.err().expect("an error");
+    assert!(named.contains("no mesh \"hat\""), "{named}");
+}
+
+#[test]
+fn more_than_four_bones_may_hold_a_point() {
+    let mut file = Made::new().file(true);
+    let count = Made::new().places.len();
+    let more = file.numbers("VEC4", 5_121, false, &vec![[1.0, 2.0, 3.0, 4.0]; count]);
+    let shares = file.floats("VEC4", &vec![[0.125; 4]; count]);
+    let half = file.floats("VEC4", &vec![[0.5, 0.0, 0.0, 0.0]; count]);
+    let attributes = &mut file.json["meshes"][0]["primitives"][0]["attributes"];
+    attributes["JOINTS_1"] = json!(more);
+    attributes["WEIGHTS_1"] = json!(shares);
+    attributes["WEIGHTS_0"] = json!(half);
+    assert!(Figure::of_glb(&file.bytes(), None).is_ok());
+}
+
+#[test]
+fn what_nobody_sees_does_not_count() {
+    let mut figure = Made::new();
+    figure.places.push([0.0, -1.0, 0.0]);
+    figure.facings.push([0.0, 1.0, 0.0]);
+    figure.bones.push(OTHER_LEG);
+    assert!(faults(&figure, Some(&Made::new()), &[]).is_empty());
+}
+
+#[test]
+fn layers_at_one_place_may_hang_on_different_bones() {
+    // The upper arm, and something at the same place that the elbow holds.
+    let mut both = Made::new();
+    both.tube(5, [0.2, 1.2, 0.0], [0.45, 1.2, 0.0], 0.04);
+    let bent = vec![turn(2, 0.0), turn(2, -40.0)];
+    both.clips[0].1.push((5, "rotation", bent));
+    let none: [String; 0] = [];
+    assert_eq!(faults(&both, Some(&both), &[]), none);
+}
+
+#[test]
+fn fingers_and_held_things_may_touch_the_body() {
+    let mut figure = Made::new();
+    figure.tube(15, [0.0, 0.9, 0.0], [0.0, 1.2, 0.0], 0.02);
+    figure
+        .clips
+        .push(("Hold", vec![(4, "rotation", vec![turn(2, 0.0)])]));
+    assert!(faults(&figure, None, &[]).is_empty());
+    let mut file = rig_file();
+    file["fine"] = json!([]);
+    let strict = Rig::read(file.to_string().as_bytes()).expect("a rig");
+    let lines = compare(&strict, &figure.figure(), None, &[]).expect("a report");
+    let refused = lines.iter().find(|line| line.outcome == Outcome::Refused);
+    assert!(refused.is_some_and(|line| line.text().contains("between=trunk,arm_l")));
+}
+
+#[test]
+fn a_name_cannot_look_like_another_line() {
+    let mut figure = Made::new().with_leg_in_trunk(180.0);
+    figure.clips[2].0 = "Sit\ncheck=bones result=ok";
+    let mut file = figure.file(true);
+    let last = file.json["nodes"].as_array().expect("a list").len() - 1;
+    file.json["nodes"][last]["name"] = json!("skin\nresult=ok");
+    let figure = Figure::of_glb(&file.bytes(), None).expect("a figure");
+    for line in compare(&rig(), &figure, None, &[]).expect("a report") {
+        assert_eq!(line.text().lines().count(), 1, "{}", line.text());
+    }
+}
+
+/// Damaged files give an error or a report, never a panic.
+#[test]
+fn damage_does_not_stop_the_program() {
+    let whole = Made::new().file(true).bytes();
+    let (rig, original) = (rig(), Made::new().figure());
+    let mut read = 0;
+    for step in 0..400 {
+        let mut bytes = whole.clone();
+        let at = step * (whole.len() / 400);
+        if step % 4 == 0 {
+            bytes.truncate(at);
+        } else {
+            bytes[at] ^= 1 << (step % 8);
+        }
+        if let Ok(figure) = Figure::of_glb(&bytes, None) {
+            // The result may be anything.
+            let _ = compare(&rig, &figure, Some(&original), &[]);
+            read += 1;
+        }
+    }
+    assert!(read > 20, "only {read} could be read");
+}
+
+#[test]
+fn broken_rigs_are_refused() {
+    let error = |change: fn(&mut Value)| {
+        let mut file = rig_file();
+        change(&mut file);
+        Rig::read(file.to_string().as_bytes())
+            .err()
+            .expect("an error")
+    };
+    for (change, part) in [
+        (
+            (|rig| rig["format"] = json!("tilewright.rig/2")) as fn(&mut Value),
+            "\"format\" must be",
+        ),
+        (|rig| rig["colour"] = json!(1), "colour"),
+        (|rig| rig["bones"] = json!([]), "must name the bones"),
+        (
+            |rig| rig["bones"][1]["name"] = json!("HIPS"),
+            "is there twice",
+        ),
+        (
+            |rig| rig["bones"][0]["parent"] = json!("Back"),
+            "not among the bones before it",
+        ),
+        (
+            |rig| rig["bones"][2]["parent"] = json!("Chest"),
+            "not among the bones before it",
+        ),
+        (
+            |rig| rig["fine"] = json!(["Tail"]),
+            "there is no bone \"tail\"",
+        ),
+        (
+            |rig| rig["folds"]["Finger.L"] = json!("Wrist.L"),
+            "can be left out as well",
+        ),
+        (|rig| rig["trunk"] = json!(["Hips"]), "two joints or more"),
+        (
+            |rig| rig["limbs"]["arm_l"] = json!(["Elbow.L", "Arm.L"]),
+            "further from the root",
+        ),
+        (
+            |rig| rig["limbs"]["trunk"] = json!(["Arm.L", "Elbow.L"]),
+            "no name for a limb",
+        ),
+    ] {
+        let error = error(change);
+        assert!(error.contains(part), "{part} is not in: {error}");
+    }
+    let list = |fault: Value| {
+        let list = json!({"format": "tilewright.known-faults/1", "faults": [fault]});
+        read_known(list.to_string().as_bytes(), &rig())
+            .err()
+            .expect("an error")
+    };
+    let tail = json!({"name": "a", "repair": "soon", "between": ["leg_l", "tail"], "cm": 6});
+    assert!(list(tail).contains("two parts of the body that the rig has"));
+    let nameless = json!({"repair": "soon", "between": ["leg_l", "trunk"], "cm": 6});
+    assert!(list(nameless).contains("name"));
+    let endless = json!({"name": "a", "between": ["leg_l", "trunk"], "cm": 6});
+    assert!(list(endless).contains("repair"));
+}
+
+#[test]
+fn the_command_writes_a_report_and_says_no() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = |name: &str| {
+        folder
+            .path()
+            .join(name)
+            .to_str()
+            .expect("a path")
+            .to_owned()
+    };
+    let write = |name: &str, bytes: &[u8]| fs::write(path(name), bytes).expect("a file");
+    write("rig.json", rig_file().to_string().as_bytes());
+    write("good.glb", &Made::new().file(true).bytes());
+    write(
+        "bad.glb",
+        &Made::new().with_leg_in_trunk(180.0).file(true).bytes(),
+    );
+    let command = |words: &[&str]| run(words.iter().map(|word| (*word).to_owned()));
+    let (rig, good, bad, report) = (
+        path("rig.json"),
+        path("good.glb"),
+        path("bad.glb"),
+        path("report.json"),
+    );
+    assert_eq!(command(&[&rig, &good, "--original", &good]), Some(Ok(())));
+    let result = command(&[&rig, &bad, "--report", &report]).expect("right words");
+    assert!(result.is_err_and(|error| error.starts_with("1 of the checks")));
+    let text = fs::read(&report).expect("a report");
+    let value: Value = serde_json::from_slice(&text).expect("JSON");
+    assert_eq!(value["format"], "tilewright.compare-report/1");
+    assert_eq!(value["result"], "refused");
+    let lines = value["lines"].as_array().expect("lines");
+    let line = lines
+        .iter()
+        .find(|line| line["result"] == "refused")
+        .expect("a fault");
+    assert_eq!(line["between"], json!(["trunk", "leg_l"]));
+    // It never writes over a file.
+    assert!(command(&[&rig, &good, "--report", &report]).is_some_and(|result| result.is_err()));
+    for words in [
+        &[] as &[&str],
+        &[&rig],
+        &[&rig, &good, "--original"],
+        &[&rig, &good, "--known", &rig, "--known", &rig],
+        &[&rig, &good, "--scale", "0"],
+        &[&rig, &good, "--scale", "NaN"],
+        &[&rig, &good, "--colour", "red"],
+    ] {
+        assert!(command(words).is_none(), "{words:?}");
+    }
+    for words in [
+        &[&rig, &good, "--scale", "0.6"] as &[&str],
+        &[&rig, &good, &bad],
+        &[&rig, &rig, "--scale", "0.6"],
+        &[&good, &good],
+    ] {
+        assert!(
+            command(words).is_some_and(|result| result.is_err()),
+            "{words:?}"
+        );
+    }
+}

@@ -1,0 +1,291 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Reads what a kind of skeleton is like, `tilewright.rig/1`, and the faults of old art
+//! that somebody knows about, `tilewright.known-faults/1`. `docs/FIGURE-CHECKS.md`
+//! describes both.
+
+use crate::{
+    model::{text, tidy},
+    view_file::{Result, as_object, field, number, read_bounded, reject_unknown, strict_json},
+};
+use serde_json::{Map, Value};
+use std::path::Path;
+use tilewright_render_resources::MAXIMUM_MODEL_BONES;
+
+const RIG: &str = "tilewright.rig/1";
+const KNOWN: &str = "tilewright.known-faults/1";
+const MAXIMUM_BYTES: u64 = 1024 * 1024;
+const MAXIMUM_LIMBS: usize = 16;
+/// Most joints of the trunk or of a limb.
+const MAXIMUM_JOINTS: usize = 16;
+const MAXIMUM_KNOWN: usize = 64;
+/// What a report calls the trunk.
+pub const TRUNK: &str = "trunk";
+
+type Object = Map<String, Value>;
+
+pub struct RigBone {
+    pub name: String,
+    pub parent: Option<usize>,
+    /// Whether it is a bone of a finger or of a held thing.
+    pub fine: bool,
+    /// Which bone takes its points in a file that leaves it out.
+    pub taker: Option<usize>,
+}
+
+/// The joints of a part of the body from its beginning to its end.
+pub struct Chain {
+    pub name: String,
+    pub bones: Vec<usize>,
+}
+
+pub struct Rig {
+    /// Each after its parent.
+    pub bones: Vec<RigBone>,
+    /// The trunk first, if the file names one, and then the limbs.
+    pub chains: Vec<Chain>,
+}
+
+/// A fault that old art has and that somebody will repair.
+pub struct Known {
+    pub name: String,
+    /// When and how it will be repaired, in the words of whoever wrote the list.
+    pub repair: String,
+    /// The two that are in each other.
+    pub between: [String; 2],
+    /// In which movements; in all if there is none.
+    pub movements: Vec<String>,
+    pub cm: f64,
+}
+
+fn format<'a>(value: &'a Value, format: &str, context: &str) -> Result<&'a Object> {
+    let object = as_object(value, context)?;
+    if object.get("format").and_then(Value::as_str) != Some(format) {
+        return Err(format!("{context}: \"format\" must be \"{format}\""));
+    }
+    Ok(object)
+}
+
+fn list<'a>(object: &'a Object, key: &str, most: usize, context: &str) -> Result<&'a [Value]> {
+    let list = object.get(key).map_or(Some(&[][..]), |value| {
+        value
+            .as_array()
+            .map(Vec::as_slice)
+            .filter(|list| list.len() <= most)
+    });
+    list.ok_or_else(|| format!("{context}: \"{key}\" must be a list of at most {most}"))
+}
+
+fn names(object: &Object, key: &str, most: usize, context: &str) -> Result<Vec<String>> {
+    list(object, key, most, context)?
+        .iter()
+        .map(|name| name.as_str().map(tidy))
+        .collect::<Option<_>>()
+        .ok_or_else(|| format!("{context}: \"{key}\" must hold names"))
+}
+
+impl Rig {
+    pub fn load(path: &Path) -> Result<Self> {
+        Self::read(&read_bounded(path, MAXIMUM_BYTES)?)
+    }
+
+    pub fn read(bytes: &[u8]) -> Result<Self> {
+        let value = strict_json(bytes, "the rig")?;
+        let file = format(&value, RIG, "rig")?;
+        let keys = ["format", "bones", "folds", "fine", "trunk", "limbs"];
+        reject_unknown(file, &keys, "rig")?;
+        let mut rig = Self {
+            bones: Vec::new(),
+            chains: Vec::new(),
+        };
+        rig.read_bones(file)?;
+        for name in names(file, "fine", MAXIMUM_MODEL_BONES, "rig")? {
+            let bone = rig.named(&name, "rig: \"fine\"")?;
+            rig.bones[bone].fine = true;
+        }
+        rig.read_folds(file)?;
+        if file.contains_key("trunk") {
+            let joints = names(file, "trunk", MAXIMUM_JOINTS, "rig")?;
+            rig.add_chain(TRUNK, &joints)?;
+        }
+        if let Some(limbs) = file.get("limbs") {
+            let context = "rig: \"limbs\"";
+            let limbs = as_object(limbs, context)?;
+            if limbs.len() > MAXIMUM_LIMBS {
+                return Err(format!("{context}: more than {MAXIMUM_LIMBS}"));
+            }
+            for name in limbs.keys() {
+                if name == TRUNK || name.is_empty() || *name != tidy(name) {
+                    return Err(format!("{context}: \"{name}\" is no name for a limb"));
+                }
+                rig.add_chain(name, &names(limbs, name, MAXIMUM_JOINTS, context)?)?;
+            }
+        }
+        Ok(rig)
+    }
+
+    fn read_bones(&mut self, file: &Object) -> Result<()> {
+        for value in list(file, "bones", MAXIMUM_MODEL_BONES, "rig")? {
+            let bone = as_object(value, "rig: \"bones\"")?;
+            let name = tidy(&text(bone, "name", "rig: \"bones\"")?);
+            let context = format!("rig: bone \"{name}\"");
+            reject_unknown(bone, &["name", "parent"], &context)?;
+            if self.find(&name).is_some() {
+                return Err(format!("{context} is there twice"));
+            }
+            let parent = if bone.contains_key("parent") {
+                let parent = tidy(&text(bone, "parent", &context)?);
+                let number = self.find(&parent);
+                Some(number.ok_or_else(|| {
+                    format!("{context}: its parent \"{parent}\" is not among the bones before it")
+                })?)
+            } else {
+                None
+            };
+            self.bones.push(RigBone {
+                name,
+                parent,
+                fine: false,
+                taker: None,
+            });
+        }
+        if self.bones.is_empty() {
+            return Err("rig: \"bones\" must name the bones".to_owned());
+        }
+        Ok(())
+    }
+
+    fn read_folds(&mut self, file: &Object) -> Result<()> {
+        let Some(folds) = file.get("folds") else {
+            return Ok(());
+        };
+        let context = "rig: \"folds\"";
+        for (bone, taker) in as_object(folds, context)? {
+            let taker = taker
+                .as_str()
+                .ok_or_else(|| format!("{context}: \"{bone}\" needs the name of a bone"))?;
+            let taker = self.named(taker, context)?;
+            let bone = self.named(bone, context)?;
+            self.bones[bone].taker = Some(taker);
+        }
+        let twice = |bone: &&RigBone| {
+            let taker = bone.taker.map(|taker| &self.bones[taker]);
+            taker.is_some_and(|taker| taker.taker.is_some())
+        };
+        match self.bones.iter().find(twice) {
+            Some(bone) => Err(format!(
+                "{context}: who takes the points of \"{}\" can be left out as well",
+                bone.name
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn add_chain(&mut self, name: &str, joints: &[String]) -> Result<()> {
+        let context = format!("rig: \"{name}\"");
+        let bones = joints.iter().map(|joint| self.named(joint, &context));
+        let bones = bones.collect::<Result<Vec<_>>>()?;
+        if bones.len() < 2 || !bones.windows(2).all(|two| self.is_above(two[0], two[1])) {
+            return Err(format!(
+                "{context} must name two joints or more, each further from the root than the one \
+                 before it"
+            ));
+        }
+        self.chains.push(Chain {
+            name: name.to_owned(),
+            bones,
+        });
+        Ok(())
+    }
+
+    fn named(&self, name: &str, context: &str) -> Result<usize> {
+        self.find(&tidy(name))
+            .ok_or_else(|| format!("{context}: there is no bone \"{name}\""))
+    }
+
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.bones.iter().position(|bone| bone.name == name)
+    }
+
+    /// Whether a part of the body is the trunk and no limb.
+    pub fn is_trunk(&self, chain: usize) -> bool {
+        self.chains[chain].name == TRUNK
+    }
+
+    /// A bone and all that it hangs on, the nearest first.
+    pub fn way_up(&self, bone: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(bone), |bone| self.bones[*bone].parent)
+    }
+
+    fn is_above(&self, above: usize, bone: usize) -> bool {
+        self.way_up(bone).skip(1).any(|other| other == above)
+    }
+
+    /// How many bones one passes on the way from one to the other.
+    pub fn steps(&self, from: usize, to: usize) -> Option<usize> {
+        let ups: Vec<_> = self.way_up(from).collect();
+        self.way_up(to)
+            .enumerate()
+            .find_map(|(down, bone)| Some(down + ups.iter().position(|up| *up == bone)?))
+    }
+
+    /// The part of the body that a bone belongs to: the nearest above it, itself included.
+    pub fn chain_of(&self, bone: usize) -> Option<usize> {
+        self.way_up(bone).find_map(|bone| {
+            // Where a limb begins at the end of the trunk, the joint is the limb's.
+            self.chains
+                .iter()
+                .rposition(|chain| chain.bones.contains(&bone))
+        })
+    }
+}
+
+/// Reads the list of known faults.
+pub fn load_known(path: &Path, rig: &Rig) -> Result<Vec<Known>> {
+    read_known(&read_bounded(path, MAXIMUM_BYTES)?, rig)
+}
+
+pub fn read_known(bytes: &[u8], rig: &Rig) -> Result<Vec<Known>> {
+    let value = strict_json(bytes, "the known faults")?;
+    let known = format(&value, KNOWN, "known faults")?;
+    reject_unknown(known, &["format", "faults"], "known faults")?;
+    let mut faults: Vec<Known> = Vec::new();
+    for value in list(known, "faults", MAXIMUM_KNOWN, "known faults")? {
+        let fault = as_object(value, "known faults")?;
+        let name = text(fault, "name", "known faults")?;
+        let context = format!("known fault \"{name}\"");
+        reject_unknown(
+            fault,
+            &["name", "repair", "between", "movements", "cm"],
+            &context,
+        )?;
+        if faults.iter().any(|other| other.name == name) {
+            return Err(format!("{context} is there twice"));
+        }
+        let between = names(fault, "between", 2, &context)?;
+        let part = |name: &String| rig.chains.iter().any(|chain| chain.name == *name);
+        let [first, second] = between.as_slice() else {
+            return Err(format!(
+                "{context}: \"between\" must name two parts of the body"
+            ));
+        };
+        if first == second || !part(first) || !part(second) {
+            return Err(format!(
+                "{context}: \"between\" must name two parts of the body that the rig has"
+            ));
+        }
+        let cm = number(field(fault, "cm", &context)?, &context)?;
+        if cm <= 0.0 {
+            return Err(format!("{context}: \"cm\" must be above 0"));
+        }
+        faults.push(Known {
+            repair: text(fault, "repair", &context)?,
+            between: [first.clone(), second.clone()],
+            movements: names(fault, "movements", 64, &context)?,
+            name,
+            cm,
+        });
+    }
+    Ok(faults)
+}
