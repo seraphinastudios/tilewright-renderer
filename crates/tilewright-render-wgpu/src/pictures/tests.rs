@@ -10,8 +10,8 @@ use tilewright_render_testkit::{
     offscreen_target, particles_scene, relief_provider, relief_scene, texture_envelope,
 };
 use tilewright_scene::{
-    Layer, Quad, QuadRelief, ResourceId, Sampling, SceneBundle, SceneLimits, SceneTables,
-    SemanticId, Sprite, TextureRect, Viewport,
+    Layer, Particle, ParticleRun, ParticleShape, ParticleTexture, Quad, QuadRelief, ResourceId,
+    Sampling, SceneBundle, SceneLimits, SceneTables, SemanticId, Sprite, TextureRect, Viewport,
 };
 
 /// The blocks once the small one is outgrown.
@@ -457,6 +457,49 @@ fn many_pictures_outgrow_the_small_block() {
     let again = render(&mut card, &scene, &resources);
     assert_right(&again.rgba8, &scene, &resources);
     assert_eq!(again.metrics.uploaded_bytes, 0);
+}
+
+/// What moves along is counted without quads too.
+#[test]
+fn particles_alone_count_what_moves() {
+    let Some(mut card) = card(192, 128) else {
+        return;
+    };
+    let sizes = [[1_024, 1_000], [1_024, 1_000], [700, 400]];
+    let (sprites, resources) = sprites(&sizes, 3);
+    let any = particles_scene(192, 128).unwrap().particles()[0];
+    let shown = |card: &mut WgpuRenderer, count: usize| {
+        let run = |sprite: &Sprite| ParticleRun {
+            quads: 0,
+            count: 1,
+            texture: Some(ParticleTexture {
+                resource_id: sprite.resource_id,
+                resource_revision: sprite.resource_revision,
+                resource_digest: sprite.resource_digest,
+            }),
+        };
+        let runs = sprites[..count].iter().map(run).collect();
+        let art = |sprite: &Sprite| Particle {
+            shape: ParticleShape::Art(sprite.frame.unwrap()),
+            ..any
+        };
+        let particles = sprites[..count].iter().map(art).collect();
+        let scene = scene_of(Vec::new());
+        let scene = scene.with_particles(particles, runs, SceneLimits::default());
+        let metrics = render(card, &scene.unwrap(), &resources).metrics;
+        (metrics.uploaded_bytes, metrics.resource_requests)
+    };
+    let (_, requests) = shown(&mut card, 2);
+    assert_eq!(
+        (card.pictures.art.texture(0).width(), requests),
+        (ART[0][0], 2)
+    );
+    let (still, _) = shown(&mut card, 2);
+    let (moved, requests) = shown(&mut card, 3);
+    assert_eq!((card.pictures.art.texture(0).width(), requests), (SIDE, 1));
+    let bytes = sizes.iter().map(|size| area(*size) * 4).sum::<u64>();
+    assert!(moved >= bytes, "{moved} of {bytes}");
+    assert!(still < 4_096, "{still}");
 }
 
 /// A picture that is too wide for the small block does not end it.

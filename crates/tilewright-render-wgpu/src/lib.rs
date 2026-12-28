@@ -750,7 +750,8 @@ impl WgpuRenderer {
         self.check_records(request.scene)?;
         let resources = request.resources.as_ref();
         let (solid, charged) = self.load_solid(request.scene, resources)?;
-        let (prepared, run_uploads) = self.prepare_sprites(request.scene, resources, &charged)?;
+        let (prepared, run_uploads, more) =
+            self.prepare_sprites(request.scene, resources, &charged)?;
         self.smooth.check(format);
         let records = records(request.scene, &prepared, self.smooth.on())?;
         let pipelines = self.scene_pipelines(request.scene, format, wgpu::ColorWrites::COLOR, 1);
@@ -800,7 +801,7 @@ impl WgpuRenderer {
                 .iter()
                 .map(|sprite| sprite.uploaded_bytes)
                 .chain(run_uploads)
-                .try_fold(shared.uploaded, u64::checked_add)
+                .try_fold(shared.uploaded + more, u64::checked_add)
                 .ok_or(Error::LimitExceeded)?,
             vertex_count: prepared.len() as u64 * 6,
             vertex_allocation_bytes: shared.allocated
@@ -1145,7 +1146,7 @@ impl WgpuRenderer {
         // resource is loaded or the cache changes.
         self.check_records(scene)?;
         let (solid, charged) = self.load_solid(scene, resources)?;
-        let (prepared, run_uploads) = self.prepare_sprites(scene, resources, &charged)?;
+        let (prepared, run_uploads, more) = self.prepare_sprites(scene, resources, &charged)?;
         let records = records(scene, &prepared, self.smooth.on())?;
         let shared = self.ensure_frame(scene, records)?;
         let pipelines = self.scene_pipelines(scene, OUTPUT_FORMAT, wgpu::ColorWrites::ALL, 1);
@@ -1185,7 +1186,7 @@ impl WgpuRenderer {
             quads.chain(run_uploads.iter().copied())
         };
         let uploaded_bytes = uploads()
-            .try_fold(shared.uploaded, u64::checked_add)
+            .try_fold(shared.uploaded + more, u64::checked_add)
             .ok_or(Error::LimitExceeded)?;
         let pixel_count = u64::from(self.target.width) * u64::from(self.target.height);
         let mut work = FrameWork {
@@ -1371,14 +1372,15 @@ impl WgpuRenderer {
     }
 
     /// Loads every texture that the quads and particles of a scene name. Returns
-    /// what its quads draw with, and the bytes uploaded for each new texture that
-    /// only particles show. `charged` is what its solid world takes already.
+    /// what its quads draw with, the bytes uploaded for each new texture that only
+    /// particles show, and those uploaded without a request, for rows and for pictures
+    /// that moved. `charged` is what its solid world takes already.
     fn prepare_sprites(
         &mut self,
         scene: &SceneBundle,
         resources: &dyn ResourceProvider,
         charged: &Charged,
-    ) -> Result<(Vec<PreparedSprite>, Vec<u64>), Error> {
+    ) -> Result<(Vec<PreparedSprite>, Vec<u64>, u64), Error> {
         #[cfg(target_arch = "wasm32")]
         self.health
             .suspect
@@ -1480,11 +1482,8 @@ impl WgpuRenderer {
                 .get_or_insert_with(|| CoverPasses::new(&self.device, &self.queue));
             more += self.ensure_rows(&staging.rows)?;
         }
-        let mut sprites = self.prepared_sprites(scene, frames, &mut uploads)?;
-        if let Some(first) = sprites.first_mut() {
-            first.uploaded_bytes += more;
-        }
-        Ok((sprites, uploads.into_values().collect()))
+        let sprites = self.prepared_sprites(scene, frames, &mut uploads)?;
+        Ok((sprites, uploads.into_values().collect(), more))
     }
 
     /// Charges the rows of a frame at its first use in the scene, right after
