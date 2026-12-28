@@ -68,7 +68,12 @@ impl Town {
         }
         // A chimney.
         let body = if [column, row] == [5, 1] { OPAQUE } else { 0 };
-        Wall { body, sides, floor }
+        Wall {
+            body,
+            sides,
+            floor,
+            round: 0,
+        }
     }
 }
 
@@ -279,6 +284,7 @@ impl Dice {
             body: self.opacity(),
             sides: [0; 4].map(|_: i32| self.opacity()),
             floor: self.opacity(),
+            round: [0, 0, 5, 8][self.roll(4) as usize],
         }
     }
 
@@ -359,6 +365,7 @@ fn chance(dice: &mut Dice, view: &mut WorldView, update: &mut WorldUpdate) {
                     body: dice.opacity(),
                     sides: [0; 4].map(|_: i32| dice.opacity()),
                     floor: dice.opacity(),
+                    round: [0, 0, 5, 8][dice.roll(4) as usize],
                 };
             }
             update.walls.insert(level, Some(Arc::new(field)));

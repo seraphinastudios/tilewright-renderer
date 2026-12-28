@@ -1344,7 +1344,8 @@ impl WebWorld {
     }
 
     /// Stages what stops light on a level, 6 bytes a tile: the body, the
-    /// sides towards lower y, higher x, higher y and lower x, and the floor.
+    /// sides towards lower y, higher x, higher y and lower x, and the floor;
+    /// or 7, with how far a round body reaches.
     ///
     /// # Errors
     /// Throws `invalid-world`.

@@ -47,6 +47,8 @@ export interface WindowWalls {
   readonly sides?: ArrayLike<number>;
   /** One number a tile. */
   readonly floors?: ArrayLike<number>;
+  /** One number a tile. */
+  readonly rounds?: ArrayLike<number>;
 }
 
 const NOWHERE: TileArea = { origin: [0, 0], width: 0, height: 0 };
@@ -225,9 +227,10 @@ export class TileWindow {
       { name: 'bodies', values: walls.bodies, each: 1 },
       { name: 'sides', values: walls.sides, each: 4 },
       { name: 'floors', values: walls.floors, each: 1 },
+      { name: 'rounds', values: walls.rounds, each: 1 },
     ];
-    return this.#send(name, none, area, 0, lists, (place, [bodies, sides, floors]) =>
-      this.#world.setWalls(level, { ...place, bodies, sides, floors } as TileArea & WindowWalls),
+    return this.#send(name, none, area, 0, lists, (place, [bodies, sides, floors, rounds]) =>
+      this.#world.setWalls(level, { ...place, bodies, sides, floors, rounds } as TileArea & WindowWalls),
     );
   }
 

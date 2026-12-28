@@ -784,7 +784,15 @@ world.put({ id: 3000, tile: [4, 6], anchor: 'standing', texture: flame, emissive
   of its shadows are; 0 makes them sharp.
 - `setWalls` takes how much each tile stops, 0 to 255: `bodies` for whole tiles
   and `sides` for thin walls, four a tile, towards lower y, higher x, higher y
-  and lower x. A tile whose body is 255 shows the light on its front.
+  and lower x. A tile whose body is 255 shows the light on its front,
+  unless it is round.
+- `rounds` in `setWalls` makes a body a round post in the middle of its tile,
+  such as a tree's trunk, a pillar or a fence post: how far it reaches from there,
+  in 32nds of a tile up to 8. It casts a slim, soft shadow, and the rest of its
+  tile stays lit; a body that fills its tile leaves a dark one with hard edges
+  behind it. 6 suits most trees and 2 a post. A lamp in the middle of its tile
+  is not darkened by it. A post that goes through several levels without floors
+  between them lets some light pass where the levels meet.
 - `tileHeight` in `setLighting` lets lights reach other levels, up and down. It
   is how many art pixels are as high as a tile is wide, about 0.6 of
   `tileWidth` in isometric views. Each light then has a `height` in art pixels

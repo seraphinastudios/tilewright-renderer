@@ -183,6 +183,29 @@ test('an area may have any width, for every number of values a tile', () => {
   assert.equal(window.setHeights(other, area), false, 'a change beside it');
 });
 
+test('how far round bodies reach is sent with the walls, whole or in part', () => {
+  const { window, submit } = start();
+  const bodies = filled(window, 255);
+  const rounds = Array.from({ length: window.size }, (_, at) => at % 9);
+  const sent = () => {
+    const tiles = [...submit()[0].at(-1)];
+    return tiles.filter((_, at) => at % 7 === 6);
+  };
+  assert.equal(window.setWalls(0, { bodies, rounds }), true);
+  assert.deepEqual(sent(), rounds);
+  assert.equal(window.setWalls(0, { bodies, rounds }), false);
+  rounds[20] = 7;
+  assert.equal(window.setWalls(0, { bodies, rounds }), true, 'only one of them is another');
+  assert.deepEqual(sent(), rounds);
+  // Tiles 7 and 8 and 13 and 14.
+  assert.equal(window.setWalls(0, { bodies, rounds }, { origin: [1, 1], width: 2, height: 2 }), true);
+  assert.deepEqual(sent(), [7, 8, 4, 5]);
+  assert.equal(window.setWalls(0, { bodies, rounds }), true);
+  assert.equal(window.setWalls(0, { bodies }), true, 'they fill their tiles again');
+  assert.equal(submit()[0].at(-1).length, window.size * 6);
+  assert.throws(() => window.setWalls(0, { bodies, rounds: [6] }), { code: 'invalid-argument' });
+});
+
 test('forgetting takes away what is not sent again, also after a refused submit', () => {
   const { window, fake, submit } = start();
   const all = () => {

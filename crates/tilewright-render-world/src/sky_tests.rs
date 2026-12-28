@@ -111,6 +111,79 @@ fn walls_shade_the_side_away_from_the_sun() {
 }
 
 #[test]
+fn the_sun_casts_a_slim_shadow_of_a_round_body() {
+    let trunk = Wall {
+        round: 6,
+        ..solid()
+    };
+    let mut view = under(sky(&[sun([-1.0, 0.0, 1.0])]));
+    view.walls = BTreeMap::from([(0, field(&[([4, 6], trunk)]))]);
+    let lit = scene(&view);
+    let at = |tile, at| sample(&lit, tile, at, 0)[0];
+    near(at([4, 6], [0, 1]), 1.0);
+    near(at([5, 6], [1, 1]), 0.0);
+    // Beside it, past its end and at the edges of its tile and the one behind.
+    near(at([5, 5], [1, 1]), 1.0);
+    near(at([7, 6], [1, 1]), 1.0);
+    near(at([5, 6], [1, 0]), 1.0);
+    near(at([4, 6], [3, 0]), 1.0);
+    // It shades what is behind its middle in its own tile as well.
+    near(at([4, 6], [3, 1]), 0.0);
+}
+
+#[test]
+fn a_round_body_shades_nothing_above_the_top_of_the_walls() {
+    let trunk = Wall {
+        round: 6,
+        ..solid()
+    };
+    for toward in [[-1.0, 0.0, 1.0], [0.5, -0.5, 0.7], [0.2, 0.45, 1.3]] {
+        let mut view = under(sky(&[sun(toward)]));
+        view.lighting.as_mut().unwrap().fade_height = 48.0;
+        view.walls = BTreeMap::from([(0, field(&[([4, 6], trunk)]))]);
+        let lit = scene(&view);
+        for at in (0..16).map(|index| [index % 4, index / 4]) {
+            near(sample(&lit, [4, 6], at, 1)[0], 1.0);
+        }
+    }
+}
+
+#[test]
+fn the_sun_passes_a_round_body_on_its_own_level_only() {
+    let trunk = Wall {
+        round: 6,
+        ..solid()
+    };
+    let mut view = under(sky(&[sun([-1.0, 0.0, 1.0])]));
+    add_storey(&mut view, |_| false);
+    view.walls.insert(1, field(&[([4, 6], trunk)]));
+    let lit = scene(&view);
+    // The light comes up to the trunk's level past its middle for the first tile,
+    // and before it for the second.
+    near(sample(&lit, [6, 6], [1, 1], 0)[0], 1.0);
+    near(sample(&lit, [7, 6], [1, 1], 0)[0], 0.0);
+}
+
+#[test]
+fn a_kept_sky_minds_how_far_a_round_body_reaches() {
+    for (from, to) in [(0, 6), (6, 0), (6, 2), (2, 8)] {
+        let trunk = |round| field(&[([4, 6], Wall { round, ..solid() })]);
+        let mut view = under(sky(&[sun([-1.0, 0.3, 0.8])]));
+        view.walls = BTreeMap::from([(0, trunk(from))]);
+        let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
+        let mut first = changes(&view);
+        first.sky = Some(view.sky);
+        first.walls.insert(0, Some(trunk(from)));
+        world.frame(first, view.camera, 0).unwrap();
+        view.walls.insert(0, trunk(to));
+        let mut update = crate::WorldUpdate::default();
+        update.walls.insert(0, Some(trunk(to)));
+        let kept = world.frame(update, view.camera, 0).unwrap();
+        assert_eq!(kept.light(), scene(&view).light(), "{from} to {to}");
+    }
+}
+
+#[test]
 fn the_sun_reaches_a_cavern_floor_only_when_it_is_high() {
     let shaft = |[x, y]: [i64; 2]| (5..7).contains(&x) && y == 6;
     let at = |toward| {
@@ -281,6 +354,7 @@ fn a_kept_sky_is_the_sky_of_a_fresh_view() {
                             body: if next(2) == 0 { OPAQUE } else { 0 },
                             sides: [0; 4].map(|_: u8| if next(3) == 0 { OPAQUE } else { 0 }),
                             floor: if next(2) == 0 { OPAQUE } else { 90 },
+                            round: [0, 6][next(2) as usize],
                         };
                         ([i64::from(next(12)), i64::from(next(12))], wall)
                     })
@@ -352,11 +426,12 @@ fn a_sky_over_walls_that_come_into_sight_is_that_of_a_fresh_view() {
         add_storey(&mut view, |[x, _]| x > 5);
         let side = usize::try_from(SIDE).unwrap();
         let mut town = [0, 1].map(|_| {
-            let mut opacity = || [0, 0, 0, 90, 200, OPAQUE, OPAQUE][next(7) as usize];
+            let opacity = |next: u32| [0, 0, 0, 90, 200, OPAQUE, OPAQUE][next as usize];
             let tiles = (0..side * side).map(|_| Wall {
-                body: opacity(),
-                sides: [0; 4].map(|_: u8| opacity()),
-                floor: opacity(),
+                body: opacity(next(7)),
+                sides: [0; 4].map(|_: u8| opacity(next(7))),
+                floor: opacity(next(7)),
+                round: [0, 0, 5, 0, 8, 0, 0][next(7) as usize],
             });
             tiles.collect::<Vec<_>>()
         });
@@ -372,6 +447,7 @@ fn a_sky_over_walls_that_come_into_sight_is_that_of_a_fresh_view() {
                 let wall = &mut town[next(2) as usize][next(144) as usize];
                 wall.body = [0, 120, OPAQUE][next(3) as usize];
                 wall.floor = [0, 120, OPAQUE][next(3) as usize];
+                wall.round = [0, 6][next(2) as usize];
             }
             let axis = next(2) as usize;
             place[axis] = (place[axis] + i64::from(next(3)) - 1).clamp(0, SIDE - 1);
@@ -429,6 +505,7 @@ fn the_top_of_a_wall_below_a_closed_room_minds_the_floor_that_comes_last() {
         body: 0,
         sides: [OPAQUE; 4],
         floor,
+        round: 0,
     };
     view.walls.insert(1, field(&[(tile, closed(0))]));
     let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
