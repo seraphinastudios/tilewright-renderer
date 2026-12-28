@@ -3054,6 +3054,58 @@ test('who has had a picture waits for the next one behind all others', async (co
   assert.ok(others.every((figure) => figure.strip('stand', 4)));
 });
 
+test('who leaves or stands still has no place left from before', async (context) => {
+  const stand = (figure, facing) => figure.strip('stand', facing)?.facing === facing;
+  for (const how of ['same', 'turned', 'changed', 'stood']) {
+    const state = await wardrobe(context, { maximumSheetBytes: 2 * SHEET });
+    const run = slowly(state, 1);
+    const twin = state.wear(0);
+    await run([[state.library, [twin]]], 6);
+    // It is let in, and once its sheets are there others have the room for its picture.
+    let figure = state.wear(0);
+    const asks = async (facing, frames, people) => {
+      for (let frame = 0; frame < frames; frame += 1) {
+        await run([[state.library, people]], 1);
+        figure.strip('stand', facing);
+      }
+    };
+    await asks(5, 1, [twin, state.wear(6)]);
+    state.library.maximumBytes = WORN;
+    await asks(5, 5, [twin]);
+    assert.equal(state.library.state().waitingForRoom, 1, how);
+    // It goes away for some seconds, or gets the picture of somebody else and stands.
+    await (how === 'stood' ? asks(4, 8, [twin]) : run([[state.library, [twin]]], 8));
+    state.library.maximumBytes = 100 * WORN;
+    const others = [1, 2, 3, 4].map((cap) => state.wear(cap));
+    await run([[state.library, others]], 1);
+    if (how === 'changed') {
+      figure = state.library.figure({ body: 'man', parts: [{ shape: 'cap_5' }] }, figure);
+    }
+    const facing = how === 'same' ? 5 : 6;
+    let frames = 0;
+    for (; frames < 60 && !stand(figure, facing); frames += 1) {
+      await asks(facing, 1, others);
+    }
+    assert.ok(frames < 60, how);
+    assert.ok(others.every((other) => stand(other, 4)), how);
+  }
+});
+
+test('who is away for a moment keeps the place in a line that stands still', async (context) => {
+  const state = await wardrobe(context, { maximumSheetBytes: 2 * SHEET });
+  const run = slowly(state, 3);
+  const [first, second, third, last] = [0, 1, 2, 3].map((cap) => state.wear(cap));
+  await run([[state.library, [first, second, third]]], 1);
+  await run([[state.library, [first, second]]], 3);
+  const people = [last, first, second, third];
+  let frames = 0;
+  for (; frames < 60 && !third.strip('stand', 4); frames += 1) {
+    await run([[state.library, people]], 1);
+  }
+  assert.ok(frames < 60);
+  assert.equal(last.strip('stand', 4), undefined);
+});
+
 test('bodies that fail late, again and again, leave room for others', async (context) => {
   const state = await wardrobe(context, { maximumSheetBytes: 2 * SHEET });
   const failing = Array.from({ length: 8 }, () => state.another({ base: 'https://bad.example/' }));

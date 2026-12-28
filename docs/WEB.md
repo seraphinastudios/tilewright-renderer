@@ -450,13 +450,13 @@ renderer.submitWorld(world, { clockMillis });
   others come in turn, whatever library they are of. Those whose sheets are all there
   go first, until somebody has been the next in turn for half a second; then nobody
   overtakes. So people who turn or walk keep their sheets for some pictures, and nobody
-  whose picture has room waits for sheets for ever. If nobody else needs any, a picture
-  may have its sheets even if they take more than the bound; otherwise all sheets
-  together do so for a frame at most. A picture whose files take more than five seconds
-  gives its room up to the next. Once they have come it queues again, and may keep the
-  room twice as long each time. So files that never come cost the others five seconds
-  each time they fill the bound. For the page this is as if the sheets were still
-  loading: `strip` gives the picture before, or `undefined` for a newcomer.
+  whose picture has room all the time waits for sheets for ever. If nobody else needs
+  any, a picture may have its sheets even if they take more than the bound; otherwise
+  all sheets together do so for a frame at most. A picture whose files take more than
+  five seconds gives its room up to the next. Once they have come it queues again, and
+  may keep the room twice as long each time. So files that never come cost the others
+  five seconds each time they fill the bound. For the page this is as if the sheets
+  were still loading: `strip` gives the picture before, or `undefined` for a newcomer.
   `state().waitingForSheetRoom` counts these figures. Those of `waiting` that are
   neither among them nor in `waitingForRoom` wait for files, or for `work` to make their
   picture.

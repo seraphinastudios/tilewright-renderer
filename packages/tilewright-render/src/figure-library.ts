@@ -487,6 +487,12 @@ export class FigureLibrary {
     this.#asked.add(person);
     this.#follow(person);
     const { look, wish } = person;
+    const { frame, queue } = this.#shared;
+    if (person.frame < frame - 1 && !queue.has(person)) {
+      // Was away or had its picture: a place that was given back is for who still waits.
+      person.ticket = Infinity;
+      person.firstSince = undefined;
+    }
     const shown = look.layers[0].art.frames.has(action) ? action : this.#file.rest;
     const key = `${look.key}|${shown}|${facing}`;
     // An older wish may have come true for somebody else.
