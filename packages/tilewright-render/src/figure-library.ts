@@ -7,7 +7,8 @@
  *
  * People wait, not pictures. Each figure wishes for the picture it asked for
  * last, and `work` goes along the line of those who asked since it last ran:
- * first who shows nothing yet, then the others, each by how long they wait.
+ * first who shows nothing yet, then the others, each by how long they wait. Who
+ * finds no room for a picture comes before those behind in any library's line.
  */
 
 import { TilewrightError } from './errors.js';
@@ -66,6 +67,8 @@ interface Shared {
   maximumPictureBytes: number;
   /** What the texture store had room for when it was full, and until when. */
   full: { readonly bytes: number; readonly until: number };
+  /** Who found no room for a picture when their library last worked. */
+  readonly roomless: Set<Person>;
   /** Sheets that somebody needs, loaded or on their way, and the bytes of those. */
   readonly wanted: Set<Sheet>;
   wantedBytes: number;
@@ -97,12 +100,12 @@ export interface FigureLibraryOptions {
   readonly base?: string | URL;
   /**
    * Bytes the pictures of all libraries of the renderer may take together; 64 MiB
-   * until the first library says otherwise. The last one to say it counts.
+   * until a library says otherwise. The last one to say it counts.
    */
   readonly maximumBytes?: number;
   /**
    * Bytes the loaded sheets of all libraries of the renderer may take together;
-   * 96 MiB until the first library says otherwise. The last one to say it counts.
+   * 96 MiB until a library says otherwise. The last one to say it counts.
    */
   readonly maximumSheetBytes?: number;
   /** About how many milliseconds `work` may take in a frame; 2 by default. */
@@ -244,9 +247,8 @@ interface Person {
   /** Its strip of that. */
   strip: FigureStrip | undefined;
   wish: Wish | undefined;
-  /** Its place in the line. */
+  /** Its place in the line: the shared frame in which it began to wait. */
   since: number;
-  noRoom: boolean;
   /** Its place among those who wait for room for sheets. */
   ticket: number;
   /** The last frame in which it wished for something. */
@@ -316,7 +318,6 @@ export class Figure {
             frame: 0,
           }),
       look,
-      noRoom: false,
     };
   }
 
@@ -359,7 +360,6 @@ export class FigureLibrary {
   #frame = 0;
   #nextId: number;
   #bytes = 0;
-  #turn = 0;
   #waiting = 0;
   #waitingForRoom = 0;
   #waitingForSheetRoom = 0;
@@ -387,6 +387,7 @@ export class FigureLibrary {
       pictureBytes: 0,
       maximumPictureBytes: MAXIMUM_BYTES,
       full: { bytes: Infinity, until: 0 },
+      roomless: new Set(),
       wanted: new Set(),
       wantedBytes: 0,
       queue: new Set(),
@@ -403,8 +404,11 @@ export class FigureLibrary {
     for (const part of new Set(parts.values())) {
       this.#parts.set(part, { file: part, retryAt: 0 });
     }
-    this.maximumBytes = options.maximumBytes ?? this.#shared.maximumPictureBytes;
-    this.maximumSheetBytes = options.maximumSheetBytes ?? this.#shared.maximumBytes;
+    const { maximumBytes, maximumSheetBytes } = options;
+    // Both are checked before either counts for the other libraries.
+    checkedBytes(maximumSheetBytes ?? 1, 'maximumSheetBytes');
+    this.maximumBytes = maximumBytes ?? this.#shared.maximumPictureBytes;
+    this.maximumSheetBytes = maximumSheetBytes ?? this.#shared.maximumBytes;
     SHARED.set(renderer, this.#shared);
     this.bodies = bodiesOf(this.#file);
     this.places = new Map([
@@ -495,7 +499,7 @@ export class FigureLibrary {
       }
     } else if (wish?.key !== key) {
       if (!wish || older) {
-        person.since = this.#turn;
+        person.since = this.#shared.frame;
       }
       const cut = this.#cut(look, shown, facing);
       const frames = this.#file.actions.get(shown)?.millis.length ?? 0;
@@ -545,7 +549,7 @@ export class FigureLibrary {
     }
     const waiting = line.filter(({ wish }) => wish);
     this.#waiting = waiting.length;
-    this.#waitingForRoom = waiting.filter(({ noRoom }) => noRoom).length;
+    this.#waitingForRoom = waiting.filter((one) => this.#shared.roomless.has(one)).length;
     this.#waitingForSheetRoom = waiting.filter((one) => this.#shared.queue.has(one)).length;
   }
 
@@ -821,7 +825,7 @@ export class FigureLibrary {
     const line = [];
     for (const person of this.#asked) {
       const { shown, wish } = person;
-      person.noRoom = false;
+      this.#shared.roomless.delete(person);
       if (shown && !shown.gone) {
         shown.next = shown.users === 0 || shown.next === wish?.key ? wish?.key : undefined;
         this.#use(shown);
@@ -839,9 +843,7 @@ export class FigureLibrary {
       }
     }
     this.#asked.clear();
-    this.#turn += 1;
-    const shows = ({ shown }: Person) => (shown && !shown.gone ? 1 : 0);
-    return line.sort((a, b) => shows(a) - shows(b) || a.since - b.since);
+    return line.sort(inLine);
   }
 
   /** Gives the people in line their pictures, making them where needed. */
@@ -857,7 +859,7 @@ export class FigureLibrary {
       if (this.#held(wish, start)) {
         continue;
       }
-      if (!this.#room(person, wish)) {
+      if (!this.#room(person, wish) || this.#standsBack(person)) {
         this.#lacksRoom(person, wish);
         continue;
       }
@@ -947,11 +949,18 @@ export class FigureLibrary {
     // Others may have the sheets meanwhile.
     wish.admitted = undefined;
     this.#shared.queue.delete(person);
-    person.noRoom = true;
+    this.#shared.roomless.add(person);
     if (bytes > this.maximumBytes) {
       const detail = `a picture of ${action} takes ${bytes} bytes, more than maximumBytes`;
       this.#tell(new TilewrightError('limit-exceeded', detail));
     }
+  }
+
+  /** Whether the room is for somebody who comes first, of whatever library. */
+  #standsBack(person: Person): boolean {
+    return [...this.#shared.roomless].some(
+      (one) => one.wish && inLine(one, person) < 0 && this.#room(one, one.wish),
+    );
   }
 
   /** The bytes pictures may take now. */
@@ -962,12 +971,12 @@ export class FigureLibrary {
 
   /**
    * The pictures of any library that nobody shows, the least recently shown first. Of
-   * this one that is known at once; another may not have worked in this frame yet.
+   * this one that is known once it has worked; another may not have in this frame yet.
    */
   #unshown(): Picture[] {
     const { pictures, frame } = this.#shared;
     return [...pictures].filter(
-      (one) => one.frame < frame - 1 || (one.library === this && one.frame < frame),
+      (one) => one.frame < frame - 1 || (one.library === this && one.frame < this.#frame),
     );
   }
 
@@ -1002,6 +1011,11 @@ export class FigureLibrary {
         if (sheet.frame < shared.frame - 1) {
           shared.wanted.delete(sheet);
           shared.wantedBytes -= bytesOf(sheet);
+        }
+      }
+      for (const person of shared.roomless) {
+        if (person.frame < shared.frame - 1) {
+          shared.roomless.delete(person);
         }
       }
     }
@@ -1564,6 +1578,12 @@ function checkedMillis(millis: number): number {
 
 function checkedBytes(bytes: number, name = 'maximumBytes'): number {
   return integer(bytes, name, 1, Number.MAX_SAFE_INTEGER);
+}
+
+/** Sorts who shows nothing before the others, and then who waits longer. */
+function inLine(a: Person, b: Person): number {
+  const shows = ({ shown }: Person) => (shown && !shown.gone ? 1 : 0);
+  return shows(a) - shows(b) || a.since - b.since;
 }
 
 /** What a sheet takes, with its guide. */

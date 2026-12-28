@@ -408,7 +408,8 @@ renderer.submitWorld(world, { clockMillis });
 - **Who comes first.** People wait, not pictures. Each figure has one wish, the
   picture it asked for last. Those who show nothing yet come first, then the
   others, each by how long they have waited; turning again does not lose the
-  place. Who did not ask since the last `work` does not wait.
+  place. When there is no room for more pictures, this order holds for the people of
+  all libraries together. Who did not ask since the last `work` does not wait.
 - **Until a picture is ready**, `strip` returns the one the figure showed last,
   and `undefined` for a newcomer: leave them out or fade them in.
 - **Ask every frame**, after `work` and before `submitWorld`, for everybody who

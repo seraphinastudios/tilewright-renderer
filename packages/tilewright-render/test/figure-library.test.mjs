@@ -2488,6 +2488,97 @@ test('the picture not shown for the longest time goes first, of any library', as
   assert.deepEqual([first.state().sharedBytes, state.errors], [3 * ONE, ['limit-exceeded']]);
 });
 
+test('who waited longest for room comes first, whatever library they are of', async (context) => {
+  const dressed = (library, dye) => library.figure({ body: 'man', dyes: [dye] });
+  for (const order of [[0, 1], [1, 0]]) {
+    // Somebody new comes to the first library all the time, or two turn there in turns.
+    for (const comes of [true, false]) {
+      const state = await subject(context, { maximumBytes: 3 * ONE });
+      const libraries = [state.library, state.another()];
+      await libraries[1].loadSheets();
+      const crowd = [0, 1, 2, 3].slice(comes ? 0 : 2).map((dye) => dressed(libraries[0], dye));
+      const other = dressed(libraries[1], 50);
+      // Waits before all others and leaves again.
+      const gone = dressed(libraries[1], 60);
+      let served;
+      for (let frame = 0; frame < 60 && !served; frame += 1) {
+        if (comes && frame % 4 === 0) {
+          crowd.shift();
+          crowd.push(dressed(libraries[0], 100 + frame));
+        }
+        order.forEach((index) => libraries[index].work(99));
+        crowd.forEach((figure, index) =>
+          figure.strip('stand', comes ? 4 : 1 + (((frame + index) >> 1) % 8)),
+        );
+        if (frame < 8) {
+          gone.strip('stand', 4);
+        } else {
+          served = other.strip('stand', 4);
+        }
+      }
+      assert.ok(served, `${order} ${comes}`);
+      libraries.forEach((library) => library.destroy());
+    }
+  }
+});
+
+test('a sheet takes no picture that somebody shows, also between two libraries', async (context) => {
+  const state = await wardrobe(context);
+  const [first, second] = [state.library, state.another()];
+  const [person, other] = [state.wear(0), state.wear(0, second)];
+  await rush(state, [[first, [person]], [second, [other]]], 6);
+  const strip = person.strip('stand', 4);
+  assert.ok(strip);
+  // The sheets go, and pictures fill the store.
+  first.maximumSheetBytes = 1;
+  await rush(state, [[first, [person]], [second, [other]]], 2);
+  assert.equal(first.state().sharedSheetBytes, 0);
+  state.store = 2 * WORN;
+  // A sheet of the first comes once the second has begun the next frame.
+  void first.load('cap_1');
+  second.work(99);
+  await settle();
+  first.work(99);
+  assert.equal(person.strip('stand', 4), strip);
+  assert.ok(state.held.has(strip.texture.id));
+});
+
+test('a lower bound takes unshown pictures of all libraries', async (context) => {
+  const state = await subject(context);
+  const [first, second] = [state.library, state.another()];
+  await second.loadSheets();
+  const look = (library, dye) => library.figure({ body: 'man', dyes: [dye] });
+  const crowds = [first, second].map((library) => [
+    library,
+    [1, 2, 3].map((dye) => look(library, dye)),
+  ]);
+  await rush(state, crowds, 4);
+  assert.equal(first.state().sharedBytes, 6 * ONE);
+  // Less than both have together, but more than either has.
+  first.maximumBytes = 4 * ONE;
+  await rush(state, [[first, []], [second, []]], 4);
+  assert.equal(first.state().sharedBytes, 4 * ONE);
+  // Of somebody of whom nothing shows, a clear texture is counted.
+  first.maximumBytes = 9 * ONE;
+  const ox = first.figure({ body: 'ox' });
+  for (let frame = 0; frame < 3; frame += 1) {
+    first.work(99);
+    ox.strip('stand', 1);
+  }
+  assert.equal(first.state().bytes % ONE, 4);
+  first.destroy();
+  assert.equal(second.state().sharedBytes, second.state().bytes);
+});
+
+test('a library that is refused changes no bound', async (context) => {
+  const { library, another } = await subject(context);
+  const before = library.state();
+  for (const [maximumBytes, maximumSheetBytes] of [[5, 0], [0, 5]]) {
+    assert.throws(() => another({ maximumBytes, maximumSheetBytes }), coded('invalid-argument'));
+    assert.deepEqual(library.state(), before);
+  }
+});
+
 /** What a sheet of the wardrobe takes. */
 const SHEET = 16 * 16 * 4;
 /** And what a picture of somebody with a cap takes. */
