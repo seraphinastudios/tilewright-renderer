@@ -35,8 +35,11 @@ mod smooth;
 mod solid;
 mod solid_cases;
 mod solid_compare;
+#[cfg(test)]
+mod solid_look_tests;
 mod solid_street;
 mod solid_world;
+mod solid_yard;
 mod storey_cut;
 mod surfaces;
 mod ui;
@@ -77,6 +80,7 @@ pub use solid_world::{
     ISOMETRIC_SCALE, ISOMETRIC_TURN, isometric_camera, solid_probe_digest, solid_world,
     solid_world_provider, solid_world_scene,
 };
+pub use solid_yard::SolidYard;
 pub use storey_cut::storey_cut_world_scene;
 pub use surfaces::surfaces_world_scene;
 pub use ui::{UI_ATLAS_ID, UI_SOLID_ID, UI_WORLD_ID, shared_ui_provider, shared_ui_scene};
@@ -382,13 +386,14 @@ impl Renderer for ReferenceRenderer {
         let runs = particles::prepare(request.scene, &mut images)?;
         let mut runs = runs.iter().peekable();
         let world = request.scene.world_quads();
-        if let Some(scene) = request.scene.solid() {
+        if let Some(solid) = request.scene.solid() {
             let most = SceneLimits::default().maximum_raster_samples;
-            solid::draw(scene, &mut images, &mut output, most)?;
+            // It is finished before it is made larger.
+            solid::draw(request.scene, solid, &mut images, &mut output, most)?;
         }
         // Where art that may show through what covers it is in sight.
         let mut marks = vec![false; pixel_count];
-        // A solid world has one sample a pixel, and no quads that need more.
+        // A solid world has samples of its own, and no quads that need more.
         let samples = match request.scene.solid() {
             Some(_) => &[],
             None => self.samples.as_slice(),
@@ -398,7 +403,7 @@ impl Renderer for ReferenceRenderer {
             particles::draw_before(index, &mut runs, &mut output, &mut smooth);
             if index == world {
                 smooth.resolve(&mut output.rgba8);
-                finish(&mut output, request.scene);
+                finish_painted(&mut output, request.scene);
             }
             let image = images.get(quad.texture())?;
             let frame = quad_frame(quad, &image).map_err(resource_error)?;
@@ -445,7 +450,7 @@ impl Renderer for ReferenceRenderer {
         );
         if world == request.scene.quads().len() {
             smooth.resolve(&mut output.rgba8);
-            finish(&mut output, request.scene);
+            finish_painted(&mut output, request.scene);
         }
         output.metrics.frames_submitted = 1;
         output.metrics.resource_requests = (images.loaded.len() + images.models.len()) as u64;
@@ -467,17 +472,37 @@ fn resource_error(error: ResourceError) -> RenderError {
     RenderError::Resource(error.to_string())
 }
 
-/// Adds the scene's bloom and vignette, if any, to what is drawn so far, then
-/// grades it.
-fn finish(output: &mut FrameOutput, scene: &SceneBundle) {
-    if let Some(bloom) = scene.bloom() {
-        bloom_rgba8(&mut output.rgba8, output.width, output.height, &bloom);
+/// Finishes a painted world. A solid one is finished already.
+fn finish_painted(output: &mut FrameOutput, scene: &SceneBundle) {
+    if scene.solid().is_none() {
+        finish(
+            &mut output.rgba8,
+            output.width,
+            scene,
+            scene.bloom(),
+            scene.vignette(),
+        );
     }
-    if let Some(vignette) = scene.vignette() {
-        vignette_rgba8(&mut output.rgba8, output.width, &vignette);
+}
+
+/// Adds the scene's bloom, if any, and the vignette to what is drawn so far, then
+/// grades it.
+fn finish(
+    rgba8: &mut [u8],
+    width: u32,
+    scene: &SceneBundle,
+    bloom: Option<tilewright_scene::Bloom>,
+    vignette: Option<tilewright_scene::Vignette>,
+) {
+    let height = u32::try_from(rgba8.len() / 4 / (width as usize).max(1)).unwrap_or(0);
+    if let Some(bloom) = bloom {
+        bloom_rgba8(rgba8, width, height, &bloom);
+    }
+    if let Some(vignette) = vignette {
+        vignette_rgba8(rgba8, width, &vignette);
     }
     if let Some(grade) = scene.grade() {
-        grade_rgba8(&mut output.rgba8, &grade);
+        grade_rgba8(rgba8, &grade);
     }
 }
 

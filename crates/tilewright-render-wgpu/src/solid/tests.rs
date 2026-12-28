@@ -21,8 +21,8 @@ use tilewright_render_testkit::{
 };
 use tilewright_scene::{
     Bloom, Grade, Layer, MAXIMUM_SCALE, MAXIMUM_TILT, Quad, ResourceId, SceneBundle, SceneLimits,
-    SemanticId, SolidArt, SolidCamera, SolidModel, SolidReading, SolidScene, SolidSprite,
-    SolidThing, Stands, TextureRect, Vignette,
+    SemanticId, SolidArt, SolidCamera, SolidMarks, SolidModel, SolidReading, SolidScene,
+    SolidSprite, SolidThing, Stands, TextureRect, Vignette,
 };
 
 const SIZE: [u32; 2] = [240, 160];
@@ -209,6 +209,7 @@ fn a_sprite_with_a_corner_too_far_away_is_left_out() {
                 place: [0; 3],
                 stands: Stands::Free { back: 0 },
                 rank: 0,
+                marks: SolidMarks::default(),
             }],
             ..solid_world().unwrap()
         };
@@ -253,6 +254,7 @@ fn tall_sprites_are_right_when_seen_almost_level() {
                     place: [east, i32::from(at) * 300 - 1_500, south],
                     stands: Stands::Along { side, back: 500 },
                     rank: at,
+                    marks: SolidMarks::default(),
                 }
             });
             let solid = SolidScene {
@@ -1115,6 +1117,44 @@ fn snow_solid_and_painted_worlds_take_turns() {
             let targets = passes.is_some_and(|passes| passes.depth.is_some());
             assert_eq!(targets, turn == 1, "{name}");
         }
+    }
+}
+
+#[test]
+fn a_look_or_a_mark_is_refused() {
+    let Some(mut beside) = Beside::new() else {
+        return;
+    };
+    let resources = solid_world_provider().unwrap();
+    let plain = alone(solid_world().unwrap());
+    let before = beside.card.render(RenderRequest {
+        scene: &plain,
+        resources: resources.clone(),
+    });
+    let changes: [&dyn Fn(&mut SolidScene); 2] = [&|solid| solid.look.step = 2, &|solid| {
+        solid.things[0].marks.takes_spots = true;
+    }];
+    for change in changes {
+        let mut solid = solid_world().unwrap();
+        change(&mut solid);
+        let scene = alone(solid);
+        let [truth, shown] = beside.draw(&scene, resources.clone());
+        assert!(truth.is_ok() && matches!(shown, Err(Error::Resource(_))));
+        let request = RenderRequest {
+            scene: &scene,
+            resources: resources.clone(),
+        };
+        let presented = beside
+            .card
+            .encode_presented::<()>(&request, crate::OUTPUT_FORMAT, |_| {
+                unreachable!("no frame is taken")
+            });
+        assert!(matches!(presented.err(), Some(Error::Resource(_))));
+        let after = beside.card.render(RenderRequest {
+            scene: &plain,
+            resources: resources.clone(),
+        });
+        assert!(after.unwrap().solid == before.as_ref().unwrap().solid);
     }
 }
 

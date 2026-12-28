@@ -9,7 +9,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use tilewright_scene::{
     Digest256, MAXIMUM_RANK, MAXIMUM_SCALE, ResourceId, SCALE_STEPS, SemanticId, SolidArt,
-    SolidCamera, SolidReading, SolidSprite, Stands, TextureRect,
+    SolidCamera, SolidMarks, SolidReading, SolidSprite, Stands, TextureRect,
 };
 
 const TILE: i64 = 65_536;
@@ -608,6 +608,7 @@ fn the_ends_of_all_ranges_have_room() {
                         place: places[at / 4],
                         stands: *stands,
                         rank: MAXIMUM_RANK,
+                        marks: SolidMarks::default(),
                     };
                     // Whatever has no room stops this test here.
                     for board in SolidView::new(&camera, 64, 64).boards(&sprite, art) {
@@ -634,6 +635,7 @@ fn ranks_and_steps_back_are_depth_alone() {
         place: [100, 200, -300],
         stands,
         rank,
+        marks: SolidMarks::default(),
     };
     let boards = |tilt, stands, rank| -> Vec<_> {
         let view = SolidView::new(&SolidCamera { tilt, ..ISOMETRIC }, 64, 64);

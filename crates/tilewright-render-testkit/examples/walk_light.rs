@@ -58,6 +58,7 @@ fn wall(level: i16, tile: [i64; 2]) -> Wall {
         body: 0,
         sides: if level == STOREYS - 1 { [0; 4] } else { sides },
         floor: if level > 0 { u8::MAX } else { 0 },
+        round: 0,
     }
 }
 

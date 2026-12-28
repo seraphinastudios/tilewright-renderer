@@ -605,6 +605,7 @@ pub(crate) fn byte_field<const N: usize>(
 
 /// A wall field from row-major tiles of 6 bytes: how opaque the body, the
 /// sides towards lower y, higher x, higher y and lower x, and the floor are.
+/// With 7 bytes a tile, the last is how far a round body reaches.
 ///
 /// # Errors
 /// Returns `invalid-world` for an origin or a number of bytes that does not
@@ -615,18 +616,28 @@ pub fn decode_walls(
     height: u32,
     bytes: &[u8],
 ) -> Result<WallField, CodedError> {
-    let (origin, tiles) = byte_field(origin, width, height, bytes)?;
+    let wall = |[body, up, right, down, left, floor]: [u8; 6], round: u8| Wall {
+        body,
+        sides: [up, right, down, left],
+        floor,
+        round,
+    };
+    let count = u128::from(width) * u128::from(height);
+    let (origin, tiles) = if count > 0 && count * 7 == bytes.len() as u128 {
+        let (origin, tiles) = byte_field(origin, width, height, bytes)?;
+        let tiles = tiles.map(|[body, up, right, down, left, floor, round]| {
+            wall([body, up, right, down, left, floor], round)
+        });
+        (origin, tiles.collect())
+    } else {
+        let (origin, tiles) = byte_field(origin, width, height, bytes)?;
+        (origin, tiles.map(|tile| wall(tile, 0)).collect())
+    };
     Ok(WallField {
         origin,
         width,
         height,
-        tiles: tiles
-            .map(|[body, up, right, down, left, floor]| Wall {
-                body,
-                sides: [up, right, down, left],
-                floor,
-            })
-            .collect(),
+        tiles,
     })
 }
 
@@ -837,13 +848,13 @@ mod tests {
     use super::{
         OBJECT_FACE_BYTES, OBJECT_FRAME_BYTES, OBJECT_HEAD_BYTES, OBJECT_PIVOT_BYTES,
         SKY_LIGHT_NUMBERS, decode_cutaway, decode_fog, decode_ground_picture, decode_heights,
-        decode_objects, decode_sky, encode_frame, encode_object,
+        decode_objects, decode_sky, decode_walls, encode_frame, encode_object,
     };
     use crate::textures::WebTextures;
     use tilewright_render_world::{
         Anchor, Animation, AnimationFrame, AnimationMode, CliffArt, ContactShadow, GlowEffect,
         GroundPicture, HiddenLine, MAXIMUM_OBJECT_FACES, ObjectFace, Shadow, TextureRef,
-        Visibility, WallTop, Water, WorldObject,
+        Visibility, Wall, WallTop, Water, WorldObject,
     };
     use tilewright_scene::{ResourceId, SceneLimits, SemanticId, TextureRect};
 
@@ -974,6 +985,26 @@ mod tests {
 
     fn decode(bytes: &[u8], textures: &WebTextures) -> Result<Vec<WorldObject>, String> {
         decode_objects(bytes, textures, SceneLimits::default()).map_err(|error| error.message())
+    }
+
+    #[test]
+    fn walls_may_say_which_bodies_are_round() {
+        let of = |bytes: &[u8]| decode_walls([3.0, -4.0], 2, 1, bytes);
+        let plain = of(&[255, 1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 7]).unwrap();
+        let round = of(&[255, 1, 2, 3, 4, 5, 8, 6, 0, 0, 0, 0, 7, 0]).unwrap();
+        assert_eq!(plain.tiles[0].sides, [1, 2, 3, 4]);
+        assert_eq!(plain.tiles[1].floor, 7);
+        assert!(plain.tiles.iter().all(|wall| wall.round == 0));
+        assert_eq!(
+            round.tiles[0],
+            Wall {
+                round: 8,
+                ..plain.tiles[0]
+            }
+        );
+        assert_eq!(round.tiles[1], plain.tiles[1]);
+        assert!(of(&[0; 13]).is_err());
+        assert!(decode_walls([0.0; 2], 0, 0, &[]).is_ok());
     }
 
     #[test]
