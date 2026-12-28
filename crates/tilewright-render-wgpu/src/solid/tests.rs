@@ -322,6 +322,58 @@ fn the_interface_gets_what_a_solid_world_leaves_of_the_memory() {
     }
 }
 
+#[test]
+fn a_frame_shown_or_read_back_counts_its_solid_world_with_its_interface() {
+    let Ok(mut card) = open_renderer(offscreen_target(SIZE[0], SIZE[1])) else {
+        eprintln!("skipping memory of frames: no supported adapter");
+        return;
+    };
+    // Thirty-two of these are all the memory a scene may take.
+    let (bytes, digest) = texture_envelope(2_048, 1_024, &vec![[255; 4]; 2_048 * 1_024]);
+    let resources = solid_world_provider().unwrap();
+    resources.insert(ResourceId(1_000), 1, bytes).unwrap();
+    let quad = synthetic_scene(SIZE[0], SIZE[1]).unwrap().quads()[0];
+    let signs = |count| {
+        (0..count).map(move |number| Quad {
+            layer: Layer::Interface,
+            semantic_id: SemanticId(900 + number),
+            painter_order: number,
+            resource_id: ResourceId(1_000 + u64::from(number)),
+            resource_revision: 1,
+            resource_digest: digest,
+            ..quad
+        })
+    };
+    let mut draw = |count| {
+        let world = alone(solid_world().unwrap());
+        let scene = world.with_overlay(signs(count), SceneLimits::default());
+        let request = RenderRequest {
+            scene: &scene.unwrap(),
+            resources: resources.clone(),
+        };
+        // It has no picture to show, which it finds out after all is loaded.
+        let shown = card.encode_presented(&request, crate::OUTPUT_FORMAT, |_| {
+            Err::<((), wgpu::TextureView), _>(Error::SurfaceUnavailable)
+        });
+        let results = [shown.err(), card.render(request).err()];
+        if count == 1 {
+            // The card has the others too: one picture under many names.
+            let sign = card.textures.values().next().unwrap().again();
+            let others = signs(32).skip(1);
+            card.textures
+                .extend(others.map(|other| (other.texture(), sign.again())));
+            card.texture_bytes *= 32;
+        }
+        results
+    };
+    assert_eq!(draw(1), [Some(Error::SurfaceUnavailable), None]);
+    assert_eq!(draw(31), [Some(Error::SurfaceUnavailable), None]);
+    assert_eq!(
+        draw(32),
+        [Some(Error::LimitExceeded), Some(Error::LimitExceeded)]
+    );
+}
+
 /// Draws a dot for each point of each thing, whose value is what `corner` gives.
 const CORNERS: &str = "
 struct Dot {
