@@ -556,14 +556,18 @@ fn ties(
             let far = |a: usize, b: usize| {
                 far(original.bones.of_figure[a], original.bones.of_figure[b]).is_some()
             };
-            let bones = |point: usize| matches[start + point].iter().flat_map(Near::bones);
-            let ways = bones(a).flat_map(|a| bones(b).map(move |b| far(a, b)));
+            let places = |point: usize| matches[start + point].iter().flat_map(Near::most);
+            // Of two bones that hold as much of one place, either may be the one that counts.
+            let any_far = |one: &[usize], other: &[usize]| {
+                one.iter().any(|a| other.iter().any(|b| far(*a, *b)))
+            };
+            let ways = places(a).flat_map(|a| places(b).map(move |b| any_far(&a, &b)));
             let ways: BTreeSet<_> = ways.collect();
             if ways.len() < 2 {
                 return ways.contains(&true);
             }
-            // An end is on layers that hang on different bones, or between two bones. Then the
-            // middle of the edge tells whether one layer of the original goes across too.
+            // An end is on layers that hang on different bones. Then the middle of the edge tells
+            // whether one layer of the original goes across too.
             let own = own.get_or_init(|| named(original.figure, &mesh.name));
             let ((one, facing), (other, other_facing)) = (mesh.at_rest(a), mesh.at_rest(b));
             let half = |one: Point, other: Point| {

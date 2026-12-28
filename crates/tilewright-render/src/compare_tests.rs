@@ -940,6 +940,31 @@ fn a_figure_may_have_longer_edges() {
 }
 
 #[test]
+fn a_figure_with_longer_edges_may_have_points_half_way_between_two_bones() {
+    // A row of the figure is in the middle between two rows of the original. Both bones there are
+    // far from that of the next row, or only one of them, and the figure is on that one.
+    let half_way: [([usize; 7], [usize; 5]); 2] = [
+        (
+            [0, 0, WRIST, WRIST, WRIST, WRIST, WRIST],
+            [0, 0, WRIST, WRIST, WRIST],
+        ),
+        (
+            [2, 2, 4, WRIST, WRIST, WRIST, WRIST],
+            [2, 2, WRIST, WRIST, WRIST],
+        ),
+    ];
+    for (original, figure) in half_way {
+        let (original, figure) = (
+            rows_on(6, |row| original[row]),
+            rows_on(4, |row| figure[row]),
+        );
+        let faults = faults(&figure, Some(&original), &[]);
+        let ties = faults.iter().find(|line| line.contains("check=ties"));
+        assert!(ties.is_none(), "{ties:?}");
+    }
+}
+
+#[test]
 fn the_middle_of_an_edge_belongs_to_the_mesh_of_its_name_first() {
     let half = || rows_on(6, |row| if row < 3 { 0 } else { WRIST });
     let figure = |others: &[(Made, &str)]| {

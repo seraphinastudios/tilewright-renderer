@@ -128,12 +128,12 @@ impl Near {
         most.map(|(bone, _)| *bone)
     }
 
-    /// The bones that hold most of each place. If two hold as much, both of them.
-    pub fn bones(&self) -> impl Iterator<Item = usize> {
-        self.held().flat_map(|held| {
+    /// For each place the bones that hold most of it. If two hold as much, both of them.
+    pub fn most(&self) -> impl Iterator<Item = Vec<usize>> {
+        self.held().map(|held| {
             let most = held.iter().map(|(_, share)| *share).fold(0.0, f64::max);
-            let most = held.iter().filter(move |(_, share)| *share > most - ALIKE);
-            most.map(|(bone, _)| *bone)
+            let most = held.iter().filter(|(_, share)| *share > most - ALIKE);
+            most.map(|(bone, _)| *bone).collect()
         })
     }
 }
