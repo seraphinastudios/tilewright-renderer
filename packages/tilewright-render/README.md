@@ -27,6 +27,25 @@ npm install ./seraphinastudios-tilewright-render-X.Y.Z.tgz
 See [the browser package documentation](https://github.com/seraphinastudios/tilewright-renderer/blob/main/docs/WEB.md)
 for the API, bundles, limits and verification.
 
+## Snow, ash and sand
+
+A yard in snow. The camera stands on whole pixels, so that the pattern does not tremble:
+
+```ts
+world.setCoverKinds({ yard: { joints: 'dark' } });
+world.put({ id: 1, tile: [0, 0], anchor: 'ground', texture: paving, cover: 'yard' });
+world.setCoverLand(0, { origin: [0, 0], width: 24, height: 18, open });
+world.setCover([{ least: 31, most: 204 }]);
+world.setCamera(world.onWholePixels({ center: player }));
+```
+
+Ash on sand, which keeps only half of it:
+
+```ts
+world.setCoverKinds({ dune: { holds: 128 } });
+world.setCoverLook({ rim: '#5b5654', body: '#6c6765', deep: '#7b7674', pressed: '#494443' });
+```
+
 ## Licence
 
 MIT; see `LICENSE`. The WebAssembly bundles link third-party Rust crates and

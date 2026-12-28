@@ -12,7 +12,7 @@
 use std::{sync::Arc, time::Instant};
 use tilewright_render_testkit::world_texture;
 use tilewright_render_world::{
-    Anchor, Camera, HeightField, Level, Lighting, ObjectFace, Projection, RetainedWorld,
+    Anchor, Camera, HeightField, Level, Lighting, ObjectFace, Projection, RetainedWorld, WallTop,
     WorldObject, WorldUpdate, compile,
 };
 use tilewright_scene::{Sampling, SceneBundle, SceneLimits, SemanticId};
@@ -30,7 +30,7 @@ const STONE: u64 = 106;
 
 fn wall([east, south]: [bool; 2]) -> Vec<ObjectFace> {
     let height = 48.0;
-    let face = |corners, wall_top| ObjectFace {
+    let face = |corners, wall_top: bool| ObjectFace {
         texture: world_texture(STONE),
         rect: None,
         corners,
@@ -39,7 +39,7 @@ fn wall([east, south]: [bool; 2]) -> Vec<ObjectFace> {
         shade: [1.0; 4],
         alpha: 1.0,
         light_tile: [0, 0],
-        wall_top,
+        wall_top: wall_top.then_some(WallTop::South),
     };
     let sides = [
         (

@@ -156,6 +156,7 @@ struct Made {
     slope_light: SlopeLight,
     smooth_edges: bool,
     light: Option<(f32, bool)>,
+    covers: bool,
 }
 
 impl Made {
@@ -170,6 +171,7 @@ impl Made {
             slope_light: view.slope_light,
             smooth_edges: view.smooth_edges,
             light: view.lighting.map(light),
+            covers: view.cover.is_some(),
         }
     }
 }

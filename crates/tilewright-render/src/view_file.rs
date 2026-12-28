@@ -1033,6 +1033,7 @@ pub(crate) fn load_within(
             })
             .transpose()?;
         objects.push(WorldObject {
+            cover: None,
             semantic_id: SemanticId(bounded(field(object, "id", &context)?, &context)?),
             tile: integers::<2>(field(object, "tile", &context)?, &context)?,
             footprint: [
@@ -1108,6 +1109,8 @@ pub(crate) fn load_within(
             bloom: None,
             grade: None,
             round_fog: None,
+            cover: None,
+            land: std::collections::BTreeMap::new(),
             smooth_edges: false,
             lights: std::collections::BTreeMap::new(),
             walls: std::collections::BTreeMap::new(),

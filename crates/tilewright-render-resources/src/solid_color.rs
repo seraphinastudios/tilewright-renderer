@@ -139,6 +139,7 @@ mod tests {
             both_sides: false,
             keeps_facing: false,
             cut_out: false,
+            clothes: false,
             repeat: 1,
         };
         let dyes = [Some([1, 2, 3]), Some([40, 200, 90]), None, None];

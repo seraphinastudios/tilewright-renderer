@@ -15,6 +15,7 @@ mod effects_placed;
 mod effects_way;
 mod faces;
 mod kept;
+mod land;
 mod large;
 mod levels;
 mod light;
@@ -39,7 +40,7 @@ pub use effects::{
 pub use effects_placed::{EffectArt, EffectStyle, MAXIMUM_WORLD_EFFECTS, PlacedEffect};
 use effects_placed::{Particles, effects_ok};
 pub use effects_way::{EffectMove, EffectWay};
-pub use faces::{MAXIMUM_LIGHT_TILE_DISTANCE, MAXIMUM_OBJECT_FACES, ObjectFace};
+pub use faces::{MAXIMUM_LIGHT_TILE_DISTANCE, MAXIMUM_OBJECT_FACES, ObjectFace, WallTop};
 use faces::{faces_ok, faces_reach};
 pub use levels::{
     Cutaway, FogField, FogStyle, Level, MAXIMUM_CUTAWAY_TILES, MAXIMUM_LEVELS, Visibility,
@@ -61,6 +62,8 @@ pub use surfaces::MAXIMUM_SURFACES;
 pub use terrain::{CliffArt, SlopeLight};
 
 use kept::{Kept, Name, Wanted};
+pub use land::{Cover, LandField, LandPart, LandTile, TileRect};
+use land::{LandCache, LandLayer, kinds_ok, land_ok};
 use large::{AllStrips, Part};
 use levels::{cut_away, levels_ok, sight_ok};
 use light::{LightCache, TILE_OFFSET, level_name, light_ok, light_quads};
@@ -73,10 +76,10 @@ use storeys::{Charges, Cut, Cuts, Cutter, Floors};
 use surfaces::{SurfaceKey, Terrain};
 use terrain::{FacePiece, MAXIMUM_FACE_PARTS};
 use tilewright_scene::{
-    Bloom, Digest256, EdgeLine, GLOW_SAMPLES_PER_PIXEL, Glow, Grade, Layer, LinePlace,
-    MAXIMUM_BLOOM_RADIUS, MAXIMUM_SCENE_LINES, MAXIMUM_SCENE_TEXTURES, MAXIMUM_SHADE, Quad,
-    QuadCover, QuadLight, QuadWater, ResourceId, Reveal, Sampling, SceneBundle, SceneLimits,
-    SceneTables, SemanticId, TextureRect, Viewport, WATER_REPEAT,
+    Bloom, CoverWay, Digest256, EdgeLine, GLOW_SAMPLES_PER_PIXEL, Glow, Grade, Layer, LinePlace,
+    MAXIMUM_BLOOM_RADIUS, MAXIMUM_COVER_KINDS, MAXIMUM_SCENE_LINES, MAXIMUM_SCENE_TEXTURES,
+    MAXIMUM_SHADE, Quad, QuadCover, QuadLight, QuadWater, ResourceId, Reveal, Sampling,
+    SceneBundle, SceneLimits, SceneTables, SemanticId, TextureRect, Viewport, WATER_REPEAT,
 };
 
 /// Most frames one animation may list.
@@ -657,6 +660,16 @@ pub struct WorldObject {
     pub contact: Option<ContactShadow>,
     /// Moves ripples and glints over the art of ground, in its light.
     pub water: Option<Water>,
+    /// The kind of surface this is for what lies on it, by its place in
+    /// [`Cover::kinds`]; `None`, the default, for one that stays bare. Only for
+    /// ground without water and for objects with [`Self::faces`], if they take
+    /// light. Of those faces, upright ones and those that look down stay bare.
+    ///
+    /// Objects of the level's own ground lie as open as [`LandTile::open`] says,
+    /// and [`Self::overhead`] ones and those of further surfaces as
+    /// [`LandTile::open_above`] does. The top of a wall lies as the less open one
+    /// of the two tiles beside it, so it is bare if one of them is a room.
+    pub cover: Option<u8>,
     /// How strongly standing art shows where other art covers it, from 0, not
     /// at all, to 1. The parts in sight stay as they are. The object's glow
     /// and contact shadow do not show through, and neither do objects that
@@ -845,6 +858,7 @@ impl WorldObject {
             shadow: None,
             contact: None,
             water: None,
+            cover: None,
             show_through: 0.0,
             hidden_line: None,
             hides: true,
@@ -1135,6 +1149,13 @@ pub struct WorldView {
     pub walls: BTreeMap<i16, Arc<WallField>>,
     /// Per level, how much ambient light reaches its tiles.
     pub ambient: BTreeMap<i16, Arc<AmbientField>>,
+    /// What lies on the ground, such as snow; `None`, the default, for nothing.
+    /// It takes the light of its ground. In a view without `lighting` that is
+    /// plain light, and everything looks as it does without cover.
+    pub cover: Option<Cover>,
+    /// Per level, where that can lie. Nothing lies on tiles that the fog calls
+    /// unseen, and those beside them look as if they were not there.
+    pub land: BTreeMap<i16, Arc<LandField>>,
     /// Particle effects, by an identity of their own: at most
     /// [`MAXIMUM_WORLD_EFFECTS`]. They change neither the draw order nor what
     /// is found under a pixel, and too many particles never make a view fail.
@@ -1211,11 +1232,11 @@ pub fn compile(view: &WorldView, limits: SceneLimits) -> Result<SceneBundle, Err
     let order = draw_order(view, &objects, false, limits)?;
     let cut = cut_away(view, &objects)?;
     let mut light = LightCache::default();
+    let mut land = LandCache::default();
     let mut charges = Charges::default();
     let check = Some(&mut charges);
-    emit_scene(
-        view, &objects, &order, &cut, check, None, &mut light, limits,
-    )
+    let caches = (&mut light, &mut land);
+    emit_scene(view, &objects, &order, &cut, check, None, caches, limits)
 }
 
 /// One draw of an object, by its index in the view's object list.
@@ -1351,7 +1372,7 @@ fn emit_scene(
     cut: &[bool],
     check: Option<&mut Charges>,
     mut kept: Option<&mut Kept>,
-    light: &mut LightCache,
+    (light, land): (&mut LightCache, &mut LandCache),
     limits: SceneLimits,
 ) -> Result<SceneBundle, Error> {
     let projector = Projector::new(view, limits);
@@ -1546,7 +1567,9 @@ fn emit_scene(
         kept.in_view = quads.len();
     }
     let mut particles = Particles::new(view, objects, &projector, order, cut, &mut quads);
+    let levels = land::name_layers(view, &mut quads);
     let light = light_quads(view, objects, projector.light_origin, &mut quads, light)?;
+    let cover = land::scene_cover(view, &projector, levels, light.as_deref(), land)?;
     particles.light(&mut quads, light.as_deref());
     let scale_milli = (view.camera.zoom * 1000.0).round().clamp(1.0, 8000.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1562,6 +1585,7 @@ fn emit_scene(
     let tables = SceneTables {
         light,
         lines,
+        cover,
         ..SceneTables::default()
     };
     SceneBundle::from_tables(
@@ -1699,7 +1723,14 @@ fn shown_through(quad: &Quad, strength: f32, line: Option<(LinePlace, f32)>, dra
     Quad {
         color: [1.0; 4],
         grayscale: 0.0,
-        light: quad.light.filter(|_| light > 0.0),
+        light: quad
+            .light
+            .filter(|_| light > 0.0)
+            // Nothing lies on lines.
+            .map(|light| QuadLight {
+                cover: QuadCover::NONE,
+                ..light
+            }),
         line: Some(place),
         ..copy
     }
@@ -1938,6 +1969,12 @@ fn object_ok(object: &WorldObject, projection: Projection, limits: SceneLimits) 
                 && water.flow.iter().all(|flow| flow.abs() <= 16.0)
                 && unit(&[water.ripple, water.glint])
         })
+        && object.cover.is_none_or(|kind| {
+            usize::from(kind) < MAXIMUM_COVER_KINDS
+                && (object.anchor == Anchor::Ground || !object.faces.is_empty())
+                && !object.emissive
+                && object.water.is_none()
+        })
         && unit(&[object.show_through])
         && faces_ok(object, limits)
         && (object.show_through == 0.0 || object.anchor == Anchor::Standing)
@@ -1967,6 +2004,7 @@ fn validate(
     levels_ok(view)?;
     sight_ok(view)?;
     light_ok(view)?;
+    land_ok(view)?;
     pictures_ok(view, objects, limits)?;
     // Sorted by level and surface.
     let mut holes = Vec::with_capacity(1 + view.levels.len() + view.surfaces.len());
@@ -1975,6 +2013,7 @@ fn validate(
         holes.push((key, field));
     }
     let valid = camera_ok(view)
+        && kinds_ok(view, objects)
         && objects.iter().all(|object| {
             (known || object_ok(object, view.camera.projection, limits))
                 // No tile ground covers may be one its surface marks as having
@@ -2022,6 +2061,8 @@ struct Projector {
     top_level: i16,
     /// The view's light, for [`Self::light`].
     lighting: Option<Lighting>,
+    /// Whether anything can lie on ground.
+    covers: bool,
     /// The tile lit quads count from, near the camera so they stay precise.
     light_origin: [i64; 2],
     /// All of the view's levels, ascending.
@@ -2085,6 +2126,7 @@ impl Projector {
             maximum_span: f64::from(limits.maximum_dimension) - SPAN_MARGIN_PX,
             top_level: view.levels.keys().copied().fold(0, i16::max),
             lighting: view.lighting,
+            covers: view.cover.is_some(),
             light_origin: view.camera.center.map(|value| value.floor() as i64),
             levels: {
                 let mut levels: Vec<i16> = view.levels.keys().copied().chain([0]).collect();
@@ -2920,11 +2962,6 @@ impl Projector {
     }
 
     /// As [`Self::light`], for any tiles.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
     fn light_at(
         &self,
         tile: [i64; 2],
@@ -2933,14 +2970,31 @@ impl Projector {
         emissive: bool,
         at: [[f64; 3]; 4],
     ) -> Option<QuadLight> {
-        let lighting = self.lighting.filter(|_| !emissive)?;
+        let lit = self.lighting.is_some() && !emissive;
+        lit.then(|| self.light_of(tile, footprint, level, at))
+    }
+
+    /// As [`Self::light_at`], also in a view without light.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    fn light_of(
+        &self,
+        tile: [i64; 2],
+        footprint: [u16; 2],
+        level: i16,
+        at: [[f64; 3]; 4],
+    ) -> QuadLight {
         let first = [0, 1].map(|axis| tile[axis] - self.light_origin[axis]);
         let edge = |axis: usize, across: i64| {
             (first[axis] + across + TILE_OFFSET).clamp(0, i64::from(u16::MAX)) as u16
         };
         let [across, down] = footprint.map(i64::from);
-        let full = f64::from(lighting.fade_height).max(1.0);
-        Some(QuadLight {
+        let full = self.lighting.map_or(1.0, |lighting| lighting.fade_height);
+        let full = f64::from(full).max(1.0);
+        QuadLight {
             level: level_name(self.levels.binary_search(&level).unwrap_or(0)),
             tiles: [edge(0, 0), edge(1, 0), edge(0, across), edge(1, down)],
             at: at.map(|[x, y, height]| {
@@ -2948,7 +3002,60 @@ impl Projector {
                     .map(|value| value.clamp(-65_536.0, 65_536.0) as f32)
             }),
             cover: QuadCover::NONE,
+        }
+    }
+
+    /// What can lie on an object's ground.
+    fn ground_cover(&self, object: &WorldObject) -> QuadCover {
+        let way = match self.projection {
+            Projection::Isometric { .. } => CoverWay::Flat,
+            Projection::TopDown { .. } => CoverWay::Round,
+        };
+        self.cover(object, None, way, [false; 2])
+    }
+
+    /// The light of a quad of ground whose corners lie at these points of its tiles,
+    /// with what can lie there. That needs light, also in a view without any.
+    fn ground_light(
+        &self,
+        object: &WorldObject,
+        cover: QuadCover,
+        at: [[f64; 2]; 4],
+    ) -> Option<QuadLight> {
+        let lit = cover.kind().is_some() || self.lighting.is_some() && !object.emissive;
+        lit.then(|| QuadLight {
+            cover,
+            ..self.light_of(
+                object.tile,
+                object.footprint,
+                object.level,
+                at.map(|[x, y]| [x, y, 0.0]),
+            )
         })
+    }
+
+    /// What can lie on a quad of an object, if it is of a kind: on the top of a
+    /// wall, on a side of it, and on the tile before that whose light it shows if
+    /// `back` says so. Its layer is a
+    /// [`LandLayer`] until [`land::name_layers`] knows where each level's begin.
+    fn cover(
+        &self,
+        object: &WorldObject,
+        top: Option<WallTop>,
+        way: CoverWay,
+        back: [bool; 2],
+    ) -> QuadCover {
+        let layer = match top {
+            _ if object.overhead || object.surface > 0 => LandLayer::Above,
+            None => LandLayer::Ground,
+            Some(WallTop::South) => LandLayer::SouthTop,
+            Some(WallTop::East) => LandLayer::EastTop,
+        };
+        object
+            .cover
+            .filter(|_| self.covers)
+            .and_then(|kind| QuadCover::new(kind, layer as u8, way))
+            .map_or(QuadCover::NONE, |cover| cover.behind(back))
     }
 
     /// The `water` of an object's quad whose corners lie `at` these points,
@@ -3171,6 +3278,15 @@ impl Projector {
             } else {
                 part_base
             };
+            let cover = self.ground_cover(object);
+            // What lies needs light, which then has the fog, also in a view
+            // without any. All else there keeps its own.
+            let covered = cover.kind().is_some();
+            let base = if covered {
+                self.base_quad(object, frame, painter_order, repeat, sight.clear())
+            } else {
+                base
+            };
             let base = Quad {
                 part: part_base,
                 ..base
@@ -3277,14 +3393,12 @@ impl Projector {
                     // it does without is not worked out.
                     let laid = |uvs: [[f64; 2]; 4]| {
                         let images = uvs.map(|[u, v]| [u * art_w, v * art_h]);
-                        let lit = |image| {
-                            let [x, y] = inside(image);
-                            [x, y, 0.0]
+                        // What lies ends with its tile as sharply as water.
+                        let at = |image| {
+                            if covered { lands(image) } else { inside(image) }
                         };
                         Quad {
-                            light: self
-                                .lighting
-                                .and_then(|_| self.light(object, images.map(lit))),
+                            light: self.ground_light(object, cover, images.map(at)),
                             water: object
                                 .water
                                 .map(|water| self.water(object, water, images.map(lands))),
@@ -3406,7 +3520,7 @@ impl Projector {
                         Quad {
                             uvs,
                             shade: shades.unwrap_or([1.0; 4]),
-                            light: self.light(object, at.map(|[x, y]| [x, y, 0.0])),
+                            light: self.ground_light(object, cover, at),
                             water: object.water.map(|water| self.water(object, water, at)),
                             ..base
                         },
@@ -3921,6 +4035,15 @@ impl Sight {
         }
     }
 
+    /// The same without its fog, for what takes that with its light.
+    fn clear(self) -> Self {
+        Self {
+            cut: self.cut,
+            opacity: self.opacity,
+            ..Self::plain()
+        }
+    }
+
     fn of(view: &WorldView, object: &WorldObject, cut: bool) -> Self {
         let mut sight = Self {
             cut,
@@ -4145,6 +4268,8 @@ mod effects_way_tests;
 mod face_tests;
 #[cfg(test)]
 mod kept_tests;
+#[cfg(test)]
+mod land_tests;
 #[cfg(test)]
 mod large_tests;
 #[cfg(test)]

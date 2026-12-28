@@ -3,6 +3,9 @@
 
 #![forbid(unsafe_code)]
 
+mod dressed;
+#[cfg(test)]
+mod dressed_tests;
 mod glb;
 mod model;
 #[cfg(test)]
@@ -27,7 +30,7 @@ use tilewright_render_testkit::{
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SceneLimits;
 
-const USAGE: &str = "usage: tilewright-render {--version|probe|corpus|window|offscreen OUTPUT.rgba|world VIEW.json OUTPUT.png [--reference]|model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]}";
+const USAGE: &str = "usage: tilewright-render {--version|probe|corpus|window|offscreen OUTPUT.rgba|world VIEW.json OUTPUT.png [--reference]|model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]|check FILE.twmodel...}";
 
 #[cfg(unix)]
 use std::fs::File;
@@ -98,6 +101,13 @@ fn run() -> Result<(), String> {
                 _ => return Err(USAGE.to_owned()),
             };
             make_model(&recipe, &input, body.as_deref(), Path::new(&output))
+        }
+        Some("check") => {
+            let paths: Vec<String> = arguments.collect();
+            if paths.is_empty() {
+                return Err(USAGE.to_owned());
+            }
+            dressed::check_files(&paths)
         }
         _ => Err(USAGE.to_owned()),
     }

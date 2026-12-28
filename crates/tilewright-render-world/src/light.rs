@@ -23,7 +23,7 @@ use std::{
 };
 use tilewright_scene::{
     LIGHT_SQUARE, LIGHT_STEPS, LightField, LightSquare, MAXIMUM_LIGHT_LEVELS,
-    MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad, QuadLight,
+    MAXIMUM_LIGHT_SAMPLES, MAXIMUM_LIGHT_SIDE, Quad, QuadCover, QuadLight,
 };
 
 /// Most lights a view may have.
@@ -210,6 +210,27 @@ impl AmbientField {
     }
 }
 
+/// The light of a view. What lies on ground needs some, so one with cover and
+/// without light takes light that changes nothing but for its fog.
+fn lighting(view: &WorldView) -> Option<Lighting> {
+    view.lighting.or_else(|| {
+        view.cover.is_some().then(|| Lighting {
+            // Fog then ends at a tile's edge, as it does without light.
+            steps: 2,
+            ..Lighting::default()
+        })
+    })
+}
+
+/// Something of a view that only counts with light that was asked for.
+fn asked<T: Clone + Default>(view: &WorldView, what: &T) -> T {
+    if view.lighting.is_some() {
+        what.clone()
+    } else {
+        T::default()
+    }
+}
+
 /// Checks a view's light, which changes neither its order nor its budgets.
 pub(crate) fn light_ok(view: &WorldView) -> Result<(), Error> {
     let limit = Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
@@ -308,7 +329,7 @@ impl Reach {
 }
 
 /// Every level with its elevation in art pixels, from the lowest up.
-fn storeys(view: &WorldView) -> Vec<(i16, f64)> {
+pub(crate) fn storeys(view: &WorldView) -> Vec<(i16, f64)> {
     let unit = f64::from(view.stretch.pixels_per_unit);
     let level = |(number, level): (&i16, &Arc<Level>)| (*number, f64::from(level.elevation) * unit);
     let below = view.levels.range(..0).map(level);
@@ -446,7 +467,7 @@ pub(crate) fn edge_samples(steps: usize) -> impl Iterator<Item = (usize, [usize;
 /// The four sides of a tile, as [`Wall::sides`] orders them.
 const SIDES: [[i64; 2]; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
-fn solid(wall: Wall) -> bool {
+pub(crate) fn solid(wall: Wall) -> bool {
     wall.body == u8::MAX
 }
 
@@ -2089,6 +2110,8 @@ impl Extent {
             }
             for axis in 0..2 {
                 let [start, end] = [axis, axis + 2].map(|at| i64::from(light.tiles[at]));
+                // With the tile it lies on, whose land counts.
+                let start = start - i64::from(light.cover.back()[axis]);
                 extent.first[axis] = extent.first[axis].min(start - TILE_OFFSET);
                 extent.end[axis] = extent.end[axis].max(end - TILE_OFFSET);
             }
@@ -2111,11 +2134,11 @@ pub(crate) fn light_quads(
     quads: &mut [Quad],
     cache: &mut LightCache,
 ) -> Result<Option<Arc<LightField>>, Error> {
-    let Some(mut lighting) = view.lighting else {
+    let Some(mut lighting) = lighting(view) else {
         *cache = LightCache::default();
         return Ok(None);
     };
-    if view.sky.is_some() && too_many_shadows(objects) {
+    if asked(view, &view.sky).is_some() && too_many_shadows(objects) {
         return Err(Error::Scene(tilewright_scene::Error::LimitExceeded));
     }
     let storeys = storeys(view);
@@ -2185,6 +2208,19 @@ pub(crate) fn light_quads(
             let place = |tile: u16| i64::from(tile) - TILE_OFFSET + shift;
             let first_tile = place(light.tiles[axis]);
             let start = first_tile.clamp(0, span[axis] - 1);
+            let mut shown = [first_tile, place(light.tiles[axis + 2])];
+            if shown[1] - shown[0] > 1 {
+                // Ground from above, which may be a piece of what has these tiles.
+                // Past the light, what lies on it is as at the edge, as its light is.
+                shown = [0, 2].map(|at| f64::from(light.at[at][axis]).round() as i64 + shift);
+            }
+            if shown[0] >= span[axis]
+                || shown[1] <= 0
+                || start < i64::from(light.cover.back()[axis])
+            {
+                // Its own tile has no light here, and so no land.
+                light.cover = QuadCover::NONE;
+            }
             light.tiles[axis] = start as u16;
             light.tiles[axis + 2] =
                 place(light.tiles[axis + 2]).clamp(start + 1, span[axis]) as u16;
@@ -2235,10 +2271,10 @@ pub(crate) fn light_quads(
         topped: topped.into_iter().map(share).collect(),
         tops: Arc::new(tops),
         storeys,
-        lights: view.lights.clone(),
-        brightness: flicker(view),
-        walls: view.walls.clone(),
-        ambient: view.ambient.clone(),
+        lights: asked(view, &view.lights),
+        brightness: asked(view, &flicker(view)),
+        walls: asked(view, &view.walls),
+        ambient: asked(view, &view.ambient),
         fog: view.fog.clone(),
         fog_style: view.fog_style,
         sky: None,
@@ -2263,7 +2299,7 @@ fn lit(
         }
     }
     let sky_changes = sky(view, objects, &inputs, &mut cache.sky);
-    inputs.sky = view.sky.map(|_| cache.sky.revision());
+    inputs.sky = asked(view, &view.sky).map(|_| cache.sky.revision());
     // Only a field that is all done says what the next one can take from it.
     let last = match cache.last.take() {
         Some((last, field)) if last == inputs => {
@@ -2291,7 +2327,7 @@ fn sky(
     inputs: &Inputs,
     cache: &mut SkyCache,
 ) -> SkyChanges {
-    let Some(sky) = view.sky else {
+    let Some(sky) = asked(view, &view.sky) else {
         *cache = SkyCache::default();
         return SkyChanges::default();
     };

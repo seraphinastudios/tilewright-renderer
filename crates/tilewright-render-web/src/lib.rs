@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cover;
 pub mod effects;
 pub mod errors;
 pub mod figures;

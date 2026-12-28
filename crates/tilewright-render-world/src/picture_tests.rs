@@ -5,13 +5,26 @@
 //! like is compared pixel by pixel in the testkit.
 
 use crate::{
-    Anchor, CliffArt, Error, FACE_PARTS, GroundPicture, GroundPictureError, HeightField, Level,
-    Lighting, Projection, Projector, RetainedWorld, SlopeLight, TextureRef, UpdateError, Water,
-    WorldObject, WorldUpdate, WorldView, compile,
+    Anchor, CliffArt, Cover, Error, FACE_PARTS, GroundPicture, GroundPictureError, HeightField,
+    LandField, LandTile, Level, Lighting, Projection, Projector, RetainedWorld, SlopeLight,
+    TextureRef, TileRect, UpdateError, Water, WorldObject, WorldUpdate, WorldView, compile,
     tests::{field, ground, iso_view, quads_of, texture},
 };
 use std::{collections::BTreeMap, sync::Arc};
-use tilewright_scene::{Quad, SceneLimits, SemanticId, TextureRect};
+use tilewright_scene::{
+    COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLook, CoverWay, MAXIMUM_SHADE, Quad,
+    QuadCover, SceneLimits, SemanticId, TextureRect,
+};
+
+const KIND: CoverKind = CoverKind {
+    holds: 255,
+    joints: CoverJoints::None,
+    patch_share: 100,
+    joint_share: 0,
+    grain_share: 78,
+    soft: 0,
+    trodden: 0,
+};
 
 /// A picture over 8 × 8 tiles in double detail.
 fn grass() -> GroundPicture {
@@ -242,6 +255,119 @@ fn a_tint_and_a_shade_multiply() {
     view.objects[0].alpha = 0.5;
     let quad = quads_of(&view, 1)[0];
     assert_eq!((quad.color, quad.shade), ([0.5, 0.25, 0.5, 0.5], [2.0; 4]));
+}
+
+/// Every part of a tile takes the kind, the layer and the place on its tile, and is
+/// otherwise what it is where nothing can lie.
+#[test]
+#[allow(clippy::float_cmp, clippy::too_many_lines)]
+fn something_lies_on_each_part_of_a_picture() {
+    let small = GroundPicture::new(texture(7, 96, 48), [48, 24]);
+    let tint = [1.5, 0.5, 1.0];
+    let mut parts = [0; 2];
+    for projection in [
+        iso_view(Vec::new(), HeightField::empty()).camera.projection,
+        Projection::TopDown { tile_size: 24 },
+    ] {
+        for (picture, lit, heights) in [
+            (small, true, HeightField::empty()),
+            (GroundPicture { tint, ..small }, true, hill([0, 0])),
+            (
+                GroundPicture {
+                    mirrored: true,
+                    tint,
+                    ..small
+                },
+                false,
+                hill([0, 0]),
+            ),
+        ] {
+            let tiles: Vec<_> = (0..9).map(|at| [at % 3, at / 3]).collect();
+            let mut view = world(picture, &tiles, heights);
+            view.camera.projection = projection;
+            view.camera.center = [1.5, 1.5];
+            view.lighting = lit.then(Lighting::default);
+            view.slope_light.strength = 1.0;
+            view.objects[4].overhead = true;
+            if matches!(projection, Projection::TopDown { .. }) {
+                view.objects.truncate(1);
+                view.objects[0].footprint = [3, 3];
+            }
+            view.cover = Some(Cover {
+                amounts: [CoverAmount::default(); COVER_AREAS],
+                kinds: vec![KIND; 3],
+                look: CoverLook::default(),
+            });
+            let area = TileRect {
+                origin: [0; 2],
+                width: 3,
+                height: 3,
+            };
+            let land = LandField::new(area, &[Some(LandTile::default()); 9]).unwrap();
+            view.land.insert(0, Arc::new(land));
+            let bare = quads_of(&view, 1);
+            for object in &mut view.objects {
+                object.cover = Some(2);
+            }
+            let covered = quads_of(&view, 1);
+            assert_eq!(covered.len(), bare.len());
+            for (quad, bare) in covered.iter().zip(&bare) {
+                let light = quad.light.unwrap();
+                let object = view
+                    .objects
+                    .iter()
+                    .find(|o| o.semantic_id == quad.semantic_id);
+                let object = object.unwrap();
+                let way = match projection {
+                    Projection::Isometric { .. } => CoverWay::Flat,
+                    Projection::TopDown { .. } => CoverWay::Round,
+                };
+                let layer = u8::from(object.overhead);
+                assert_eq!(Some(light.cover), QuadCover::new(2, layer, way));
+                // Its place is that of its corners, seen from the camera.
+                let tiles = [light.tiles[0], light.tiles[1]].map(f32::from);
+                let place = light.at.map(|at| [at[0] - tiles[0], at[1] - tiles[1]]);
+                let reach = object.footprint.map(f32::from);
+                for (at, uv) in place.iter().zip(quad.uvs) {
+                    // From above, up to 1/16 of a pixel further.
+                    let over = 1.0 / 256.0;
+                    assert!((0..2).all(|axis| (-over..=reach[axis] + over).contains(&at[axis])));
+                    if projection == (Projection::TopDown { tile_size: 24 }) {
+                        let across = if picture.mirrored { 1.0 - uv[0] } else { uv[0] };
+                        let [x, y] = [at[0] / 2.0, at[1] / 2.0].map(f32::fract);
+                        assert!(near(x, across.fract()) || near((x - across).abs(), 1.0));
+                        assert!(near(y, uv[1].fract()) || near((y - uv[1]).abs(), 1.0));
+                    }
+                }
+                if let Some(bare) = bare.light {
+                    assert_eq!((bare.at, bare.tiles), (light.at, light.tiles));
+                }
+                // The tint is in the colour alone, and the art looks the same, but for
+                // what the shade has no room for.
+                let tint = picture.tint;
+                assert_eq!(quad.color, [tint[0], tint[1], tint[2], 1.0]);
+                for (own, bare_shade) in quad.shade.iter().zip(bare.shade) {
+                    if bare_shade == MAXIMUM_SHADE {
+                        continue;
+                    }
+                    for channel in 0..3 {
+                        let [own, bare] =
+                            [own * quad.color[channel], bare_shade * bare.color[channel]];
+                        assert!((own - bare).abs() < 1.0e-5, "{quad:?} {bare:?}");
+                    }
+                }
+                let same = Quad {
+                    light: bare.light,
+                    color: bare.color,
+                    shade: bare.shade,
+                    ..*quad
+                };
+                assert_eq!(same, *bare);
+                parts[usize::from(way == CoverWay::Round)] += 1;
+            }
+        }
+    }
+    assert!(parts[0] > 40 && parts[1] > 10, "{parts:?}");
 }
 
 #[test]
