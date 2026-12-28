@@ -40,7 +40,7 @@ const ISOMETRIC: Projection = Projection::Isometric {
     tile_width: 32,
     tile_height: 16,
 };
-const KIND: CoverKind = CoverKind {
+pub(crate) const KIND: CoverKind = CoverKind {
     holds: 255,
     joints: CoverJoints::None,
     patch_share: 100,
