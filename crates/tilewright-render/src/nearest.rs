@@ -7,7 +7,7 @@ use crate::{
     dressed::{Point, cross, dot, less, scaled},
     figure::{Mesh, Pose, apply},
 };
-use std::cell::Cell;
+use std::{cell::Cell, collections::BTreeSet};
 
 /// Farther than this from the original a point cannot be compared, in metres.
 const REACH: f64 = 0.02;
@@ -18,9 +18,9 @@ const FACING: f64 = 0.01;
 const INNER: f64 = 0.002;
 /// Places that are so near to each other are as good as one.
 const TOUCHING: f64 = 0.000_5;
-const MOST_PLACES: usize = 4;
-/// Most triangles that all searches together look at.
-const MOST_LOOKS: u32 = 1 << 30;
+const MOST_PLACES: usize = 16;
+/// Most triangles that all searches together look at. A test would take long to get there.
+const MOST_LOOKS: u32 = if cfg!(test) { 1 << 21 } else { 1 << 30 };
 /// Most triangles in one box of the search.
 const TOGETHER: usize = 4;
 
@@ -139,10 +139,27 @@ fn tie(face: &Face, shares: Point, point: Point) -> Tie {
     Tie::Bones(all)
 }
 
-fn alike(a: &Tie, b: &Tie) -> bool {
-    let (a, b) = match (a, b) {
+fn corners_that_count(tie: &Tie) -> BTreeSet<usize> {
+    let Tie::Shape {
+        corners, shares, ..
+    } = tie
+    else {
+        return BTreeSet::new();
+    };
+    let counted = corners
+        .iter()
+        .zip(shares)
+        .filter(|(_, share)| **share > 1e-6);
+    counted.map(|(corner, _)| *corner).collect()
+}
+
+fn alike(one: &Tie, other: &Tie) -> bool {
+    let (a, b) = match (one, other) {
         (Tie::Bones(a), Tie::Bones(b)) => (a, b),
-        (Tie::Shape { mesh: a, .. }, Tie::Shape { mesh: b, .. }) => return a == b,
+        // Both sides of a slit are at one place at rest, but on different corners.
+        (Tie::Shape { mesh: a, .. }, Tie::Shape { mesh: b, .. }) => {
+            return a == b && corners_that_count(one) == corners_that_count(other);
+        }
         _ => return false,
     };
     let much = |all: &[(usize, f64)], bone: usize| {

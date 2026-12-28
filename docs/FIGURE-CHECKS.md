@@ -59,11 +59,15 @@ How each works:
   skin that is cut out below clothes, are reported as `not_measured`: nothing is tested
   against them. The head and what hangs on the last joint of a limb are not measured either.
 - **The limits of `inside`** are the same for every size, and nothing is deeper in a limb than
-  the limb is thick. So a limb thinner than 5 cm, as children have, is only tested against
-  the original.
+  from its skin to its bone. Where that is less than 5 cm, as on a forearm, something in it is
+  only found with an original.
+- **Short legs** may bring a knee or a shin to the hips in a run or a fall. That is found like
+  any other limb in the trunk. If it is meant to be so, it belongs on the list.
 - **A mesh without bones** may have a shape for each moment (morph targets with stepped
   weights), such as cloth that another program has moved. It is compared too, also with such
-  a mesh of the original. It has to stand where the bones rest.
+  a mesh of the original. It has to stand where the bones rest. No bone holds its points. Those
+  that belong to a place on bones are tested as if these held them, the others only for `like`
+  and `ground`.
 
 Compare clothes with their own original. Cloth is not tied like the skin below it: good
 trousers can be 12 cm from where the skin of the lap would take them.
@@ -137,7 +141,10 @@ the figure passes until then and nothing new hides behind it:
 - A fault that is not there any more is reported, so that the list gets shorter. One that is
   deeper than the list says is still there.
 
-The numbers differ from body to body, so each has a list of its own. At most 64 faults.
+The numbers differ from body to body, so each has a list of its own. At most 64 faults. A
+finished file has its poses at slightly other moments than its original, and so slightly other
+numbers. In a list for both, take the larger one. With an entry for each movement a small fault
+cannot grow behind a large one.
 
 ## What it prints
 

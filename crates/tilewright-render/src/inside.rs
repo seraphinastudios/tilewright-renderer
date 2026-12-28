@@ -323,6 +323,59 @@ mod tests {
         assert!(close(&column[10..], &[2.8, 3.0, 3.0, 3.0]));
     }
 
+    /// Five points in the middle of the hips: of the thigh they are a lap, of the shin a fault.
+    #[test]
+    fn only_the_first_bone_of_a_limb_may_be_where_the_limb_hangs() {
+        let rig = serde_json::json!({
+            "format": "tilewright.rig/1",
+            "bones": [
+                {"name": "hips"}, {"name": "back", "parent": "hips"},
+                {"name": "leg", "parent": "hips"}, {"name": "knee", "parent": "leg"},
+                {"name": "ankle", "parent": "knee"},
+            ],
+            "trunk": ["hips", "back"],
+            "limbs": {"leg": ["leg", "knee", "ankle"]},
+        });
+        let rig = Rig::read(rig.to_string().as_bytes()).expect("a rig");
+        let joints: [Point; 5] = [
+            [0.0, 1.0, 0.0],
+            [0.0, 1.3, 0.0],
+            [0.1, 0.95, 0.0],
+            [0.1, 0.5, 0.0],
+            [0.1, 0.1, 0.0],
+        ];
+        let joints: Vec<_> = joints.into_iter().enumerate().map(Some).collect();
+        let mut points = Vec::new();
+        for (bone, up) in [(2, 0.6), (3, 0.3)] {
+            let point = |at| ([0.1, up + float(at) / 100.0, 0.0], Some(bone));
+            points.extend((0..5).map(point));
+        }
+        for row in 0..=ALONG {
+            for column in 0..AROUND {
+                let (sin, cos) = (float(column) / float(AROUND) * TAU).sin_cos();
+                let up = 1.0 + 0.3 * float(row) / float(ALONG);
+                points.push(([0.15 * cos, up, 0.15 * sin], Some(0)));
+            }
+        }
+        let insides = Insides::new(&rig, &joints, &points);
+        let still = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let deepest = |raised: std::ops::Range<usize>| {
+            let mut places: Vec<_> = points.iter().map(|(place, _)| *place).collect();
+            places[raised].fill([0.0, 1.15, 0.0]);
+            let mut deepest = 0.0_f64;
+            insides.look(&[still; 5], &places, |_, depth, _| {
+                deepest = deepest.max(depth);
+            });
+            deepest
+        };
+        assert!(deepest(0..5) <= 0.0);
+        assert!((deepest(5..10) - 0.15).abs() < 0.001);
+    }
+
     #[test]
     fn back_undoes_a_move() {
         let matrix = [
