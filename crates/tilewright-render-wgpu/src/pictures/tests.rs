@@ -813,7 +813,7 @@ fn particles_show_their_own_art() {
     let scene = scene.with_particles(particles, runs, SceneLimits::default());
     let scene = scene.unwrap();
     let first = draw(&mut card, &scene, &resources);
-    assert!(first != same);
+    assert!(first != same, "the same picture");
     outgrow(&mut card);
     only(&mut card.pictures.art.shelves, None);
     let next = draw(&mut card, &scene, &resources);
