@@ -2865,17 +2865,19 @@ test('the page learns who waits for room for sheets, and who leaves does not wai
 });
 
 /** Frames of 16 ms in which each figure asks for its next facing once it has one. */
-async function turning(state, figures, done) {
+async function turning(state, figures, done, libraries = [state.library]) {
   const had = figures.map(() => 0);
   let frames = 0;
   for (; frames < 200 && !done(had); frames += 1) {
     state.clock += 16;
-    state.library.work(99);
+    libraries.forEach((library) => library.work(99));
     figures.forEach((figure, at) => {
       const facing = 1 + (had[at] % 8);
       had[at] += figure.strip('stand', facing)?.facing === facing ? 1 : 0;
     });
     await settle();
+    const { sharedSheetBytes, maximumSheetBytes } = state.library.state();
+    assert.ok(sharedSheetBytes <= maximumSheetBytes);
   }
   return frames * 16;
 }
@@ -2893,16 +2895,49 @@ test('nobody overtakes who has been the next for half a second', async (context)
   const state = await wardrobe(context, options);
   const restless = [0, 1].map((cap) => state.wear(cap));
   await turning(state, restless, ([had]) => had > 20);
-  const people = [...restless, state.wear(2), state.wear(3)];
-  const second = await turning(state, people, (had) => had[2] > 0);
+  const people = [...restless, state.wear(2), state.wear(3), state.wear(4)];
+  const waited = [];
+  const from = state.clock;
+  await turning(state, people, (had) => {
+    had.forEach((pictures, at) => {
+      waited[at] ??= pictures > 0 ? state.clock - from : undefined;
+    });
+    return had.every((pictures) => pictures > 0);
+  });
+  // There is room for the sheets of two people at a time.
+  const [, , second, third, fourth] = waited;
   assert.ok(second >= 500 && second < 700, `${second} ms`);
+  assert.equal(third, second);
   // The next one's half second begins when it is the next.
-  const third = await turning(state, people, (had) => had[3] > 0);
-  assert.ok(third < 700, `${third} ms`);
+  assert.ok(fourth - third >= 500 && fourth - third < 700, `${fourth - third} ms`);
   // Who has been the next before gives the others as long again.
   state.news();
   await turning(state, people, () => false);
   assert.ok(state.news().length <= 20);
+});
+
+test('the next one has its half second at once, and the others keep their sheets', async (context) => {
+  // Each library has a body of its own, and all but the first a cap as well.
+  const options = { maximumSheetBytes: 3 * SHEET, maximumBytes: 6 * WORN };
+  const state = await wardrobe(context, options);
+  const libraries = [state.library, state.another(), state.another(), state.another()];
+  const bare = state.library.figure({ body: 'man', parts: [] });
+  const people = [bare, ...libraries.slice(1).map((library) => state.wear(0, library))];
+  let pictures;
+  await turning(state, people, (had) => ([pictures] = had) && false, libraries);
+  assert.ok(pictures > 80, `${pictures} pictures`);
+});
+
+test('who is let in but finds no room for the picture keeps the place', async (context) => {
+  // Each library has a body of its own. Room for a picture of everybody, and no more.
+  const options = { maximumSheetBytes: 4 * SHEET, maximumBytes: 4 * WORN };
+  const state = await wardrobe(context, options);
+  const libraries = [state.library, state.another(), state.another(), state.another()];
+  const restless = libraries.slice(1).map((library) => state.wear(0, library));
+  await turning(state, restless, ([had]) => had > 20, libraries);
+  const people = [...restless, state.wear(0)];
+  const waited = await turning(state, people, (had) => had[3] > 0, libraries);
+  assert.ok(waited < 2_000, `${waited} ms`);
 });
 
 test('a picture whose sheets take more than there may be comes alone', async (context) => {
