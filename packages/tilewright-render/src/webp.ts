@@ -58,7 +58,7 @@ export function isWebp(bytes: Uint8Array): boolean {
 }
 
 /** Finds the picture without loss in a file, and refuses all others. */
-function pictureOf(bytes: Uint8Array): Uint8Array {
+async function pictureOf(bytes: Uint8Array): Promise<Uint8Array> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const end = view.getUint32(4, true) + 8;
   if (end > bytes.length) {
@@ -66,6 +66,9 @@ function pictureOf(bytes: Uint8Array): Uint8Array {
   }
   let at = 12;
   while (at + 8 <= end) {
+    if (due()) {
+      await turn();
+    }
     const name = nameAt(bytes, at);
     const length = view.getUint32(at + 4, true);
     const from = at + 8;
@@ -314,6 +317,9 @@ class Reader {
       groups = await this.picture(blocksIn(width, blockBits), blocksIn(height, blockBits));
       used.clear();
       for (const [block, texel] of groups.entries()) {
+        if (block % 4_096 === 0 && due()) {
+          await turn();
+        }
         const group = (texel >> 8) & 0xffff;
         stored = Math.max(stored, group + 1);
         used.set(group, used.get(group) ?? used.size);
@@ -693,7 +699,7 @@ async function byRows(width: number, height: number, work: (top: number, bottom:
 export async function decodeWebp(
   bytes: Uint8Array,
 ): Promise<{ width: number; height: number; rgba: Uint8Array }> {
-  const reader = new Reader(pictureOf(bytes));
+  const reader = new Reader(await pictureOf(bytes));
   if (reader.bits(8) !== 0x2f) {
     throw refused('is damaged');
   }

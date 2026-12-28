@@ -48,7 +48,8 @@ The output path must not exist; the write is atomic and never overwrites.
   apart by its first bytes, whatever its `path` ends in. One with loss or an
   animation is refused. A WebP has no checksum of its own; its `sha256` in the view
   finds any damage. The decoder can take hundreds of megabytes for a file made to
-  need them, so draw only views whose files you trust.
+  need them, so draw only views whose files you trust. It is exact for files from
+  the usual encoders, but reads some rare valid ones otherwise than a browser does.
 - Every object is validated whether or not it is in view, and every animation
   frame whether or not the clock selects it, so panning or advancing the clock
   never turns a valid view into an invalid one. Object IDs are nonzero and

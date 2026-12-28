@@ -58,7 +58,7 @@ const viewOf = (bytes: Uint8Array): DataView =>
   new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 /** The data of every chunk that says something about the pixels, by type. */
-async function chunksOf(bytes: Uint8Array): Promise<Map<string, Uint8Array<ArrayBuffer>[]>> {
+async function chunksOf(bytes: Uint8Array<ArrayBuffer>): Promise<Map<string, Uint8Array<ArrayBuffer>[]>> {
   const view = viewOf(bytes);
   const chunks = new Map<string, Uint8Array<ArrayBuffer>[]>(
     ['IHDR', 'PLTE', 'tRNS', 'IDAT'].map((type) => [type, []]),
@@ -77,7 +77,7 @@ async function chunksOf(bytes: Uint8Array): Promise<Map<string, Uint8Array<Array
     }
     const known = chunks.get(type);
     if (known) {
-      known.push(bytes.slice(at + 8, end - 4));
+      known.push(bytes.subarray(at + 8, end - 4));
     } else if (type !== 'IEND' && /^[A-Z]/.test(type)) {
       // A capital first letter marks a chunk that a decoder cannot do without.
       throw refused(`needs ${type}, which is not known`);
@@ -201,7 +201,8 @@ function tableOf(depth: number, palette?: Uint8Array, clear?: Uint8Array): Uint8
  * Decodes a sheet, a PNG or a WebP saved without loss, to the exact numbers it
  * holds, for `uploadTexture`: the same in every browser, with nothing lost where
  * it is clear or faint. A colour profile or gamma value in the file is ignored.
- * The first bytes tell the two apart, whatever the file is called.
+ * The first bytes tell the two apart, whatever the file is called. They are copied,
+ * so their memory may be used again at once.
  *
  * Fails with `invalid-figure` for any other file, one that is cut off or damaged,
  * a PNG that is interlaced or has 16 bits a channel, and a WebP that has loss or is
@@ -209,11 +210,12 @@ function tableOf(depth: number, palette?: Uint8Array, clear?: Uint8Array): Uint8
  * is made for it. A WebP has no checksum, so damage can also change its pixels.
  */
 export async function decodeSheet(sheet: ArrayBuffer | Uint8Array): Promise<SheetPixels> {
-  const bytes = sheet instanceof Uint8Array ? sheet : new Uint8Array(sheet);
+  // A copy, as the caller may use its memory again before this file's turn comes.
+  const bytes = new Uint8Array(sheet instanceof Uint8Array ? sheet : new Uint8Array(sheet));
   return inLine(() => (isWebp(bytes) ? decodeWebp(bytes) : decodePng(bytes)));
 }
 
-async function decodePng(bytes: Uint8Array): Promise<SheetPixels> {
+async function decodePng(bytes: Uint8Array<ArrayBuffer>): Promise<SheetPixels> {
   if (!SIGNATURE.every((byte, index) => bytes[index] === byte)) {
     throw new TilewrightError('invalid-figure', 'a sheet must be a PNG or a WebP');
   }

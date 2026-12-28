@@ -37,6 +37,10 @@ export function turn(): Promise<void> {
  */
 export function inLine<T>(work: () => Promise<T>): Promise<T> {
   const done = last.then(work);
-  last = done.catch(() => {});
+  // Without its result, which would stay in memory until the next work is done.
+  last = done.then(
+    () => {},
+    () => {},
+  );
   return done;
 }

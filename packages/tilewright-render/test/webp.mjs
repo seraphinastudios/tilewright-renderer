@@ -158,8 +158,14 @@ const blocksOf = (width, height, bits, texel) => {
   return { width: across, height: down, texels: Array.from({ length: across * down }, texel) };
 };
 
-/** The nearest distance codes that the format lists, as the distances they mean. */
-const near = (width) => [width, 1, width + 1, Math.max(1, width - 1), 2 * width, 2];
+/**
+ * The places that distance codes 1 to 120 mean, as how far to the left and how many
+ * rows up: up to 8 to the left, 7 to the right and 7 up, the nearest first. This gives
+ * the format's list by a rule, so a slip in the reader's own copy shows.
+ */
+const NEAR = Array.from({ length: 8 * 16 }, (_, at) => [(at % 16) - 7, at >> 4])
+  .filter(([left, up]) => up > 0 || left > 0)
+  .sort(([a, b], [c, d]) => a * a + b * b - c * c - d * d || Math.abs(a) - Math.abs(c) || c - a);
 
 function putPicture(bits, { width, texels }, random, { cacheBits = 0, main, blockBits = 0 }) {
   bits.put(Number(cacheBits > 0), 1);
@@ -183,20 +189,21 @@ function putPicture(bits, { width, texels }, random, { cacheBits = 0, main, bloc
   }
   const cache = new Array(2 ** cacheBits).fill(0);
   const slot = (word) => Math.imul(0x1e35_a7bd, word) >>> (32 - cacheBits);
+  const near = NEAR.map(([left, up]) => Math.max(1, left + up * width));
   const steps = [];
   for (let at = 0; at < words.length; ) {
     let step = { group: groupOf(at), length: 1, values: [texels[at][1], texels[at][0], texels[at][2], texels[at][3]] };
     if (random(3) > 0) {
-      const codes = near(width);
-      const code = random(codes.length + 1);
-      const distance = codes[code] ?? 1 + random(at || 1);
+      const codes = near.flatMap((distance, code) => (words[at - distance] === words[at] ? [code] : []));
+      const code = codes[random(codes.length + 1)];
+      const distance = near[code] ?? 1 + random(at || 1);
       let length = 0;
       while (length < 4096 && at + length < words.length && distance <= at && words[at + length] === words[at + length - distance]) {
         length += 1;
       }
       if (length > 0) {
         length = random(4) === 0 ? 1 + random(length) : length;
-        const spans = [spanOf(length), spanOf(code < codes.length && random(4) > 0 ? code + 1 : distance + 120)];
+        const spans = [spanOf(length), spanOf(code !== undefined && random(4) > 0 ? code + 1 : distance + 120)];
         step = { group: step.group, length, spans };
       }
     }

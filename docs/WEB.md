@@ -325,7 +325,8 @@ const frames = SpriteSheet.covering(walk, 56, 64);
   checksum, so some damage only changes pixels: compare the SHA-256 of files you
   fetch.
 - Files are decoded one after another in pieces of about 4 ms, so a page keeps its
-  frames while a hundred sheets arrive. They must not change until then.
+  frames while a hundred sheets arrive. `decodeSheet` copies the bytes it is given,
+  so their memory may be used again at once.
 - `outline` is one colour or a shade: the line then takes the mean colour of what
   it touches times `shade` / 256, from 1 to 255. 165 gives a faint line. Without
   `outline` there is none.
