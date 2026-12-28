@@ -279,6 +279,8 @@ bodies and shapes there are, where their art lies, and how they go together.
 | `shapes` | By name: `place`, `areas`, `takes`, `hides`, `instead` and `art`, by build |
 | `parts` | Files with further shapes, if there are any; see [below](#parts) |
 
+Bodies, shapes and actions may also say [whom they are for](#children-and-teens).
+
 **Art** is `frames`, by action, and `points`, by name and then by action. Both
 hold a list of the eight facings, each a list with one entry for each frame of
 the action. An entry is `null` where nothing shows, and so may be a whole
@@ -363,6 +365,63 @@ what may stand in for it the same areas in the same order.
 names, and a page that drops the last word learns that a variant exists. A
 sender must use only names that everybody may know: if nobody is to learn that
 a sword is enchanted, it must be called `sword_long`, not `sword_long_flame`.
+
+### Children and teens
+
+A game may have people of the world who are not grown up. These words keep them
+apart from the bodies that players choose, and always dressed:
+
+| Word | At | Values | Without it |
+| --- | --- | --- | --- |
+| `age_group` | a body | `child`, `teen` or `adult` | `adult` |
+| `playable` | a body | whether a player may choose it, `true` or `false` | `true`; a child or teen must say `false` |
+| `age_groups` | a shape, an action | a list of those it is for, at least one | `["adult"]` |
+
+```json
+{
+  "actions": {
+    "stand": { "millis": [1000], "age_groups": ["child", "teen", "adult"] },
+    "strike": { "millis": [80, 80, 120], "mode": "once" }
+  },
+  "bodies": {
+    "child": {
+      "build": "child",
+      "age_group": "child",
+      "playable": false,
+      "areas": ["leather", "cloth", "cloth", "leather"],
+      "art": {
+        "frames": {
+          "stand": [
+            [[0, 0, 64, 20, 48, 18, 7]],
+            null, null, null, null, null, null, null
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+**A child or teen is drawn dressed**, as one layer: its plain clothes are in the
+art of its body. So no look, no `takes` or `hides` and no missing file can take
+them off. Other clothes are drawn over them. For quite different ones, make another
+body of the same build, which the same hair and hats fit.
+
+A reader refuses a file, or a part, that breaks one of these rules:
+
+- A child or teen has `"playable": false`, and no `wears`.
+- Its art shows it in every frame of each facing in which it shows at all.
+- All bodies of one build are of one age group.
+- A shape has art for a build only if its `age_groups` name the group of that build.
+- Art of a body or a shape for an action needs the group in the `age_groups` of that
+  action. So the action at `rest` is for everybody in the file.
+
+Drawing needs no rule of its own. A shape that a child cannot wear is not found for
+its build, so it is looked up by a shorter name and then left out. For an action
+that is not for it, it shows `rest`.
+
+A reader cannot see whether art shows clothes: whoever draws it has to look. And
+`playable` is only a word in a file: a server decides what a player may be.
 
 ### Parts
 

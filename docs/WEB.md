@@ -437,6 +437,33 @@ renderer.submitWorld(world, { clockMillis });
   name, whether their part is loaded or not. Names, and dyes and layers of shapes
   that are known, are checked by `figure`; if a look turns out wrong once a part is
   read, `onError` is told and this figure keeps to the shapes known before that.
+- **What a picture lacks.** `strip.missing` lists the pieces that were left out
+  because their part or sheet, or that of what stands in for them, failed or found
+  no room in the texture store. They have the names in the look, `sword_long` even if
+  the file only has `sword`. The list is empty as a rule and belongs to the action
+  and facing of the strip. Not in it are a piece that is still loading, as `strip`
+  then gives the picture before; a name for which the file has nothing; what another
+  piece hides; and what the body wears by itself, which has no name in the look. A
+  piece whose part failed is listed even if another takes its place and it would show
+  nothing, as that is known only once the part is read. When a missing piece has
+  loaded, `strip` gives a new picture with it, without a new `figure`. But a figure
+  whose look turned out wrong keeps to the shapes known before: pieces whose parts
+  were not read by then are no longer listed, and come only with a new `figure`.
+- **Bodies.** `library.bodies` has the [age group](FIGURES.md#children-and-teens) of
+  every body by name, and whether it is `playable`. Leave out those that are not
+  where players choose.
+- **Checking files.** `checkFigureFile(file, parts)` checks a parsed figure file and
+  its parsed parts, given by their labels, and returns the same table of bodies. It
+  throws `invalid-figure` and says where the fault is. It needs neither a renderer
+  nor a browser, so a build can run it in Node:
+
+  ```js
+  const parts = {};
+  for (const [label, part] of Object.entries(file.parts ?? {})) {
+    parts[label] = JSON.parse(await readFile(new URL(part.file, address)));
+  }
+  const bodies = checkFigureFile(file, parts);
+  ```
 - **Fetching yourself.** `fetchSheet(address, signal, info)` replaces `fetch`, for
   example to try again on a bad connection. `info`, a `FigureFetchInfo`, says what
   the file is for: `kind` is `part` or `sheet`, and `shapes` names the shapes that
