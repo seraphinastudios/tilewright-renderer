@@ -472,17 +472,20 @@ by itself. For an age group other than 0:
 - **Clothes all around.** The tool looks at a body from outside, from 32 directions at
   each place along the pelvis, the spine, the upper arms, the thighs and the calves.
   There are 90 places for the height from the ankle to the neck, so about one for each
-  centimetre. A look must first meet clothes from their front, or something that may
-  be bare. What is [cut out](#sides-and-holes) does not count, because it can have holes. At
-  most 2 of 100 looks at a bone may fail, and 5 at the uppermost bone of the spine,
-  where some go into the collar.
+  centimetre. A look must meet something from its front, or from behind if the surface
+  shows [both sides](#sides-and-holes). What is cut out does not count, because it can
+  have holes. At most 2 of 100 looks at a bone may meet nothing, and 5 at the uppermost
+  bone of the spine, where some go into the collar. At most 30 may meet only what may
+  be bare, such as a hand that rests at a thigh.
 - **The bones for it.** A body needs `pelvis`, `spine_01` and as many more as there are
   (`spine_02` and so on), `neck_01`, and for each side, `_l` and `_r`, `upperarm`,
-  `lowerarm`, `thigh`, `calf` and `foot`.
+  `lowerarm`, `thigh`, `calf` and `foot`. No two that follow each other rest at one
+  place, and the body stands upright: the neck is farther above the lower foot than any
+  of these bones is long.
 
 `tilewright-render check FILE.twmodel...` tests finished files again. For a piece of
 such an age group, name the file of its body as well. It prints the age group, the
-movements and the result of each file, and fails if one is refused. So a build can test
+movements and the result of each file, and fails if one is refused or cannot be read. So a build can test
 what it was sent.
 
 **What no tool finds**, and somebody has to look at in pictures:
@@ -490,6 +493,7 @@ what it was sent.
 - A gap between a cuff and the wrist, or a collar and the neck, and a hole narrower than
   about 10 centimetres. No skin is behind it, because the file has none there.
 - Skin that is marked as clothes, or painted onto them.
+- Shoes or feet that are missing. No look goes below the ankle.
 - Clothes that part in a movement, and movements that do not suit the age.
 
 ## What a reader checks
@@ -654,7 +658,9 @@ A body for a child, and each piece for it, says so twice. The recipe has
 
 The tool refuses the model if only one of them says it, or if they differ. Many programs
 lose `extras` when they save, and a child must not become an adult that way. If both are
-silent, it is an adult; no tool can know better. For a piece, the body of `--body` must
+silent, it is an adult; no tool can know better. A `.glb` with `"playable": false` alone
+is not silent and is refused, so an adult whom nobody plays has `"age_group": "adult"`
+too. For a piece, the body of `--body` must
 be of the same age group.
 
 Each movement of such a body names the group too, such as

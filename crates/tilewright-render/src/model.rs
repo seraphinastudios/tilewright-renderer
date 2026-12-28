@@ -122,10 +122,19 @@ fn agree(recipe: &Recipe, glb: &Glb, body: Option<&Model>) -> Result<()> {
             body.age_group().name()
         ));
     }
+    let playable = glb.note("playable").and_then(Value::as_bool);
     if group == AgeGroup::Adult {
+        // Then the other word is missing or spelt in another way.
+        if noted.is_none() && playable == Some(false) {
+            return Err(
+                "the .glb has \"playable\": false, but no \"age_group\" beside it; write \
+                 \"adult\", \"teen\" or \"child\" there"
+                    .to_owned(),
+            );
+        }
         return Ok(());
     }
-    if glb.note("playable") != Some(&Value::Bool(false)) {
+    if playable != Some(false) {
         return Err(format!(
             "nobody plays a {name}: write \"playable\": false beside \"age_group\" in the .glb"
         ));

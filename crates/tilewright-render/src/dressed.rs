@@ -7,7 +7,7 @@
 use crate::view_file::{Result, read_bounded};
 use std::{collections::BTreeMap, f64::consts::TAU, path::Path};
 use tilewright_render_resources::{
-    AgeGroup, MAXIMUM_MODEL_BYTES, Model, ModelBone, ModelKind, PointWeights,
+    AgeGroup, MAXIMUM_MODEL_BYTES, Model, ModelBone, ModelKind, ModelSurface, PointWeights,
 };
 
 /// Skin may show where a bone holds it whose name begins with one of these words.
@@ -18,12 +18,12 @@ const OPEN: [&str; 9] = [
 const AROUND: u32 = 32;
 /// Places along the bones for the height from the ankle to the neck.
 const PLACES: f64 = 90.0;
-/// From how far away from a bone a look begins, as a share of that height.
-const REACH: f64 = 0.45;
-/// How many looks in a hundred may meet no clothes at a bone, and at the uppermost one
-/// of the spine, where some go into the collar.
+/// How many looks in a hundred may meet nothing at a bone, and at the uppermost one of
+/// the spine, where some go into the collar.
 const MOST: usize = 2;
 const MOST_AT_COLLAR: usize = 5;
+/// How many may meet only what may be bare, such as a hand that rests at a thigh.
+const MOST_BARE: usize = 30;
 
 type Point = [f64; 3];
 
@@ -70,6 +70,25 @@ struct Line {
     most: usize,
 }
 
+impl Line {
+    fn way(&self) -> Point {
+        less(self.ends[1], self.ends[0])
+    }
+
+    fn length(&self) -> f64 {
+        dot(self.way(), self.way()).sqrt()
+    }
+}
+
+/// What the looks at a bone from around it meet.
+#[derive(Default)]
+struct Looks {
+    all: usize,
+    nothing: usize,
+    /// Something, but no clothes.
+    bare: usize,
+}
+
 /// Refuses a person younger than an adult who is not dressed. `bones` are those of the
 /// body, also for a piece, and `called` gives a surface its name in a message.
 pub fn check(model: &Model, bones: &[ModelBone], called: impl Fn(usize) -> String) -> Result<()> {
@@ -112,29 +131,29 @@ pub fn check(model: &Model, bones: &[ModelBone], called: impl Fn(usize) -> Strin
                 places.join("; ")
             ));
         }
-        // The picture of what is cut out can have holes, so it covers nothing for sure.
-        let solid: Vec<_> = triangles
-            .iter()
-            .filter(|triangle| !model.surfaces()[triangle.surface].cut_out)
-            .collect();
         let height = height(bones);
-        let open: Vec<_> = lines
-            .iter()
-            .filter_map(|line| {
-                let (bad, all) = looks(line, height, &solid, |triangle| {
-                    model.surfaces()[triangle.surface].clothes
-                });
-                (bad * 100 > all * line.most).then(|| {
-                    let share = (bad * 100).div_ceil(all);
-                    format!("{share} % at \"{}\" (at most {})", line.name, line.most)
-                })
-            })
-            .collect();
+        let mut open = Vec::new();
+        for line in &lines {
+            let looks = looks(line, height, &triangles, model.surfaces());
+            for (bad, most, meet) in [
+                (looks.nothing, line.most, "nothing"),
+                (looks.bare, MOST_BARE, "only what may be bare"),
+            ] {
+                if bad * 100 > looks.all * most {
+                    let share = (bad * 100).div_ceil(looks.all);
+                    let name = &line.name;
+                    open.push(format!(
+                        "{share} % at \"{name}\" meet {meet} (at most {most})"
+                    ));
+                }
+            }
+        }
         if !open.is_empty() {
             return Err(format!(
                 "level {level}: a {group} is always dressed, but looks from outside meet no \
-                 clothes: {}. Close the hole there, add the clothes that are missing, or turn \
-                 the triangles that show their inside",
+                 clothes: {}. Close the hole there, add the clothes that are missing, turn the \
+                 triangles that show their inside, or hang skin on the bone where it is. What \
+                 is cut out does not count as clothes",
                 open.join(", ")
             ));
         }
@@ -189,22 +208,26 @@ fn lines(bones: &[ModelBone], group: &str) -> Result<Vec<Line>> {
                 )
             })
         };
-        let ends = [find(&from)?, find(&to)?];
-        let way = less(ends[1], ends[0]);
+        let line = Line {
+            ends: [find(&from)?, find(&to)?],
+            name: from.clone(),
+            most,
+        };
         // Bones rest at whole steps.
-        if dot(way, way) < 1.0 {
+        if line.length() < 1.0 {
             return Err(format!(
-                "the bones \"{from}\" and \"{to}\" rest at one place"
+                "the bones \"{from}\" and \"{to}\" rest at one place; move one of them"
             ));
         }
-        lines.push(Line {
-            name: from,
-            ends,
-            most,
-        });
+        lines.push(line);
     }
-    if height(bones) <= 0.0 {
-        return Err("the bone \"neck_01\" must rest above \"foot_l\" and \"foot_r\"".to_owned());
+    // This also bounds how many places a line has.
+    if let Some(line) = lines.iter().find(|line| line.length() > height(bones)) {
+        return Err(format!(
+            "a body stands upright at rest, but \"neck_01\" is less far above \"foot_l\" and \
+             \"foot_r\" than the bone \"{}\" is long",
+            line.name
+        ));
     }
     Ok(lines)
 }
@@ -257,22 +280,15 @@ fn holds(held: &[Option<PointWeights>; 3], open: &[bool]) -> (bool, usize) {
     )
 }
 
-/// How many looks at a bone from around it meet neither clothes from outside nor what
-/// may be bare, and how many there are.
+/// Looks at a bone from all around it. The back of a triangle is not drawn unless its
+/// surface has both sides, so a look goes on through it.
 ///
 /// All looks at one place of the bone lie in the plane across it. There a triangle is a
 /// line from one of its edges to another, and two triangles with a common edge share
 /// that end to the last bit, so that no look goes between them.
-fn looks(
-    line: &Line,
-    height: f64,
-    triangles: &[&Triangle],
-    clothes: impl Fn(&Triangle) -> bool,
-) -> (usize, usize) {
-    let [from, to] = line.ends;
-    let way = less(to, from);
-    let length = dot(way, way).sqrt();
-    let axis = scaled(way, 1.0 / length);
+fn looks(line: &Line, height: f64, triangles: &[Triangle], surfaces: &[ModelSurface]) -> Looks {
+    let (from, length) = (line.ends[0], line.length());
+    let axis = scaled(line.way(), 1.0 / length);
     // Across the bone, from the direction that lies farthest from it.
     let mut other = [0.0; 3];
     let smallest = (0..3).min_by(|a, b| axis[*a].abs().total_cmp(&axis[*b].abs()));
@@ -281,47 +297,45 @@ fn looks(
     let side = scaled(side, 1.0 / dot(side, side).sqrt());
     let up = cross(axis, side);
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // At most a few thousand.
-    let places = (length / height * PLACES).ceil().clamp(1.0, 10_000.0) as u32;
-    let (mut bad, mut all) = (0, 0);
+    // No bone is longer than the height.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let places = (length / height * PLACES).ceil() as u32;
+    let mut looks = Looks::default();
     for number in 0..places {
         let along = length * (f64::from(number) + 0.5) / f64::from(places);
         let cuts: Vec<_> = triangles
             .iter()
+            // The picture of what is cut out can have holes, so it covers nothing for sure.
+            .filter(|triangle| !surfaces[triangle.surface].cut_out)
             .filter_map(|triangle| {
                 let ends = cut(triangle, from, axis, along)?;
-                let flat = ends.map(|end| [dot(end, side), dot(end, up)]);
-                Some((*triangle, flat))
+                let [a, b, c] = triangle.places;
+                let front = cross(less(b, a), less(c, a));
+                let flat = [ends[0], ends[1], front].map(|end| [dot(end, side), dot(end, up)]);
+                Some((&surfaces[triangle.surface], flat))
             })
             .collect();
         for turn in 0..AROUND {
             let (sin, cos) = (TAU * f64::from(turn) / f64::from(AROUND)).sin_cos();
-            let mut first: Option<(f64, &Triangle)> = None;
-            for (triangle, [a, b]) in &cuts {
-                let beside = |[x, y]: [f64; 2]| cos * y - sin * x;
+            let beside = |[x, y]: [f64; 2]| cos * y - sin * x;
+            let out = |[x, y]: [f64; 2]| cos * x + sin * y;
+            let (mut met, mut clothes) = (false, false);
+            for (surface, [a, b, front]) in &cuts {
                 let (start, end) = (beside(*a), beside(*b));
-                if (start < 0.0) == (end < 0.0) {
+                if (start < 0.0) == (end < 0.0) || !(surface.both_sides || out(*front) > 0.0) {
                     continue;
                 }
-                let out = |[x, y]: [f64; 2]| cos * x + sin * y;
-                let far = out(*a) + (out(*b) - out(*a)) * start / (start - end);
-                if (0.0..=REACH * height).contains(&far)
-                    && first.is_none_or(|(before, _)| far > before)
-                {
-                    first = Some((far, triangle));
+                if out(*a) + (out(*b) - out(*a)) * start / (start - end) >= 0.0 {
+                    met = true;
+                    clothes |= surface.clothes;
                 }
             }
-            all += 1;
-            let covered = first.is_some_and(|(_, triangle)| {
-                let [a, b, c] = triangle.places;
-                let front = cross(less(b, a), less(c, a));
-                let outside = cos * dot(front, side) + sin * dot(front, up) > 0.0;
-                triangle.open || (clothes(triangle) && outside)
-            });
-            bad += usize::from(!covered);
+            looks.all += 1;
+            looks.nothing += usize::from(!met);
+            looks.bare += usize::from(met && !clothes);
         }
     }
-    (bad, all)
+    looks
 }
 
 /// Where the plane across `axis` cuts a triangle, counted from `from`.
@@ -347,25 +361,25 @@ fn cut(triangle: &Triangle, from: Point, axis: Point, along: f64) -> Option<[Poi
 /// body, which must be one of the files.
 pub fn check_files(paths: &[String]) -> Result<()> {
     let limit = u64::try_from(MAXIMUM_MODEL_BYTES).unwrap_or(u64::MAX);
-    let mut models = Vec::new();
-    for path in paths {
+    let read = |path| {
         let bytes = read_bounded(Path::new(path), limit)?;
-        models.push(Model::read(&bytes).map_err(|error| format!("{path}: {error}"))?);
-    }
+        Model::read(&bytes).map_err(|error| error.to_string())
+    };
+    let models: Vec<Result<Model>> = paths.iter().map(read).collect();
     let mut refused = 0;
     for (path, model) in paths.iter().zip(&models) {
-        let result = check_file(model, &models);
-        refused += usize::from(result.is_err());
-        let movements: Vec<_> = model.movements().iter().map(|m| m.name.as_str()).collect();
-        println!(
-            "model={path} age_group={} movements={movements:?} result={}",
-            model.age_group().name(),
-            match result {
-                Ok(()) if model.age_group() == AgeGroup::Adult => "ok".to_owned(),
-                Ok(()) => "ok, dressed".to_owned(),
-                Err(error) => format!("refused: {error}"),
+        let (about, result) = match model {
+            Ok(model) => {
+                let group = model.age_group().name();
+                let names: Vec<_> = model.movements().iter().map(|m| m.name.as_str()).collect();
+                let about = format!(" age_group={group} movements={names:?}");
+                (about, check_file(model, &models))
             }
-        );
+            Err(error) => (String::new(), Err(error.clone())),
+        };
+        refused += usize::from(result.is_err());
+        let result = result.map_or_else(|error| format!("refused: {error}"), str::to_owned);
+        println!("model={path}{about} result={result}");
     }
     if refused > 0 {
         return Err(format!("{refused} of {} files refused", models.len()));
@@ -373,12 +387,17 @@ pub fn check_files(paths: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn check_file(model: &Model, models: &[Model]) -> Result<()> {
-    let body = if model.kind() == ModelKind::Piece && model.age_group() != AgeGroup::Adult {
-        models
-            .iter()
-            .find(|body| model.fits(body).is_ok())
-            .ok_or("a piece is tested with its body; name the body's file as well")?
+/// Says what is good about it.
+fn check_file(model: &Model, models: &[Result<Model>]) -> Result<&'static str> {
+    if model.age_group() == AgeGroup::Adult {
+        return Ok("ok");
+    }
+    let body = if model.kind() == ModelKind::Piece {
+        let mut models = models.iter().flatten();
+        models.find(|body| model.fits(body).is_ok()).ok_or(
+            "a piece is tested with its body, and no body of its skeleton and age group is among \
+             the files; name the body's file as well",
+        )?
     } else {
         model
     };
@@ -386,5 +405,6 @@ fn check_file(model: &Model, models: &[Model]) -> Result<()> {
         let picture = model.surfaces()[surface].picture.as_deref();
         let picture = picture.map_or(String::new(), |name| format!(" (picture \"{name}\")"));
         format!("{}{picture}", surface + 1)
-    })
+    })?;
+    Ok("ok, dressed")
 }

@@ -8,7 +8,7 @@ use crate::{
     model_tests::{File, made},
 };
 use serde_json::{Value, json};
-use tilewright_render_resources::{AgeGroup, Model, ModelKind};
+use tilewright_render_resources::{AgeGroup, Model, ModelKind, PointWeights};
 
 const BONES: [(&str, [f64; 3]); 18] = [
     ("pelvis", [0.0, 0.8, 0.0]),
@@ -216,12 +216,19 @@ fn a_dressed_child_is_made() {
     file.json["asset"]["extras"]["age_group"] = json!("teen");
     let teen = made(&recipe, &file, None).expect("a dressed teen");
     assert_eq!(teen.age_group(), AgeGroup::Teen);
+    let mut parts = teen.parts();
+    parts.surfaces[0].clothes = false;
+    let bare = Model::make(&parts).expect("a model file");
+    let error = check(&bare, bare.bones(), |surface| surface.to_string());
+    assert!(error.is_err_and(|error| error.contains("a teen is always dressed")));
+    file.json["asset"]["extras"] = json!({"age_group": "teen"});
+    refused(made(&recipe, &file, None), &["nobody plays a teen"]);
 }
 
 #[test]
 fn recipe_and_art_agree_about_the_age() {
     type Break = (&'static [&'static str], fn(&mut Value, &mut Value));
-    let cases: [Break; 10] = [
+    let cases: [Break; 12] = [
         (
             &[
                 "is for a child, but the recipe has no",
@@ -264,6 +271,16 @@ fn recipe_and_art_agree_about_the_age() {
         (&["nobody plays a child"], |_, asset| {
             asset["extras"] = json!({"age_group": "child"});
         }),
+        (&["nobody plays a child"], |_, asset| {
+            asset["extras"]["playable"] = json!("false");
+        }),
+        (
+            &["movement \"strike\" is not for the age group child"],
+            |recipe, _| {
+                let movements = recipe["movements"].as_array_mut().expect("a list");
+                movements.push(json!({"name": "strike", "clip": "Idle"}));
+            },
+        ),
         (
             &[
                 "movement \"idle\" is not for the age group child",
@@ -298,6 +315,29 @@ fn recipe_and_art_agree_about_the_age() {
     // But a movement for others only is not for one.
     recipe["movements"][0]["age_groups"] = json!(["child"]);
     refused(made(&recipe, &file, None), &["not for the age group adult"]);
+}
+
+/// It speaks of somebody younger, but not so that the tool can read it.
+#[test]
+fn art_that_nobody_plays_says_an_age() {
+    for extras in [
+        json!({"playable": false}),
+        json!({"ageGroup": "child", "playable": false}),
+    ] {
+        let (mut recipe, mut file) = (recipe(&BLOCKS), person(&BLOCKS));
+        recipe["movements"][0]["age_groups"] = json!(["adult"]);
+        file.json["asset"]["extras"] = extras;
+        let words = ["\"playable\": false, but no \"age_group\""];
+        recipe["age_group"] = json!("adult");
+        refused(made(&recipe, &file, None), &words);
+        recipe
+            .as_object_mut()
+            .expect("an object")
+            .remove("age_group");
+        refused(made(&recipe, &file, None), &words);
+        file.json["asset"]["extras"] = json!({"playable": true});
+        assert!(made(&recipe, &file, None).is_ok());
+    }
 }
 
 #[test]
@@ -364,6 +404,47 @@ fn clothes_that_are_missing_are_found() {
     }
 }
 
+/// Four thin walls instead of the shirt. Without one of them somebody looks past the
+/// bone at the inside of another.
+#[test]
+fn each_side_is_covered() {
+    let [[low_x, low, low_z], [high_x, high, high_z]] = SHIRT.3;
+    let wall = |name, from: [f64; 2], to: [f64; 2]| {
+        let ends = [[from[0], low, from[1]], [to[0], high, to[1]]];
+        (name, "Linen", "spine_02", ends)
+    };
+    let walls = [
+        wall("left", [high_x - 0.01, low_z], [high_x, high_z]),
+        wall("right", [low_x, low_z], [low_x + 0.01, high_z]),
+        wall("front", [low_x, high_z - 0.01], [high_x, high_z]),
+        wall("back", [low_x, low_z], [high_x, low_z + 0.01]),
+    ];
+    let with = |gone: &str| {
+        let mut blocks = without("shirt");
+        blocks.extend(walls.iter().filter(|wall| wall.0 != gone));
+        made(&recipe(&blocks), &person(&blocks), None)
+    };
+    assert!(with("none").is_ok());
+    for (gone, ..) in walls {
+        refused(with(gone), &["\"spine_01\" meet nothing (at most 2)"]);
+    }
+}
+
+#[test]
+fn a_collar_may_be_a_little_open() {
+    // The uppermost bone of the spine has 12 places, and the shirt ends below the last one.
+    let mut blocks = BLOCKS.to_vec();
+    blocks[0].3[1][1] = 1.24;
+    refused(
+        made(&recipe(&blocks), &person(&blocks), None),
+        &["\"spine_03\" meet nothing (at most 5)"],
+    );
+    // Hair behind it leaves half as many looks that meet nothing.
+    let ends = [[-0.2, 1.2, -0.12], [0.2, 1.3, -0.11]];
+    blocks.push(("long_hair", "Hair", "head", ends));
+    assert!(made(&recipe(&blocks), &person(&blocks), None).is_ok());
+}
+
 #[test]
 fn a_gap_as_wide_as_one_place_is_found() {
     // The lower end of the trousers, 0.1 above the ground at the ankle. A calf has 24
@@ -378,7 +459,10 @@ fn a_gap_as_wide_as_one_place_is_found() {
         made(&recipe(&blocks), &person(&blocks), None)
     };
     assert!(ends(0.105).is_ok());
-    refused(ends(0.115), &["\"calf_l\" (at most 2)", "\"calf_r\""]);
+    refused(
+        ends(0.115),
+        &["\"calf_l\" meet nothing (at most 2)", "\"calf_r\""],
+    );
 }
 
 #[test]
@@ -390,6 +474,30 @@ fn clothes_cover_from_outside_and_without_holes() {
     };
     let error = changed(inside_out).expect_err("inside out");
     assert!(error.contains("turn the triangles"), "{error}");
+    let shown = changed(|parts| {
+        inside_out(parts);
+        for surface in &mut parts.surfaces {
+            surface.both_sides = true;
+        }
+    });
+    assert_eq!(shown, Ok(()));
+    // A copy of each triangle for the inside, before or after the one for the outside.
+    for inside_first in [false, true] {
+        let lined = changed(|parts| {
+            let triangles = parts.corners.chunks_exact(3);
+            parts.corners = triangles
+                .flat_map(|corners| {
+                    let mut both = [[corners[0], corners[1], corners[2]]; 2];
+                    both[usize::from(!inside_first)].swap(1, 2);
+                    both.into_iter().flatten()
+                })
+                .collect();
+            for count in &mut parts.levels[0].corners {
+                *count *= 2;
+            }
+        });
+        assert_eq!(lined, Ok(()));
+    }
     let error = changed(|parts| {
         parts.surfaces[1].picture = Some("net".to_owned());
         parts.surfaces[1].cut_out = true;
@@ -397,6 +505,59 @@ fn clothes_cover_from_outside_and_without_holes() {
     .expect_err("full of holes");
     assert!(error.contains("\"thigh_l\""), "{error}");
     assert_eq!(changed(|_| ()), Ok(()));
+}
+
+#[test]
+fn a_skirt_may_be_wide() {
+    // From below, a look at an arm meets the skirt too.
+    for wide in [0.2, 0.3, 0.5, 0.8] {
+        let skirt = [[-wide, 0.0, -wide], [wide, 0.88, wide]];
+        for mut blocks in [BLOCKS.to_vec(), BLOCKS[..2].to_vec()] {
+            if blocks.len() == 2 {
+                blocks.extend(&BLOCKS[3..4]);
+            }
+            blocks.push(("skirt", "Wool", "pelvis", skirt));
+            let made = made(&recipe(&blocks), &person(&blocks), None);
+            assert!(made.is_ok(), "{wide}: {made:?}");
+        }
+    }
+}
+
+#[test]
+fn what_hangs_on_a_wrong_bone_covers_nobody() {
+    let hung = |shares: [u8; 4], corners: usize| {
+        changed(|parts| {
+            let held = PointWeights {
+                bones: [5, 1, 0, 0],
+                shares,
+            };
+            for surface in &mut parts.surfaces {
+                surface.clothes = false;
+            }
+            // Each triangle gets points of its own.
+            let points = parts.corners.iter().map(|corner| usize::from(*corner));
+            parts.points = points.map(|point| parts.points[point]).collect();
+            parts.weights = vec![held; parts.points.len()];
+            for weights in parts.weights.chunks_exact_mut(3) {
+                for other in &mut weights[corners..] {
+                    other.shares = [0, 255, 0, 0];
+                }
+            }
+            parts.levels[0].points = u32::try_from(parts.points.len()).expect("a few");
+            parts.corners = (0..).take(parts.points.len()).collect();
+        })
+        .expect_err("skin only")
+    };
+    // By just over half on the head, or by two corners of three.
+    for error in [hung([128, 127, 0, 0], 3), hung([255, 0, 0, 0], 2)] {
+        assert!(
+            error.contains("\"pelvis\" meet only what may be bare (at most 30)"),
+            "{error}"
+        );
+    }
+    for error in [hung([127, 128, 0, 0], 3), hung([255, 0, 0, 0], 1)] {
+        assert!(error.contains("something other than clothes"), "{error}");
+    }
 }
 
 #[test]
@@ -433,7 +594,14 @@ fn a_child_has_the_bones_to_test_it_by() {
     let flat = changed(|parts| parts.bones[1].place = parts.bones[0].place);
     assert!(flat.is_err_and(|error| error.contains("rest at one place")));
     let low = changed(|parts| parts.bones[4].place[1] = 0);
-    assert!(low.is_err_and(|error| error.contains("must rest above")));
+    assert!(low.is_err_and(|error| error.contains("stands upright")));
+    let lying = changed(|parts| {
+        for bone in &mut parts.bones {
+            bone.place = [bone.place[0], bone.place[2], bone.place[1]];
+        }
+        parts.bones[4].place[1] = 1;
+    });
+    assert!(lying.is_err_and(|error| error.contains("stands upright")));
 }
 
 #[test]
@@ -484,6 +652,18 @@ fn a_piece_has_the_age_of_its_body() {
             "hang hair on the head",
         ],
     );
+    let (hair, mut file) = (hair("head"), person(&hair("head")));
+    let mut recipe = recipe(&hair);
+    recipe["kind"] = json!("piece");
+    recipe
+        .as_object_mut()
+        .expect("an object")
+        .remove("movements");
+    file.json["asset"]["extras"] = json!({"age_group": "child"});
+    refused(
+        made(&recipe, &file, Some(&child)),
+        &["nobody plays a child"],
+    );
     let mut parts = child.parts();
     parts.age_group = AgeGroup::Teen;
     let teen = Model::make(&parts).expect("a teen");
@@ -525,5 +705,9 @@ fn finished_files_are_tested_again() {
     }
     std::fs::write(folder.path().join("none"), "none").expect("a file");
     let none = format!("{}/none", folder.path().display());
-    assert!(tested(&[&none]).is_err_and(|error| error.contains("not-a-model")));
+    let missing = format!("{}/missing", folder.path().display());
+    assert_eq!(
+        tested(&[&none, &good, &missing]),
+        Err("2 of 3 files refused".to_owned())
+    );
 }
