@@ -3,24 +3,21 @@
 
 //! What quads with cover draw with besides others.
 
-use crate::{Inputs, land::LandTexture, relief};
-use std::{
-    cmp::Reverse,
-    collections::HashMap,
-    sync::{Arc, OnceLock},
+use crate::{
+    Inputs,
+    land::LandTexture,
+    pictures::{Place, pictures_shader},
+    relief,
 };
+use std::sync::Arc;
 use tilewright_render_resources::{COVER_PATTERN_SIDE, cover_pattern, cover_tones};
 use tilewright_scene::{
     COVER_AREAS, CoverAmount, CoverJoints, CoverLand, MAXIMUM_COVER_KINDS, Quad, QuadLight,
-    SceneBundle, SceneCover, TextureRect,
+    SceneBundle, SceneCover,
 };
 
 /// Follows the shared shader and the relief's in one module.
-pub const SHADER: &str = concat!(
-    include_str!("shader.wgsl"),
-    include_str!("relief.wgsl"),
-    include_str!("cover.wgsl")
-);
+pub const SHADER: &str = pictures_shader!("shader.wgsl", "relief.wgsl", "cover.wgsl");
 
 /// What a quad is to the pipelines for cover.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,49 +46,26 @@ impl Lies {
 pub struct CoveredQuad {
     lies: Lies,
     /// Where its rows are, if it needs any.
-    rows: Option<RowsPlace>,
-    /// Its art and rows for these pipelines, if anything lies in the scene.
-    binding: Option<wgpu::BindGroup>,
+    pub rows: Option<Place>,
 }
 
 impl CoveredQuad {
-    /// In a scene where nothing lies.
-    pub fn bare(quad: &Quad) -> Self {
+    /// In a scene whose `cover` lies, if it has any that does. `rows` is where those
+    /// of the quad's frame are.
+    pub fn new(quad: &Quad, cover: Option<&SceneCover>, rows: Option<&Place>) -> Self {
         let lies = match Lies::on(quad) {
-            Lies::Kind => Lies::Nothing,
+            Lies::Kind if cover.is_none() => Lies::Nothing,
             other => other,
         };
+        let needed = |cover| lies != Lies::Never && needs_rows(cover, quad);
         Self {
             lies,
-            rows: None,
-            binding: None,
+            rows: rows.filter(|_| cover.is_some_and(needed)).copied(),
         }
     }
 
-    pub fn new(
-        device: &wgpu::Device,
-        passes: &CoverPasses,
-        cover: &SceneCover,
-        (art, view): (&CoveredArt, &wgpu::TextureView),
-        (quad, frame): (&Quad, TextureRect),
-    ) -> Self {
-        let lies = Lies::on(quad);
-        if lies == Lies::Never {
-            return Self::bare(quad);
-        }
-        let rows = needs_rows(cover, quad).then(|| art.place(frame)).flatten();
-        let sheet = rows.map(|rows| rows.sheet);
-        Self {
-            lies,
-            rows,
-            binding: Some(art.binding(device, passes, view, sheet)),
-        }
-    }
-
-    #[allow(clippy::cast_precision_loss)] // Within a texture.
     pub fn rows_origin(&self) -> [f32; 2] {
-        let origin = self.rows.map_or([0; 2], |rows| rows.origin);
-        origin.map(|at| at as f32)
+        self.rows.unwrap_or_default().numbers()
     }
 }
 
@@ -118,47 +92,40 @@ pub fn inputs(scene: &SceneBundle) -> [Option<Inputs>; 2] {
 
 /// How the quads of one draw call are drawn. If something can lie on one, all
 /// draw with its pipeline, so that a wall and its top need no two calls.
-pub struct Batch<'a> {
+pub struct Batch {
     /// Whether that pipeline can draw all of them.
     can: bool,
     /// Whether something can lie on any of them.
     lies: bool,
-    sheet: Option<usize>,
-    binding: Option<&'a wgpu::BindGroup>,
+    /// The texture of their rows if any needs some.
+    rows: Option<u32>,
 }
 
-impl<'a> Batch<'a> {
-    pub fn new(first: &'a CoveredQuad) -> Self {
+impl Batch {
+    pub fn new(first: &CoveredQuad) -> Self {
         Self {
             can: first.lies != Lies::Never,
             lies: first.lies == Lies::Kind,
-            sheet: first.rows.map(|rows| rows.sheet),
-            binding: first.binding.as_ref(),
+            rows: first.rows.map(|rows| rows.texture),
         }
     }
 
-    /// Takes in one more quad of the same art, or says that it needs a call of
-    /// its own.
-    pub fn take(&mut self, next: &'a CoveredQuad) -> bool {
+    /// Takes in one more quad that binds the same art, or says that it
+    /// needs a call of its own.
+    pub fn take(&mut self, next: &CoveredQuad) -> bool {
         if next.lies == Lies::Never {
-            if self.lies {
-                return false;
-            }
-            self.can = false;
-            return true;
+            self.can &= self.lies;
+            return !self.lies;
         }
         if next.lies == Lies::Nothing {
             return true;
         }
-        let sheet = next.rows.map(|rows| rows.sheet);
-        if !self.can || (self.sheet.is_some() && sheet.is_some() && self.sheet != sheet) {
+        let rows = next.rows.map(|rows| rows.texture);
+        if !self.can || (self.rows.is_some() && rows.is_some() && self.rows != rows) {
             return false;
         }
-        if !self.lies || (self.sheet.is_none() && sheet.is_some()) {
-            self.binding = next.binding.as_ref();
-        }
         self.lies = true;
-        self.sheet = self.sheet.or(sheet);
+        self.rows = self.rows.or(rows);
         true
     }
 
@@ -167,11 +134,16 @@ impl<'a> Batch<'a> {
         self.lies
     }
 
-    /// What the art is bound as for the pipelines for cover, if they draw them:
-    /// where something can lie, or `between` two calls where it can. To change
-    /// the pipeline twice costs more than the longer shader does on one call.
-    pub fn binding(&self, between: bool) -> Option<&'a wgpu::BindGroup> {
-        self.binding.filter(|_| self.lies || between && self.can)
+    /// The texture of rows that is bound with their art.
+    pub fn rows(&self) -> u32 {
+        self.rows.unwrap_or(0)
+    }
+
+    /// Whether the pipelines for cover draw them: where something can lie, or
+    /// `between` two calls where it can. To change the pipeline twice costs more than
+    /// the longer shader does on one call.
+    pub const fn covered(&self, between: bool) -> bool {
+        self.lies || between && self.can
     }
 }
 
@@ -290,32 +262,12 @@ fn create_told(device: &wgpu::Device) -> wgpu::Buffer {
 
 /// What a scene's quads with cover draw with, whatever their art.
 pub struct CoverPasses {
-    /// The art and the rows of its frames.
-    pub art_layout: wgpu::BindGroupLayout,
     pattern: wgpu::TextureView,
-    /// Rows for art without any.
-    no_rows: wgpu::TextureView,
     uniform: wgpu::Buffer,
     told: Option<Told>,
     land: Option<LandTexture>,
     /// Bytes written and not told yet.
     uploaded: u64,
-}
-
-const fn texture_entry(
-    binding: u32,
-    sample_type: wgpu::TextureSampleType,
-) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type,
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    }
 }
 
 fn create_texture(
@@ -331,9 +283,7 @@ fn create_texture(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST
-            | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
 }
@@ -374,7 +324,6 @@ const fn flat(width: u32, height: u32) -> wgpu::Extent3d {
 
 impl CoverPasses {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        use wgpu::TextureSampleType as Sample;
         let pattern = create_texture(
             device,
             "Tilewright cover pattern",
@@ -383,25 +332,8 @@ impl CoverPasses {
         );
         let texels = cover_pattern().as_flattened();
         write_texture(queue, &pattern, [0; 2], pattern.size(), 2, texels);
-        // A new texture is all 0.
-        let no_rows = create_texture(
-            device,
-            "Tilewright cover without rows",
-            flat(1, 1),
-            wgpu::TextureFormat::R8Uint,
-        );
-        let view =
-            |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self {
-            art_layout: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Tilewright covered art layout"),
-                entries: &[
-                    texture_entry(0, Sample::Float { filterable: true }),
-                    texture_entry(2, Sample::Uint),
-                ],
-            }),
-            pattern: view(&pattern),
-            no_rows: view(&no_rows),
+            pattern: pattern.create_view(&wgpu::TextureViewDescriptor::default()),
             uniform: create_told(device),
             told: None,
             land: None,
@@ -474,221 +406,6 @@ impl CoverPasses {
         self.land = Some(texture);
         found
     }
-
-    fn art_binding(
-        &self,
-        device: &wgpu::Device,
-        art: &wgpu::TextureView,
-        rows: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        let entry = |(binding, view)| wgpu::BindGroupEntry {
-            binding,
-            resource: wgpu::BindingResource::TextureView(view),
-        };
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Tilewright covered art binding"),
-            layout: &self.art_layout,
-            entries: &[(0, art), (2, rows)].map(entry),
-        })
-    }
-}
-
-/// Where the rows of a frame lie: on which sheet of its art, and at which texel.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RowsPlace {
-    pub sheet: usize,
-    pub origin: [u32; 2],
-}
-
-/// Rows of the frames of one texture, packed on a sheet with a binding that holds
-/// the art as well. Quads on different sheets cannot share a draw call, so a full
-/// sheet grows. Another follows only one that is as high as the device allows, or
-/// where one would be large and mostly empty. Nothing on them ever moves.
-#[derive(Default)]
-pub struct CoveredArt {
-    places: HashMap<TextureRect, RowsPlace>,
-    sheets: Vec<Sheet>,
-    /// The binding for quads without rows, while there is no sheet.
-    bare: OnceLock<wgpu::BindGroup>,
-    bytes: u64,
-}
-
-struct Sheet {
-    shelves: Shelves,
-    texture: wgpu::Texture,
-    binding: wgpu::BindGroup,
-}
-
-/// Rectangles side by side on shelves, one above the other.
-#[derive(Clone, Copy, Debug)]
-struct Shelves {
-    size: [u32; 2],
-    /// Where the next goes, and the end of its shelf.
-    next: [u32; 2],
-    end: u32,
-}
-
-/// How wide a sheet grows, unless a frame is wider. Every device allows it.
-const SHEET_WIDTH: u32 = 1_024;
-
-const fn area([width, height]: [u32; 2]) -> u64 {
-    width as u64 * height as u64
-}
-
-impl Shelves {
-    /// Just large enough for one.
-    const fn of(size: [u32; 2]) -> Self {
-        Self {
-            size,
-            next: [size[0], 0],
-            end: size[1],
-        }
-    }
-
-    fn put(&mut self, [width, height]: [u32; 2]) -> Option<[u32; 2]> {
-        let mut at = self.next;
-        if at[0] + width > self.size[0] {
-            at = [0, self.end];
-        }
-        if at[0] + width > self.size[0] || at[1] + height > self.size[1] {
-            return None;
-        }
-        self.end = self.end.max(at[1] + height);
-        self.next = [at[0] + width, at[1]];
-        Some(at)
-    }
-
-    /// These with one more, on a sheet that is as much larger as that takes, at
-    /// most `limit` high and of `most` texels.
-    fn with(mut self, size: [u32; 2], limit: u32, most: u64) -> Option<(Self, [u32; 2])> {
-        // First to the right, so that a shelf is full before another begins.
-        let wide = (self.next[0] + size[0]).next_power_of_two();
-        self.size[0] = self.size[0].max(wide.min(SHEET_WIDTH)).max(size[0]);
-        loop {
-            if let Some(at) = self.put(size) {
-                return (area(self.size) <= most).then_some((self, at));
-            }
-            if self.size[1] >= limit {
-                return None;
-            }
-            self.size[1] = (self.size[1] * 2).min(limit);
-        }
-    }
-}
-
-impl CoveredArt {
-    /// Bytes of all rows here.
-    pub const fn bytes(&self) -> u64 {
-        self.bytes
-    }
-
-    pub fn place(&self, frame: TextureRect) -> Option<RowsPlace> {
-        self.places.get(&frame).copied()
-    }
-
-    /// The binding with a sheet of rows, or for quads that need none.
-    pub fn binding(
-        &self,
-        device: &wgpu::Device,
-        passes: &CoverPasses,
-        art: &wgpu::TextureView,
-        sheet: Option<usize>,
-    ) -> wgpu::BindGroup {
-        if let Some(sheet) = self.sheets.get(sheet.unwrap_or(0)) {
-            return sheet.binding.clone();
-        }
-        self.bare
-            .get_or_init(|| passes.art_binding(device, art, &passes.no_rows))
-            .clone()
-    }
-
-    /// Adds the rows of frames that have none here, in a texture no larger than
-    /// `limit`. They all get their places first, so that a sheet grows once at most.
-    ///
-    /// A sheet grows only while all of them together take no more memory than the
-    /// art, or than eight times the rows if that is more. So long and thin frames
-    /// cannot fill the card with nothing.
-    pub fn add(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        passes: &CoverPasses,
-        art: &wgpu::TextureView,
-        mut added: Vec<(TextureRect, Vec<u8>)>,
-        limit: u32,
-    ) {
-        // A shelf is as high as the highest on it.
-        added.sort_by_key(|(frame, _)| Reverse(frame.height));
-        let image = art.texture();
-        let art_bytes = 4 * area([image.width(), image.height()]);
-        // Only the last sheet takes more, so all before it stay as they are.
-        let kept = self.sheets.len().saturating_sub(1);
-        let full = self.sheets[..kept].iter();
-        let mut full = full.map(|sheet| area(sheet.shelves.size)).sum::<u64>();
-        let mut sheets: Vec<Shelves> = Vec::new();
-        sheets.extend(self.sheets.last().map(|sheet| sheet.shelves));
-        for (frame, rows) in &added {
-            self.bytes += rows.len() as u64;
-            let most = art_bytes.max(8 * self.bytes).saturating_sub(full);
-            let size = [frame.width, frame.height];
-            let last = sheets.pop();
-            let more = last.and_then(|last| last.with(size, limit, most));
-            let (shelves, origin) = more.unwrap_or_else(|| {
-                full += last.map_or(0, |last| area(last.size));
-                sheets.extend(last);
-                (Shelves::of(size), [0; 2])
-            });
-            sheets.push(shelves);
-            let sheet = kept + sheets.len() - 1;
-            self.places.insert(*frame, RowsPlace { sheet, origin });
-        }
-        let mut last = self.sheets.drain(kept..).next();
-        for shelves in sheets {
-            let sheet = Sheet::new(device, queue, (passes, art), shelves, last.take());
-            self.sheets.push(sheet);
-        }
-        for (frame, rows) in &added {
-            let RowsPlace { sheet, origin } = self.places[frame];
-            let size = flat(frame.width, frame.height);
-            write_texture(queue, &self.sheets[sheet].texture, origin, size, 1, rows);
-        }
-    }
-}
-
-impl Sheet {
-    /// One of the shelves' size, with all that `old` holds.
-    fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        (passes, art): (&CoverPasses, &wgpu::TextureView),
-        shelves: Shelves,
-        old: Option<Self>,
-    ) -> Self {
-        let old = match old {
-            Some(old) if old.shelves.size == shelves.size => return Self { shelves, ..old },
-            old => old,
-        };
-        let texture = create_texture(
-            device,
-            "Tilewright cover rows",
-            flat(shelves.size[0], shelves.size[1]),
-            wgpu::TextureFormat::R8Uint,
-        );
-        if let Some(old) = old {
-            // What was written before comes before this, and what is written from
-            // now on after it.
-            let mut encoder = device.create_command_encoder(&<_>::default());
-            let (from, to) = (old.texture.as_image_copy(), texture.as_image_copy());
-            encoder.copy_texture_to_texture(from, to, old.texture.size());
-            queue.submit([encoder.finish()]);
-        }
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        Self {
-            shelves,
-            binding: passes.art_binding(device, art, &view),
-            texture,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -699,9 +416,9 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::{COVER_PATTERN_SIDE, Lies, Shelves, area, inputs, lying};
-    use crate::WgpuRenderer;
+    use super::{COVER_PATTERN_SIDE, Lies, inputs, lying};
     use crate::tests::open_renderer;
+    use crate::{TextureCacheEntry, WgpuRenderer};
     use std::sync::Arc;
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
@@ -1620,97 +1337,34 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rows_on_a_sheet_never_overlap() {
-        let mut chance = Chance(3);
-        let mut shelves = Shelves {
-            size: [256, 200],
-            next: [0; 2],
-            end: 0,
-        };
-        let mut taken = vec![false; 256 * 200];
-        let mut found = 0;
-        while let Some([left, top]) = shelves.put([1 + chance.below(60), 1]) {
-            assert!(top < 200 && !taken[(top * 256 + left) as usize]);
-            taken[(top * 256 + left) as usize] = true;
-            found += 1;
-        }
-        assert!(found > 700, "{found}");
-        // Of any height.
-        let mut shelves = Shelves {
-            size: [256, 200],
-            next: [0; 2],
-            end: 0,
-        };
-        let mut taken = vec![false; 256 * 200];
-        for _ in 0..60 {
-            let [width, height] = [1 + chance.below(60), 1 + chance.below(60)];
-            let Some([left, top]) = shelves.put([width, height]) else {
-                continue;
-            };
-            assert!(left + width <= 256 && top + height <= 200);
-            for y in top..top + height {
-                for x in left..left + width {
-                    assert!(!std::mem::replace(&mut taken[(y * 256 + x) as usize], true));
-                }
-            }
-        }
-        assert!(taken.iter().filter(|taken| **taken).count() > 15_000);
-        assert_eq!(shelves.put([257, 1]), None);
-        // It grows to the right until it is wide enough, and then down to the limit.
-        let grown = |shelves: Shelves, size| {
-            let grown = shelves.with(size, 500, 1_024 * 500);
-            grown.map(|(shelves, at)| (shelves.size, at))
-        };
-        let one = Shelves::of([300, 40]);
-        assert_eq!(grown(one, [300, 30]), Some(([1_024, 40], [300, 0])));
-        let wide = Shelves::of([1_024, 260]);
-        assert_eq!(grown(wide, [9, 200]), Some(([1_024, 500], [0, 260])));
-        assert_eq!(grown(wide, [9, 241]), None);
-        // But not to more than it may have.
-        let thin = |most| Shelves::of([200, 4]).with([4, 100], 500, most);
-        assert_eq!(thin(256 * 128).unwrap().0.size, [256, 128]);
-        assert!(thin(256 * 128 - 1).is_none());
-    }
-
-    /// Frames of one art, all with rows of their own. They stay on one sheet, on
-    /// which quads can share a draw call, unless the device allows none so high.
+    /// Frames of one art, all with rows of their own in one texture, so that quads can
+    /// share a draw call.
     #[test]
     fn many_frames_of_one_art_have_their_own_rows() {
         let resources = cover_provider().unwrap();
-        for limit in [None, Some(64)] {
-            let Some(mut card) = renderer(&cover_frames_scene([480, 320], 1).unwrap()) else {
-                return;
-            };
-            if let Some(limit) = limit {
-                card.limits.maximum_dimension = limit;
-            }
-            // Some fit where the last ones left room, for others it grows.
-            for count in [1, 30, 31, 33, 200, 201, 384] {
-                let scene = cover_frames_scene([480, 320], count).unwrap();
-                let mut reference = ReferenceRenderer::new(card.target()).unwrap();
-                let shown = draw(&mut card, &scene, &resources).rgba8;
-                let expected = draw(&mut reference, &scene, &resources).rgba8;
-                assert!(furthest(&shown, &expected) <= 1, "{limit:?} {count}");
-                let bare = changed(&scene, |cover| cover.amounts = [BARE; COVER_AREAS]);
-                assert!(furthest(&shown, &draw(&mut card, &bare, &resources).rgba8) > 9);
-                let mut sheets = card.textures.values().map(|entry| &entry.covered.sheets);
-                let sheets = sheets.find(|sheets| !sheets.is_empty()).unwrap();
-                assert_eq!(sheets.len() > 1, limit.is_some() && count > 50, "{count}");
-                let kept = card.textures.values().map(|entry| {
-                    let rows = entry.covered.places.keys();
-                    let rows = rows.map(|frame| area([frame.width, frame.height]));
-                    entry.image.pixels().len() as u64 + rows.sum::<u64>()
-                });
-                assert_eq!(kept.sum::<u64>(), card.texture_bytes, "{count}");
-            }
+        let Some(mut card) = renderer(&cover_frames_scene([480, 320], 1).unwrap()) else {
+            return;
+        };
+        // Some are there already, others come beside them.
+        for count in [1, 30, 31, 33, 200, 201, 384] {
+            let scene = cover_frames_scene([480, 320], count).unwrap();
+            let mut reference = ReferenceRenderer::new(card.target()).unwrap();
+            let shown = draw(&mut card, &scene, &resources).rgba8;
+            let expected = draw(&mut reference, &scene, &resources).rgba8;
+            assert!(furthest(&shown, &expected) <= 1, "{count}");
+            let bare = changed(&scene, |cover| cover.amounts = [BARE; COVER_AREAS]);
+            assert!(furthest(&shown, &draw(&mut card, &bare, &resources).rgba8) > 9);
+            let bytes = card.textures.values().flat_map(TextureCacheEntry::bytes);
+            assert_eq!(bytes.sum::<u64>(), card.texture_bytes, "{count}");
+            let mut rows = card.textures.values().flat_map(|entry| entry.rows.values());
+            assert!(rows.all(|place| place.texture == 0), "{count}");
         }
     }
 
-    /// Tiles, ridges and verges from one large texture share a sheet as well, many
-    /// at once or a few more in each scene. Frames of a texel's width cannot, but take little.
+    /// Tiles, ridges and verges from one large texture, many at once or a few more in
+    /// each scene, and frames of a texel's width.
     #[test]
-    fn frames_of_other_shapes_share_a_sheet_and_leave_little_empty() {
+    fn frames_of_other_shapes_have_their_own_rows() {
         let mut chance = Chance(5);
         let noise = (0..512 * 512).map(|_| [chance.byte(), 90, 90, 255]);
         let (bytes, digest) = texture_envelope(512, 512, &noise.collect::<Vec<_>>());
@@ -1760,7 +1414,7 @@ mod tests {
         let roof = frames(64, &[[256, 16], [64, 64], [32, 256], [64, 64]]);
         let few = roof[..24].to_vec();
         let thin = frames(600, &[[1, 256], [255, 1]]);
-        for (frames, step, alone) in [(roof, 64, true), (few, 3, true), (thin, 60, false)] {
+        for (frames, step) in [(roof, 64), (few, 3), (thin, 60)] {
             let Some(mut card) = renderer(&base) else {
                 return;
             };
@@ -1770,12 +1424,8 @@ mod tests {
                 let shown = draw(&mut card, &scene, &resources).rgba8;
                 let expected = draw(&mut reference, &scene, &resources).rgba8;
                 assert!(furthest(&shown, &expected) <= 1, "{count}");
-                let covered = &card.textures.values().next().unwrap().covered;
-                let sizes = covered.sheets.iter().map(|sheet| sheet.shelves.size);
-                let taken = sizes.map(area).sum::<u64>();
-                assert!(!alone || covered.sheets.len() == 1, "{count}");
-                let most = (4 * 512 * 512).max(8 * covered.bytes);
-                assert!(taken <= most + covered.bytes, "{count}: {taken}");
+                let mut rows = card.textures.values().flat_map(|entry| entry.rows.values());
+                assert!(rows.all(|place| place.texture == 0), "{count}");
             }
         }
     }

@@ -7,8 +7,9 @@
 // that no other quad pays for it. Everything but the place on the tile is worked
 // out in whole numbers.
 
-// The rows of the art's frames, packed. A quad's record says where its own are.
-@group(1) @binding(2) var cover_rows: texture_2d<u32>;
+// The rows of the art's frames, side by side as the art is. A quad's record says
+// where its own are.
+@group(1) @binding(2) var cover_rows: texture_2d_array<u32>;
 // For each tile four numbers: `second`, `place` and `open`, a byte for each corner,
 // and the two areas.
 @group(0) @binding(3) var cover_land: texture_2d_array<u32>;
@@ -68,7 +69,7 @@ fn vertex_cover(@builtin(vertex_index) vertex: u32) -> CoverVertexOutput {
     output.uv = vec3<f32>(loaded.place.zw, f32(shade_of(loaded)) / SHADE_STEPS);
     output.tone = cover_tone(loaded);
     output.flags = loaded.tone.w;
-    output.frame = vec4<f32>(halves(loaded.areas.xy));
+    output.frame = frame_of(loaded);
     output.screen_rect = numbers(quad + 2u);
     output.uv_rect = numbers(quad + 3u);
     output.light_at = light_place(loaded);
@@ -184,7 +185,8 @@ fn covered(position: vec2<f32>, texel: vec4<f32>, uv: vec2<f32>, frame: vec4<f32
     } else if (joints == COVER_JOINTS_ROWS) {
         let last = frame.zw - vec2<f32>(1.0);
         let point = min(floor(clamp(uv, vec2<f32>(0.0), vec2<f32>(BELOW_ONE)) * frame.zw), last);
-        joint = textureLoad(cover_rows, vec2<i32>(rows + point), 0).x;
+        let at = split(rows + point);
+        joint = textureLoad(cover_rows, at.xy, at.z, 0).x;
     }
     let threshold = cover_share(patches * shares.y + joint * shares.z + grain * shares.w);
     if (lies <= threshold) {

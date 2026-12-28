@@ -15,6 +15,7 @@ use crate::{
     cover::{self, CoverPasses, CoverViews},
     depth_value, effect_amount,
     light::LightTexture,
+    pictures::Place,
     relief::light_of,
 };
 use bytemuck::{Pod, Zeroable};
@@ -49,7 +50,8 @@ struct QuadRecord {
     /// [`FLAG_GLOW`], [`FLAG_ALIGNED`], [`FLAG_SHADED`], [`FLAG_SPOT`],
     /// [`FLAG_HELD`] and [`FLAG_WATER`], which takes over the two glow fields.
     /// A quad's line takes over the glow fields, the colour and the greyscale,
-    /// and where a frame's rows lie for its cover the glow's radius.
+    /// and where a frame's rows lie for its cover the glow's radius. The sheet of
+    /// its art is above these, from bit 8 on.
     flags: u32,
     frame: [u16; 4],
     light_tiles: [u16; 4],
@@ -85,23 +87,24 @@ struct ReliefRecord {
 struct ReliefCorner {
     /// Per colour, as [`packed_way`] stores it.
     ways: [[i16; 4]; 3],
-    /// The map's origin, the same at every corner.
+    /// The map's origin and its sheet, the same at every corner.
     origin: [u16; 2],
-    unused: u32,
+    sheet: u32,
 }
 
 const QUAD_TEXELS: usize = std::mem::size_of::<QuadRecord>() / std::mem::size_of::<Texel>();
 const RELIEF_TEXELS: usize = std::mem::size_of::<ReliefRecord>() / std::mem::size_of::<Texel>();
 
 impl ReliefRecord {
-    fn of(relief: &QuadRelief) -> Self {
+    fn of(relief: &QuadRelief, map: Place) -> Self {
         // A map's part lies inside a texture, whose sides fit 16 bits.
-        let origin = relief.origin.map(|at| u16::try_from(at).unwrap_or(0));
+        let origin =
+            [0, 1].map(|axis| u16::try_from(map.origin[axis] + relief.origin[axis]).unwrap_or(0));
         Self {
             corners: relief.ways.map(|ways| ReliefCorner {
                 ways: ways.map(packed_way),
                 origin,
-                unused: 0,
+                sheet: map.sheet(),
             }),
         }
     }
@@ -198,10 +201,10 @@ pub fn records(
                 light_at: [at[corner][0], at[corner][1]],
             }
         };
-        let relief = match scene.relief_of(quad) {
-            Some(relief) => {
+        let relief = match scene.relief_of(quad).zip(prepared.relief) {
+            Some((relief, map)) => {
                 let place = quads.len() * QUAD_TEXELS + reliefs.len() * RELIEF_TEXELS;
-                reliefs.push(ReliefRecord::of(relief));
+                reliefs.push(ReliefRecord::of(relief, map));
                 u32::try_from(place).map_err(|_| Error::LimitExceeded)?
             }
             None => 0,
@@ -214,8 +217,8 @@ pub fn records(
             depth: depth_value(quad),
             effect: effect_amount(quad, scene.clock_millis()),
             grayscale,
-            flags,
-            frame: halves(prepared.frame)?,
+            flags: flags | prepared.place.sheet() << 8,
+            frame: halves(prepared.frame, prepared.place.origin)?,
             light_tiles: quad.light.map_or([0; 4], |light| light.tiles),
             light_layer: quad
                 .light
@@ -230,9 +233,10 @@ pub fn records(
     Ok(texels)
 }
 
-/// A frame's origin and size, which fit 16 bits as every texture's sides do.
-fn halves(frame: TextureRect) -> Result<[u16; 4], Error> {
-    let fields = [frame.x, frame.y, frame.width, frame.height].map(u16::try_from);
+/// A frame's origin, in art that begins at `art`, and its size. They fit 16 bits as
+/// every texture's sides do.
+fn halves(frame: TextureRect, [x, y]: [u32; 2]) -> Result<[u16; 4], Error> {
+    let fields = [x + frame.x, y + frame.y, frame.width, frame.height].map(u16::try_from);
     let [Ok(left), Ok(top), Ok(width), Ok(height)] = fields else {
         return Err(Error::LimitExceeded);
     };
@@ -378,7 +382,7 @@ const fn extent(rows: u32) -> wgpu::Extent3d {
     }
 }
 
-/// The first bind group of every pipeline that draws quads: what stays the same
+/// The first bind group of every pipeline that draws quads or particles: what stays the same
 /// for a whole frame. wgpu binds a group again after any before it changes, so
 /// what changes with each draw comes after this one. All pipelines share the
 /// layout, those too that do not read all of it, so that none binds it again.
@@ -405,9 +409,9 @@ pub fn create_frame_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         label: Some("Tilewright frame layout"),
         entries: &[
             entry(0, wgpu::ShaderStages::VERTEX, flat),
-            // The light, and where it begins.
+            // The light, and where it begins with the view's size for particles.
             entry(1, wgpu::ShaderStages::FRAGMENT, layers),
-            entry(2, wgpu::ShaderStages::FRAGMENT, uniform),
+            entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT, uniform),
             // The land, the pattern and the numbers of what lies.
             entry(3, wgpu::ShaderStages::FRAGMENT, layers),
             entry(4, wgpu::ShaderStages::FRAGMENT, flat),
