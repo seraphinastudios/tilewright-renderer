@@ -436,26 +436,31 @@ renderer.submitWorld(world, { clockMillis });
   sheets, `maximumSheetBytes`, 96 MiB by default. The page may set it at any time, on
   any library or when it makes one; the last value given counts for all. Sheets that
   nobody needs go before others come, the longest unused first, of any library. The
-  pictures made from them stay, and a sheet that is needed again is loaded again. A
-  sheet is needed from when somebody asks for a picture that is not there until that
-  picture is made, and does not go as long. Call `work` of every library that has
-  people in sight once a frame: one that does not work for two frames needs nothing.
+  pictures made from them stay, and a sheet that is needed again is loaded again. That
+  holds the page up for some milliseconds for each MiB, so for large art choose a bound
+  that holds the sheets of everybody in sight. A sheet is needed from when a picture is
+  let in to load its sheets until that picture is made or gives its room up, and does
+  not go as long. Call `work` of every library that has people in sight once a frame: one
+  that does not work for two frames needs nothing.
 - **When many sheets are needed at once**, those of a picture load only if they fit
   under the bound together with all that others need: all of them or none. The
   others come in turn, whatever library they are of, and nobody overtakes, not even
   with sheets that are there. If nobody else needs any, a picture may have its sheets
   even if they take more than the bound; otherwise all sheets together do so for a
-  frame at most. Files that take more than five seconds hold up nobody else. For the
-  page this is as if the sheets were still loading: `strip` gives the picture before,
-  or `undefined` for a newcomer. `state().waitingForSheetRoom` counts these
-  figures. Those of `waiting` that are neither among them nor in `waitingForRoom`
+  frame at most. A picture whose files take more than five seconds gives its room up to
+  the next. Once they have come it queues again, and may keep the room twice as long each
+  time. So files that never come cost the others five seconds each time they fill the
+  bound. For the page this is as if the sheets were still loading: `strip` gives the
+  picture before, or `undefined` for a newcomer. `state().waitingForSheetRoom` counts
+  these figures. Those of `waiting` that are neither among them nor in `waitingForRoom`
   wait for files, or for `work` to make their picture.
 - **Room for the rest.** Sheets and pictures share the texture store's 256 MiB with
   everything else that the page uploads, whose uploads fail when it is full. So keep
   the sheets well below half of it. `state()` has the bound, what the sheets of this
   library (`sheetBytes`) and of all (`sharedSheetBytes`) take, and how many this one has
   given back (`sheetsGivenBack`). If that number keeps rising while the same people are
-  in sight, the bound is too low. `maximumBytes`, for pictures, is for each library.
+  in sight, the bound is too low, or the store is full: then `sharedSheetBytes` stays
+  well below the bound. `maximumBytes`, for pictures, is for each library.
 - **Sheets** that `loadSheets` has not loaded load when first needed. All must be
   files that `decodeSheet` reads, so soft edges keep their colour. A sheet
   that fails is tried again after five seconds if it is still needed. Until then
@@ -504,8 +509,9 @@ renderer.submitWorld(world, { clockMillis });
   are those known by then that use it, themselves or through their `instead`: the
   sheet of `hair_braid_low` names `hair_braid` as well. The list is empty if only a
   body uses the sheet. All files that are needed load side by side, and one that
-  takes minutes holds up only the looks that need it. A sheet counts as failed only
-  once its colour, guide and relief files have all come or failed.
+  takes minutes holds up only the looks that need it, or others for some seconds when
+  there is no room for more sheets. A sheet counts as failed only once its colour, guide
+  and relief files have all come or failed.
 - **Before somebody buys a piece**, `await library.load('hair_braid')` tells whether
   all its files can be loaded: the part and every sheet of that shape and of its
   `instead`, for all actions and builds. What a guide marks is checked only when a

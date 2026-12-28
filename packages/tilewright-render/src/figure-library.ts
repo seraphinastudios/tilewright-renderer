@@ -42,7 +42,7 @@ const MAXIMUM_PART_BYTES = 16 * 1024 * 1024;
 const FULL_MILLIS = 2 * RETRY_MILLIS;
 /** How long sheets that the page loaded beforehand go after all others. */
 const KEEP_MILLIS = 60_000;
-/** How long a picture whose files do not come keeps room for its sheets. */
+/** How long a picture whose files do not come keeps room for its sheets at first. */
 const SLOW_MILLIS = 5_000;
 /** How soon a sheet is offered again to a renderer that is busy. */
 const BUSY_MILLIS = 50;
@@ -102,7 +102,8 @@ export interface FigureLibraryOptions {
   readonly outline?: OutlineInput;
   /**
    * Fetches a sheet or a part instead of `fetch`. The signal ends with the library.
-   * One that stays open for long holds up only the looks that need it.
+   * One that stays open for long holds up only the looks that need it, or others for
+   * some seconds when there is no room for more sheets.
    */
   readonly fetchSheet?: (
     address: string,
@@ -212,6 +213,8 @@ interface Wish {
   readonly sheets: readonly Sheet[];
   /** Since when there is room for all of them, which then stay. */
   admitted?: number | undefined;
+  /** For how many milliseconds: twice as long each time its files came too late. */
+  patience: number;
   /** The sheet it waits for, and how often that had settled by then. */
   sheet?: Sheet;
   settled?: number;
@@ -468,6 +471,7 @@ export class FigureLibrary {
         this.#fits(this.#sheetsOf(look, shown, facing))
       ) {
         picture.missing.forEach((sheet) => void this.#load(sheet));
+        this.#need(picture.missing);
       }
     } else if (wish?.key !== key) {
       if (!wish || older) {
@@ -477,7 +481,8 @@ export class FigureLibrary {
       const frames = this.#file.actions.get(shown)?.millis.length ?? 0;
       const bytes = cut.width * cut.height * frames * 4;
       const sheets = this.#sheetsOf(look, shown, facing);
-      person.wish = { key, look, action: shown, facing, cut, bytes, sheets };
+      const patience = SLOW_MILLIS;
+      person.wish = { key, look, action: shown, facing, cut, bytes, sheets, patience };
       person.frame = this.#shared.frame;
       if (!look.waits) {
         this.#admit(person);
@@ -798,6 +803,10 @@ export class FigureLibrary {
       }
       if (wish && !this.#ended.signal.aborted) {
         line.push(person);
+        if (person.frame < this.#shared.frame - 1) {
+          // Was away, and others may have the room by now.
+          wish.admitted = undefined;
+        }
         person.frame = this.#shared.frame;
         if (wish.admitted !== undefined) {
           this.#need(wish.sheets);
@@ -1077,15 +1086,21 @@ export class FigureLibrary {
 
   /** Whether a wish still waits for a part or its sheet, or for another try. */
   #held(wish: Wish, now: number): boolean {
-    const { key, look, sheet, settled, admitted = 0 } = wish;
+    const { key, look, sheet, settled, admitted = now, patience } = wish;
     const same = sheet !== undefined && sheet.settled === settled;
     const waits = look.waits || (same && sheet.loading !== undefined);
-    const held = waits || (same && now < sheet.retryAt) || now < (this.#failed.get(key) ?? 0);
-    if (held && (!waits || now >= admitted + SLOW_MILLIS)) {
+    const failed = (same && now < sheet.retryAt) || now < (this.#failed.get(key) ?? 0);
+    const late = waits && now >= admitted + patience;
+    if (failed || late) {
       // Others may have the room meanwhile.
       wish.admitted = undefined;
     }
-    return held;
+    if (late) {
+      // Or those who push out each other's late sheets would never get a picture. One
+      // that has failed before may do so again, and gets no more time than at first.
+      wish.patience = sheet?.retryAt ? SLOW_MILLIS : patience * 2;
+    }
+    return waits || failed;
   }
 
   /**
@@ -1450,10 +1465,6 @@ export class FigureLibrary {
     sheet.retryAt = 0;
     this.#shared.sheets.add(sheet);
     this.#shared.bytes += bytesOf(sheet);
-    if (performance.now() >= sheet.keptUntil) {
-      // Who shows a picture without it wishes for a new one only when asking next.
-      this.#need([sheet]);
-    }
     return true;
   }
 
