@@ -12,7 +12,9 @@
 )]
 
 use crate::{
-    FakeResourceProvider, ReferenceRenderer, offscreen_target, texture_envelope, with_cover,
+    FakeResourceProvider, ReferenceRenderer,
+    ground_pictures::covered_pictures_view,
+    offscreen_target, texture_envelope, with_cover,
     world::{GRASS, PAVING, STONE, TURF},
     world_provider, world_texture,
 };
@@ -20,8 +22,8 @@ use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_api::{FrameOutput, RenderRequest, Renderer};
 use tilewright_render_resources::for_each_quad_pixel;
 use tilewright_render_world::{
-    Anchor, Camera, CliffArt, CornerRule, GroundPicture, HeightField, Lighting, Projection,
-    RetainedWorld, Stretch, TextureRef, WorldObject, WorldView, compile,
+    Anchor, Camera, CliffArt, CornerRule, FogField, GroundPicture, HeightField, Lighting,
+    Projection, RetainedWorld, Stretch, TextureRef, Visibility, WorldObject, WorldView, compile,
 };
 use tilewright_scene::{
     COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook, CoverTile, CoverWay,
@@ -788,7 +790,8 @@ fn lies(
             open: [255; 4],
         }
     });
-    let land = CoverLand::new(width, height, 1, tiles.collect()).unwrap();
+    let tiles: Vec<_> = tiles.collect();
+    let land = CoverLand::new(width, height, 1, &tiles).unwrap();
     let land = Arc::new(land);
     let frames = [[255, 0, 0], [0, 0, 255]].map(|tone| {
         let cover = SceneCover {
@@ -869,4 +872,94 @@ fn what_lies_on_pictures_lies_as_on_other_ground() {
     // The two take the place on a tile from quads of another shape, and round it to
     // a 64th: a pixel between two of them can go either way.
     assert!(other * 500 < same, "{other} of {same}");
+}
+
+/// What the world compiler lays on pictures takes no notice of their tint, which
+/// may be more than white, nor of which way they are turned: only the ground that
+/// still shows does, and it looks as it does where nothing can lie.
+#[test]
+fn a_compiled_world_lays_the_same_on_every_picture() {
+    let provider = world_provider().unwrap();
+    let show = |view: &WorldView| {
+        let scene = compile(view, SceneLimits::default()).unwrap();
+        draw(&scene, &provider, false)
+    };
+    for lit in [true, false] {
+        for fog in [false, true] {
+            let view = |most, change: &dyn Fn(&mut GroundPicture)| {
+                let mut view = covered_pictures_view(400, 300, most);
+                if !lit {
+                    view.lighting = None;
+                    // Without light, shade alone says how bright slopes are.
+                    view.slope_light.strength = 1.0;
+                }
+                if fog {
+                    let known = |at: usize| match at % 10 {
+                        0..3 => Visibility::Visible,
+                        3..9 => Visibility::Remembered,
+                        _ => Visibility::Unseen,
+                    };
+                    let seen = FogField {
+                        origin: [0, 0],
+                        width: 10,
+                        height: 10,
+                        tiles: (0..100).map(known).collect(),
+                    };
+                    view.fog.insert(0, Arc::new(seen));
+                }
+                view.ground_pictures.values_mut().for_each(change);
+                view
+            };
+            let what = format!("light {lit}, fog {fog}");
+            // Closed, it looks the same whatever is under it, but for the water.
+            let closed = |change: &dyn Fn(&mut GroundPicture)| {
+                let mut view = view(255, change);
+                for amount in &mut view.cover.as_mut().unwrap().amounts {
+                    amount.least = 255;
+                }
+                show(&view).rgba8
+            };
+            let water: Vec<u32> = view(255, &|_| {})
+                .objects
+                .iter()
+                .filter(|object| object.water.is_some())
+                .map(|object| object.semantic_id.0)
+                .collect();
+            let frame = show(&view(255, &|_| {}));
+            let plain = closed(&|picture| picture.tint = [1.0; 3]);
+            for other in [
+                closed(&|picture| picture.tint = [2.0, 1.5, 1.0]),
+                closed(&|picture| picture.tint = [0.5; 3]),
+                closed(&|picture| picture.mirrored ^= true),
+            ] {
+                let mut same = 0;
+                for (at, id) in frame.semantic_ids.iter().enumerate() {
+                    // All but what shows under the bridge.
+                    let ground = *id < 300 && !water.contains(id) && *id > 0;
+                    if ground {
+                        let own = |frame: &[u8]| [0, 1, 2].map(|part| frame[at * 4 + part]);
+                        same += usize::from(own(&plain) == own(&other));
+                    }
+                }
+                let all = frame
+                    .semantic_ids
+                    .iter()
+                    .filter(|id| (1..300).contains(*id) && !water.contains(id));
+                let all = all.count();
+                assert!(
+                    all > 20_000 && same * 100 > all * 93,
+                    "{what}: {same} of {all}"
+                );
+            }
+            // With none there, ground of a kind looks as that without.
+            let none = view(0, &|picture| picture.tint = [1.25, 1.0, 0.5]);
+            let bare = WorldView {
+                cover: None,
+                ..none.clone()
+            };
+            let [with, without] = [&none, &bare].map(|view| show(view).rgba8);
+            let far = with.iter().zip(&without).map(|(a, b)| a.abs_diff(*b));
+            assert!(far.max().unwrap() <= 1, "{what}");
+        }
+    }
 }

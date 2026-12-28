@@ -11,6 +11,7 @@
 //! ends at its next poll.
 
 use crate::{
+    cover::{decode_cover, decode_land, decode_land_parts},
     effects::{decode_art, decode_effect, decode_moves, decode_placed},
     errors::{CodedError, parse_digest, safe_integer},
     figures::compose_texture,
@@ -1369,6 +1370,64 @@ impl WebWorld {
     #[wasm_bindgen(js_name = removeWalls)]
     pub fn remove_walls(&self, level: i16) {
         self.staged.borrow_mut().walls.insert(level, None);
+    }
+
+    /// Stages what lies on the world: the least and the most of its 8 areas, the
+    /// 4 colours it has, and 7 bytes for each kind of surface.
+    ///
+    /// # Errors
+    /// Throws `invalid-world`.
+    #[wasm_bindgen(js_name = setCover)]
+    pub fn set_cover(&self, cover: &[u8]) -> Result<(), JsError> {
+        let cover = decode_cover(cover).map_err(js_error)?;
+        self.staged.borrow_mut().cover = Some(Some(cover));
+        Ok(())
+    }
+
+    /// Stages that nothing lies on the world.
+    #[wasm_bindgen(js_name = removeCover)]
+    pub fn remove_cover(&self) {
+        self.staged.borrow_mut().cover = Some(None);
+    }
+
+    /// Stages where something can lie on a level, 16 bytes a tile.
+    ///
+    /// # Errors
+    /// Throws `invalid-world` or `limit-exceeded`.
+    #[wasm_bindgen(js_name = setCoverLand)]
+    pub fn set_cover_land(
+        &self,
+        level: i16,
+        x: f64,
+        y: f64,
+        width: u32,
+        height: u32,
+        tiles: &[u8],
+    ) -> Result<(), JsError> {
+        let land = decode_land([x, y], width, height, tiles).map_err(js_error)?;
+        self.staged
+            .borrow_mut()
+            .land
+            .insert(level, Some(Arc::new(land)));
+        Ok(())
+    }
+
+    /// Stages that nothing can lie on a level.
+    #[wasm_bindgen(js_name = removeCoverLand)]
+    pub fn remove_cover_land(&self, level: i16) {
+        self.staged.borrow_mut().land.insert(level, None);
+    }
+
+    /// Stages parts of the levels' land, which come after all whole ones: 9
+    /// numbers for each, and the tiles of all of them.
+    ///
+    /// # Errors
+    /// Throws `invalid-world` or `limit-exceeded`.
+    #[wasm_bindgen(js_name = setCoverParts)]
+    pub fn set_cover_parts(&self, heads: &[f64], tiles: &[u8]) -> Result<(), JsError> {
+        let parts = decode_land_parts(heads, tiles).map_err(js_error)?;
+        self.staged.borrow_mut().land_parts.extend(parts);
+        Ok(())
     }
 
     /// Stages how much ambient light reaches a level's tiles, 3 bytes each.

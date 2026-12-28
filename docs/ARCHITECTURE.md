@@ -334,7 +334,11 @@ between pixels has its quads made for that frame alone.
   - *Look.* A picture has a tint, whose factors go to 2 and which the slope light
     multiplies up to that limit, and can be mirrored: one picture then serves
     several kinds of ground, with lines that run two ways. The object's own tint,
-    greyscale, alpha, water, cliff, fog and light work as on other ground.
+    greyscale, alpha, water, cliff, fog and light work as on other ground, and so
+    does what [lies on it](SCENE.md#cover): each quad takes the kind, the land and its
+    place on the tile. What lies takes the shade of the slope but not the tint, so on
+    ground of a kind the quad's colour has all of that. The limit of 2 then holds for the
+    slope light alone, so where the two come to more, such ground is a little brighter.
   - *Kept worlds.* A new picture under a number makes only the quads of its own
     ground anew.
 - **Slope light.** An optional light shades ground by how its slope faces it,
@@ -517,6 +521,59 @@ between pixels has its quads made for that frame alone.
     shadows: moving 10,000 tall ones, all in view, takes about 0.4 s a frame
     with one soft sun and 3 s with four soft ones that blend, and more on
     several levels.
+- **What lies on ground, roofs and walls**, such as snow (`land.rs`). `WorldView::cover`
+  says how much lies in each of 8 areas, which kinds of surface there are and what it
+  looks like, `WorldView::land` how openly each level's tiles lie, and
+  `WorldObject::cover` which kind a piece of ground or an object with faces is. The
+  compiler makes the scene's [cover](SCENE.md#cover) of that, with two layers for each
+  level: one for its own ground and one for `overhead` objects, such as roofs, and further
+  surfaces, such as a bridge, which lie as openly as `LandTile::open_above` says and not
+  as what is below them. While the tops of walls are in view, their level has two more.
+  - *Faces.* Their corners, not their normals, say what can lie on one: nothing if it is
+    steeper than about 73° or its normals look down, and in isometric views lines down the
+    slope if it is not level. A face lies on its own tile whatever light it takes, so a
+    window sill is as its wall's tile is and not as the one in front. One past the tiles
+    its object stands on, such as an eave, is as the tile whose light it shows. A
+    face that something can lie on takes the same light with `facing` as without.
+  - *Tops of walls.* One lies as openly as the less open of the two tiles it stands
+    between, so those around a room are bare and that of a garden wall is not, whichever
+    tile the wall belongs to. It blends along the wall only: what comes in by a door does
+    not reach the top above it. Beside a tile that nobody has seen its own tile counts
+    alone. Tops along a tile's two sides have different neighbours, hence two layers.
+  - *Not yet:* standing art without faces has no kind.
+  - *Corners.* Each tile has its own `areas`, `second` and `place`, so give neighbours the
+    same numbers at common corners. How openly a corner lies is worked out: it is the mean
+    of the tiles around it. On a level's own ground only tiles count that open onto each
+    other, so a floor is dry right up to the wall that snow leans on outside. Doors and
+    windows, which let some light through, count as open.
+  - *What nobody has seen.* A tile that is `None`, or that the fog calls unseen, has no
+    land, and nothing about it changes another tile: neither its land nor its walls. Its
+    neighbours look as if it were not there, and can change when it comes in sight. Of the
+    fog only that counts, so land that fades in costs nothing here.
+  - *Light.* What lies takes the light of what it lies on. In a view without `lighting`,
+    ground and faces that something can lie on take plain light, which has only the fog of
+    their tiles, and look as they do without cover, but for the brightest ground pictures
+    on slopes (*Look* above). For a face that is the tile whose light it shows
+    (`light_tile`), so at the edge of what is seen it can have other fog than the rest of
+    its object, as in lit views. All else there takes no light, and lamps, walls, shares of
+    ambient light and the sky still count for nothing. With `lighting`, level ground with a
+    kind takes light and fog where its art lies to the pixel, which changes it by a few
+    steps of 255, and by up to about 20 at the edge of what is unseen. In a view too wide
+    for its light, ground past the lit tiles is bare, but on a quad of several tiles that
+    reaches past them, what lies goes on as at the edge. Ground with a kind has the fog of
+    the nearest lit tile, as all has in lit views.
+  - *The pattern* lies fast on the world if the camera stands on whole pixels
+    (`Camera::on_whole_pixels`). Between them it is up to half a pixel off.
+  - *Cost.* Amounts, the look and more kinds change no quad and no land. A walk can send
+    the edge that comes in as a `LandPart`, which costs what the part does and a little
+    for each square of the level's land: about 0.5 ms for 1,024 × 1,024 tiles, and next
+    to nothing for as many as are in view. A kept world
+    works out only the squares of 4 × 4 tiles beside a tile whose land or walls changed, or
+    that was seen for the first time, and shares the others with its last scene, bit for bit
+    what a fresh view gives. With `lighting`, 4 levels of 60 × 60 tiles add 0.3 to 0.4 ms
+    to a step of a walk and nothing to a frame at rest. Without it they add about 1.5 ms
+    and 0.3 ms, as their ground then takes light that it does without otherwise. An update
+    that is refused leaves the land as it was.
 - **Cliff faces.** Ground of one tile may name art for its cliffs. Where its
   front edges end higher than the neighbours in front, a face covers the drop:
   both front sides in isometric views, the lower one in top-down views. The
@@ -957,9 +1014,12 @@ machines without a graphics card too.
   beside the picture.
 - **What is sent.** The quads carry their cover in bytes of their records that are 0
   without. The land is a whole-number texture of 16 bytes a tile with a layer for each
-  of its own, sent when a scene has another `Arc`. The pattern, 128 KiB, is sent once. The
+  of its own. As with light, it stays from scene to scene, every square of 4 × 4 tiles of
+  the world has a fixed place there, and only squares are sent that are not those of the
+  last land (`land.rs`). The pattern, 128 KiB, is sent once. The
   amounts are 16 bytes, and all that is sent while more falls; the view of the pattern
-  is another 16 when the corner moves, and the 15 kinds are 240. Nothing is sent at rest.
+  is another 16 when the corner moves, where the land begins in its texture is 16 when
+  that moves, and the 15 kinds are 240. Nothing is sent at rest.
 - **Rows.** The numbers for roofs are worked out once a frame of a texture, a byte for
   each texel, and lie side by side on a sheet that belongs to the texture. It grows when
   it is full, so quads of the same art still share a draw call. An art gets more sheets, and

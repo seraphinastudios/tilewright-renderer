@@ -23,16 +23,16 @@ The package ships two WebAssembly bundles with the same API:
 
 | Bundle | Backends | `.wasm` | gzip −9 |
 | --- | --- | --- | --- |
-| `webgpu` | WebGPU | 1,907 KB | 689 KB |
-| `full` | WebGPU and WebGL2 | 4,121 KB | 1,468 KB |
+| `webgpu` | WebGPU | 1,972 KB | 715 KB |
+| `full` | WebGPU and WebGL2 | 4,184 KB | 1,493 KB |
 
 WebGL2 needs wgpu's portable core, its shader translator and a GL backend in
 the bundle; WebGPU uses the browser's own implementation. `create` loads only
 the bundle it needs, so WebGPU browsers download the small one. Both include
 the CPU reference renderer (about 59 KB gzipped) behind `renderReference`; 38 of
 them draw [solid worlds](SCENE.md#solid-worlds), which pages cannot make yet. The
-world compiler takes about 300 KB gzipped of each, 17 of them for `shapes`, 15 for
-ground pictures and 42 for effects. The sizes are for the `web` Cargo profile (size-optimised except the
+world compiler takes about 325 KB gzipped of each, 17 of them for `shapes`, 15 for
+ground pictures, 26 for what lies on surfaces and 42 for effects. The sizes are for the `web` Cargo profile (size-optimised except the
 world compiler, the scene and wgpu crates and the crate that puts figures
 together, link-time optimisation, one codegen unit) without a separate `wasm-opt`
 pass; `tools/build-web.sh` prints them for every build.
@@ -936,10 +936,84 @@ style();
 `npm run bench:effects` measures what fires all over the view cost, standing and
 moving, and heavy rain with and without `over`.
 
+### Snow, ash and sand
+
+Something can lie on the ground, the roofs and the tops of walls. [Cover](SCENE.md#cover)
+says how it looks, and here is a yard in snow:
+
+```ts
+world.setCoverKinds({ yard: { joints: 'dark' }, roof: { joints: 'rows' } });
+world.put({ id: 1, tile: [0, 0], anchor: 'ground', texture: paving, cover: 'yard' });
+world.setCoverLand(0, {
+  origin: [0, 0],
+  width: 24,
+  height: 18,
+  open, // a number a tile: 255 under the sky, 0 in a house, null for one never seen
+});
+world.setCamera(world.onWholePixels({ center: player }));
+// …then, while it snows:
+world.setCover([{ least: 31, most: 204 }]);
+```
+
+- `setCoverKinds` names kinds of surface, at most 15, and comes before the objects that
+  name one as their `cover`. Later calls add kinds or change those they name. What a kind
+  leaves out follows from its `joints`: `dark` for paving and other art whose joints fill
+  first, `rows` for roof tiles, `none` for grass and sand. Its three shares add up to 178.
+- Objects take a `cover` if they are ground without `water`, with a
+  [`picture`](#ground-pictures) or art of its own, or stand and have `shapes` or
+  `faces`. Pictures that stand take none, nor do `emissive` objects. The upright sides of
+  walls stay bare.
+- Give walls a kind of their own with `soft: 255`: `wall: { soft: 255 }`. What lies on their
+  tops then keeps the colour of the rim, a tone darker, and a garden wall in front of
+  snowy ground still reads as a wall.
+- `setCover` says how much lies in up to 8 areas: the `least` amid a street and the `most`
+  beside walls, 0 to 255. From 179 on every surface that `holds` all is closed. It sends a
+  few bytes and may change on every frame. `null` turns it off. So does `[]`, but then the
+  land stays on the GPU, and the first flake costs no more than any other.
+- `setCoverLand` says where something can lie on a level, row by row. Each list may be left
+  out. `openAbove` is for roofs on that level and for surfaces such as bridges; a bridge has
+  `open` 0 on the tiles below it. `areas` and `second` let two climates meet, and `place`
+  says where more gathers. Three of them have a number for each corner of a tile:
+  neighbours meet softly only if they give their common corner the same one.
+- Say of a tile only what the viewer has been told, and `null` for what they have not
+  seen. The numbers of a tile in view must not follow from a room that is not.
+- `setCoverPart` lays new tiles over a level's land, one part or a list of them. That takes
+  as long as they are many, and a little for all of the level's land, so keep a land about
+  as large as what is in view. `area` is all of the level's land from then on, so a walk can
+  send each edge that comes in. A [`TileWindow`](#sending-only-what-changed) does that by
+  itself. If `submitWorld` refuses the changes, its parts are gone too: send the whole land
+  again. The parts of one submit have at most 4,194,304 tiles together.
+- Keep the camera on whole pixels with `onWholePixels`, or the pattern trembles as it moves.
+- Without `setLighting`, ground, roofs and tops of walls that have a kind take plain light,
+  as what lies needs some. They look as they do without cover, but take their fog tile by
+  tile. All else stays as it was. This costs such a world about 1.5 ms more on a step.
+- With `setLighting`, ground that has a kind takes its light and fog where its art lies to
+  the pixel, up to half a pixel off. So some colours change a little when `setCover` turns
+  from `null` to anything else, even if nothing lies: by a few steps of 255, and by up to
+  about 20 at the edge of tiles that nobody has seen. Where something will fall, begin with
+  `[]`.
+- Ground with a `picture` keeps its colours then, with `setLighting` and without. Only
+  where its `tint` times the slope light is above 2 is a tile that has a kind brighter
+  than without cover: by up to about 30 steps with a tint of 2 and a slope light of 0.8.
+- Put a roof on the level above its house, and give that level land of its own. A roof on
+  level 0 under a level that has only `floors` lies in the shade of those floors.
+
+`setCoverLook` gives other colours, as `#rrggbb`. This is ash on sand, half of which the
+wind takes away again:
+
+```ts
+world.setCoverKinds({ dune: { holds: 128, soft: 40 } });
+world.setCoverLook({ rim: '#5b5654', body: '#6c6765', deep: '#7b7674', pressed: '#494443' });
+world.setCover([{ least: 90, most: 255 }]);
+```
+
+`npm run bench:cover` serves a town to try all of this in: how much lies in two climates, by
+night and day, with the roof closed and open, and while somebody walks.
+
 `npm run bench:weather` measures what lies on a street costs: none, a thin layer, a closed
-one, and one that grows in every frame. It also times the first frames with it. The package has
-no calls for cover yet, so the bench draws a scene of the test kit and needs a bundle
-built with `TILEWRIGHT_WEB_TEST_HOOKS=1 tools/build-web.sh`.
+one, and one that grows in every frame. It also times the first frames with it. It draws a
+scene of the test kit, so it needs a bundle built with
+`TILEWRIGHT_WEB_TEST_HOOKS=1 tools/build-web.sh`.
 
 ### Bridges and other surfaces
 
@@ -1072,7 +1146,9 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
   world it shows the light of its `lightTile`, at most 8 tiles away. Set
   `wallTop` on the top of a wall, so that walls of its own level shade it from the
   sky the less the higher it lies in its storey, and at the storey's top not at
-  all; `shapes` do so themselves. It has no effect with more than 42 levels under
+  all; `shapes` do so themselves. Say `'east'` on a wall at its tile's side towards x + 1
+  and `'south'`, which `true` also means, on one towards y + 1: what
+  [lies](#snow-ash-and-sand) there depends on it. It has no effect with more than 42 levels under
   `facing`. The object is hidden while its own front tile is unseen, so mark a
   wall's tile as seen when either side of it is. Faces do not block light
   (`setWalls` does), and textures do not repeat inside one. `pick` finds
@@ -1121,7 +1197,7 @@ world.setFog(0, { origin: [0, 0], width: 24, height: 18, tiles: seen });
 ### Packed objects
 
 `change` on the binding takes the changed objects as little-endian records,
-each a 208-byte head followed by 68 bytes per animation frame, 8 bytes per
+each a 212-byte head followed by 68 bytes per animation frame, 8 bytes per
 animation frame if any has a pivot, 220 bytes per face and the object's shapes. Rust code can
 use `tilewright_render_web::world::encode_object`.
 
@@ -1150,8 +1226,9 @@ use `tilewright_render_web::world::encode_object`.
 | 42–45 | hidden line colour (`f32` RGBA); zero without the hidden line flag, as are words 46–51 |
 | 46–49 | hidden line inner colour (`f32` RGBA) |
 | 50–51 | hidden line width and light (`f32`) |
+| 52 | kind of surface for cover (`u32`): its place among the kinds, from 1; 0 for none |
 
-Up to 0.43, the head had 168 bytes, without words 42 to 51.
+Up to 0.57, the head had 208 bytes, without word 52. Up to 0.43, the head had 168 bytes, without words 42 to 51.
 
 Up to 0.28, word 27 was the level alone, as an `i32`. For level 0 and above such
 a record still reads the same; one below 0 now names surface 65535 and is
@@ -1181,7 +1258,7 @@ is not drawn; `World` gives it the art of the first shape or face.
 | 20–31 | corner normals (`f32`, four x/y/up triples) |
 | 32–35 | corner shades (`f32`) |
 | 36 | alpha (`f32`) |
-| 37 | tile whose light it shows, x and y (`i8` each, bytes 0 and 1); byte 2: 1 for the top of a wall, otherwise 0; byte 3: 0 |
+| 37 | tile whose light it shows, x and y (`i8` each, bytes 0 and 1); byte 2: 1 for the top of a wall on its tile's south side, 2 on its east side, otherwise 0; byte 3: 0 |
 | 38–54 | its art, as a frame record with no duration |
 
 With shapes, one word follows with the tile width (low half) and height (high
@@ -1197,6 +1274,29 @@ down, its rise, and its art for south, east and top.
 | block | 2; 4 heights; 2 south, 2 east; base; 4 shades; flag for sides; material; sides, if any |
 | eave | 3; side (0 north, 1 east, 2 south, 3 west); height, over, fall, 2 ends, shade, trim height; flag for trim; material; trim, if any |
 | mound | 4; steps (`u32`); relief; 2 repeats; flag for shades; art; `(steps + 3)²` heights; `(steps + 1)²` shades, if any |
+
+### Packed cover
+
+`setCover` on the binding takes one buffer: the least and the most of 8 areas, 16 bytes; then
+red, green and blue of the rim, the body, the deep parts and the trodden ones, 12 bytes; then
+7 bytes for each kind: `holds`, its joints (0 none, 1 dark, 2 rows), the shares of its
+patches, joints and grain, `soft` and `trodden`.
+
+`setCoverLand` takes 16 bytes a tile, row by row:
+
+| Byte | Field |
+| --- | --- |
+| 0 | how open the level's own ground is |
+| 1 | the same for what lies above it |
+| 2–3 | its two areas; byte 2 is 255 for a tile that the viewer knows nothing of |
+| 4–7 | the second area's part at each corner |
+| 8–11 | the place of each corner |
+| 12–15 | the same for what lies above |
+
+`setCoverParts` takes all parts of a submit in one call: 9 numbers for each, which are the
+level and then x, y, width and height of all its land and of the new tiles; and those tiles
+of all parts, one after another. Parts come after whole lands and lie over one another in
+their order.
 
 ## Page helpers
 
@@ -1260,12 +1360,19 @@ function update() {
   each edge, so make a side the tiles in view, with what reaches into it, and two
   steps more. Only the outermost tiles then bend and shade differently from those
   of the whole map, as they do not know the heights beyond; keep them out of view.
+- `setCoverLand` does not compare: the land has 16 numbers a tile. Its third argument says
+  what changed since the last call, as rectangles of the map, and the window adds the tiles
+  that came into it. `[]` stands for no change, and without it all of the land is sent:
+
+  ```ts
+  tiles.setCoverLand(0, { open, place }, [{ origin: [12, 9], width: 2, height: 2 }]);
+  ```
 - An `area` as the last argument sends only that rectangle of the window, for
   levels with few tiles. The defaults then begin at its edge.
 - Set these things through the window only. If `submitWorld` refuses the changes,
   call `forget()` and send everything again; after `busy` that is not needed. Do the
-  same for another map: `forget()` takes away all levels, fog, walls and ambient light
-  that the window sent, so objects on those levels have to go too.
+  same for another map: `forget()` takes away all levels, fog, walls, ambient light
+  and land that the window sent, so objects on those levels have to go too.
 
 ### Fades
 
@@ -1422,6 +1529,9 @@ Chromium with `playwright-core`. For each of WebGL2 and WebGPU it:
   reference instead. In the world with pivots two pixels may match none, where
   narrow ground or a contact shadow changes the neighbours in the reference;
   on flat ground that world has to match in every pixel;
+- covers a town (`test/cover-town.js`) with the calls for [snow, ash and sand](#snow-ash-and-sand),
+  compares it with the reference, and walks through it with a window that sends only new
+  tiles beside one that sends all: every frame has to be the same;
 - draws a small world with the [page helpers](#page-helpers), and lets
   `createRenderer` fall back from this backend to the other;
 - submits a scene and a world that need exactly `maximumRasterSamples`, and ones

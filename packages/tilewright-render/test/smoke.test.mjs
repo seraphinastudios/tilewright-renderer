@@ -4,7 +4,7 @@
 // Headless Chromium smoke tests: the corpus atlas scene, built with the
 // TypeScript API, and world views kept in the renderer, rendered with WebGPU
 // and with WebGL2, against the CPU reference; the page helpers; lost WebGL2
-// contexts; traps; the poses of models; solid worlds; and cover. Both backends are required:
+// contexts; land under cover; traps; the poses of models; solid worlds; and cover. Both backends are required:
 // set TILEWRIGHT_REQUIRE_WEBGPU=0 to skip, rather than fail, WebGPU where the
 // browser offers no adapter. The last four need a full bundle built with
 // TILEWRIGHT_WEB_TEST_HOOKS=1, as tools/validate-web.sh builds it; with that
@@ -183,6 +183,12 @@ for (const backend of ['webgl2', 'webgpu']) {
     const { flat: flatPictures } = pictures;
     assert.ok(flatPictures.rgbaDifference <= 1, `RGBA differs by ${flatPictures.rgbaDifference}`);
     assert.ok(flatPictures.semanticEqual && flatPictures.depthEqual && flatPictures.coverageEqual);
+    // What lies on them is the reference's, and takes no notice of their tint.
+    const { covered: snowed } = pictures;
+    assert.ok(snowed.rgbaDifference <= 1, `RGBA differs by ${snowed.rgbaDifference}`);
+    assert.ok(snowed.semanticEqual && snowed.depthEqual && snowed.coverageEqual);
+    assert.ok(snowed.lies > 5_000 && snowed.closes > snowed.lies, `${snowed.lies}, ${snowed.closes}`);
+    assert.equal(snowed.tinted, 0, `${snowed.tinted} of ${snowed.closes}`);
     assert.equal(pictures.picks.wrong, 0);
     assert.ok(pictures.picks.ground > 100);
     assert.notEqual(pictures.changed.digests.rgba8, pictures.digests.rgba8);
@@ -592,5 +598,31 @@ for (const backend of ['webgl2', 'webgpu']) {
     // While more falls, 16 bytes a frame, and nothing at rest.
     assert.deepEqual(result.uploads, { rest: 0, more: 16, moreAgain: 16, same: 0, none: 0 });
     assert.equal(result.again, 0);
+  });
+}
+
+for (const backend of ['webgl2', 'webgpu']) {
+  test(`${backend} covers a town that a page describes, and its window sends enough`, TIMEOUT, async (context) => {
+    const { result, messages } = await visit(`land.html?backend=${backend}`, 'landResult');
+    if (result.unavailable && backend === 'webgpu' && process.env.TILEWRIGHT_REQUIRE_WEBGPU === '0') {
+      context.skip(`no WebGPU adapter: ${result.error}`);
+      return;
+    }
+    assert.equal(result.error, undefined, `${result.error}\n${result.stack}\n${messages.join('\n')}`);
+    assert.equal(result.backend, backend);
+    const { without, ...pictures } = result.pictures;
+    for (const [name, found] of Object.entries(pictures)) {
+      context.diagnostic(`${name}: ${JSON.stringify(found)}`);
+      assert.ok(found.planes, `${name}: a plane differs`);
+      assert.ok(found.unmatched <= found.bare.unmatched + 12, `${name}: ${JSON.stringify(found)}`);
+      assert.ok(found.shifted <= found.bare.shifted + 50, `${name}: ${JSON.stringify(found)}`);
+      assert.ok(found.lies > 2_000, `${name}: ${JSON.stringify(found)}`);
+    }
+    assert.equal(without, 0, 'something lies without land');
+    assert.ok(result.turned.on > 1000 && result.turned.off === 0, JSON.stringify(result.turned));
+    assert.deepEqual(result.steps, result.steps.map(() => 0), 'a step looks other than if all had been sent');
+    assert.ok(result.moved >= 6, `the window moved ${result.moved} times`);
+    assert.deepEqual([result.refused, result.homeless], ['invalid-world', 'invalid-world']);
+    assert.equal(result.again, 0, 'after a refused submit');
   });
 }

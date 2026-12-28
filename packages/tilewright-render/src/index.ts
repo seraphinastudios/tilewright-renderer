@@ -85,6 +85,14 @@ export {
   type WorldObjectInput,
   type WorldOptions,
 } from './world.js';
+export type {
+  CoverAmountInput,
+  CoverKindInput,
+  CoverLandInput,
+  CoverLookInput,
+  CoverPartInput,
+  LandLists,
+} from './cover.js';
 export {
   type Effect,
   type EffectArtInput,

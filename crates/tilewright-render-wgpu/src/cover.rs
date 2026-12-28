@@ -3,7 +3,7 @@
 
 //! What quads with cover draw with besides others.
 
-use crate::{Inputs, relief};
+use crate::{Inputs, land::LandTexture, relief};
 use std::{
     cmp::Reverse,
     collections::HashMap,
@@ -11,8 +11,8 @@ use std::{
 };
 use tilewright_render_resources::{COVER_PATTERN_SIDE, cover_pattern, cover_tones};
 use tilewright_scene::{
-    COVER_AREAS, CoverAmount, CoverJoints, CoverLand, CoverTile, MAXIMUM_COVER_KINDS, Quad,
-    QuadLight, SceneBundle, SceneCover, TextureRect,
+    COVER_AREAS, CoverAmount, CoverJoints, CoverLand, MAXIMUM_COVER_KINDS, Quad, QuadLight,
+    SceneBundle, SceneCover, TextureRect,
 };
 
 /// Follows the shared shader and the relief's in one module.
@@ -195,17 +195,17 @@ pub fn packed(light: &QuadLight) -> [u16; 2] {
     [u16::from(cover.layer()) << 8, own << 8]
 }
 
-/// What of a scene's cover is in the uniform buffer: the amounts, the view and
-/// the kinds, as `Cover` in the shader has them.
-type Told = [[u32; 4]; 2 + MAXIMUM_COVER_KINDS];
+/// What of a scene's cover is in the uniform buffer: the amounts, the view, where
+/// the land lies in its texture and the kinds, as `Cover` in the shader has them.
+type Told = [[u32; 4]; 3 + MAXIMUM_COVER_KINDS];
 
 const fn word(bytes: [u8; 4]) -> u32 {
     u32::from_le_bytes(bytes)
 }
 
-fn told(cover: &SceneCover) -> Told {
+fn told(cover: &SceneCover, place: [u32; 4]) -> Told {
     const { assert!(COVER_AREAS == 8) };
-    let mut told = [[0; 4]; 2 + MAXIMUM_COVER_KINDS];
+    let mut told = [[0; 4]; 3 + MAXIMUM_COVER_KINDS];
     let amount = |area: usize| cover.amounts[area];
     told[0] = std::array::from_fn(|pair| {
         let [one, other] = [amount(pair * 2), amount(pair * 2 + 1)];
@@ -218,7 +218,8 @@ fn told(cover: &SceneCover) -> Told {
         .corner
         .map(|at| u32::try_from(i64::from(at).rem_euclid(whole)).unwrap_or(0));
     told[1] = [x, y, cover.cell, 0];
-    for (told, kind) in told[2..].iter_mut().zip(&cover.kinds) {
+    told[2] = place;
+    for (told, kind) in told[3..].iter_mut().zip(&cover.kinds) {
         let [rim, body, deep] = cover_tones(kind, &cover.look);
         let tone = |[red, green, blue]: [u8; 3], high| word([red, green, blue, high]);
         *told = [
@@ -243,38 +244,6 @@ fn told(cover: &SceneCover) -> Told {
     told
 }
 
-/// A tile as the shader reads it.
-fn packed_tile(tile: &CoverTile) -> [u32; 4] {
-    let [one, other] = tile.areas;
-    [
-        word(tile.second),
-        word(tile.place),
-        word(tile.open),
-        word([one, other, 0, 0]),
-    ]
-}
-
-/// The texture for land of this size.
-///
-/// On WebGL2, wgpu makes a texture of one layer no array, and every square one
-/// whose layers are a multiple of 6 a cube map. Both get a spare layer that
-/// nothing reads. The most layers there may be, 256, need none.
-fn land_size([width, height]: [u32; 2], layers: u32) -> wgpu::Extent3d {
-    let spare = layers == 1 || width == height && layers.is_multiple_of(6);
-    wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: layers + u32::from(spare),
-    }
-}
-
-struct Land {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    /// What is in it.
-    from: Arc<CoverLand>,
-}
-
 /// What the frame's group has for quads with cover: the land, the pattern and what
 /// [`told`] says.
 #[derive(Clone, PartialEq)]
@@ -287,14 +256,15 @@ pub struct CoverViews {
 impl CoverViews {
     /// For a frame in which nothing lies, whose pipelines read none of it.
     pub fn none(device: &wgpu::Device) -> Self {
-        let texture = |size, format| create_texture(device, "Tilewright no cover", size, format);
+        let pattern = create_texture(
+            device,
+            "Tilewright no cover",
+            flat(1, 1),
+            wgpu::TextureFormat::Rg8Uint,
+        );
         Self {
-            land: land_view(&texture(
-                land_size([1; 2], 1),
-                wgpu::TextureFormat::Rgba32Uint,
-            )),
-            pattern: texture(flat(1, 1), wgpu::TextureFormat::Rg8Uint)
-                .create_view(&wgpu::TextureViewDescriptor::default()),
+            land: LandTexture::none(device),
+            pattern: pattern.create_view(&wgpu::TextureViewDescriptor::default()),
             told: create_told(device),
         }
     }
@@ -307,13 +277,6 @@ impl CoverViews {
             self.told.as_entire_binding(),
         ]
     }
-}
-
-fn land_view(texture: &wgpu::Texture) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor {
-        dimension: Some(wgpu::TextureViewDimension::D2Array),
-        ..wgpu::TextureViewDescriptor::default()
-    })
 }
 
 fn create_told(device: &wgpu::Device) -> wgpu::Buffer {
@@ -334,7 +297,7 @@ pub struct CoverPasses {
     no_rows: wgpu::TextureView,
     uniform: wgpu::Buffer,
     told: Option<Told>,
-    land: Option<Land>,
+    land: Option<LandTexture>,
     /// Bytes written and not told yet.
     uploaded: u64,
 }
@@ -454,9 +417,10 @@ impl CoverPasses {
         queue: &wgpu::Queue,
         cover: &SceneCover,
     ) -> CoverViews {
-        self.write_told(queue, cover);
+        let (land, place) = self.write_land(device, queue, &cover.land);
+        self.write_told(queue, &told(cover, place));
         CoverViews {
-            land: self.write_land(device, queue, &cover.land),
+            land,
             pattern: self.pattern.clone(),
             told: self.uniform.clone(),
         }
@@ -470,17 +434,22 @@ impl CoverPasses {
         }
     }
 
+    /// Whether it holds the land of a scene.
+    #[cfg(test)]
+    pub const fn has_land(&self) -> bool {
+        self.land.is_some()
+    }
+
     /// Bytes written since this was last asked, such as the pattern's.
     pub fn take_uploaded(&mut self) -> u64 {
         std::mem::take(&mut self.uploaded)
     }
 
-    fn write_told(&mut self, queue: &wgpu::Queue, cover: &SceneCover) {
-        let told = told(cover);
-        let last = self.told.replace(told);
-        // The amounts, the view and the kinds change at their own times.
+    fn write_told(&mut self, queue: &wgpu::Queue, told: &Told) {
+        let last = self.told.replace(*told);
+        // The amounts, the view, the place and the kinds change at their own times.
         let mut from = 0;
-        for end in [1, 2, told.len()] {
+        for end in [1, 2, 3, told.len()] {
             let rows = &told[from..end];
             if last.is_none_or(|last| last[from..end] != *rows) {
                 let bytes: &[u8] = bytemuck::cast_slice(rows);
@@ -491,45 +460,19 @@ impl CoverPasses {
         }
     }
 
+    /// Returns the land's texture and where in it the land lies.
     fn write_land(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         land: &Arc<CoverLand>,
-    ) -> wgpu::TextureView {
-        if let Some(kept) = &self.land
-            && Arc::ptr_eq(&kept.from, land)
-        {
-            return kept.view.clone();
-        }
-        let size = land_size(land.size(), land.layers());
-        let kept = self.land.take().filter(|kept| kept.texture.size() == size);
-        let (texture, view) = if let Some(kept) = kept {
-            (kept.texture, kept.view)
-        } else {
-            let texture = create_texture(
-                device,
-                "Tilewright cover land",
-                size,
-                wgpu::TextureFormat::Rgba32Uint,
-            );
-            let view = land_view(&texture);
-            (texture, view)
-        };
-        let tiles: Vec<[u32; 4]> = land.tiles().iter().map(packed_tile).collect();
-        let bytes: &[u8] = bytemuck::cast_slice(&tiles);
-        let written = wgpu::Extent3d {
-            depth_or_array_layers: land.layers(),
-            ..size
-        };
-        write_texture(queue, &texture, [0; 2], written, 16, bytes);
-        self.uploaded += bytes.len() as u64;
-        self.land = Some(Land {
-            texture,
-            view: view.clone(),
-            from: Arc::clone(land),
-        });
-        view
+    ) -> (wgpu::TextureView, [u32; 4]) {
+        let kept = self.land.take().filter(|kept| kept.fits(land));
+        let mut texture = kept.unwrap_or_else(|| LandTexture::new(device, land));
+        self.uploaded += texture.write(queue, land);
+        let found = (texture.view().clone(), texture.place(land));
+        self.land = Some(texture);
+        found
     }
 
     fn art_binding(
@@ -756,23 +699,23 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::{COVER_PATTERN_SIDE, Lies, Shelves, area, inputs, land_size, lying};
+    use super::{COVER_PATTERN_SIDE, Lies, Shelves, area, inputs, lying};
     use crate::WgpuRenderer;
     use crate::tests::open_renderer;
     use std::sync::Arc;
     use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
     use tilewright_render_testkit::{
         CoverView, FakeResourceProvider, ReferenceRenderer, cover_frames_scene, cover_land_scene,
-        cover_provider, cover_relief_scene, cover_world_scene, digest_of, facing_world_scene,
-        lit_pictures_world_scene, lit_show_through_world_scene, lit_water_world_scene,
-        lit_world_scene, offscreen_target, sky_world_scene, storeys_world_scene, texture_envelope,
-        with_cover, world_provider,
+        cover_provider, cover_relief_scene, cover_world_scene, covered_pictures_world_scene,
+        digest_of, facing_world_scene, lit_pictures_world_scene, lit_show_through_world_scene,
+        lit_water_world_scene, lit_world_scene, offscreen_target, sky_world_scene,
+        storeys_world_scene, texture_envelope, with_cover, world_provider,
     };
     use tilewright_scene::{
-        Bloom, COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook, CoverTile,
-        CoverWay, EdgeLine, Layer, LightField, LinePlace, MAXIMUM_COVER_LAYERS, Quad, QuadCover,
-        QuadLight, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle, SceneCover, SceneLimits,
-        SceneTables, SemanticId, TextureRect,
+        Bloom, COVER_AREAS, CoverAmount, CoverJoints, CoverKind, CoverLand, CoverLook, CoverSquare,
+        CoverTile, CoverWay, EdgeLine, Layer, LightField, LinePlace, MAXIMUM_COVER_LAYERS, Quad,
+        QuadCover, QuadLight, QuadRelief, ResourceId, Reveal, Sampling, SceneBundle, SceneCover,
+        SceneLimits, SceneTables, SemanticId, TextureRect,
     };
 
     type Resources = Arc<FakeResourceProvider>;
@@ -840,13 +783,13 @@ mod tests {
                 place: self.four(),
                 open: self.four().map(|open| open | 128),
             });
-            let tiles = tiles.collect();
+            let tiles: Vec<_> = tiles.collect();
             let mut signed = |end: u32| {
                 i32::try_from(self.below(end * 2)).unwrap() - i32::try_from(end).unwrap()
             };
             let corner = [signed(1 << 22), signed(1 << 22)];
             SceneCover {
-                land: Arc::new(CoverLand::new(width, height, 3, tiles).unwrap()),
+                land: Arc::new(CoverLand::new(width, height, 3, &tiles).unwrap()),
                 amounts: [0; COVER_AREAS].map(|_| CoverAmount {
                     least: self.byte(),
                     most: self.byte(),
@@ -1271,6 +1214,29 @@ mod tests {
         }
     }
 
+    /// The same as the world compiler covers it, with pictures brighter than white and
+    /// turned ones.
+    #[test]
+    fn what_a_world_lays_on_ground_pictures_matches_the_reference() {
+        let resources = world_provider().unwrap();
+        for most in [0, 90, 170, 255] {
+            let scene = covered_pictures_world_scene(400, 300, most).unwrap();
+            assert!(scene.quads().iter().any(|quad| quad.color[0] > 1.0));
+            for sampling in [Sampling::Nearest, Sampling::Linear] {
+                let scene = lined(&scene, |quad| Quad { sampling, ..quad });
+                let allowance = 1 + u8::from(sampling == Sampling::Linear);
+                for smooth in [false, true] {
+                    let Some(found) = compare(&scene, &resources, smooth, allowance) else {
+                        return;
+                    };
+                    assert!(most == 0 || found.lie > 5_000, "{most} {found:?}");
+                    let wrong = (found.other, found.far, found.before);
+                    assert_eq!(wrong, (0, 0, 0), "{most} {sampling:?} {smooth}: {found:?}");
+                }
+            }
+        }
+    }
+
     fn metrics(card: &mut WgpuRenderer, scene: &SceneBundle, from: &Resources) -> [u64; 2] {
         let metrics = draw(card, scene, from).metrics;
         [metrics.resource_requests, metrics.uploaded_bytes]
@@ -1300,9 +1266,11 @@ mod tests {
         assert_eq!(requests, expected.resource_requests);
         assert_eq!(bytes, expected.uploaded_bytes + light + pattern);
         assert_eq!(metrics(&mut card, &bare, &resources), [0; 2]);
-        // The first of it to lie brings the land, 16 bytes a tile, and all else.
-        let land = thin.cover().unwrap().land.tiles().len() as u64 * 16;
-        let all = 16 + 16 + 15 * 16;
+        // The first of it to lie brings the land, 16 bytes a tile of whole squares,
+        // and all else.
+        let square = 16 * 16;
+        let land = thin.cover().unwrap().land.squares().len() as u64 * square;
+        let all = 16 + 16 + 16 + 15 * 16;
         assert_eq!(metrics(&mut card, &thin, &resources), [0, land + all]);
         assert_eq!(metrics(&mut card, &thin, &resources), [0; 2]);
         // While it grows, the amounts, and nothing when it rests.
@@ -1317,15 +1285,110 @@ mod tests {
         let moved = changed(&thin, |cover| cover.corner[0] += 7);
         assert_eq!(metrics(&mut card, &moved, &resources), [0, 16]);
         assert_eq!(metrics(&mut card, &thin, &resources), [0, 16]);
-        // The same land under another pointer is sent, once.
+        // Another land that shares its squares sends nothing, and one with another
+        // tile the square of that.
         let again = changed(&thin, |cover| {
             cover.land = Arc::new(CoverLand::clone(&cover.land));
         });
-        assert_eq!(metrics(&mut card, &again, &resources), [0, land]);
+        assert_eq!(metrics(&mut card, &again, &resources), [0; 2]);
+        let again = changed(&thin, |cover| {
+            let land = &cover.land;
+            let mut squares = land.squares().to_vec();
+            let mut tiles = *squares[3].as_ref().unwrap().tiles();
+            tiles[5].open = [77; 4];
+            squares[3] = CoverSquare::new(tiles);
+            let (size, place) = (land.size(), land.place());
+            let land = CoverLand::from_squares(size, land.layers(), place, squares);
+            cover.land = Arc::new(land.unwrap());
+        });
+        assert_eq!(metrics(&mut card, &again, &resources), [0, square]);
         assert_eq!(metrics(&mut card, &again, &resources), [0; 2]);
         // A pause without any changes nothing.
         assert_eq!(metrics(&mut card, &bare, &resources), [0; 2]);
         assert_eq!(metrics(&mut card, &again, &resources), [0; 2]);
+    }
+
+    /// A view that walks, with land that lies in the texture around its edges,
+    /// shows what one shows whose land begins at the texture's first texel.
+    #[test]
+    fn land_that_walks_is_read_where_it_was_written() {
+        let resources = cover_provider().unwrap();
+        let thin = village(2.0, 1, [CoverView::THIN; 2]);
+        let (Some(mut walks), Some(mut stands)) = (renderer(&thin), renderer(&thin)) else {
+            return;
+        };
+        let size = thin.light().unwrap().size();
+        // What the world has at a tile, wherever the view is.
+        let tile = |layer: u32, [x, y]: [i64; 2]| {
+            let number = (x * 71 + y * 113 + i64::from(layer) * 37).rem_euclid(251);
+            let number = u8::try_from(number).unwrap();
+            if (x.div_euclid(4) + y.div_euclid(4)) % 7 == 0 {
+                return CoverTile::default();
+            }
+            CoverTile {
+                areas: [number % 8, number % 3],
+                second: [number; 4],
+                place: [255 - number; 4],
+                open: [number | 128; 4],
+            }
+        };
+        let mut squares = std::collections::HashMap::new();
+        let mut land = |place: [i64; 2], layers: u32| {
+            let first = place.map(|side| side.div_euclid(4));
+            let end = [0, 1].map(|axis| (place[axis] + i64::from(size[axis]) - 1).div_euclid(4));
+            let mut own = Vec::new();
+            for layer in 0..layers {
+                for (y, x) in
+                    (first[1]..=end[1]).flat_map(|y| (first[0]..=end[0]).map(move |x| (y, x)))
+                {
+                    let square = squares.entry((layer, x, y)).or_insert_with(|| {
+                        CoverSquare::new(std::array::from_fn(|at| {
+                            let at = i64::try_from(at).unwrap();
+                            tile(layer, [x * 4 + at % 4, y * 4 + at / 4])
+                        }))
+                        .filter(|square| *square.tiles() != [CoverTile::default(); 16])
+                    });
+                    own.push(square.clone());
+                }
+            }
+            CoverLand::from_squares(size, layers, place, own).unwrap()
+        };
+        let layers = thin.cover().unwrap().land.layers();
+        let mut place = [-9_i64, 5];
+        let mut most = 0;
+        for step in 0..70_i64 {
+            // Along both sides, back, and a jump; and levels come and go.
+            match step {
+                0..25 => place[0] += 1,
+                25..45 => place = [place[0] - 1, place[1] + 3],
+                45 => place = [-7_000_001, 12_345],
+                _ => place[1] -= 2,
+            }
+            let layers = layers + u32::from(step % 9 == 8);
+            let walk = land(place, layers);
+            let tiles: Vec<_> = (0..layers)
+                .flat_map(|layer| (0..size[1]).map(move |y| (layer, y)))
+                .flat_map(|(layer, y)| (0..size[0]).map(move |x| (layer, [x, y])))
+                .map(|(layer, [x, y])| {
+                    tile(layer, [place[0] + i64::from(x), place[1] + i64::from(y)])
+                })
+                .collect();
+            let stand = CoverLand::new(size[0], size[1], layers, &tiles).unwrap();
+            let all = walk.squares().len() as u64 * 256;
+            let [walk, stand] =
+                [walk, stand].map(|land| changed(&thin, |cover| cover.land = Arc::new(land)));
+            let shown = draw(&mut walks, &walk, &resources);
+            let wanted = draw(&mut stands, &stand, &resources);
+            assert!(shown.rgba8 == wanted.rgba8, "{step}");
+            if (1..45).contains(&step)
+                && layers == thin.cover().unwrap().land.layers()
+                && step % 9 != 0
+            {
+                most = most.max(shown.metrics.uploaded_bytes * 100 / all);
+            }
+        }
+        // A step brings an edge or two, not the land.
+        assert!(most < 60, "{most}");
     }
 
     #[test]
@@ -1433,10 +1496,6 @@ mod tests {
             ([2, 5], 7),
             ([4, 4], MAXIMUM_COVER_LAYERS),
         ] {
-            let extent = land_size(size.map(u32::from), layers);
-            assert!(extent.depth_or_array_layers <= 256);
-            assert!(extent.depth_or_array_layers > 1);
-            assert!(size[0] != size[1] || !extent.depth_or_array_layers.is_multiple_of(6));
             for layer in [0, layers - 1] {
                 let at = u8::try_from(layer).unwrap();
                 let scene = cover_land_scene([480, 320], size, layers, at).unwrap();

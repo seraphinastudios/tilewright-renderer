@@ -26,8 +26,8 @@ mod water;
 pub use bloom::{Bloom, MAXIMUM_BLOOM_RADIUS};
 pub use cover::{
     COVER_AREAS, COVER_CELL_STEPS, COVER_CLOSED, CoverAmount, CoverJoints, CoverKind, CoverLand,
-    CoverLook, CoverTile, CoverWay, MAXIMUM_COVER_CELL, MAXIMUM_COVER_CORNER, MAXIMUM_COVER_KINDS,
-    MAXIMUM_COVER_LAYERS, MAXIMUM_COVER_TILES, QuadCover, SceneCover,
+    CoverLook, CoverSquare, CoverTile, CoverWay, MAXIMUM_COVER_CELL, MAXIMUM_COVER_CORNER,
+    MAXIMUM_COVER_KINDS, MAXIMUM_COVER_LAYERS, MAXIMUM_COVER_TILES, QuadCover, SceneCover,
 };
 pub use grade::Grade;
 pub use light::{
@@ -243,6 +243,9 @@ pub struct Sprite {
 /// The brightest a corner of a quad can be shaded.
 pub const MAXIMUM_SHADE: f32 = 2.0;
 
+/// The most red, green and blue of [`Quad::color`] can be on a quad that takes light.
+pub const MAXIMUM_LIT_COLOR: f32 = 2.0;
+
 /// A coloured halo around the texture's silhouette. A quad with a glow draws
 /// only the halo; its texture supplies the silhouette. Halos are never
 /// pickable, so a glow quad must have `pickable: false`.
@@ -276,7 +279,9 @@ pub struct Quad {
     pub uvs: [[f32; 2]; 4],
     pub depth: i16,
     pub painter_order: u32,
-    /// Multiplied with the texture; alpha scales opacity.
+    /// Multiplied with the texture; alpha scales opacity. Each is from 0 to 1, but
+    /// red, green and blue may be up to [`MAXIMUM_LIT_COLOR`] if the quad takes
+    /// `light`: what lies on it takes its `shade`, but not this colour.
     pub color: [f32; 4],
     /// 0 keeps colour, 1 is fully grey.
     pub grayscale: f32,
@@ -855,6 +860,13 @@ fn validate_quad(
             && !quad.spot
             && quad.line.is_none()
             && quad.layer != Layer::Interface);
+    let [red, green, blue, alpha] = quad.color;
+    let own_color = if quad.light.is_some() {
+        let [red, green, blue] = [red, green, blue].map(|part| part / MAXIMUM_LIT_COLOR);
+        [red, green, blue, alpha]
+    } else {
+        quad.color
+    };
     // A frame must fit the largest texture any renderer accepts; renderers
     // check it against the decoded texture itself.
     let frame_ok = quad
@@ -866,7 +878,7 @@ fn validate_quad(
         || quad.resource_digest.0.iter().all(|byte| *byte == 0)
         || !quad.positions.iter().all(position_ok)
         || !quad.uvs.iter().all(uv_ok)
-        || !valid_color(quad.color)
+        || !valid_color(own_color)
         || !quad.grayscale.is_finite()
         || !(0.0..=1.0).contains(&quad.grayscale)
         || !quad

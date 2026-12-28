@@ -12,16 +12,17 @@
 )]
 
 use crate::{
-    AmbientField, Anchor, Cutaway, EmitterSpec, Flicker, FogField, FogStyle, HeightField, Level,
-    Light, PlacedEffect, Projection, RetainedWorld, Shadow, Sky, SkyLight, UpdateError, Visibility,
-    Wall, WallField, WorldObject, WorldUpdate, WorldView, compile,
+    AmbientField, Anchor, Cover, Cutaway, EmitterSpec, Flicker, FogField, FogStyle, HeightField,
+    Level, Light, PlacedEffect, Projection, RetainedWorld, Shadow, Sky, SkyLight, UpdateError,
+    Visibility, Wall, WallField, WorldObject, WorldUpdate, WorldView, compile,
     effects_placed_tests::{placed, spot},
+    land_tests::KIND,
     light::{WHOLE_SQUARES, WRITTEN},
     light_tests::{OPAQUE, changes, dark, flat, scene, side, texture},
     sky::{Area, Marks, TRACED},
 };
 use std::{collections::BTreeMap, sync::Arc};
-use tilewright_scene::{LightField, SceneBundle, SceneLimits, SemanticId};
+use tilewright_scene::{CoverAmount, CoverLook, LightField, SceneBundle, SceneLimits, SemanticId};
 
 /// Tiles along a side of what the fields show, and by how many they move on.
 const SHOWN: i64 = 48;
@@ -208,6 +209,11 @@ fn world(view: &mut WorldView, look: WorldUpdate) -> RetainedWorld {
     let mut world = RetainedWorld::new(view.camera, SceneLimits::default());
     let mut first = changes(view);
     first.sky = Some(view.sky);
+    first.cover = Some(view.cover.clone());
+    let land = view.land.iter();
+    first.land = land
+        .map(|(level, land)| (*level, Some(Arc::clone(land))))
+        .collect();
     let lights = view.lights.iter().map(|(id, light)| (*id, Some(*light)));
     first.lights = lights.collect();
     first.levels = look.levels;
@@ -698,7 +704,8 @@ fn seen(scene: &SceneBundle) -> Seen {
 
 /// A town with holes in its ground at all heights, so that tiles come to show and go
 /// within squares that stay: people, things over several tiles, walls with tops and
-/// smoke that move over them, near and far from their own ground.
+/// smoke that move over them, near and far from their own ground. Something can lie on
+/// much of it.
 fn holes(dice: &mut Dice, seed: u32) -> WorldView {
     let mut view = town(2 + seed % 3);
     view.camera.projection = if seed % 4 == 1 {
@@ -720,11 +727,21 @@ fn holes(dice: &mut Dice, seed: u32) -> WorldView {
         });
     }
     view.objects.retain(|_| dice.roll(3) == 0);
+    for object in view.objects.iter_mut().step_by(2) {
+        object.cover = Some(0);
+    }
+    view.cover = Some(Cover {
+        amounts: [CoverAmount::default(); 8],
+        kinds: vec![KIND],
+        look: CoverLook::default(),
+    });
+    view.land = (0..3).map(|level| (level, Arc::default())).collect();
     view
 }
 
 /// Something that moves about: it shows light on tiles that nothing else may show.
-fn guest(dice: &mut Dice, number: u32, center: [f64; 2]) -> WorldObject {
+/// From above, its ground may have several tiles.
+fn guest(dice: &mut Dice, number: u32, center: [f64; 2], above: bool) -> WorldObject {
     // Often where one was before.
     let tile = center.map(|side| (side as i64).div_euclid(6) * 6 + dice.roll(8) as i64 - 1);
     let pixels = if number % 4 == 1 { 64 } else { 16 };
@@ -736,6 +753,7 @@ fn guest(dice: &mut Dice, number: u32, center: [f64; 2]) -> WorldObject {
         texture(pixels, pixels),
     );
     let level = dice.roll(3) as i16;
+    let cover = (!number.is_multiple_of(3)).then_some(0);
     match number % 4 {
         // Between two tiles.
         0 => WorldObject {
@@ -750,11 +768,14 @@ fn guest(dice: &mut Dice, number: u32, center: [f64; 2]) -> WorldObject {
         2 => WorldObject {
             faces: vec![flat(32.0, true), side(0), side(1)],
             level,
+            cover,
             ..object
         },
         _ => WorldObject {
             anchor: Anchor::Ground,
+            footprint: [number / 8, number % 3].map(|more| 1 + more as u16 * u16::from(above)),
             level,
+            cover,
             ..object
         },
     }
@@ -764,17 +785,19 @@ fn guest(dice: &mut Dice, number: u32, center: [f64; 2]) -> WorldObject {
 /// a field that has all tiles of its squares, and each kept frame with a fresh view,
 /// while anything changes, with the camera at rest, on its way and far off at once.
 #[allow(clippy::too_many_lines)] // One thing that may happen after another.
-fn only_what_shows(seed: u32) -> [usize; 3] {
+fn only_what_shows(seed: u32) -> [usize; 4] {
     let mut dice = Dice(u64::from(seed) * 0x2545_f491);
     let mut view = holes(&mut dice, seed);
+    let above = matches!(view.camera.projection, Projection::TopDown { .. });
     let mut center = [48.5, 46.5];
     let first = look(&mut view, Town::default(), center, true);
     let mut world = world(&mut view, first);
     let mut camera = view.camera;
     let mut last = Seen::new();
     // Tiles that came to show while the camera was at rest, all that did and had
-    // shown before with other light, and lit ones that were left out.
-    let mut counts = [0; 3];
+    // shown before with other light, lit ones that were left out, and quads of a kind
+    // with several tiles.
+    let mut counts = [0; 4];
     let mut past = Seen::new();
     for step in 0..40_u64 {
         let mut update = WorldUpdate::default();
@@ -783,7 +806,7 @@ fn only_what_shows(seed: u32) -> [usize; 3] {
         }
         for _ in 0..=dice.roll(6) {
             let number = dice.roll(24) as u32;
-            let guest = guest(&mut dice, number, center);
+            let guest = guest(&mut dice, number, center, above);
             if dice.roll(4) == 0 {
                 update.remove(guest.semantic_id);
             } else {
@@ -847,6 +870,10 @@ fn only_what_shows(seed: u32) -> [usize; 3] {
         let most = expected + kept.particles().len() * 2 * steps * steps;
         assert!((expected..=most).contains(&some), "{at}");
         counts[2] += all - some;
+        let lights = kept.quads().iter().filter_map(|quad| quad.light);
+        let covered = lights.filter(|light| light.cover.kind().is_some());
+        let wide = covered.filter(|light| light.tiles[2] - light.tiles[0] > 1);
+        counts[3] += wide.count();
         for (tile, light) in &now {
             if !last.contains_key(tile) {
                 counts[0] += usize::from(rests);
@@ -861,14 +888,14 @@ fn only_what_shows(seed: u32) -> [usize; 3] {
 
 /// The same for some seeds, and enough of all that matters.
 fn only_what_shows_at_random(seeds: std::ops::Range<u32>) {
-    let mut counts = [0; 3];
+    let mut counts = [0; 4];
     for seed in seeds {
         for (sum, count) in counts.iter_mut().zip(only_what_shows(seed)) {
             *sum += count;
         }
     }
     assert!(
-        counts[0] > 500 && counts[1] > 200 && counts[2] > 100_000,
+        counts[0] > 500 && counts[1] > 200 && counts[2] > 100_000 && counts[3] > 20,
         "{counts:?}"
     );
 }

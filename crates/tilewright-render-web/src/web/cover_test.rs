@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! The test kit's village with what lies on it, for the browser tests and
-//! `bench:weather`. The package itself has no calls for cover yet.
+//! `bench:weather`.
 
 use super::{WebRenderer, busy, js_error};
 use crate::errors::CodedError;

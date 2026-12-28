@@ -5,7 +5,7 @@
 #![allow(clippy::manual_assert_eq)]
 
 use super::{Frame, Instance, POINT_BYTES, SolidPasses, new_frame, shelf::Shelf};
-use crate::{WgpuRenderer, tests::open_renderer};
+use crate::{WgpuRenderer, smooth::tests::present, tests::open_renderer};
 use bytemuck::bytes_of;
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 use tilewright_render_api::{Error, FrameOutput, RenderRequest, Renderer};
@@ -14,9 +14,10 @@ use tilewright_render_resources::{
     ModelParts, ResourceProvider, ResourceRequest, SolidView, turn_steps,
 };
 use tilewright_render_testkit::{
-    FakeResourceProvider, ReferenceRenderer, SolidCase, SolidCases, SolidDifference, SolidStreet,
-    digest_of, graded_bloom_world_scene, offscreen_target, seen_from, solid_scene, solid_world,
-    solid_world_provider, synthetic_scene, texture_envelope, world_provider,
+    CoverView, FakeResourceProvider, ReferenceRenderer, SolidCase, SolidCases, SolidDifference,
+    SolidStreet, cover_provider, cover_world_scene, digest_of, graded_bloom_world_scene,
+    offscreen_target, seen_from, solid_scene, solid_world, solid_world_provider, synthetic_scene,
+    texture_envelope, world_provider,
 };
 use tilewright_scene::{
     Bloom, Grade, Layer, MAXIMUM_SCALE, MAXIMUM_TILT, Quad, ResourceId, SceneBundle, SceneLimits,
@@ -1036,6 +1037,87 @@ fn painted_and_solid_worlds_take_turns() {
         assert!(again.solid.is_none() && again.semantic_ids == painted.semantic_ids);
     }
     assert_eq!(allocated[0], allocated[1]);
+}
+
+/// Snow, a solid world under a sign, a painted one and snow again on one card. Each is
+/// what a new card shows, read back or presented, and leaves nothing to the next.
+#[test]
+fn snow_solid_and_painted_worlds_take_turns() {
+    let new = || open_renderer(offscreen_target(SIZE[0], SIZE[1]));
+    let Ok(mut card) = new() else {
+        eprintln!("skipping snow in turns: no supported adapter");
+        return;
+    };
+    let [width, height] = SIZE;
+    let amounts = Some([CoverView::THIN, CoverView::CLOSED]);
+    let snow = cover_world_scene(&CoverView::new(width, height, amounts)).unwrap();
+    let bare = cover_world_scene(&CoverView::new(width, height, None)).unwrap();
+    let of_snow = cover_provider().unwrap();
+    let worlds = [
+        ("snow", snow, of_snow.clone()),
+        (
+            "solid",
+            with_sign(alone(solid_world().unwrap())),
+            solid_world_provider().unwrap(),
+        ),
+        (
+            "painted",
+            graded_bloom_world_scene(width, height).unwrap(),
+            world_provider().unwrap(),
+        ),
+        ("bare", bare, of_snow),
+    ];
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let read = |card: &mut WgpuRenderer, (_, scene, resources): &(_, SceneBundle, Arc<_>)| {
+        let resources: Arc<FakeResourceProvider> = Arc::clone(resources);
+        card.render(RenderRequest { scene, resources }).unwrap()
+    };
+    let alone = worlds.each_ref().map(|world| {
+        let shown = present(&mut new().unwrap(), &world.1, &world.2, format);
+        (read(&mut new().unwrap(), world), shown)
+    });
+    assert!(alone[0].0.rgba8 != alone[3].0.rgba8);
+    // Each after each other one, and snow again and again.
+    let turns = [0, 1, 2, 0, 2, 1, 0, 3, 1, 3, 0, 1, 0];
+    let has_land = |card: &WgpuRenderer| {
+        let cover = card.cover.as_ref();
+        cover.is_some_and(crate::CoverPasses::has_land)
+    };
+    for presented_first in [true, false] {
+        for turn in turns {
+            let world = &worlds[turn];
+            let (name, scene, resources) = world;
+            let (whole, shown) = &alone[turn];
+            // A frame without a picture to show sends nothing and lets go of nothing.
+            let before = has_land(&card);
+            let hidden = card.encode_presented(
+                &RenderRequest {
+                    scene,
+                    resources: resources.clone(),
+                },
+                format,
+                |_| Err::<((), wgpu::TextureView), _>(Error::SurfaceUnavailable),
+            );
+            assert_eq!(hidden.err(), Some(Error::SurfaceUnavailable), "{name}");
+            assert_eq!(has_land(&card), before, "{name}");
+            if presented_first {
+                assert!(present(&mut card, scene, resources, format) == *shown);
+            }
+            let again = read(&mut card, world);
+            assert!(again.rgba8 == whole.rgba8, "{name}");
+            assert!(again.semantic_ids == whole.semantic_ids && again.depth == whole.depth);
+            assert!(again.coverage == whole.coverage && again.solid == whole.solid);
+            if !presented_first {
+                assert!(present(&mut card, scene, resources, format) == *shown);
+            }
+            assert_eq!(has_land(&card), turn == 0, "{name}");
+            let binds = *card.records.as_ref().unwrap().cover() != card.no_cover;
+            assert_eq!(binds, turn == 0, "{name}");
+            let passes = card.solid.as_ref();
+            let targets = passes.is_some_and(|passes| passes.depth.is_some());
+            assert_eq!(targets, turn == 1, "{name}");
+        }
+    }
 }
 
 #[test]

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TilewrightError, TilewrightRenderer } from '../dist/index.js';
 
-const HEAD = 52 * 4;
+const HEAD = 53 * 4;
 const FRAME = 17 * 4;
 const FACE = 38 * 4 + FRAME;
 const texture = { id: 7, revision: 1, digest: 'ab'.repeat(32) };
@@ -450,6 +450,9 @@ test('faces are packed after the art, with what they leave out filled in', () =>
   assert.equal(words[second + 37], 0x0108ff);
   assert.deepEqual([...words.slice(second + 38, second + 47)], [8, 0, 2, 0, 1, 2, 3, 4, 0]);
   assert.equal(records.at(-1), 0xcd);
+  world.put(wall(1, [{ ...face, wallTop: 'south' }, { ...face, wallTop: 'east' }]));
+  const tops = submit(0).find(([name]) => name === 'change')[1];
+  assert.deepEqual([0, 1].map((index) => tops[HEAD + FRAME + index * FACE + 37 * 4 + 2]), [1, 2]);
 
   for (const faces of [
     [{ ...face, corners: corners.slice(1) }],
@@ -459,6 +462,7 @@ test('faces are packed after the art, with what they leave out filled in', () =>
     [{ ...face, shade: [1] }],
     [{ ...face, alpha: Number.NaN }],
     [{ ...face, lightTile: [9, 0] }],
+    [{ ...face, wallTop: 'north' }],
     [],
   ]) {
     refused(() => world.put(wall(2, faces)));

@@ -139,7 +139,48 @@ async function groundPictures(renderer, textures) {
   world.setGroundPicture(0, { texture: textures.get(107), tile: [96, 48] });
   submit();
   result.flat = await comparison(renderer);
+  // At dusk, with something on all of it but the water, half of it brighter than white.
+  world.setLighting({ ambient: [0.5, 0.5, 0.6] });
+  world.setCoverKinds({ meadow: {} });
+  const lying = new Set();
+  for (let id = 1; id <= 214; id += 1) {
+    const [x, y] = [(id - 1) % 10, Math.floor((id - 1) / 10)];
+    if (id > 200 || (id <= 100 && !(x >= 4 && y >= 6))) {
+      lying.add(id);
+      world.update(id, { cover: 'meadow' });
+    }
+  }
+  const place = Array.from({ length: 400 }, (_, index) => (index * 53) % 256);
+  world.setCoverLand(0, { origin: [0, 0], width: 10, height: 10, place });
+  const lain = async (cover) => {
+    world.setCover(cover);
+    submit();
+    return { ...(await comparison(renderer)), frame: await renderer.readFrame() };
+  };
+  const { frame: bare } = await lain([]);
+  const { frame: thin, ...covered } = await lain([{ least: 40, most: 200 }]);
+  const { frame: closed } = await lain([{ least: 255, most: 255 }]);
+  world.setGroundPicture(1, { texture: textures.get(107), tile: [96, 48], tint: [0.5, 0.5, 2] });
+  const { frame: other } = await lain([{ least: 255, most: 255 }]);
+  // The water stays bare, and shows the tint.
+  const apart = (one, two) => pixelsApart(one.rgba, two.rgba, (index) => lying.has(closed.semanticIds[index]));
+  result.covered = {
+    ...covered,
+    lies: apart(thin, bare),
+    closes: apart(closed, bare),
+    tinted: apart(other, closed),
+  };
   return result;
+}
+
+/** How many of the pixels that `counts` names differ between two pictures. */
+function pixelsApart(one, other, counts) {
+  let count = 0;
+  for (let index = 0; index < one.length; index += 4) {
+    const differs = [0, 1, 2].some((channel) => one[index + channel] !== other[index + channel]);
+    count += differs && counts(index / 4) ? 1 : 0;
+  }
+  return count;
 }
 
 async function comparison(renderer) {

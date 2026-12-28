@@ -10,7 +10,10 @@ use crate::{
     light::{Part, TILE_OFFSET, within_storey},
     span_of,
 };
-use tilewright_scene::{MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, SceneLimits, TextureRect};
+use tilewright_scene::{
+    CoverWay, MAXIMUM_SHADE, MAXIMUM_UV_MAGNITUDE, Quad, QuadCover, QuadLight, SceneLimits,
+    TextureRect,
+};
 
 /// Most faces one object may have.
 pub const MAXIMUM_OBJECT_FACES: usize = 1_024;
@@ -39,6 +42,14 @@ const FACE_TIE_OFFSET_PX: [f64; 2] = [3.0 / 256.0, 1.0 / 256.0];
 
 /// How much further up they move with [`WorldView::smooth_edges`], in pixels.
 const SMOOTH_RISE_PX: f64 = 0.25;
+
+/// Something can lie on a face that rises less than about 73°: that looks up by
+/// more than this share of how far it looks aside.
+const UPRIGHT: f64 = 0.3;
+
+/// It lies there as on ground if the face looks aside by less than this share of
+/// how far it looks up, and in lines down the slope otherwise.
+const LEVEL: f64 = 0.05;
 
 /// One flat face of an object, drawn from either side.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,10 +81,21 @@ pub struct ObjectFace {
     /// tiles less known, as it does on the ground there. The object as a whole
     /// is still hidden while its own front tile is unseen.
     pub light_tile: [i8; 2],
-    /// It is the top of a wall. The higher it lies in its storey, the less the
-    /// walls of its own level shade it from the sky: at the storey's top, not at
-    /// all. Shapes mark the tops of their walls.
-    pub wall_top: bool,
+    /// It is the top of a wall, on this side of the tile whose light it shows. The
+    /// higher it lies in its storey, the less the walls of its own level shade it
+    /// from the sky: at the storey's top, not at all. Shapes mark the tops of
+    /// their walls.
+    pub wall_top: Option<WallTop>,
+}
+
+/// The two front sides of a tile, on which walls stand.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WallTop {
+    /// Between the tile and the one at y + 1. A post at the tile's corner counts
+    /// as this too.
+    South,
+    /// Between the tile and the one at x + 1.
+    East,
 }
 
 impl ObjectFace {
@@ -184,6 +206,51 @@ impl Projector {
         }
     }
 
+    /// What can lie on a face, from the way its corners lie: its normals may only
+    /// be there for its shade.
+    #[allow(clippy::cast_possible_truncation)] // Held to its range.
+    fn face_cover(&self, object: &WorldObject, face: &ObjectFace) -> QuadCover {
+        let points = face.corners.map(|corner| corner.map(f64::from));
+        let (side, isometric) = match self.projection {
+            Projection::Isometric { tile_width, .. } => {
+                let side = f64::from(tile_width) * std::f64::consts::FRAC_1_SQRT_2;
+                (side, true)
+            }
+            Projection::TopDown { tile_size } => (f64::from(tile_size), false),
+        };
+        // Across its middle, which is right for a triangle too.
+        let way = |from: usize, to: usize| {
+            let [x, y, z] = [0, 1, 2].map(|axis| points[to][axis] - points[from][axis]);
+            [x, y, z / side]
+        };
+        let ([ax, ay, az], [bx, by, bz]) = (way(0, 2), way(1, 3));
+        let [east, south] = [ay * bz - az * by, az * bx - ax * bz].map(f64::abs);
+        let up = (ax * by - ay * bx).abs();
+        let down = face.normals.iter().any(|normal| normal[2] < 0.0);
+        if down || up <= UPRIGHT * east.hypot(south) {
+            return QuadCover::NONE;
+        }
+        let way = if !isometric {
+            CoverWay::Round
+        } else if east.max(south) < LEVEL * up {
+            CoverWay::Flat
+        } else if east > south {
+            CoverWay::Rising
+        } else {
+            CoverWay::Falling
+        };
+        // A sill takes the light in front of its wall, but lies on its own tile.
+        // Eaves past the object's tiles lie as the roof does whose light they show.
+        let tile = [0, 1].map(|axis| {
+            let middle = points.iter().map(|point| point[axis]).sum::<f64>() / 4.0;
+            middle.floor()
+        });
+        let own = [0, 1].map(|axis| (0.0..f64::from(object.footprint[axis])).contains(&tile[axis]));
+        let back = [0, 1]
+            .map(|axis| own == [true; 2] && f64::from(face.light_tile[axis]) - tile[axis] >= 1.0);
+        self.cover(object, face.wall_top, way, back)
+    }
+
     /// Emits an object's faces in the order it lists them. As
     /// [`Self::emit`] otherwise.
     #[allow(
@@ -228,6 +295,10 @@ impl Projector {
         };
         let lift = f64::from(object.z) * f64::from(self.stretch.pixels_per_unit) - down;
         for (part, face) in (0_u16..).zip(&object.faces) {
+            let cover = self.face_cover(object, face);
+            // As on ground, what lies needs light, which then has the fog.
+            let covered = cover.kind().is_some();
+            let sight = if covered { sight.clear() } else { sight };
             let base = self.base_quad(object, face.frame(), painter_order, repeat, sight);
             let points = face.corners.map(|corner| corner.map(f64::from));
             let corners = points.map(|[x, y, z]| {
@@ -248,26 +319,33 @@ impl Projector {
                 .normals
                 .map(|normal| view.slope_light.face_shade(normal));
             let [east, south] = face.light_tile.map(i64::from);
-            let mut light = self.light_at(
-                [object.tile[0] + east, object.tile[1] + south],
-                [1, 1],
-                object.level,
-                object.emissive,
-                points.map(|[x, y, z]| {
-                    [
-                        x + moved[0] - east as f64,
-                        y + moved[1] - south as f64,
-                        z + lift,
-                    ]
-                }),
-            );
-            if face.wall_top {
+            let takes_light = covered || self.lighting.is_some() && !object.emissive;
+            let mut light = takes_light.then(|| QuadLight {
+                cover,
+                ..self.light_of(
+                    [object.tile[0] + east, object.tile[1] + south],
+                    [1, 1],
+                    object.level,
+                    points.map(|[x, y, z]| {
+                        [
+                            x + moved[0] - east as f64,
+                            y + moved[1] - south as f64,
+                            z + lift,
+                        ]
+                    }),
+                )
+            });
+            if face.wall_top.is_some() {
+                // Without lighting there is no other light on tops.
                 if let Some(light) = &mut light
+                    && self.lighting.is_some()
                     && within_storey(light, &self.tall)
                 {
                     light.level += Part::Tops as u16;
                 }
             } else if let Some(light) = &mut light
+                // What lies there needs the place on the tile.
+                && !covered
                 && self.lighting.is_some_and(|lighting| lighting.facing)
                 && let Some(axis) = face.outward()
             {
