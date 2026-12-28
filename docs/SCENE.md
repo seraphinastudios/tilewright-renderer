@@ -806,7 +806,9 @@ of each layer's sheet: body, then clothing, then hair, each a `part` of one
 semantic ID with increasing painter order. Consecutive quads are drawn in one GPU batch,
 whatever their textures and frames, unless their sampling or their effect on the marks
 differs, only one has a relief map, or one lies in another block or a texture of its own
-([ARCHITECTURE.md](ARCHITECTURE.md#pictures-on-the-card)). The corpus scenario
+([ARCHITECTURE.md](ARCHITECTURE.md#pictures-on-the-card)). A batch also ends where
+particles come between two quads, and where something lies on a quad and the next is a
+glow, a spot, water or a line, or the other way round. The corpus scenario
 `atlas-layered-characters` draws such characters from a procedural atlas.
 
 ## Cost

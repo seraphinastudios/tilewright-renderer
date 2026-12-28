@@ -1515,8 +1515,8 @@ decoded quads then pass the full scene validation.
 - Each renderer has its own texture store, holding at most 256 MiB of
   envelopes and 16,384 textures; handles do not cross renderers. The
   renderer keeps its own decoded copy of each texture a scene uses, within
-  the native 256 MiB working set, plus the GPU copy: 8 MiB as long as they take no more
-  than that, then 128 MiB at once, on phones too, and 256 MiB when those are full. Another
+  the native 256 MiB working set, plus the GPU copy: 8 MiB as long as they find room
+  there, then 128 MiB at once, on phones too, and 256 MiB when those are full. Another
   16 or 48 MiB come once snow or the like can lie on roofs. A texture that is wider or
   higher than 2,048 pixels or finds no room there comes on top
   ([ARCHITECTURE.md](ARCHITECTURE.md#pictures-on-the-card)).

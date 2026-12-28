@@ -1017,14 +1017,18 @@ smaller sizes of them.
   more than three quarters of the texels are in use. Pictures a little wider and higher
   than half a layer waste the most: of 1,100 × 1,100 texels, one fits on each.
 - **When they are full.** The cache forgets what the scene does not need when it would
-  hold more than its 256 MiB or 4,096 textures, and not before, so that scenes that take
-  turns are sent once. What goes leaves gaps, which the next pictures fill.
+  hold more than its 256 MiB or 4,096 textures, and otherwise only once, when the large
+  block takes the place of the small one. So scenes that take turns are sent once. What
+  goes leaves gaps, which the next pictures fill.
 - **Textures of their own.** A picture that finds no room in either, or is wider or higher
   than 2,048 texels, gets one, until the cache forgets it. So does one above 1,024 texels
   while the small block lasts, such as a backdrop. wgpu makes no array with one layer on
   WebGL2, so such a picture is folded: it goes on at the top of the next layer after an
-  eighth to a sixteenth of its rows. That way it takes about an eighth more than its texels
-  at most, where a second layer as high as the picture would take as much again.
+  eighth to a sixteenth of its rows. That way it mostly takes at most an eighth more than
+  its texels, and in rare sizes a fifth, where a second layer as high as the picture would
+  take as much again. On WebGL2 each draw call with such a picture takes about 17 calls
+  where 7 would do, as the relief map and the rows are in the same bind group and are bound
+  again with it.
 - **No memory.** A card may have no room for a block. A browser that then keeps the WebGL2
   context says so when asked, right after the block is made: there are no more blocks, and
   pictures get textures of their own. Chrome ends the context or the WebGPU device instead,

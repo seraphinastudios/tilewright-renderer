@@ -150,7 +150,8 @@ impl DeviceHealth {
     }
 
     /// After a loss or an error of memory soon after a new block, the next renderer
-    /// would end the same way, so it makes none.
+    /// would end the same way, so it makes none. A context's loss is noticed only when
+    /// the renderer is called again.
     #[cfg(target_arch = "wasm32")]
     fn look_back(&self) {
         if self.suspect.load(Ordering::Relaxed) > 0 {
