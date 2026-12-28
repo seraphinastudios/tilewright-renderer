@@ -5,10 +5,8 @@
 // step as particle_rgba8 in tilewright-render-resources does; the two must
 // stay the same.
 
-// Many pictures, side by side on its layers.
-@group(0) @binding(0) var art: texture_2d_array<f32>;
 // The view's width and height in pixels.
-@group(1) @binding(0) var<uniform> view: vec4<f32>;
+@group(0) @binding(0) var<uniform> view: vec4<f32>;
 
 // Must match tilewright_scene::PARTICLE_STEPS.
 const STEPS: i32 = 8;
@@ -27,7 +25,7 @@ struct VertexOutput {
     @location(2) @interpolate(flat) turn: vec2<i32>,
     @location(3) @interpolate(flat) frame: vec4<u32>,
     @location(4) @interpolate(flat) color: vec4<u32>,
-    // Shine, shape and the layer of its art.
+    // Shine, shape and the sheet of its art.
     @location(5) @interpolate(flat) look: vec3<u32>,
 };
 
@@ -101,7 +99,7 @@ fn art_color(way: vec2<i32>, input: VertexOutput) -> vec4<i32> {
         return vec4<i32>(0);
     }
     let frame = vec4<i32>(input.frame);
-    let texel = textureLoad(art, frame.xy + at * frame.zw / size, i32(input.look.z), 0);
+    let texel = stored_art(vec3<i32>(frame.xy + at * frame.zw / size, i32(input.look.z)));
     let bytes = vec4<i32>(floor(texel * 255.0 + 0.5));
     let color = vec4<i32>(input.color);
     return vec4<i32>(part(color.r, bytes.r), part(color.g, bytes.g),

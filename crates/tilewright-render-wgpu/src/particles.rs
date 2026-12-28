@@ -5,12 +5,15 @@
 
 use crate::{
     DEPTH_FORMAT, OUTPUT_FORMAT, TextureKey, VertexCache, WgpuRenderer, fill_vertex_buffer,
-    has_finish, pictures::Place,
+    has_finish,
+    pictures::{Place, pictures_shader},
 };
 use bytemuck::{Pod, Zeroable};
 use std::{borrow::Cow, collections::HashMap};
 use tilewright_render_api::Error;
 use tilewright_scene::{Particle, ParticleShape, ParticleTexture, SceneBundle};
+
+const SHADER: &str = pictures_shader!("particles.wgsl");
 
 /// One particle on the GPU.
 #[repr(C)]
@@ -25,7 +28,7 @@ struct Instance {
     shine: u8,
     shape: u8,
     /// Of its art.
-    layer: u8,
+    sheet: u8,
     unused: u8,
 }
 
@@ -60,7 +63,7 @@ impl Instance {
             color: particle.color,
             shine: particle.shine,
             shape,
-            layer: u8::try_from(art.layer).unwrap_or(0),
+            sheet: u8::try_from(art.sheet).unwrap_or(0),
             unused: 0,
         }
     }
@@ -140,11 +143,11 @@ impl ParticlePasses {
         Self {
             shader: device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Tilewright particle shader"),
-                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("particles.wgsl"))),
+                source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(SHADER)),
             }),
             layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Tilewright particle pipeline layout"),
-                bind_group_layouts: &[Some(pictures), Some(&view_layout)],
+                bind_group_layouts: &[Some(&view_layout), Some(pictures)],
                 immediate_size: 0,
             }),
             pipelines: HashMap::new(),
@@ -256,7 +259,7 @@ impl WgpuRenderer {
         let mut from = 0;
         let mut particles = scene.particles();
         let runs = scene.particle_runs().iter().map(|run| {
-            // Any texture serves one without art.
+            // Any place serves one without art.
             let place = match &run.texture {
                 None => Place::default(),
                 Some(texture) => {
@@ -275,7 +278,7 @@ impl WgpuRenderer {
                 quads: run.quads,
                 bytes: start..from,
                 count,
-                texture: self.pictures.binding([place.texture, 0])?.clone(),
+                texture: self.pictures.binding([place.own, 0, 0])?.clone(),
             })
         });
         let runs = runs.collect::<Result<_, Error>>()?;
@@ -307,8 +310,8 @@ impl ParticleDraws {
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, run: usize) {
         let run = &self.runs[run];
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &run.texture, &[]);
-        pass.set_bind_group(1, &self.view, &[]);
+        pass.set_bind_group(0, &self.view, &[]);
+        pass.set_bind_group(1, &run.texture, &[]);
         // Its own part of the buffer instead of a first instance, which WebGL2
         // does not have.
         pass.set_vertex_buffer(0, self.instances.slice(run.bytes.clone()));

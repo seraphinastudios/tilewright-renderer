@@ -11,7 +11,7 @@ struct VertexOutput {
     @location(4) @interpolate(flat) glow_color: vec4<f32>,
     @location(5) @interpolate(flat) glow_radius: vec2<f32>,
     @location(6) @interpolate(flat) flags: u32,
-    // The frame's origin, with its layer as `split` reads it, and its size in texels.
+    // The frame's origin, with its sheet as `split` reads it, and its size in texels.
     @location(7) @interpolate(flat) frame: vec4<f32>,
     // Original snapped physical bounds, before conversion to NDC. A held quad
     // that is not aligned has none, and its lowest and highest shade here.
@@ -25,10 +25,6 @@ struct VertexOutput {
 // the same for all of a frame, as is what else is in the first group.
 @group(0) @binding(0) var records: texture_2d<u32>;
 
-// Many pictures, side by side on its layers. Texel loads implement the reference's
-// staged RGBA8 interpolation without depending on a backend's filter precision or
-// atlas-coordinate normalization.
-@group(1) @binding(0) var sprite_texture: texture_2d_array<f32>;
 const FLAG_GLOW: u32 = 1u;
 const FLAG_ALIGNED: u32 = 2u;
 const FLAG_SHADED: u32 = 4u;
@@ -131,10 +127,10 @@ fn shade_of(loaded: Loaded) -> u32 {
     return (pair >> ((loaded.corner & 1u) * 16u)) & 0xffffu;
 }
 
-// The frame, with its layer as `split` reads it.
+// The frame, with its sheet as `split` reads it.
 fn frame_of(loaded: Loaded) -> vec4<f32> {
-    let layer = (loaded.tone.w >> 8u) << 16u;
-    return vec4<f32>(halves(loaded.areas.xy) | vec4<u32>(layer, 0u, 0u, 0u));
+    let sheet = (loaded.tone.w >> 8u) << 16u;
+    return vec4<f32>(halves(loaded.areas.xy) | vec4<u32>(sheet, 0u, 0u, 0u));
 }
 
 fn placed(loaded: Loaded) -> VertexOutput {
@@ -170,16 +166,8 @@ fn bytes(value: vec4<f32>) -> vec4<f32> {
     return clamp(rounded, vec4<f32>(0.0), vec4<f32>(255.0));
 }
 
-// A texel's column and row on its layer, and that, which is above the 16 bits of the
-// column.
-fn split(place: vec2<f32>) -> vec3<i32> {
-    let at = vec2<i32>(place);
-    return vec3<i32>(at.x & 0xffff, at.y, at.x >> 16u);
-}
-
 fn texel(frame: vec4<f32>, point: vec2<f32>) -> vec4<f32> {
-    let at = split(frame.xy + point);
-    return bytes(textureLoad(sprite_texture, at.xy, at.z, 0) * 255.0);
+    return bytes(stored_art(split(frame.xy + point)) * 255.0);
 }
 
 // Matches sample_frame_rgba8: clamp to the frame, round horizontal blends,

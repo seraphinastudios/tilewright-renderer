@@ -50,7 +50,7 @@ struct QuadRecord {
     /// [`FLAG_GLOW`], [`FLAG_ALIGNED`], [`FLAG_SHADED`], [`FLAG_SPOT`],
     /// [`FLAG_HELD`] and [`FLAG_WATER`], which takes over the two glow fields.
     /// A quad's line takes over the glow fields, the colour and the greyscale,
-    /// and where a frame's rows lie for its cover the glow's radius. The layer of
+    /// and where a frame's rows lie for its cover the glow's radius. The sheet of
     /// its art is above these, from bit 8 on.
     flags: u32,
     frame: [u16; 4],
@@ -87,9 +87,9 @@ struct ReliefRecord {
 struct ReliefCorner {
     /// Per colour, as [`packed_way`] stores it.
     ways: [[i16; 4]; 3],
-    /// The map's origin and its layer, the same at every corner.
+    /// The map's origin and its sheet, the same at every corner.
     origin: [u16; 2],
-    layer: u32,
+    sheet: u32,
 }
 
 const QUAD_TEXELS: usize = std::mem::size_of::<QuadRecord>() / std::mem::size_of::<Texel>();
@@ -104,7 +104,7 @@ impl ReliefRecord {
             corners: relief.ways.map(|ways| ReliefCorner {
                 ways: ways.map(packed_way),
                 origin,
-                layer: map.layer,
+                sheet: map.sheet,
             }),
         }
     }
@@ -217,7 +217,7 @@ pub fn records(
             depth: depth_value(quad),
             effect: effect_amount(quad, scene.clock_millis()),
             grayscale,
-            flags: flags | prepared.place.layer << 8,
+            flags: flags | prepared.place.sheet << 8,
             frame: halves(prepared.frame, prepared.place.origin)?,
             light_tiles: quad.light.map_or([0; 4], |light| light.tiles),
             light_layer: quad

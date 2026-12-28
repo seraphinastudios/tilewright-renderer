@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-use super::{MAXIMUM_LAYERS, Place, SIDE, Sheets, Shelves, no_rows, texture_of};
+use super::{ART, LAYERS, Place, SIDE, Sheets, Shelves};
 use crate::{WgpuRenderer, tests::open_renderer};
 use std::collections::HashMap;
 use tilewright_render_api::{RenderRequest, Renderer};
@@ -28,16 +28,14 @@ impl Chance {
 
 type Placed = Vec<(Place, [u32; 2])>;
 
-/// Fills them until nothing more fits, tallest first of every `step`.
-fn filled(chance: &mut Chance, step: usize) -> (Shelves, Placed) {
-    let mut shelves = Shelves::new();
-    let mut placed = Vec::new();
+/// Adds more until something does not fit, tallest first of every `step`.
+fn fill(shelves: &mut Shelves, placed: &mut Placed, chance: &mut Chance, step: usize) {
     loop {
         let mut sizes: Vec<_> = (0..step).map(|_| chance.size()).collect();
         sizes.sort_by_key(|[_, height]| std::cmp::Reverse(*height));
         for size in sizes {
             let Some(place) = shelves.put(size) else {
-                return (shelves, placed);
+                return;
             };
             placed.push((place, size));
         }
@@ -48,72 +46,96 @@ const fn area([width, height]: [u32; 2]) -> u64 {
     width as u64 * height as u64
 }
 
+fn assert_apart(placed: &Placed) {
+    for (at, (place, [width, height])) in placed.iter().enumerate() {
+        let [left, top] = place.origin;
+        let [side, layers] = ART[(place.sheet / LAYERS) as usize];
+        assert!(left + width <= side && top + height <= side && place.sheet % LAYERS < layers);
+        for (other, [across, down]) in &placed[..at] {
+            let [x, y] = other.origin;
+            assert!(
+                place.sheet != other.sheet
+                    || left + width <= x
+                    || x + across <= left
+                    || top + height <= y
+                    || y + down <= top,
+                "{place:?} {other:?}"
+            );
+        }
+    }
+}
+
+/// Also after most of them were forgotten, again and again.
 #[test]
 fn nothing_overlaps_and_little_is_empty() {
-    let mut chance = Chance(7);
+    let all: u64 = ART
+        .iter()
+        .map(|[side, layers]| area([*side; 2]) * u64::from(*layers))
+        .sum();
+    assert_eq!(all * 4, 232 << 20);
     for step in [1, 40] {
-        let (shelves, placed) = filled(&mut chance, step);
-        let size = shelves.size();
-        assert_eq!(
-            (size.width, size.depth_or_array_layers),
-            (SIDE, MAXIMUM_LAYERS)
-        );
-        for (at, (place, [width, height])) in placed.iter().enumerate() {
-            let [left, top] = place.origin;
-            assert!(left + width <= SIDE && top + height <= SIDE);
-            for (other, [across, down]) in &placed[..at] {
-                let [x, y] = other.origin;
-                assert!(
-                    place.layer != other.layer
-                        || left + width <= x
-                        || x + across <= left
-                        || top + height <= y
-                        || y + down <= top,
-                    "{place:?} {other:?}"
-                );
-            }
+        let mut chance = Chance(7);
+        let mut shelves = Shelves::new(ART);
+        let mut placed = Placed::new();
+        for round in 0..12 {
+            fill(&mut shelves, &mut placed, &mut chance, step);
+            assert_apart(&placed);
+            let taken = placed.iter().map(|(_, size)| area(*size)).sum::<u64>();
+            let least = if round == 0 { 75 } else { 40 };
+            assert!(
+                taken * 100 > all * least,
+                "{step} {round}: {taken} of {all} texels"
+            );
+            placed.retain(|_| chance.below(3) == 0);
+            shelves.keep(&placed);
         }
-        let taken = placed.iter().map(|(_, size)| area(*size)).sum::<u64>();
-        let all = area([SIDE, SIDE]) * u64::from(MAXIMUM_LAYERS);
-        assert!(taken * 4 > all * 3, "{step}: {taken} of {all} texels");
+        shelves.keep(&[]);
+        assert!(shelves.layers.iter().all(|layer| layer.shelves.len() == 1));
     }
 }
 
 #[test]
-fn it_grows_to_what_every_device_makes_an_array_of() {
-    let mut shelves = Shelves::new();
-    assert_eq!(shelves.used(), 0);
-    let mut sizes = Vec::new();
-    loop {
-        let size = shelves.size();
-        sizes.push((size.width, size.depth_or_array_layers));
-        // One that is too large for its layers makes them larger at once.
-        if !shelves.grow() {
-            break;
-        }
-    }
-    let layers = [2, 3, 4, 5, 7, 8, 10, 13, 16].map(|layers| (SIDE, layers));
-    assert_eq!(sizes[..3], [(256, 2), (512, 2), (1_024, 2)]);
-    assert_eq!(sizes[3..], layers);
-
-    let mut shelves = Shelves::new();
+fn blocks_are_made_as_the_room_runs_out() {
+    let mut shelves = Shelves::new(ART);
     assert!(shelves.put([SIDE + 1, 1]).is_none() && shelves.put([1, SIDE + 1]).is_none());
-    assert_eq!(shelves.size().width, 256);
-    assert_eq!(shelves.put([1_025, 1]).unwrap().origin, [0; 2]);
-    assert_eq!(shelves.size().width, SIDE);
-    // The next stands beside it, one twice as high too, and a higher one below.
-    let places = [[9, 1], [9, 2], [9, 3]].map(|size| shelves.put(size).unwrap());
-    let origins = places.map(|place| (place.layer, place.origin));
-    let expected = [(0, [1_025, 0]), (0, [0, 1]), (0, [0, 3])];
-    assert_eq!(origins, expected);
-    assert_eq!(shelves.used(), 1);
+    assert!(!shelves.is_short() && shelves.open == 0);
+    let mut origins = |sizes: &[[u32; 2]]| -> Vec<_> {
+        let places = sizes.iter().map(|size| shelves.put(*size).unwrap());
+        places.map(|place| (place.sheet, place.origin)).collect()
+    };
+    // The next stands beside it, one that is half as high too, and others below.
+    let placed = origins(&[[1_000, 9], [9, 9], [9, 5], [9, 4], [9, 10]]);
+    let expected = [[0, 0], [1_000, 0], [1_009, 0], [0, 9], [0, 13]].map(|origin| (0, origin));
+    assert_eq!(placed, expected);
+    // One that is too wide needs the next block.
+    assert_eq!(
+        origins(&[[1_025, 9], [9, 9]]),
+        [(4, [0, 0]), (4, [1_025, 0])]
+    );
+    assert_eq!(shelves.open, 2);
+
+    // The next is due once less than half of a layer is left in one piece.
+    let mut shelves = Shelves::new(ART);
+    shelves.put([1_024, 1_024]).unwrap();
+    shelves.put([1_024, 512]).unwrap();
+    assert!(!shelves.is_short());
+    shelves.put([1_024, 1]).unwrap();
+    assert!(shelves.is_short());
+    while shelves.open_next() {}
+    while shelves.put([SIDE; 2]).is_some() {}
+    assert_eq!((shelves.open, shelves.is_short()), (5, false));
 }
 
 #[test]
 fn the_shader_can_read_every_place() {
+    let own = u32::try_from(ART.len()).unwrap() * LAYERS;
+    let shader = include_str!("../pictures.wgsl");
+    for (name, value) in [("LAYERS", LAYERS), ("OWN", own)] {
+        assert!(shader.contains(&format!("const {name}: i32 = {value};")));
+    }
     let place = Place {
-        texture: 0,
-        layer: 255,
+        sheet: 255,
+        own: 0,
         origin: [65_535, 65_535],
     };
     let [x, y] = place.numbers();
@@ -139,7 +161,7 @@ fn read(card: &WgpuRenderer, sheets: &Sheets, place: Place, [width, height]: [u3
     });
     let mut encoder = card.device.create_command_encoder(&<_>::default());
     encoder.copy_texture_to_buffer(
-        place.in_texture(texture_of(&sheets.shared, &sheets.own, place)),
+        sheets.at(place),
         wgpu::TexelCopyBufferInfo {
             buffer: &buffer,
             layout: wgpu::TexelCopyBufferLayout {
@@ -161,13 +183,13 @@ fn read(card: &WgpuRenderer, sheets: &Sheets, place: Place, [width, height]: [u3
         .collect()
 }
 
-/// Pictures come, others go, and all that are there stay as they are: while the
-/// texture grows, when it is laid anew, and when it is full.
+/// Pictures come, others go, and all that are there stay as they are.
 #[test]
 fn pictures_stay_as_they_are_while_others_come_and_go() {
     let Some(card) = card() else { return };
     let (device, queue) = (&card.device, &card.queue);
-    let mut sheets = no_rows(device, 1);
+    let format = wgpu::TextureFormat::R8Uint;
+    let mut sheets = Sheets::new(device, "Tilewright test", format, ART, 1);
     let mut chance = Chance(11);
     let mut kept: HashMap<u32, (Place, [u32; 2])> = HashMap::new();
     let texels = |name: u32, size: [u32; 2]| {
@@ -176,7 +198,6 @@ fn pictures_stay_as_they_are_while_others_come_and_go() {
         (0..area(size)).map(byte).collect::<Vec<_>>()
     };
     let mut names = 0..;
-    let mut most = 0;
     let mut own = 0;
     for step in 0..40 {
         let mut added: Vec<_> = (0..=chance.below(40))
@@ -195,29 +216,15 @@ fn pictures_stay_as_they_are_while_others_come_and_go() {
         let given: Vec<_> = given
             .map(|((_, size), texels)| (*size, texels.as_slice()))
             .collect();
-        let places = sheets.add(device, queue, &given);
-        kept.extend(
-            added
-                .iter()
-                .zip(places)
-                .map(|((name, size), place)| (*name, (place, *size))),
-        );
-        most = most.max(sheets.shared.depth_or_array_layers());
+        let (places, _) = sheets.add(device, queue, &given);
+        let places = added.iter().zip(places);
+        kept.extend(places.map(|((name, size), place)| (*name, (place, *size))));
         own = own.max(sheets.own.len());
         if step % 7 == 6 {
             kept.retain(|_, _| chance.below(3) == 0);
-            let left = kept.values_mut().map(|(place, size)| (place, *size));
-            let left = left.collect();
-            sheets.keep(device, queue, left);
-            // Now and then twice, with nothing in between.
-            if step % 2 == 0 {
-                kept.retain(|_, _| chance.below(3) > 0);
-                let left = kept.values_mut().map(|(place, size)| (place, *size));
-                let left = left.collect();
-                sheets.keep(device, queue, left);
-            }
-            sheets.add(device, queue, &[]);
-            assert!(sheets.shared.depth_or_array_layers() <= most);
+            sheets.keep(&kept.values().copied().collect::<Vec<_>>());
+            let with_own = kept.values().filter(|(place, _)| place.own > 0);
+            assert_eq!(with_own.count(), sheets.own.len());
         }
         if step % 5 == 0 || step % 7 == 6 {
             for (name, (place, size)) in &kept {
@@ -226,11 +233,12 @@ fn pictures_stay_as_they_are_while_others_come_and_go() {
             }
         }
     }
-    assert_eq!(most, MAXIMUM_LAYERS);
+    assert_eq!(sheets.blocks.len(), ART.len());
     assert!(own > 3, "{own} on their own");
 }
 
-/// A full texture is laid anew if that makes room, and the scene stays the same.
+/// What no scene needs goes when the blocks are full, and the scene stays the same.
+/// A small one needs no more than the first block.
 #[test]
 fn what_no_scene_needs_makes_room() {
     let scene = relief_scene(192, 128).unwrap();
@@ -248,29 +256,42 @@ fn what_no_scene_needs_makes_room() {
         card.render(request).unwrap()
     };
     let first = draw(&mut card);
-    let size = card.pictures.art.shared.size();
-    // One of its pictures is forgotten, and others that it does not need take up all.
-    let art = scene.quads()[0].texture();
-    let entry = card.textures.remove(&art).unwrap();
-    card.texture_bytes -= entry.image.pixels().len() as u64;
-    let like_it = crate::size_of(&entry.image);
-    while card.pictures.art.shelves.put(like_it).is_some() {}
+    draw(&mut card);
+    assert_eq!(
+        (
+            card.pictures.art.blocks.len(),
+            card.pictures.rows.blocks.len()
+        ),
+        (1, 0)
+    );
+    // Art and a relief map are forgotten, and others that nothing needs take up all.
+    let quad = scene.quads().iter().find(|quad| quad.relief.is_some());
+    let quad = quad.unwrap();
+    let names = [quad.texture(), scene.relief_of(quad).unwrap().texture()];
+    let mut large = Vec::new();
+    for name in names {
+        let entry = card.textures.remove(&name).unwrap();
+        card.texture_bytes -= entry.image.pixels().len() as u64;
+        large.push(entry);
+    }
+    while card.pictures.art.shelves.put([1; 2]).is_some() {
+        for size in [SIDE, 1_024, 256, 64, 16, 4] {
+            while card.pictures.art.shelves.put([size; 2]).is_some() {}
+        }
+    }
     let next = draw(&mut card);
     assert_eq!(next.rgba8, first.rgba8);
-    // Nothing would have been gained, so it has a texture of its own.
-    assert_eq!(card.textures[&art].place.texture, 1);
-    assert_eq!(
-        card.pictures.art.shared.depth_or_array_layers(),
-        MAXIMUM_LAYERS
-    );
+    // Nothing would have been gained, so they have textures of their own.
+    let own = |card: &WgpuRenderer| names.map(|name| card.textures[&name].place.own);
+    assert!(own(&card).iter().all(|own| *own > 0));
+    assert_eq!(card.pictures.art.blocks.len(), ART.len());
 
     let unused = (ResourceId(9), 1, Digest256([9; 32]));
-    let entry = card.textures.remove(&art).unwrap();
+    let entry = card.textures.remove(&names[0]).unwrap();
     card.textures.insert(unused, entry);
     let next = draw(&mut card);
     assert_eq!(next.rgba8, first.rgba8);
     assert!(!card.textures.contains_key(&unused));
-    assert_eq!(card.textures[&art].place.texture, 0);
-    assert_eq!(card.pictures.art.shared.size(), size);
-    assert!(card.pictures.art.own.is_empty());
+    assert!(own(&card)[0] == 0 && own(&card)[1] > 0);
+    assert_eq!(card.pictures.art.own.len(), 1);
 }
