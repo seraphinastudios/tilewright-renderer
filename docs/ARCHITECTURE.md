@@ -1022,7 +1022,8 @@ textures of its models, which it reads with smaller sizes of them.
 - **What counts.** The 256 MiB count texels, as in the CPU reference. What is empty in a
   block does not count.
 
-WebGL2 allows a pipeline 16 textures. Those for quads use 12 at most, so four are free:
+WebGL2 allows a pipeline 16 textures. Those for quads bind 12, with cover and relief
+maps too, so four are free:
 
 | Group | Textures |
 |---|---|
