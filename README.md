@@ -112,6 +112,13 @@ that bend too far, arms that get thin.
 cargo run --locked --package tilewright-render -- compare rig.json person.glb --original source.glb
 ```
 
+`skeleton` gives a figure [all bones of its rig](docs/FIGURE-CHECKS.md#a-whole-skeleton), with
+helpers that keep an arm thick where it turns:
+
+```sh
+cargo run --locked --package tilewright-render -- skeleton rig.json source.glb person.glb
+```
+
 ## Browsers
 
 The same renderer runs in browsers, compiled to WebAssembly and drawing with

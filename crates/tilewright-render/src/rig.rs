@@ -34,6 +34,8 @@ pub struct RigBone {
     pub taker: Option<usize>,
     /// How far it may go from where it rests, if the file says so.
     pub limits: Option<Limits>,
+    /// If it is a helper, the bone whose turn it halves. Both have the same parent.
+    pub halves: Option<usize>,
 }
 
 /// How far a bone may go from where it rests against the one that it hangs on, in degrees.
@@ -214,25 +216,50 @@ impl Rig {
             let bone = as_object(value, "rig: \"bones\"")?;
             let name = tidy(&text(bone, "name", "rig: \"bones\"")?);
             let context = format!("rig: bone \"{name}\"");
-            reject_unknown(bone, &["name", "parent"], &context)?;
+            reject_unknown(bone, &["name", "parent", "halves"], &context)?;
             if self.find(&name).is_some() {
                 return Err(format!("{context} is there twice"));
             }
-            let parent = if bone.contains_key("parent") {
-                let parent = tidy(&text(bone, "parent", &context)?);
-                let number = self.find(&parent);
-                Some(number.ok_or_else(|| {
-                    format!("{context}: its parent \"{parent}\" is not among the bones before it")
-                })?)
-            } else {
-                None
+            let before = |key: &str| {
+                let other = bone.contains_key(key).then(|| text(bone, key, &context));
+                let Some(other) = other.transpose()?.map(|other| tidy(&other)) else {
+                    return Ok(None);
+                };
+                let what = if key == "parent" {
+                    "its parent"
+                } else {
+                    "the bone that it halves,"
+                };
+                let number = self.find(&other).ok_or_else(|| {
+                    format!("{context}: {what} \"{other}\" is not among the bones before it")
+                })?;
+                if self.bones[number].halves.is_some() {
+                    return Err(format!("{context}: {what} \"{other}\" is a helper"));
+                }
+                Ok(Some(number))
             };
+            let (mut parent, halves) = (before("parent")?, before("halves")?);
+            if let Some(halved) = halves {
+                if parent.is_some() {
+                    return Err(format!(
+                        "{context}: a helper has the parent of the bone that it halves, so it \
+                         names none"
+                    ));
+                }
+                parent = self.bones[halved].parent;
+                if parent.is_none() {
+                    return Err(format!(
+                        "{context}: the bone that it halves hangs on no bone"
+                    ));
+                }
+            }
             self.bones.push(RigBone {
                 name,
                 parent,
                 fine: false,
                 taker: None,
                 limits: None,
+                halves,
             });
         }
         if self.bones.is_empty() {
@@ -303,9 +330,20 @@ impl Rig {
         Ok(())
     }
 
+    /// The bone of a name, which must be no helper.
     fn named(&self, name: &str, context: &str) -> Result<usize> {
-        self.find(&tidy(name))
-            .ok_or_else(|| format!("{context}: there is no bone \"{name}\""))
+        let bone = self.find(&tidy(name));
+        let bone = bone.ok_or_else(|| format!("{context}: there is no bone \"{name}\""))?;
+        if self.bones[bone].halves.is_some() {
+            return Err(format!("{context}: \"{name}\" is a helper"));
+        }
+        Ok(bone)
+    }
+
+    /// Each helper, the bone that it halves and the parent of both.
+    pub fn helpers(&self) -> impl Iterator<Item = [usize; 3]> + '_ {
+        let bones = self.bones.iter().enumerate();
+        bones.filter_map(|(helper, bone)| Some([helper, bone.halves?, bone.parent?]))
     }
 
     pub fn find(&self, name: &str) -> Option<usize> {
@@ -326,8 +364,26 @@ impl Rig {
         self.way_up(bone).skip(1).any(|other| other == above)
     }
 
-    /// How many bones one passes on the way from one to the other.
+    /// How many bones one passes on the way from one to the other. A helper is one step from
+    /// both of the bones that it lies between.
     pub fn steps(&self, from: usize, to: usize) -> Option<usize> {
+        if from == to {
+            return Some(0);
+        }
+        let [helper, other] = if self.bones[from].halves.is_some() {
+            [from, to]
+        } else {
+            [to, from]
+        };
+        if let RigBone {
+            halves: Some(lower),
+            parent: Some(upper),
+            ..
+        } = self.bones[helper]
+        {
+            let ways = [lower, upper].map(|bone| self.steps(bone, other));
+            return ways.into_iter().flatten().min().map(|steps| steps + 1);
+        }
         let ups: Vec<_> = self.way_up(from).collect();
         self.way_up(to)
             .enumerate()

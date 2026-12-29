@@ -9,9 +9,10 @@ use crate::{
     dressed::Point,
     glb::{
         BYTE, BYTE_SHARE, FLOAT, Glb, LONG, Node, SHORT, SHORT_SHARE, SIGNED_BYTE_SHARE,
-        SIGNED_SHORT_SHARE,
+        SIGNED_SHORT_SHARE, unit,
     },
     model::tidy,
+    rig::Rig,
     view_file::{Result, as_object, bounded, field},
 };
 use serde_json::{Map, Value};
@@ -34,7 +35,7 @@ const MAXIMUM_SHAPES: usize = 64;
 const MAXIMUM_NODES: usize = 1_024;
 /// How many bones may hold a point here. A finished file allows four of them.
 const HOLDERS: usize = 8;
-const FILE_HOLDERS: usize = 4;
+pub const FILE_HOLDERS: usize = 4;
 /// How far the weights of a point may be from 1 together.
 const NEAR: f64 = 0.01;
 /// Moments that lie nearer to each other are one.
@@ -47,10 +48,13 @@ const MAXIMUM_SECONDS: f64 = 3_600.0;
 /// Nothing may be farther away than this, in metres.
 const FAR: f64 = 1e6;
 
+/// Farther than this, in degrees, nothing is halved.
+pub const MOST_HALVED: f64 = 170.0;
+
 /// Three rows: a turn, and a move in metres.
 pub type Matrix = [[f64; 4]; 3];
 
-type Object = Map<String, Value>;
+pub type Object = Map<String, Value>;
 
 pub fn apply(matrix: &Matrix, [x, y, z]: Point) -> Point {
     matrix.map(|[a, b, c, shift]| a * x + b * y + c * z + shift)
@@ -80,6 +84,49 @@ impl Held {
             }
         }
         sum
+    }
+
+    /// Gives other bones the points that these hold.
+    pub fn given(&self, to: impl Fn(usize) -> usize) -> Self {
+        let mut given = Self::default();
+        for (bone, share) in self.all() {
+            given.give(to(bone), share);
+        }
+        given
+    }
+
+    /// Lets a helper take what two bones share: twice the smaller part, from both as much.
+    pub fn help(&self, [helper, lower, upper]: [usize; 3]) -> Self {
+        let much = |bone: usize| {
+            let own = self.all().find(|(other, _)| *other == bone);
+            own.map_or(0.0, |(_, share)| share)
+        };
+        let shared = much(lower).min(much(upper));
+        let mut made = Self::default();
+        for (bone, share) in self.all() {
+            let part = if [lower, upper].contains(&bone) {
+                shared
+            } else {
+                0.0
+            };
+            // One of the two has nothing left, so there is room for the helper.
+            made.give(bone, share - part);
+        }
+        made.give(helper, 2.0 * shared);
+        made
+    }
+
+    fn give(&mut self, bone: usize, share: f64) {
+        let Some(number) = u8::try_from(bone).ok().filter(|_| share > 0.0) else {
+            return;
+        };
+        let known = |at: &usize| self.shares[*at] > 0.0 && self.bones[*at] == number;
+        let free = |at: &usize| self.shares[*at] <= 0.0;
+        let slot = (0..HOLDERS).find(known).or((0..HOLDERS).find(free));
+        if let Some(slot) = slot {
+            self.bones[slot] = number;
+            self.shares[slot] += share;
+        }
     }
 
     /// Only those that hold most, as many as a finished file allows. None if there are not
@@ -186,6 +233,9 @@ enum Moves {
         order: Vec<usize>,
         joints: Vec<(usize, Place)>,
         clips: Vec<Clip>,
+        /// The bones that were added at the end: which bone each halves, the parent of both,
+        /// and where it rests.
+        helpers: Vec<([usize; 2], Point)>,
     },
     /// The matrices of each pose, movement by movement.
     Poses(Vec<Vec<Vec<Matrix>>>),
@@ -207,6 +257,38 @@ pub struct Pose {
 }
 
 type Own = (Matrix, Vec<(usize, f64)>);
+
+/// Half way between two bones that rest at one place and have moved from there. None near half
+/// a turn, where a little more would let it jump to the other side.
+pub fn half_way(upper: Place, lower: Place, place: Point) -> Option<Place> {
+    let [x, y, z, w] = upper.back().after(lower).turn;
+    if w.abs() < (MOST_HALVED / 2.0).to_radians().cos() {
+        return None;
+    }
+    let half = unit([x, y, z, w + 1.0_f64.copysign(w)])?;
+    let turn = Place {
+        turn: half,
+        ..UNMOVED
+    };
+    let turn = Place {
+        turn: upper.turn,
+        ..UNMOVED
+    }
+    .after(turn)
+    .turn;
+    let there = Place { turn, ..UNMOVED };
+    let to = lower.after(at(place)).shift;
+    let from = there.after(at(place)).shift;
+    Some(Place {
+        turn,
+        shift: std::array::from_fn(|axis| to[axis] - from[axis]),
+    })
+}
+
+/// A move without a turn.
+fn at(shift: Point) -> Place {
+    Place { shift, ..UNMOVED }
+}
 
 /// Where nodes are in the scene. `own` says where each is from the one it hangs on.
 fn stand(nodes: &[Node], order: &[usize], own: impl Fn(usize) -> Place) -> Vec<Place> {
@@ -320,6 +402,7 @@ impl Figure {
                 order,
                 joints: joints.into_iter().zip(backs).collect(),
                 clips,
+                helpers: Vec::new(),
             },
         })
     }
@@ -443,6 +526,35 @@ impl Figure {
         high - low
     }
 
+    /// Gives an original the helpers that a figure made from it has, so that both are held in
+    /// the same way.
+    pub fn add_helpers(&mut self, rig: &Rig, figure: &Self) {
+        let has = |bones: &[Bone], name: &str| bones.iter().position(|bone| bone.name == name);
+        for three in rig.helpers() {
+            let [name, lower, upper] = three.map(|bone| rig.bones[bone].name.as_str());
+            if has(&figure.bones, name).is_none() || has(&self.bones, name).is_some() {
+                continue;
+            }
+            let (Some(lower), Some(upper)) = (has(&self.bones, lower), has(&self.bones, upper))
+            else {
+                continue;
+            };
+            let Moves::Clips { helpers, .. } = &mut self.moves else {
+                return;
+            };
+            let (place, helper) = (self.bones[lower].place, self.bones.len());
+            helpers.push(([lower, upper], place));
+            self.bones.push(Bone {
+                name: name.to_owned(),
+                place,
+            });
+            let held = self.meshes.iter_mut().filter_map(|mesh| mesh.held.as_mut());
+            for held in held.flatten() {
+                *held = held.help([helper, lower, upper]);
+            }
+        }
+    }
+
     /// Whether it is of model files. These look towards negative z.
     pub fn is_finished(&self) -> bool {
         matches!(self.moves, Moves::Poses(_))
@@ -490,6 +602,7 @@ impl Figure {
             order,
             joints,
             clips,
+            helpers,
         } = &self.moves
         else {
             let moments = &self.movements[movement].moments;
@@ -508,11 +621,15 @@ impl Figure {
                 .is_none()
                 .then(|| (matrix(places[mesh.node]), shapes))
         });
+        let moved = joints.iter().map(|(node, back)| places[*node].after(*back));
+        let mut moved: Vec<_> = moved.collect();
+        for ([lower, upper], place) in helpers {
+            let (lower, upper) = (moved[*lower], moved[*upper]);
+            // Near half a turn nobody makes such a helper.
+            moved.push(half_way(upper, lower, *place).unwrap_or(lower));
+        }
         Pose {
-            matrices: joints
-                .iter()
-                .map(|(node, back)| matrix(places[*node].after(*back)))
-                .collect(),
+            matrices: moved.into_iter().map(matrix).collect(),
             own: own.collect(),
         }
     }
@@ -554,11 +671,11 @@ impl Pose {
 
 /// The moments of a clip, by their number of ticks.
 #[derive(Default)]
-struct Moments(BTreeMap<u64, f64>);
+pub struct Moments(pub BTreeMap<u64, f64>);
 
 impl Moments {
     /// Adds the times of keys, and what lies between them where it is long.
-    fn add(&mut self, times: &[f64], steps: bool) -> Result<()> {
+    pub fn add(&mut self, times: &[f64], steps: bool) -> Result<()> {
         for (number, time) in times.iter().enumerate() {
             self.put(*time)?;
             let gap = times.get(number + 1).map_or(0.0, |next| next - time);
@@ -704,6 +821,45 @@ fn read_meshes(glb: &Glb, bones: usize, wanted: Option<&[String]>) -> Result<Vec
     Ok(meshes)
 }
 
+/// Which bones hold the points of a primitive, and how much.
+pub fn read_held(
+    glb: &Glb,
+    attributes: &Object,
+    count: usize,
+    bones: usize,
+    context: &str,
+) -> Result<Vec<Held>> {
+    let mut held = vec![Held::default(); count];
+    for set in 0.. {
+        let (joints, weights) = (format!("JOINTS_{set}"), format!("WEIGHTS_{set}"));
+        if set > 0 && !attributes.contains_key(&joints) && !attributes.contains_key(&weights) {
+            break;
+        }
+        let number = |key: &str| bounded(field(attributes, key, context)?, context);
+        let joints = glb.accessor::<4>(number(&joints)?, &["VEC4"], &[BYTE, SHORT])?;
+        let formats = [FLOAT, BYTE_SHARE, SHORT_SHARE];
+        let weights = glb.accessor::<4>(number(&weights)?, &["VEC4"], &formats)?;
+        if joints.len() != count || weights.len() != count {
+            return Err(format!("{context}: not the same number of everything"));
+        }
+        for ((held, joints), weights) in held.iter_mut().zip(joints).zip(weights) {
+            for (joint, share) in joints.into_iter().zip(weights) {
+                held.add(joint, share, bones, context)?;
+            }
+        }
+    }
+    for held in &mut held {
+        let sum: f64 = held.shares.iter().sum();
+        if (sum - 1.0).abs() > NEAR {
+            return Err(format!(
+                "{context}: the weights of a point make {sum:.3} and not 1"
+            ));
+        }
+        held.shares = held.shares.map(|share| share / sum);
+    }
+    Ok(held)
+}
+
 /// Adds a primitive to a mesh.
 fn read_part(
     glb: &Glb,
@@ -736,35 +892,7 @@ fn read_part(
     let count = places.len();
     mesh.places.extend(places);
     if let Some(held) = &mut mesh.held {
-        let start = held.len();
-        held.resize(start + count, Held::default());
-        for set in 0.. {
-            let (joints, weights) = (format!("JOINTS_{set}"), format!("WEIGHTS_{set}"));
-            if set > 0 && !attributes.contains_key(&joints) && !attributes.contains_key(&weights) {
-                break;
-            }
-            let joints =
-                glb.accessor::<4>(number(attributes, &joints)?, &["VEC4"], &[BYTE, SHORT])?;
-            let formats = [FLOAT, BYTE_SHARE, SHORT_SHARE];
-            let weights = glb.accessor::<4>(number(attributes, &weights)?, &["VEC4"], &formats)?;
-            if joints.len() != count || weights.len() != count {
-                return Err(uneven());
-            }
-            for ((held, joints), weights) in held[start..].iter_mut().zip(joints).zip(weights) {
-                for (joint, share) in joints.into_iter().zip(weights) {
-                    held.add(joint, share, bones, context)?;
-                }
-            }
-        }
-        for held in &mut held[start..] {
-            let sum: f64 = held.shares.iter().sum();
-            if (sum - 1.0).abs() > NEAR {
-                return Err(format!(
-                    "{context}: the weights of a point make {sum:.3} and not 1"
-                ));
-            }
-            held.shares = held.shares.map(|share| share / sum);
-        }
+        held.extend(read_held(glb, attributes, count, bones, context)?);
     }
     let targets = primitive.get("targets").map_or(Some(&[][..]), |targets| {
         targets.as_array().map(Vec::as_slice)
