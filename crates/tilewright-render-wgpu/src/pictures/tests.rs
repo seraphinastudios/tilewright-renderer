@@ -805,7 +805,8 @@ fn what_shows_again_and_again_is_sent_once() {
     assert_eq!(card.pictures.art.shelves.open, 2);
 }
 
-/// Neighbours with art or relief maps in different textures of their own.
+/// Neighbours, and particles between them, with art or relief maps in different textures
+/// of their own.
 #[test]
 fn neighbours_show_their_own_art_and_map() {
     let scene = relief_scene(192, 128).unwrap();
@@ -826,7 +827,7 @@ fn neighbours_show_their_own_art_and_map() {
         resources.insert(id, 1, bytes).unwrap();
         (id, digest)
     });
-    let reliefs = [false, false, true, true].map(|other| {
+    let reliefs = [false, false, true, true, false].map(|other| {
         let own = (relief.resource_id, relief.resource_digest);
         let (resource_id, resource_digest) = if other { map } else { own };
         QuadRelief {
@@ -835,8 +836,11 @@ fn neighbours_show_their_own_art_and_map() {
             ..relief
         }
     });
-    let quads = [(false, 0.0), (true, 40.0), (true, 80.0), (false, 120.0)];
-    let quads = (0..).zip(quads).map(|(at, (other, x))| {
+    // First one of the two changes from quad to quad, and at last both.
+    let places: [[u8; 2]; 5] = [[8, 8], [48, 8], [88, 8], [128, 8], [8, 48]];
+    let quads = [false, true, true, false, true].into_iter().zip(places);
+    let quads = (0..).zip(quads).map(|(at, (other, place))| {
+        let [x, y] = place.map(|along| f32::from(along) - 8.0);
         let name = at + 1;
         let own = (quad.resource_id, quad.resource_digest);
         let (resource_id, resource_digest) = if other { art } else { own };
@@ -845,7 +849,7 @@ fn neighbours_show_their_own_art_and_map() {
             resource_digest,
             semantic_id: SemanticId(name),
             painter_order: name,
-            positions: quad.positions.map(|[left, top]| [left + x, top]),
+            positions: quad.positions.map(|[left, top]| [left + x, top + y]),
             relief: Some(at),
             ..quad
         }
@@ -856,15 +860,39 @@ fn neighbours_show_their_own_art_and_map() {
     };
     let limits = SceneLimits::default();
     let scene = SceneBundle::from_tables(1, 0, scene.viewport(), [0.0; 4], tables, quads, limits);
+    // The first particle comes between quads with the same map, and has the art of the
+    // second. The next comes between quads with the same art, and has the other.
+    let particles = [60, 100].map(|x| Particle {
+        center: [x * 8, 100 * 8],
+        half: [64; 2],
+        turn: Particle::UPRIGHT,
+        color: [255; 4],
+        shine: 0,
+        shape: ParticleShape::Art(TextureRect::whole(8, 8)),
+    });
+    let own = (quad.resource_id, quad.resource_digest);
+    let runs = [(1, art), (2, own)].map(|(quads, (resource_id, resource_digest))| ParticleRun {
+        quads,
+        count: 1,
+        texture: Some(ParticleTexture {
+            resource_id,
+            resource_revision: quad.resource_revision,
+            resource_digest,
+        }),
+    });
+    let scene = scene
+        .unwrap()
+        .with_particles(particles.to_vec(), runs.to_vec(), limits);
     let scene = scene.unwrap();
     forget(&mut card);
     let first = draw(&mut card, &scene, &resources);
     let part = |at: usize| -> Vec<_> {
-        let rows = first.chunks_exact(192 * 4).skip(8).take(32);
-        rows.flat_map(|row| &row[(8 + at * 40) * 4..][..32 * 4])
-            .collect()
+        let [x, y] = places[at].map(usize::from);
+        let rows = first.chunks_exact(192 * 4).skip(y).take(32);
+        rows.flat_map(|row| &row[x * 4..][..32 * 4]).collect()
     };
     assert!((1..4).all(|at| (0..at).all(|other| part(at) != part(other))));
+    assert_eq!(part(4), part(1));
     outgrow(&mut card);
     only(&mut card.pictures.art.shelves, None);
     let next = draw(&mut card, &scene, &resources);
