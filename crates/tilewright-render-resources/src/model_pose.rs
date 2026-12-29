@@ -137,6 +137,40 @@ impl Model {
         self.placed(matrices, point.place, Some(alone(point.bone)))
     }
 
+    /// Where a named point is and how what hangs there is turned: takes a place of the
+    /// hanging thing, in tile sides, to where it is in the pose of this model. `None` as for
+    /// [`Model::named_place`].
+    #[must_use]
+    pub fn named_matrix(&self, matrices: &[BoneMatrix], name: &str) -> Option<BoneMatrix> {
+        let place = self.named_place(matrices, name)?;
+        let point = self
+            .named_points()
+            .iter()
+            .find(|point| point.name == name)?;
+        let own = BonePose {
+            turn: point.turn,
+            shift: [0; 3],
+        }
+        .matrix();
+        let mut turned = own.map(|[x, y, z, _]| [x, y, z]);
+        if self.skeleton_bones() > 0 {
+            let bone = matrices.get(usize::from(point.bone))?;
+            turned = std::array::from_fn(|row| {
+                std::array::from_fn(|column| {
+                    // One operation after the other, as for a point.
+                    let mut sum = f64::from(bone[row][0]) * f64::from(own[0][column]);
+                    sum += f64::from(bone[row][1]) * f64::from(own[1][column]);
+                    sum += f64::from(bone[row][2]) * f64::from(own[2][column]);
+                    single(sum)
+                })
+            });
+        }
+        Some(std::array::from_fn(|row| {
+            let [x, y, z] = turned[row];
+            [if point.mirrored { -x } else { x }, y, z, place[row]]
+        }))
+    }
+
     /// The box around the model in a pose. It can be a little larger than the
     /// model, never smaller but for rounding. `None` for a body without shapes
     /// or if a matrix is missing.

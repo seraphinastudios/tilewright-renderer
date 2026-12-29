@@ -11,6 +11,7 @@ use crate::{
         BYTE, BYTE_SHARE, FLOAT, Glb, LONG, MAXIMUM_GLB_BYTES, Node, SHORT, SHORT_SHARE,
         SIGNED_BYTE_SHARE, SIGNED_SHORT_SHARE, unit,
     },
+    rig::names,
     view_file::{
         Result, as_object, bounded, field, number, optional, read_bounded, reject_unknown,
         strict_json,
@@ -151,10 +152,29 @@ struct RecipeMovement {
     ages: Vec<AgeGroup>,
 }
 
+/// Where a named point is.
+enum Spot {
+    /// In the axes of the `.glb`, on a bone if the model has any.
+    Place([f64; 3], Option<String>),
+    /// Where a node of the `.glb` is, and turned as it is.
+    Node(String),
+}
+
 struct RecipePoint {
     name: String,
-    bone: Option<String>,
-    place: [f64; 3],
+    spot: Spot,
+    mirrored: bool,
+}
+
+/// What the recipe says about the bones of a body.
+#[derive(Default)]
+struct RecipeBones {
+    fine: Vec<String>,
+    cloth: Vec<String>,
+    /// The lowest bone of the upper body.
+    upper_body: Option<String>,
+    /// Bones that a piece need not know, in the order in which they came.
+    later: Vec<String>,
 }
 
 struct Recipe {
@@ -173,6 +193,7 @@ struct Recipe {
     /// With the name of the material.
     surfaces: Vec<(String, ModelSurface)>,
     points: Vec<RecipePoint>,
+    bones: RecipeBones,
     movements: Vec<RecipeMovement>,
 }
 
@@ -184,7 +205,7 @@ pub fn text(object: &Object, key: &str, context: &str) -> Result<String> {
         .ok_or_else(|| format!("{context}: \"{key}\" must be a text"))
 }
 
-fn flag(object: &Object, key: &str, context: &str) -> Result<bool> {
+pub fn flag(object: &Object, key: &str, context: &str) -> Result<bool> {
     match object.get(key) {
         None => Ok(false),
         Some(value) => value
@@ -194,7 +215,14 @@ fn flag(object: &Object, key: &str, context: &str) -> Result<bool> {
 }
 
 /// A whole number from `low` to `high`, or `usual` if it is missing.
-fn small(object: &Object, key: &str, usual: u8, low: u8, high: u8, context: &str) -> Result<u8> {
+pub fn small(
+    object: &Object,
+    key: &str,
+    usual: u8,
+    low: u8,
+    high: u8,
+    context: &str,
+) -> Result<u8> {
     let Some(value) = object.get(key) else {
         return Ok(usual);
     };
@@ -273,6 +301,37 @@ fn color(object: &Object, key: &str, context: &str) -> Result<[u8; 3]> {
     Ok([red, green, blue])
 }
 
+impl RecipeBones {
+    fn read(recipe: &Object) -> Result<Self> {
+        let named = |key: &str| names(recipe, key, MAXIMUM_MODEL_BONES, "recipe");
+        let bones = Self {
+            fine: named("fine")?,
+            cloth: named("cloth")?,
+            upper_body: optional(recipe, "upper_body")
+                .map(|_| text(recipe, "upper_body", "recipe"))
+                .transpose()?,
+            later: named("later_bones")?,
+        };
+        once(bones.later.iter(), "later_bones")?;
+        Ok(bones)
+    }
+}
+
+/// The keys that a recipe of every kind can have.
+const ALWAYS: [&str; 11] = [
+    "format",
+    "kind",
+    "license",
+    "author",
+    "source",
+    "scale",
+    "looks",
+    "ignore_alpha",
+    "levels",
+    "surfaces",
+    "named_points",
+];
+
 impl Recipe {
     fn read(bytes: &[u8]) -> Result<Self> {
         let value = strict_json(bytes, "the recipe")?;
@@ -286,23 +345,12 @@ impl Recipe {
             Some("piece") => ModelKind::Piece,
             _ => return Err("recipe: \"kind\" must be still, body or piece".to_owned()),
         };
-        let mut known = vec![
-            "format",
-            "kind",
-            "license",
-            "author",
-            "source",
-            "scale",
-            "looks",
-            "ignore_alpha",
-            "levels",
-            "surfaces",
-            "named_points",
-        ];
+        let mut known = ALWAYS.to_vec();
         match kind {
             ModelKind::Still => known.push("grid"),
             ModelKind::Body => {
                 known.extend(["age_group", "rest_from", "movements", "poses_per_second"]);
+                known.extend(["fine", "cloth", "upper_body", "later_bones"]);
             }
             ModelKind::Piece => known.extend(["age_group", "rest_from"]),
         }
@@ -357,6 +405,7 @@ impl Recipe {
                 .iter()
                 .map(|value| read_point(value, kind))
                 .collect::<Result<_>>()?,
+            bones: RecipeBones::read(recipe)?,
             movements: movements.iter().map(read_movement).collect::<Result<_>>()?,
         };
         for level in &made.levels {
@@ -411,6 +460,8 @@ fn read_surfaces(values: &[Value]) -> Result<Vec<(String, ModelSurface)>> {
                 "keeps_facing",
                 "cut_out",
                 "clothes",
+                "cover",
+                "glow",
                 "repeat",
             ],
             &context,
@@ -448,6 +499,8 @@ fn read_surfaces(values: &[Value]) -> Result<Vec<(String, ModelSurface)>> {
             keeps_facing: flag(surface, "keeps_facing", &context)?,
             cut_out: flag(surface, "cut_out", &context)?,
             clothes: flag(surface, "clothes", &context)?,
+            cover: flag(surface, "cover", &context)?,
+            glow: small(surface, "glow", 0, 0, 255, &context)?,
             repeat: small(surface, "repeat", 1, 1, 255, &context)?,
         };
         if made.keeps_facing && !made.both_sides {
@@ -469,29 +522,41 @@ fn read_point(value: &Value, kind: ModelKind) -> Result<RecipePoint> {
     let called = text(point, "name", "recipe: \"named_points\"")?;
     let context = format!("named point \"{called}\"");
     name(&called, &context)?;
+    let mirrored = flag(point, "mirrored", &context)?;
+    if point.contains_key("node") {
+        reject_unknown(point, &["name", "node", "mirrored"], &context)?;
+        return Ok(RecipePoint {
+            spot: Spot::Node(text(point, "node", &context)?),
+            mirrored,
+            name: called,
+        });
+    }
     let bone = if kind == ModelKind::Still {
-        reject_unknown(point, &["name", "place"], &context)?;
+        reject_unknown(point, &["name", "place", "mirrored"], &context)?;
         None
     } else {
-        reject_unknown(point, &["name", "place", "bone"], &context)?;
+        reject_unknown(point, &["name", "place", "bone", "mirrored"], &context)?;
         Some(text(point, "bone", &context)?)
     };
-    let wrong = || format!("{context}: \"place\" must be three numbers");
-    let items = field(point, "place", &context)?
-        .as_array()
-        .ok_or_else(wrong)?;
+    Ok(RecipePoint {
+        spot: Spot::Place(three(point, "place", &context)?, bone),
+        mirrored,
+        name: called,
+    })
+}
+
+/// Three numbers, such as a place.
+pub fn three(object: &Object, key: &str, context: &str) -> Result<[f64; 3]> {
+    let wrong = || format!("{context}: \"{key}\" must be three numbers");
+    let items = field(object, key, context)?.as_array().ok_or_else(wrong)?;
     let [x, y, z] = items.as_slice() else {
         return Err(wrong());
     };
-    Ok(RecipePoint {
-        place: [
-            number(x, &context)?,
-            number(y, &context)?,
-            number(z, &context)?,
-        ],
-        name: called,
-        bone,
-    })
+    Ok([
+        number(x, context)?,
+        number(y, context)?,
+        number(z, context)?,
+    ])
 }
 
 fn read_movement(value: &Value) -> Result<RecipeMovement> {
@@ -539,7 +604,7 @@ fn read_movement(value: &Value) -> Result<RecipeMovement> {
 }
 
 /// Rounds to a whole number of a small type.
-fn whole<T: TryFrom<i64>>(value: f64, context: &str, what: &str) -> Result<T> {
+pub fn whole<T: TryFrom<i64>>(value: f64, context: &str, what: &str) -> Result<T> {
     #[allow(clippy::cast_possible_truncation)] // What is too large is refused.
     let number = value.round() as i64;
     T::try_from(number).map_err(|_| format!("{context}: {what} is too large for the file"))
@@ -573,6 +638,8 @@ struct Maker<'a> {
     joints: Vec<Joint>,
     /// The number of each joint in the file; none if a body lacks it.
     numbers: Vec<Option<u8>>,
+    /// The joints of a body in the order of the file.
+    order: Vec<usize>,
     /// From the space of the meshes on bones to the model at rest.
     base: Place,
     parts: ModelParts,
@@ -589,6 +656,7 @@ impl<'a> Maker<'a> {
             nodes,
             joints: Vec::new(),
             numbers: Vec::new(),
+            order: Vec::new(),
             base: UNMOVED,
             parts: ModelParts {
                 kind: recipe.kind,
@@ -596,6 +664,7 @@ impl<'a> Maker<'a> {
                 grid: recipe.grid,
                 skeleton: body.map_or([0; 32], Model::skeleton),
                 skeleton_bones: body.map_or(0, Model::skeleton_bones),
+                least_bones: 0,
                 license,
                 author,
                 source,
@@ -608,6 +677,7 @@ impl<'a> Maker<'a> {
                 points: Vec::new(),
                 weights: Vec::new(),
                 corners: Vec::new(),
+                blocks: Vec::new(),
             },
         };
         if recipe.kind != ModelKind::Still {
@@ -617,7 +687,10 @@ impl<'a> Maker<'a> {
             for joint in &mut maker.joints {
                 joint.back = joint.back.after(out);
             }
-            maker.number_joints(body)?;
+            match body {
+                Some(body) => maker.find_joints(body)?,
+                None => maker.number_joints()?,
+            }
         }
         Ok(maker)
     }
@@ -784,20 +857,104 @@ impl<'a> Maker<'a> {
         ))
     }
 
-    /// A body's bones are those of the skin. A piece's are found in the body by
-    /// their names, and must be at the same places.
-    fn number_joints(&mut self, body: Option<&Model>) -> Result<()> {
-        for (number, joint) in (0_u8..).zip(&self.joints) {
+    /// The joint that a joint hangs on, directly or not.
+    fn parent(&self, joint: usize) -> Option<usize> {
+        let above = |node: &usize| self.nodes[*node].parent;
+        std::iter::successors(above(&self.joints[joint].node), above)
+            .find_map(|node| self.joints.iter().position(|joint| joint.node == node))
+    }
+
+    fn joint(&self, name: &str, context: &str) -> Result<usize> {
+        let found = self.joints.iter().position(|joint| joint.name == name);
+        found.ok_or_else(|| format!("{context}: there is no bone \"{name}\""))
+    }
+
+    /// The order of a body's bones: that of the skin, but each after its parent, and what
+    /// came later at the end.
+    fn order(&self, parents: &[Option<usize>]) -> Result<Vec<usize>> {
+        let context = "recipe: \"later_bones\"";
+        let later = &self.recipe.bones.later;
+        let later = later.iter().map(|name| self.joint(name, context));
+        let later = later.collect::<Result<Vec<_>>>()?;
+        let mut order: Vec<usize> = Vec::with_capacity(self.joints.len());
+        let first = self.joints.len() - later.len();
+        let ready = |joint: usize, order: &[usize]| {
+            !order.contains(&joint) && parents[joint].is_none_or(|parent| order.contains(&parent))
+        };
+        while order.len() < first {
+            let mut all = 0..self.joints.len();
+            // A node hangs on nothing below it, so only a later bone can be in the way.
+            let next = all.find(|joint| !later.contains(joint) && ready(*joint, &order));
+            order.push(next.ok_or_else(|| {
+                format!("{context}: another bone hangs on one of them, so it came later too")
+            })?);
+        }
+        for joint in later {
+            if !ready(joint, &order) {
+                let name = &self.joints[joint].name;
+                return Err(format!(
+                    "{context}: \"{name}\" comes before the bone it hangs on"
+                ));
+            }
+            order.push(joint);
+        }
+        if first == 0 {
+            return Err(format!(
+                "{context}: no bone is left that a piece has to know"
+            ));
+        }
+        Ok(order)
+    }
+
+    /// A body's bones are those of the skin.
+    fn number_joints(&mut self) -> Result<()> {
+        let parents: Vec<_> = (0..self.joints.len()).map(|at| self.parent(at)).collect();
+        self.order = self.order(&parents)?;
+        self.numbers = vec![None; self.joints.len()];
+        for (number, joint) in (0_u8..).zip(&self.order) {
+            self.numbers[*joint] = Some(number);
+        }
+        let said = &self.recipe.bones;
+        let mut marks = [const { Vec::new() }; 2];
+        for (marks, (key, names)) in marks
+            .iter_mut()
+            .zip([("fine", &said.fine), ("cloth", &said.cloth)])
+        {
+            for name in names {
+                marks.push(self.joint(name, &format!("recipe: \"{key}\""))?);
+            }
+        }
+        let [fine, cloth] = marks;
+        let waist = said.upper_body.as_deref().map(tidy);
+        let waist = waist.map(|name| self.joint(&name, "recipe: \"upper_body\""));
+        let waist = waist.transpose()?;
+        for joint in &self.order {
+            let Joint { name, back, .. } = &self.joints[*joint];
+            let context = format!("bone \"{name}\"");
+            let up = |joint: &usize| parents[*joint];
+            self.parts.bones.push(ModelBone {
+                name: name.clone(),
+                place: self.place(back.back().shift, &context)?,
+                parent: parents[*joint].and_then(|parent| self.numbers[parent]),
+                fine: fine.contains(joint),
+                upper_body: waist.is_some_and(|waist| {
+                    std::iter::successors(Some(*joint), up).any(|j| j == waist)
+                }),
+                cloth: cloth.contains(joint),
+            });
+        }
+        if !said.later.is_empty() {
+            self.parts.least_bones = whole_count(self.joints.len() - said.later.len())?;
+        }
+        Ok(())
+    }
+
+    /// A piece's bones are found in the body by their names, and must be at the same
+    /// places.
+    fn find_joints(&mut self, body: &Model) -> Result<()> {
+        for joint in &self.joints {
             let context = format!("bone \"{}\"", joint.name);
             let rest = self.place(joint.back.back().shift, &context)?;
-            let Some(body) = body else {
-                self.numbers.push(Some(number));
-                self.parts.bones.push(ModelBone {
-                    name: joint.name.clone(),
-                    place: rest,
-                });
-                continue;
-            };
             let mut bones = (0_u8..).zip(body.bones());
             let found = bones.find(|(_, bone)| bone.name == joint.name);
             if let Some((_, bone)) = found {
@@ -816,24 +973,86 @@ impl<'a> Maker<'a> {
     fn named_points(&mut self) -> Result<()> {
         for point in &self.recipe.points {
             let context = format!("named point \"{}\"", point.name);
-            let bone = match &point.bone {
-                None => 0,
-                Some(wanted) => self
-                    .joints
-                    .iter()
-                    .zip(&self.numbers)
-                    .find(|(joint, _)| joint.name == tidy(wanted))
-                    .and_then(|(_, number)| *number)
-                    .ok_or_else(|| format!("{context}: there is no bone \"{wanted}\""))?,
+            let (at, joint) = match &point.spot {
+                Spot::Place(place, bone) => {
+                    let at = Place {
+                        shift: *place,
+                        ..UNMOVED
+                    };
+                    let find = |bone: &String| {
+                        let named = |joint: &Joint| joint.name == tidy(bone);
+                        let found = self.joints.iter().position(named);
+                        // A piece can have a bone that the body lacks.
+                        found
+                            .filter(|joint| self.numbers[*joint].is_some())
+                            .ok_or_else(|| format!("{context}: there is no bone \"{bone}\""))
+                    };
+                    (at, bone.as_ref().map(find).transpose()?)
+                }
+                Spot::Node(name) => self.spot(name, &context)?,
             };
-            let place = self.place(point.place, &context)?;
+            let bone = joint.map_or(Some(0), |joint| self.numbers[joint]);
+            let bone = bone
+                .ok_or_else(|| format!("{context} hangs on a bone which the body does not have"))?;
+            let place = self.place(at.shift, &context)?;
+            let turn = self.turn(at.turn, &context)?;
             self.parts.named_points.push(NamedPoint {
                 name: point.name.clone(),
                 place,
                 bone,
+                mirrored: point.mirrored,
+                turn,
             });
         }
         Ok(())
+    }
+
+    /// Where a node is with the model at rest, and the joint it hangs on, if the model has
+    /// any.
+    fn spot(&self, name: &str, context: &str) -> Result<(Place, Option<usize>)> {
+        let names = by_name(self.glb.list("nodes")?, |_| true);
+        let node = match names.get(name) {
+            Some(Some(node)) => *node,
+            Some(None) => return Err(format!("{context}: node \"{name}\" is there twice")),
+            None => return Err(format!("{context}: there is no node \"{name}\"")),
+        };
+        if self.recipe.kind == ModelKind::Still {
+            return Ok((self.still_place(node, context)?.0, None));
+        }
+        let mut at = UNMOVED;
+        let mut next = Some(node);
+        while let Some(node) = next {
+            if let Some(joint) = self.joints.iter().position(|joint| joint.node == node) {
+                return Ok((self.joints[joint].back.back().after(at), Some(joint)));
+            }
+            let above = self.nodes[node];
+            if above.is_scaled() {
+                return Err(format!(
+                    "{context}: node \"{name}\" is scaled, or what it hangs on is"
+                ));
+            }
+            at = Place {
+                turn: above.turn,
+                shift: above.shift,
+            }
+            .after(at);
+            next = above.parent;
+        }
+        Err(format!("{context}: node \"{name}\" hangs on no bone"))
+    }
+
+    /// A turn of the `.glb` as the file has it.
+    fn turn(&self, turn: [f64; 4], context: &str) -> Result<[i16; 4]> {
+        let side = self.recipe.side;
+        let [x, y, z, w] = unit(turn).unwrap_or(turn);
+        // Half a turn around the upright changes the signs of x and z. A turn and its
+        // negative are the same; the file has the one with w above 0.
+        let sign = if w < 0.0 { -1.0 } else { 1.0 };
+        let mut turn = [0; 4];
+        for (slot, part) in turn.iter_mut().zip([side * x, y, side * z, w]) {
+            *slot = whole(part * sign * 32_767.0, context, "a turn")?;
+        }
+        Ok(turn)
     }
 
     fn shapes(&mut self) -> Result<()> {
@@ -1009,10 +1228,11 @@ impl<'a> Maker<'a> {
             &[FLOAT, SIGNED_BYTE_SHARE, SIGNED_SHORT_SHARE],
         )?;
         let formats = [FLOAT, BYTE_SHARE, SHORT_SHARE];
-        let textures = if look.picture.is_some() {
+        let textures = if look.picture.is_some() || look.cover {
             if !attributes.contains_key("TEXCOORD_0") {
+                let what = if look.cover { "\"cover\"" } else { "a picture" };
                 return Err(format!(
-                    "{context}: surface \"{material}\" has a picture, but its points no place in it \
+                    "{context}: surface \"{material}\" has {what}, but its points no place in it \
                      (TEXCOORD_0)"
                 ));
             }
@@ -1206,7 +1426,7 @@ impl<'a> Maker<'a> {
     /// Adds the pose of all bones at a time of a clip.
     fn pose(&mut self, clip: &Clip, time: f64, context: &str) -> Result<()> {
         let mut places: HashMap<usize, Place> = HashMap::new();
-        for index in 0..self.joints.len() {
+        for index in self.order.clone() {
             let mut way = Vec::new();
             let mut next = Some(self.joints[index].node);
             while let Some(node) = next.filter(|node| !places.contains_key(node)) {
@@ -1223,15 +1443,7 @@ impl<'a> Maker<'a> {
             let joint = &self.joints[index];
             let moved = above.map_or(joint.back, |place| place.after(joint.back));
             let shift = self.place(moved.shift, context)?;
-            let side = self.recipe.side;
-            let [x, y, z, w] = unit(moved.turn).unwrap_or(moved.turn);
-            // Half a turn around the upright changes the signs of x and z. A turn
-            // and its negative are the same; the file has the one with w above 0.
-            let sign = if w < 0.0 { -1.0 } else { 1.0 };
-            let mut turn = [0; 4];
-            for (slot, part) in turn.iter_mut().zip([side * x, y, side * z, w]) {
-                *slot = whole(part * sign * 32_767.0, context, "a turn")?;
-            }
+            let turn = self.turn(moved.turn, context)?;
             self.parts.poses.push(BonePose { turn, shift });
         }
         Ok(())

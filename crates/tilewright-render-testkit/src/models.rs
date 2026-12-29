@@ -4,10 +4,10 @@
 //! Models made by code: a box, stairs, an arm that bends with a sleeve on it,
 //! and two crossed blades cut out by their picture.
 
-use crate::digest_of;
+use crate::{Build, creature_model, digest_of, person_model};
 use tilewright_render_resources::{
     AgeGroup, BonePose, Finish, Model, ModelBone, ModelError, ModelKind, ModelLevel, ModelParts,
-    ModelPoint, ModelSurface, Movement, NamedPoint, PointWeights, STRIDE_STEPS,
+    ModelPoint, ModelSurface, Movement, NamedPoint, PointWeights, STRIDE_STEPS, UNTURNED,
 };
 use tilewright_scene::Digest256;
 
@@ -136,6 +136,7 @@ impl Shapes {
             grid: 12,
             skeleton: [0; 32],
             skeleton_bones: 0,
+            least_bones: 0,
             license: "MIT".to_owned(),
             author: "Seraphina Studios".to_owned(),
             source: "tilewright-render-testkit src/models.rs".to_owned(),
@@ -148,6 +149,7 @@ impl Shapes {
             points: self.points,
             weights: Vec::new(),
             corners: self.corners.into_iter().flatten().flatten().collect(),
+            blocks: Vec::new(),
         }
     }
 }
@@ -162,6 +164,8 @@ pub(crate) fn surface(finish: Finish, color: [u8; 3]) -> ModelSurface {
         both_sides: false,
         keeps_facing: false,
         cut_out: false,
+        cover: false,
+        glow: 0,
         clothes: false,
         repeat: 1,
     }
@@ -180,6 +184,8 @@ pub fn box_model() -> Result<Model, ModelError> {
         name: "lid".to_owned(),
         place: [0, 2_048, 0],
         bone: 0,
+        mirrored: false,
+        turn: UNTURNED,
     });
     Model::make(&parts)
 }
@@ -285,6 +291,7 @@ pub fn arm_model() -> Result<Model, ModelError> {
         parts.bones.push(ModelBone {
             name: name.to_owned(),
             place,
+            ..ModelBone::default()
         });
     }
     let bend = [0, 1, 2, 3, 4, 3, 2, 1];
@@ -309,6 +316,8 @@ pub fn arm_model() -> Result<Model, ModelError> {
         name: "hand".to_owned(),
         place: [TILE, TILE, 0],
         bone: 1,
+        mirrored: false,
+        turn: UNTURNED,
     });
     Model::make(&parts)
 }
@@ -338,6 +347,8 @@ pub fn sleeve_model() -> Result<Model, ModelError> {
         name: "cuff".to_owned(),
         place: [3_500, TILE, 0],
         bone: 1,
+        mirrored: false,
+        turn: UNTURNED,
     });
     Model::make(&parts)
 }
@@ -381,17 +392,24 @@ impl Numbers {
 }
 
 /// Poses, points, directions, named points and boxes in many poses, as bytes:
-/// everything in which two machines could differ. The poses are those of the arm
-/// and of a body of 32 bones that turn every way.
+/// everything in which two machines could differ. The poses are those of the arm,
+/// of a body of 32 bones that turn every way, and of people and a creature, whose
+/// files follow as well.
 ///
 /// # Errors
 /// None, unless the format changed.
 pub fn model_probe() -> Result<Vec<u8>, ModelError> {
     let (arm, sleeve) = (arm_model()?, sleeve_model()?);
     let body = tumbling_model()?;
+    let mut figures = vec![creature_model()?];
+    for build in Build::ALL {
+        figures.push(person_model(build)?);
+    }
     let mut bytes = Vec::new();
     let mut put = |values: &[f32]| bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
-    for (body, worn) in [(&arm, &arm), (&arm, &sleeve), (&body, &body)] {
+    let mut pairs = vec![(&arm, &arm), (&arm, &sleeve), (&body, &body)];
+    pairs.extend(figures.iter().map(|figure| (figure, figure)));
+    for (body, worn) in pairs {
         for matrices in (0..body.pose_count()).filter_map(|pose| body.matrices(pose)) {
             put(matrices.as_flattened().as_flattened());
             for point in 0..worn.point_count() {
@@ -399,13 +417,18 @@ pub fn model_probe() -> Result<Vec<u8>, ModelError> {
                 put(&worn.facing(&matrices, point).unwrap_or_default());
             }
             for point in worn.named_points() {
-                put(&worn.named_place(&matrices, &point.name).unwrap_or_default());
+                let matrix = worn.named_matrix(&matrices, &point.name);
+                put(matrix.unwrap_or_default().as_flattened());
             }
             if let Some(around) = worn.bounds(&matrices) {
                 put(&around.low);
                 put(&around.high);
             }
         }
+    }
+    for figure in &figures {
+        // Read, written from what was read, and read again.
+        bytes.extend(Model::make(&figure.parts())?.bytes());
     }
     Ok(bytes)
 }
@@ -425,6 +448,7 @@ fn tumbling_model() -> Result<Model, ModelError> {
         .map(|bone| ModelBone {
             name: format!("bone-{bone}"),
             place: [i16::from(bone); 3],
+            ..ModelBone::default()
         })
         .collect();
     parts.movements.truncate(1);

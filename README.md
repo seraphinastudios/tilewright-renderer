@@ -101,6 +101,9 @@ cargo run --locked --package tilewright-render -- model body.json person.glb bod
 cargo run --locked --package tilewright-render -- model coat.json person.glb coat.twmodel --body body.twmodel
 ```
 
+`blocks` writes [what a program needs that makes poses or lets cloth
+swing](docs/MODELS.md#blocks) into a finished file, and leaves its shapes and poses as they are.
+
 `check` tests finished files again: a body for a
 [child or a teen](docs/MODELS.md#children-and-teens) must be dressed.
 

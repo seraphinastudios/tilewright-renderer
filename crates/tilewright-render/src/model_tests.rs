@@ -11,7 +11,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tilewright_render_resources::{AgeGroup, Finish, Model, ModelKind, STRIDE_STEPS};
+use tilewright_render_resources::{AgeGroup, Finish, Model, ModelKind, STRIDE_STEPS, UNTURNED};
 
 /// A `.glb` in parts.
 #[derive(Clone)]
@@ -553,8 +553,7 @@ fn a_recipe_is_strict() {
     assert!(error.contains("\"bend\" is there twice"), "{error}");
 }
 
-/// Whoever does not use the words for ages and clothes gets the very files that the tool
-/// made before it knew them.
+/// Whoever uses none of the words that came later gets files that say nothing about them.
 #[test]
 fn without_new_words_a_file_stays_the_same() {
     let sleeve = made(&piece_recipe(), &arm_file(), Some(&arm())).expect("the sleeve");
@@ -562,21 +561,40 @@ fn without_new_words_a_file_stays_the_same() {
     for (model, digest) in [
         (
             chest,
-            "62e31e58f4dbde9d704f9c91716df726f6b737ddccc0df58fe1ea185a229e627",
+            "b2e81d9286f96335356ee2b68b1927bae40697553321b47c41ad7f7bd28966d3",
         ),
         (
             arm(),
-            "82016ceb2a1971ff745014c506d1768c1b8e4d432bbe2a3d15ab975ffd5e2e1c",
+            "4faebbfe50b8fa5e46d681d004b09ca6b79838edcfdb464bafa450c25867cf91",
         ),
         (
             sleeve,
-            "e25c36fd6f04f695855803717da25ed0010d6fe16260ae9d6b4b8c070c22e93e",
+            "97914f122f4a8f01aebf4b288b0db65bc435bdf6ed02235a670e389a78144604",
         ),
     ] {
         assert_eq!(hex(&Sha256::digest(model.bytes())), digest);
         let again = Model::read(model.bytes()).expect("a file made before");
         assert_eq!(again.age_group(), AgeGroup::Adult);
-        assert!(again.surfaces().iter().all(|surface| !surface.clothes));
+        assert!(
+            again
+                .surfaces()
+                .iter()
+                .all(|surface| !surface.clothes && !surface.cover)
+        );
+        assert!(
+            again
+                .bones()
+                .iter()
+                .all(|bone| !bone.fine && !bone.cloth && !bone.upper_body)
+        );
+        assert!(
+            again
+                .named_points()
+                .iter()
+                .all(|point| point.turn == UNTURNED)
+        );
+        assert_eq!(again.bytes()[31], 0);
+        assert!(again.blocks().is_empty());
         let again = Model::make(&again.parts()).expect("made again");
         assert_eq!(again.bytes(), model.bytes());
     }
@@ -1601,7 +1619,8 @@ fn the_rest_of_a_skeleton_is_not_guessed() {
     for rig in [(REST[0].0, [0.0; 3]), (still, REST[0].1), REST[0]] {
         let mut rest = REST;
         rest[0] = rig;
-        // In any order, and also if the skin leaves out bones above or between.
+        // In any order, and also if the skin leaves out bones above or between. Each bone
+        // hangs on the one before, so in the file they are in the order of their numbers.
         for bones in [
             &[1, 2, 3][..],
             &[3, 1, 2],
@@ -1610,14 +1629,16 @@ fn the_rest_of_a_skeleton_is_not_guessed() {
             &[2, 3],
             &[1, 3],
         ] {
+            let mut sorted = bones.to_vec();
+            sorted.sort_unstable();
             let from_rig = rig_file(rest, rest, bones, Some(0));
             refused(&from_rig, NAMED);
             let body = made(&rig_recipe("body", Some("Rig")), &from_rig, None).expect("named");
-            assert!(rests(&body, rest, bones), "{bones:?} from the Rig");
+            assert!(rests(&body, rest, &sorted), "{bones:?} from the Rig");
             let from_scene = rig_file(rest, rest, bones, None);
             for word in [None, Some("scene")] {
                 let body = made(&rig_recipe("body", word), &from_scene, None).expect("a scene");
-                assert!(rests(&body, rest, bones), "{bones:?} from the scene");
+                assert!(rests(&body, rest, &sorted), "{bones:?} from the scene");
             }
             // One bone alone that does not agree, whichever it is.
             for bone in bones.iter().copied().filter(|_| bones.len() > 1) {
@@ -1626,7 +1647,7 @@ fn the_rest_of_a_skeleton_is_not_guessed() {
                     refused(&file, ASKED);
                     let word = from.map_or("scene", |_| "Rig");
                     let body = made(&rig_recipe("body", Some(word)), &file, None).expect(word);
-                    assert!(rests(&body, rest, bones), "{bones:?}, {bone} posed");
+                    assert!(rests(&body, rest, &sorted), "{bones:?}, {bone} posed");
                 }
             }
         }
@@ -1841,4 +1862,256 @@ fn many_names_are_found_at_once() {
     let start = std::time::Instant::now();
     made(&recipe, &file, None).expect("many");
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+/// The order of the two bones in the skin, the second one first.
+fn turned_round(mut file: File) -> File {
+    file.json["skins"][0]["joints"] = json!([2, 1]);
+    let matrices = file.json["skins"][0]["inverseBindMatrices"].as_u64();
+    let matrices = usize::try_from(matrices.expect("a number")).expect("small");
+    let start = file.json["bufferViews"][matrices]["byteOffset"].as_u64();
+    let start = usize::try_from(start.expect("a number")).expect("small");
+    let (first, second) = file.binary[start..start + 128].split_at_mut(64);
+    first.swap_with_slice(second);
+    let points = file.json["meshes"][0]["primitives"][0]["attributes"]["JOINTS_0"].as_u64();
+    let points = usize::try_from(points.expect("a number")).expect("small");
+    let start = file.json["bufferViews"][points]["byteOffset"].as_u64();
+    let start = usize::try_from(start.expect("a number")).expect("small");
+    for bone in &mut file.binary[start..start + 24] {
+        *bone = 1 - *bone;
+    }
+    file
+}
+
+#[test]
+fn a_body_says_what_hangs_on_what() {
+    let plain = arm();
+    let parents = |arm: &Model| {
+        arm.bones()
+            .iter()
+            .map(|bone| bone.parent)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(parents(&plain), [None, Some(0)]);
+    assert_eq!((plain.least_bones(), plain.bytes()[31]), (2, 0));
+    // A node between two bones is no bone.
+    let mut between = arm_file();
+    between.json["nodes"][1]["children"] = json!([4]);
+    between.push("nodes", json!({"name": "Between", "children": [2]}));
+    let between = made(&arm_recipe(), &between, None).expect("a node between");
+    assert_eq!(between.bytes(), plain.bytes());
+    // Wherever the .glb has a bone, it comes after what it hangs on.
+    let turned = made(&arm_recipe(), &turned_round(arm_file()), None).expect("turned round");
+    let names: Vec<_> = turned.bones().iter().map(|bone| &bone.name).collect();
+    assert_eq!(names, ["upper.l", "lower_l"]);
+    assert_eq!(parents(&turned), [None, Some(0)]);
+    assert_eq!(turned.pose_block(), plain.pose_block());
+    assert_eq!(turned.skeleton(), plain.skeleton());
+    assert_eq!(turned.weights(1), plain.weights(1));
+
+    let mut recipe = arm_recipe();
+    recipe["fine"] = json!(["Lower L"]);
+    recipe["upper_body"] = json!("Upper.L");
+    recipe["later_bones"] = json!(["Lower L"]);
+    let marked = made(&recipe, &arm_file(), None).expect("marked bones");
+    let [upper, lower] = marked.bones() else {
+        panic!("two bones");
+    };
+    assert_eq!(
+        [upper.fine, upper.upper_body, upper.cloth],
+        [false, true, false]
+    );
+    assert_eq!(
+        [lower.fine, lower.upper_body, lower.cloth],
+        [true, true, false]
+    );
+    assert_eq!((marked.least_bones(), marked.bytes()[31]), (1, 1));
+    assert_eq!(marked.skeleton(), plain.skeleton());
+    recipe = arm_recipe();
+    recipe["upper_body"] = json!("Lower L");
+    recipe["cloth"] = json!(["Lower L"]);
+    let waist = made(&recipe, &arm_file(), None).expect("a waist");
+    let flags = |at: usize| (waist.bones()[at].upper_body, waist.bones()[at].cloth);
+    assert_eq!([flags(0), flags(1)], [(false, false), (true, true)]);
+
+    for (key, value, words) in [
+        (
+            "fine",
+            json!(["Nose"]),
+            "\"fine\": there is no bone \"nose\"",
+        ),
+        ("cloth", json!(["Nose"]), "\"cloth\": there is no bone"),
+        ("cloth", json!("Lower L"), "must be a list"),
+        (
+            "upper_body",
+            json!("Nose"),
+            "\"upper_body\": there is no bone",
+        ),
+        (
+            "later_bones",
+            json!(["Nose"]),
+            "\"later_bones\": there is no bone",
+        ),
+        (
+            "later_bones",
+            json!(["Upper.L"]),
+            "another bone hangs on one of them",
+        ),
+        (
+            "later_bones",
+            json!(["Lower L", "Lower L"]),
+            "is there twice",
+        ),
+        (
+            "later_bones",
+            json!(["Lower L", "Upper.L"]),
+            "comes before the bone",
+        ),
+        (
+            "later_bones",
+            json!(["Upper.L", "Lower L"]),
+            "no bone is left",
+        ),
+    ] {
+        let mut recipe = arm_recipe();
+        recipe[key] = value;
+        let error = made(&recipe, &arm_file(), None).expect_err(words);
+        assert!(error.contains(words), "{words}: {error}");
+        let mut recipe = piece_recipe();
+        recipe[key] = json!([]);
+        let error = made(&recipe, &arm_file(), Some(&plain)).expect_err("a piece");
+        assert!(error.contains("unknown key"), "{error}");
+    }
+}
+
+#[test]
+fn a_glove_fits_a_body_whose_new_bone_came_later() {
+    // Without the lower bone, then with it as a later one, and with it as any other.
+    let mut old = arm_file();
+    old.json["skins"][0]["joints"] = json!([1]);
+    let matrices = old.json["skins"][0]["inverseBindMatrices"].as_u64();
+    let matrices = usize::try_from(matrices.expect("a number")).expect("small");
+    old.json["accessors"][matrices]["count"] = json!(1);
+    let index = old.numbers("VEC4", 5_121, false, &[&[0.0; 4]; 6]);
+    old.json["meshes"][0]["primitives"][0]["attributes"]["JOINTS_0"] = json!(index);
+    for clip in 0..2 {
+        old.json["animations"][clip]["channels"] =
+            json!([old.json["animations"][clip]["channels"][1 - clip]]);
+    }
+    let mut recipe = arm_recipe();
+    recipe["named_points"] = json!([]);
+    let body = made(&recipe, &old, None).expect("one bone");
+    let mut glove = piece_recipe();
+    glove["named_points"] = json!([]);
+    let glove = made(&glove, &old, Some(&body)).expect("a glove");
+    assert_eq!(glove.fits(&body), Ok(()));
+    assert!(glove.fits(&arm()).is_err());
+    let mut recipe = arm_recipe();
+    recipe["later_bones"] = json!(["Lower L"]);
+    let new = made(&recipe, &arm_file(), None).expect("one more");
+    assert_eq!(glove.fits(&new), Ok(()));
+}
+
+#[test]
+fn a_named_point_can_be_an_empty_node() {
+    let half = 0.5_f64.sqrt();
+    let mut file = arm_file();
+    file.json["nodes"][2]["children"] = json!([4]);
+    file.push(
+        "nodes",
+        json!({"name": "Holder", "translation": [0, 1, 0], "children": [5]}),
+    );
+    file.push(
+        "nodes",
+        json!({"name": "Grip", "translation": [0, 0, 0.5], "rotation": [half, 0, 0, half]}),
+    );
+    let mut recipe = arm_recipe();
+    recipe["named_points"] = json!([
+        {"name": "hand", "bone": "Lower L", "place": [1, 1, 0.5]},
+        {"name": "grip", "node": "Grip", "mirrored": true},
+    ]);
+    let arm = made(&recipe, &file, None).expect("the arm");
+    let [hand, grip] = arm.named_points() else {
+        panic!("two points");
+    };
+    assert_eq!((hand.turn, hand.mirrored), (UNTURNED, false));
+    // The .glb looks south, so x and z change their signs, of places and of turns.
+    assert_eq!((grip.place, grip.bone), (hand.place, hand.bone));
+    assert_eq!(grip.place, [-4_096, 4_096, -2_048]);
+    assert_eq!((grip.turn, grip.mirrored), ([-23_170, 0, 0, 23_170], true));
+    // For a piece the same, and the bone is found in the body.
+    let mut piece = piece_recipe();
+    piece["named_points"] = recipe["named_points"].clone();
+    let sleeve = made(&piece, &file, Some(&arm)).expect("the sleeve");
+    assert_eq!(sleeve.named_points(), arm.named_points());
+    // A still thing has its nodes in the scene, with their scales.
+    let mut file = still_file();
+    let mut recipe = still_recipe();
+    recipe["named_points"] = json!([{"name": "side", "node": "Chest"}]);
+    let chest = made(&recipe, &file, None).expect("the chest");
+    let side = &chest.named_points()[0];
+    assert_eq!(
+        (side.place, side.turn),
+        ([4_096, 0, 0], [0, 23_170, 0, 23_170])
+    );
+
+    file = arm_file();
+    file.push("nodes", json!({"name": "Loose"}));
+    file.push("nodes", json!({"name": "Large", "scale": [2, 2, 2]}));
+    file.json["nodes"][1]["children"] = json!([2, 5]);
+    file.push("nodes", json!({"name": "Twin"}));
+    file.push("nodes", json!({"name": "Twin"}));
+    for (point, words) in [
+        (json!({"name": "a", "node": "Nose"}), "there is no node"),
+        (json!({"name": "a", "node": "Twin"}), "is there twice"),
+        (json!({"name": "a", "node": "Loose"}), "hangs on no bone"),
+        (json!({"name": "a", "node": "Large"}), "is scaled"),
+        (
+            json!({"name": "a", "node": "Loose", "bone": "Upper.L"}),
+            "unknown key",
+        ),
+        (
+            json!({"name": "a", "node": "Loose", "place": [0, 0, 0]}),
+            "unknown key",
+        ),
+        (json!({"name": "a", "bone": "Upper.L"}), "missing \"place\""),
+        (
+            json!({"name": "a", "bone": "Upper.L", "place": [0, 0]}),
+            "three numbers",
+        ),
+        (
+            json!({"name": "a", "node": "Upper.L", "mirrored": 1}),
+            "true or false",
+        ),
+    ] {
+        let mut recipe = arm_recipe();
+        recipe["named_points"] = json!([point]);
+        let error = made(&recipe, &file, None).expect_err(words);
+        assert!(error.contains(words), "{words}: {error}");
+    }
+}
+
+#[test]
+fn a_surface_can_take_cover_and_glow() {
+    let mut recipe = still_recipe();
+    recipe["surfaces"][0] = json!({"material": "Oak", "cover": true, "glow": 40});
+    let chest = made(&recipe, &still_file(), None).expect("the chest");
+    assert!(chest.surfaces()[0].cover);
+    assert_eq!(chest.surfaces()[0].glow, 40);
+    // Cover lies on a place in a picture, so the points keep theirs.
+    assert_eq!(chest.point(1).map(|point| point.texture), Some([65_535; 2]));
+    let mut bare = still_file();
+    let attributes = &mut bare.json["meshes"][0]["primitives"][0]["attributes"];
+    attributes
+        .as_object_mut()
+        .expect("an object")
+        .remove("TEXCOORD_0");
+    let error = made(&recipe, &bare, None).expect_err("no places");
+    assert!(
+        error.contains("has \"cover\", but its points no place"),
+        "{error}"
+    );
+    recipe["surfaces"][0]["glow"] = json!(256);
+    let error = made(&recipe, &still_file(), None).expect_err("too bright");
+    assert!(error.contains("from 0 to 255"), "{error}");
 }

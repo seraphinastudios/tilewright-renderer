@@ -530,7 +530,7 @@ for (const point of ['submit', 'readback', 'create']) {
 
 // The digest that `poses_have_the_same_bits_everywhere` in
 // crates/tilewright-render-testkit/src/model_tests.rs expects natively.
-const MODEL_PROBE = 'bab792e6ef6df6288120d0deb1c015a59562d40c5ee241cf1d307d0b52a8e87f';
+const MODEL_PROBE = '88aaf6816b6499524e8d33ad2f179cf36b328c6d0f61c8513638c7e355aba038';
 // The same for `a_solid_world_is_the_same_everywhere` in
 // crates/tilewright-render-testkit/src/solid.rs.
 const SOLID_PROBE = '710da8c602a8734d918ffd3e645087586a7e81b0f09ac0f923c9ea9da06ca0e4';

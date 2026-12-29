@@ -23,7 +23,7 @@ const MAXIMUM_KNOWN: usize = 64;
 /// What a report calls the trunk.
 pub const TRUNK: &str = "trunk";
 
-type Object = Map<String, Value>;
+pub type Object = Map<String, Value>;
 
 pub struct RigBone {
     pub name: String,
@@ -59,7 +59,7 @@ pub struct Known {
     pub cm: f64,
 }
 
-fn format<'a>(value: &'a Value, format: &str, context: &str) -> Result<&'a Object> {
+pub fn format<'a>(value: &'a Value, format: &str, context: &str) -> Result<&'a Object> {
     let object = as_object(value, context)?;
     if object.get("format").and_then(Value::as_str) != Some(format) {
         return Err(format!("{context}: \"format\" must be \"{format}\""));
@@ -67,7 +67,7 @@ fn format<'a>(value: &'a Value, format: &str, context: &str) -> Result<&'a Objec
     Ok(object)
 }
 
-fn list<'a>(object: &'a Object, key: &str, most: usize, context: &str) -> Result<&'a [Value]> {
+pub fn list<'a>(object: &'a Object, key: &str, most: usize, context: &str) -> Result<&'a [Value]> {
     let list = object.get(key).map_or(Some(&[][..]), |value| {
         value
             .as_array()
@@ -77,7 +77,7 @@ fn list<'a>(object: &'a Object, key: &str, most: usize, context: &str) -> Result
     list.ok_or_else(|| format!("{context}: \"{key}\" must be a list of at most {most}"))
 }
 
-fn names(object: &Object, key: &str, most: usize, context: &str) -> Result<Vec<String>> {
+pub fn names(object: &Object, key: &str, most: usize, context: &str) -> Result<Vec<String>> {
     list(object, key, most, context)?
         .iter()
         .map(|name| name.as_str().map(tidy))

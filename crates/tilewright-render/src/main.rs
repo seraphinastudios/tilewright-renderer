@@ -3,6 +3,9 @@
 
 #![forbid(unsafe_code)]
 
+mod blocks;
+#[cfg(test)]
+mod blocks_tests;
 mod clips;
 mod compare;
 #[cfg(test)]
@@ -41,7 +44,7 @@ use tilewright_render_testkit::{
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SceneLimits;
 
-const USAGE: &str = "usage: tilewright-render {--version|probe|corpus|window|offscreen OUTPUT.rgba|world VIEW.json OUTPUT.png [--reference]|model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]|check FILE.twmodel...|compare RIG.json {FIGURE.glb [--original ORIGINAL.glb] [--meshes NAME,...]|BODY.twmodel [PIECE.twmodel...] --scale NUMBER} [--known FAULTS.json] [--report OUTPUT.json]}";
+const USAGE: &str = "usage: tilewright-render {--version|probe|corpus|window|offscreen OUTPUT.rgba|world VIEW.json OUTPUT.png [--reference]|model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]|blocks BLOCKS.json INPUT.twmodel OUTPUT.twmodel|check FILE.twmodel...|compare RIG.json {FIGURE.glb [--original ORIGINAL.glb] [--meshes NAME,...]|BODY.twmodel [PIECE.twmodel...] --scale NUMBER} [--known FAULTS.json] [--report OUTPUT.json]}";
 
 #[cfg(unix)]
 use std::fs::File;
@@ -113,6 +116,14 @@ fn run() -> Result<(), String> {
             };
             make_model(&recipe, &input, body.as_deref(), Path::new(&output))
         }
+        Some("blocks") => {
+            let paths = [arguments.next(), arguments.next(), arguments.next()];
+            let ([Some(blocks), Some(input), Some(output)], None) = (paths, arguments.next())
+            else {
+                return Err(USAGE.to_owned());
+            };
+            write_blocks(Path::new(&blocks), Path::new(&input), Path::new(&output))
+        }
         Some("check") => {
             let paths: Vec<String> = arguments.collect();
             if paths.is_empty() {
@@ -141,6 +152,27 @@ fn make_model(recipe: &str, input: &str, body: Option<&str>, output: &Path) -> R
         made.point_count(),
         made.skeleton_bones(),
         made.pose_count(),
+    );
+    Ok(())
+}
+
+/// Writes named blocks into a finished model file.
+fn write_blocks(blocks: &Path, input: &Path, output: &Path) -> Result<(), String> {
+    let made = blocks::load(blocks, input)?;
+    persist_new(output, &[made.bytes()])?;
+    let blocks: Vec<_> = made
+        .blocks()
+        .iter()
+        .map(|block| {
+            let name = String::from_utf8_lossy(&block.name);
+            format!("{name}:{}", block.data.len())
+        })
+        .collect();
+    println!(
+        "model={} bytes={} blocks={}",
+        output.display(),
+        made.bytes().len(),
+        blocks.join(",")
     );
     Ok(())
 }

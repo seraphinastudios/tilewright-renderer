@@ -13,6 +13,7 @@ mod figure_tests;
 mod grade;
 mod line;
 mod model;
+mod model_blocks;
 mod model_pose;
 mod particles;
 mod relief;
@@ -49,7 +50,12 @@ pub use model::{
     MAXIMUM_MODEL_NAME_BYTES, MAXIMUM_MODEL_POINTS, MAXIMUM_MODEL_POSES, MAXIMUM_MODEL_SURFACES,
     MAXIMUM_MODEL_TRIANGLES, MAXIMUM_MOVEMENT_MILLIS, MAXIMUM_NAMED_POINTS, Model, ModelBone,
     ModelError, ModelFault, ModelKind, ModelLevel, ModelParts, ModelPoint, ModelSurface, Movement,
-    NamedPoint, PointWeights, STRIDE_STEPS,
+    NamedPoint, PointWeights, STRIDE_STEPS, UNTURNED,
+};
+pub use model_blocks::{
+    Cloth, ClothChain, ClothLink, Limb, MAXIMUM_CLOTH_CHAINS, MAXIMUM_CLOTH_LINKS,
+    MAXIMUM_MODEL_BLOCKS, MAXIMUM_MODEL_LEGS, MAXIMUM_MODEL_LIMBS, MAXIMUM_SPRING, ModelBlock,
+    MovementChange, PoseMark,
 };
 pub use model_pose::{BoneMatrix, ModelBox};
 pub use particles::{check_particle_frames, draw_particle_rgba8, particle_rgba8};

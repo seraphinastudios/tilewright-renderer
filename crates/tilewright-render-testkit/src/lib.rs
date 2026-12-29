@@ -27,6 +27,7 @@ mod particles;
 #[cfg(test)]
 mod pivots;
 mod relief;
+mod rigs;
 #[cfg(test)]
 mod seams;
 #[cfg(test)]
@@ -72,6 +73,7 @@ pub use relief::{
     LEVEL_MAP_ID, RELIEF_ART_ID, RELIEF_MAP_ID, digest_of, level_map, leveled, relief_art,
     relief_map, relief_provider, relief_scene, with_quads, with_reliefs,
 };
+pub use rigs::{Build, creature_model, glove_model, person_model};
 pub use smooth::smooth_world_scene;
 pub use solid_cases::{FIRST_OBJECT, FIRST_PERSON, GROUND, SolidCase, SolidCases, draw_case};
 pub use solid_compare::SolidDifference;
