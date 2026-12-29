@@ -9,9 +9,11 @@ use crate::{
     figure::{Figure, Mesh, Pose},
     glb::MAXIMUM_GLB_BYTES,
     inside::Insides,
+    joints::Joints,
     nearest::{Near, Surface},
     persist_new,
     rig::{Known, Rig, load_known},
+    strain::Strain,
     view_file::{Result, read_bounded},
 };
 use serde_json::{Map, Value, json};
@@ -28,7 +30,7 @@ use tilewright_render_resources::{MAXIMUM_MODEL_BYTES, Model};
 const OFF: f64 = 0.02;
 const OFF_ABOVE: f64 = 1.5;
 /// So many points may be farther off.
-const FEW_POINTS: usize = 2;
+pub const FEW_POINTS: usize = 2;
 /// Bones that are fewer steps apart may hold neighbours.
 const APART: usize = 3;
 /// So many points of a mesh may have no place on the original before somebody hears of it.
@@ -86,18 +88,25 @@ pub struct Line {
 }
 
 /// A moment of a movement, by their numbers.
-type Moment = (usize, usize);
+pub type Moment = (usize, usize);
 
-fn cm(metres: f64) -> Value {
+pub fn cm(metres: f64) -> Value {
     json!((metres * 1_000.0).round() / 10.0)
 }
 
+/// How far a point may be from where the original has it.
+pub fn allowed(near: &Near) -> f64 {
+    OFF + OFF_ABOVE * near.distance
+}
+
 /// The bones of a figure in the rig.
-struct Bones {
+pub struct Bones {
     /// For each bone of the figure.
-    of_figure: Vec<Option<usize>>,
+    pub of_figure: Vec<Option<usize>>,
     /// For each bone of the rig its number in the figure, and where it rests.
-    of_rig: Vec<Option<(usize, Point)>>,
+    pub of_rig: Vec<Option<(usize, Point)>>,
+    /// Whether the figure looks the other way than the rig says.
+    pub turned_round: bool,
 }
 
 impl Bones {
@@ -113,12 +122,16 @@ impl Bones {
                 of_rig[*bone] = Some((number, figure.bones[number].place));
             }
         }
-        Self { of_figure, of_rig }
+        Self {
+            of_figure,
+            of_rig,
+            turned_round: rig.looks_south && figure.is_finished(),
+        }
     }
 }
 
 /// A mesh's points in the list of all points of a figure.
-fn numbered(meshes: &[Mesh]) -> impl Iterator<Item = (usize, usize)> + '_ {
+pub fn numbered(meshes: &[Mesh]) -> impl Iterator<Item = (usize, usize)> + '_ {
     let points =
         |(number, mesh): (usize, &Mesh)| (0..mesh.places.len()).map(move |point| (number, point));
     meshes.iter().enumerate().flat_map(points)
@@ -281,6 +294,8 @@ fn look(
     own: &Insides,
     original: Option<&Original>,
     matches: &[Option<Near>],
+    joints: &mut Joints,
+    strain: &mut Strain,
 ) -> Result<Seen> {
     let mut seen = Seen {
         off: vec![Off::default(); matches.len()],
@@ -335,7 +350,7 @@ fn look(
                         continue;
                     };
                     let far = near.off(meshes, pose, rests[point], here[point]);
-                    let over = far - OFF - OFF_ABOVE * near.distance;
+                    let over = far - allowed(near);
                     if over > seen.off[point].over {
                         seen.off[point] = Off { far, over, when };
                     } else if over <= 0.0 {
@@ -343,6 +358,12 @@ fn look(
                     }
                 }
             }
+            let bones = there.as_ref().map(|(_, pose, _)| pose.matrices.as_slice());
+            joints.look(when, &pose.matrices, bones);
+            let other = there
+                .as_ref()
+                .map(|(original, pose, _)| (original.figure, pose));
+            strain.look(when, &pose, &here, other)?;
             let other = there.as_ref().map(|(_, _, places)| lowest(places));
             seen.ground[number].meet(Depth {
                 own: lowest(&here),
@@ -448,7 +469,17 @@ pub fn compare(
         &mut lines,
     )?;
     let own = insides(rig, figure, &bones, &holders);
-    let seen = look(figure, &own, original.as_ref(), &matches)?;
+    let other_bones = original.as_ref().map(|original| &original.bones);
+    let mut joints = Joints::new(rig, &bones, other_bones)?;
+    let mut strain = Strain::new(rig, figure, &bones, &holders, &matches)?;
+    let seen = look(
+        figure,
+        &own,
+        original.as_ref(),
+        &matches,
+        &mut joints,
+        &mut strain,
+    )?;
     if original.is_some() {
         like(rig, figure, &holders, &matches, &seen, &mut lines);
     }
@@ -462,6 +493,8 @@ pub fn compare(
         [("not_measured", names(&own.unmeasured))],
     ));
     ground(rig, figure, &seen, &mut lines);
+    joints.report(figure, &mut lines);
+    strain.report(original.is_some(), &mut lines);
     if let Some(original) = &original {
         let unmeasured = ("not_measured", names(&original.insides.unmeasured));
         let [without, lost, shorter] = original.other_movements(figure);
@@ -620,17 +653,18 @@ fn ties(
     Ok(())
 }
 
-fn when(figure: &Figure, (movement, moment): Moment) -> [(&'static str, Value); 2] {
+pub fn when(figure: &Figure, (movement, moment): Moment) -> [(&'static str, Value); 3] {
     let movement = &figure.movements[movement];
     let seconds = (movement.moments[moment] * 1_000.0).round() / 1_000.0;
     [
         ("movement", json!(movement.name)),
         ("seconds", json!(seconds)),
+        ("pose", json!(moment)),
     ]
 }
 
 /// The bones with the largest numbers.
-fn worst_bones<T: Copy + Into<f64>>(
+pub fn worst_bones<T: Copy + Into<f64>>(
     rig: &Rig,
     bones: BTreeMap<usize, T>,
     shown: fn(T) -> Value,
@@ -717,6 +751,37 @@ fn like(
             ("cm", cm(seen.fine)),
         ],
     });
+}
+
+/// The worst of a fault that several points or moments have.
+#[derive(Default)]
+pub struct Worst<T> {
+    /// How bad it is, only to find the worst.
+    bad: f64,
+    pub what: T,
+    when: Moment,
+    movements: BTreeSet<usize>,
+    /// Which points have it, or other things with numbers.
+    pub points: BTreeSet<usize>,
+}
+
+impl<T> Worst<T> {
+    /// Of two that are as bad the first counts.
+    pub fn meet(&mut self, bad: f64, point: usize, when: Moment, what: T) {
+        self.movements.insert(when.0);
+        self.points.insert(point);
+        if bad > self.bad {
+            (self.bad, self.what, self.when) = (bad, what, when);
+        }
+    }
+
+    /// When it is worst, and in which movements it is at all.
+    pub fn when(&self, figure: &Figure) -> impl Iterator<Item = (&'static str, Value)> {
+        let names = self.movements.iter();
+        let names = names.map(|movement| figure.movements[*movement].name.as_str());
+        let movements = ("movements", json!(names.collect::<Vec<_>>()));
+        when(figure, self.when).into_iter().chain([movements])
+    }
 }
 
 /// One thing that is said about several movements.
@@ -930,6 +995,7 @@ struct Wish {
     rig: String,
     figure: Vec<String>,
     meshes: Option<Vec<String>>,
+    skin: Option<Vec<String>>,
     original: Option<String>,
     known: Option<String>,
     scale: Option<f64>,
@@ -945,9 +1011,17 @@ impl Wish {
         };
         while let Some(argument) = arguments.next() {
             let slot = match argument.as_str() {
-                "--meshes" if wish.meshes.is_none() => {
+                "--meshes" | "--skin" => {
                     let names = arguments.next()?;
-                    wish.meshes = Some(names.split(',').map(str::to_owned).collect());
+                    let names = names.split(',').map(str::to_owned).collect();
+                    let slot = if argument == "--skin" {
+                        &mut wish.skin
+                    } else {
+                        &mut wish.meshes
+                    };
+                    if slot.replace(names).is_some() {
+                        return None;
+                    }
                     continue;
                 }
                 "--scale" if wish.scale.is_none() => {
@@ -987,8 +1061,8 @@ fn load_figure(wish: &Wish) -> Result<Figure> {
         return Figure::of_glb(&bytes, wish.meshes.as_deref())
             .map_err(|error| format!("{first}: {error}"));
     }
-    if wish.original.is_some() || wish.meshes.is_some() {
-        return Err("--original and --meshes are only for a .glb".to_owned());
+    if wish.original.is_some() || wish.meshes.is_some() || wish.skin.is_some() {
+        return Err("--original, --meshes and --skin are only for a .glb".to_owned());
     }
     let scale = wish
         .scale
@@ -1013,7 +1087,8 @@ fn compare_files(wish: &Wish) -> Result<()> {
         .as_ref()
         .map(|path| load_known(Path::new(path), &rig).map_err(|error| format!("{path}: {error}")));
     let known = known.transpose()?.unwrap_or_default();
-    let figure = load_figure(wish)?;
+    let mut figure = load_figure(wish)?;
+    figure.mark_skin(wish.skin.as_deref().unwrap_or_default())?;
     let original = wish.original.as_ref().map(|path| {
         let bytes = read_bounded(Path::new(path), MAXIMUM_GLB_BYTES)?;
         Figure::of_glb(&bytes, None).map_err(|error| format!("{path}: {error}"))

@@ -5,7 +5,7 @@ wrong bone, a thigh that goes through the back when it sits. `tilewright-render 
 looks for that in all movements and works with numbers only, without a graphics card:
 
 ```sh
-tilewright-render compare RIG.json FIGURE.glb [--original ORIGINAL.glb] [--meshes NAME,...]
+tilewright-render compare RIG.json FIGURE.glb [--original ORIGINAL.glb] [--meshes NAME,...] [--skin NAME,...]
 tilewright-render compare RIG.json BODY.twmodel [PIECE.twmodel...] --scale NUMBER
 ```
 
@@ -16,6 +16,8 @@ Both also take `--known FAULTS.json` and `--report OUTPUT.json`.
   bones and the same clothes. Without it only faults that no body may have are found.
 - **`--meshes`** takes only some nodes with a mesh, by their names. What hangs loose, such
   as a cloak, and plates that do not follow the skin belong in no comparison with skin.
+- **`--skin`** names the meshes that are skin. Then all others are clothes, and `clothes`
+  tests whether they stay on it.
 - **`--scale`** is the `scale` of the [recipe](MODELS.md#making-a-file) that the finished
   files were made with. They have lost their original, so they are tested without one.
 
@@ -30,6 +32,17 @@ One unit of a `.glb` is a metre, as glTF says, y is up, and the ground is at 0.
 | `like` | More than two points of a mesh are farther from where the original has them than 2 cm, plus 1.5 times their height above its surface at rest |
 | `inside` | A limb is more than 2.5 cm deeper in the trunk or in another limb than in the original at the same moment, or deeper than 5 cm and not on the list of [known faults](#known-faults) |
 | `ground` | Something is more than 2.5 cm deeper in the ground than in the original at the same moment |
+| `length` | A bone of a limb is more than 1 cm longer or shorter than at rest, and the original does not have it so |
+
+These are only reported, because somebody has to look at them:
+
+| Check | Reported if |
+| --- | --- |
+| `joints` | A joint goes beyond the [limits](#limits-of-joints) that the rig has for it, and more than 5 degrees farther beyond them than in the original |
+| `thin` | More than two points keep less than 70 % of the thickness around them, and at least 10 % less than in the original. Only with an original |
+| `torn` | More than two edges of a mesh are more than 1.8 times as long as at rest, and more than 1 cm longer than at rest and than in the original. Only with an original |
+| `clothes` | More than two points of a mesh are more than 2.5 cm farther from the skin than at rest, and not where the original has them. Only with `--skin` |
+| `four_bones` | A point that more than four bones hold moves by more than 0.5 cm if only the four that hold most of it stay. A finished file has room for four |
 
 **What is as bad as the original is not refused, but counted in one line.** The exception
 is `inside`: an original may be wrong too, so there a depth of 5 cm needs a name on the
@@ -69,6 +82,18 @@ How each works:
   on, and bones that are [`fine`](#the-rig). Bones with too few points around them, such as
   skin that is cut out below clothes, are reported as `not_measured`: nothing is tested
   against them. The head and what hangs on the last joint of a limb are not measured either.
+- **`length`** measures from each joint of a limb to the one that it hangs on, also in the hand
+  and the foot, but not bones that are `fine`. The way from the trunk to a limb is left out.
+- **`thin`.** Where two bones share a point, the point goes to the middle between where each
+  of them takes it. If one is turned 118 degrees against the other, a tube keeps 52 % of its
+  thickness there. The tool calculates this for each point from its bones and compares it
+  with its place on the original. `why` says whether the joint is wrung, so turned around
+  itself, or bent. `degrees` is how far its two bones are turned against each other in all.
+- **`torn`** also finds a seam that opens: points of a mesh that are at one place at rest.
+  Points without a place on the original are left out.
+- **`clothes`** measures from each point that lies at most 2 cm above the skin at rest to the
+  nearest skin in the pose. So cloth may slide along the skin, as trousers do in the lap. Clothes
+  that sink into a thin limb are not found.
 - **The limits of `inside`** are the same for every size, and nothing is deeper in a limb than
   from its skin to its bone. Where that is less than 5 cm, as on a forearm, something in it is
   only found with an original.
@@ -105,7 +130,9 @@ A rig describes a kind of skeleton. Many bodies can share one.
   "folds": { "finger.end.l": "finger.l" },
   "fine": ["finger.l"],
   "trunk": ["hips", "back", "neck"],
-  "limbs": { "arm_l": ["arm.l", "elbow.l", "wrist.l"] }
+  "limbs": { "arm_l": ["arm.l", "elbow.l", "wrist.l"] },
+  "looks": "+z",
+  "limits": { "elbow.l": { "toward": [0, 0, 1], "bend": [-5, 150], "side": 15, "turn": 90 } }
 }
 ```
 
@@ -116,6 +143,8 @@ A rig describes a kind of skeleton. Many bodies can share one.
 | `fine` | Bones of fingers and of held things. They touch everything, so `inside` leaves them out |
 | `trunk` | The joints of the trunk, from the hips to the neck |
 | `limbs` | At most 16, each with a name and its joints from the trunk outward |
+| `limits` | How far a joint may go; see [below](#limits-of-joints) |
+| `looks` | Which way the figures look in the `.glb`, `+z` or `-z`, as in a [recipe](MODELS.md#making-a-file). Needed if a limit has `toward` |
 
 `trunk` and `limbs` may be missing, and then `inside` tests nothing. Both name joints, at
 most 16: the body is measured from each to the next, and what hangs on the last one belongs
@@ -124,6 +153,23 @@ to the limb too. Names are changed as in a [model file](MODELS.md#names): small 
 
 A bone of the figure that the rig does not name is counted as `unknown`. Points on it are
 not tested for `ties` and `inside`.
+
+### Limits of joints
+
+Each limit is for the joint where a bone begins: how far the bone goes from where it rests,
+against the one that it hangs on. All numbers are degrees, and 0 is the figure at rest. So an
+elbow that rests a little bent has a little less left.
+
+| Key | |
+| --- | --- |
+| `toward` | Which way the far end of the bone goes when the joint bends: x, y and z in the `.glb`, with the figure at rest. Only what is across the bone counts. It goes together with `bend` or `side` |
+| `bend` | The least and the most that it bends. Below 0 is the wrong way |
+| `side` | How far it may go to either side of that, up to 90 |
+| `turn` | How far it may turn around itself, either way |
+
+What is left out is not tested. Along the bone means to the next joint of its limb, or to the
+middle of the bones that hang on it. If `side` is near 90 degrees, `bend` says little. Bodies are
+not alike, and art goes beyond what a body can do. So the tool brings no numbers of its own.
 
 ## Known faults
 
@@ -168,11 +214,18 @@ what `ok` says there is about the rest.
 check=bones bones=53 folded=12 unknown=0 result=ok
 check=ties edges=29030 apart=0 result=ok
 check=like compared=11670 of=11670 cm=0.5 result=ok
-check=inside between=trunk,leg_l cm=9.4 at=back original_cm=9.4 movement=sit seconds=1.433 movements=sit why="too deep" result=refused
+check=inside between=trunk,leg_l cm=9.4 at=back original_cm=9.4 movement=sit seconds=1.433 pose=43 movements=sit why="too deep" result=refused
 check=inside a_little=3 cm=4.1 result=ok
 check=ground cm=1.2 result=ok
+check=length cm=0.0 result=ok
+check=joints bone=elbow.l degrees=-31 limit=-5 movement=walk seconds=0.4 pose=12 movements=walk why="bends the wrong way" result=reported
+check=joints bones=1 result=ok
 figure=person.glb metres=1.81 points=11670 movements=16 moments=870 result=refused
 ```
+
+`movement`, `seconds` and `pose` say when it is worst, and `movements` where it is at all. The
+poses of a movement are numbered from 0. In a `.glb` these are the moments that were tested,
+in a finished file its poses.
 
 `metres` is how tall the figure is at rest. A finished file with a wrong `--scale` shows it
 there.

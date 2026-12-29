@@ -81,11 +81,25 @@ pub struct Near {
 impl Near {
     /// How far a point is from where its place on the original would move it.
     pub fn off(&self, meshes: &[Mesh], pose: &Pose, rest: Point, place: Point) -> f64 {
-        let off = |tie: &Tie| {
-            let mut off = scaled(place, -1.0);
+        let off = self.moved(meshes, pose, rest, scaled(place, -1.0));
+        off.map(|off| dot(off, off).sqrt())
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Where each of its places on the original would move a point that rests at `rest`, from
+    /// `from` on.
+    pub fn moved<'a>(
+        &'a self,
+        meshes: &'a [Mesh],
+        pose: &'a Pose,
+        rest: Point,
+        from: Point,
+    ) -> impl Iterator<Item = Point> + 'a {
+        self.ties.iter().map(move |tie| {
+            let mut moved = from;
             let mut add = |part: Point, share: f64| {
-                for (off, part) in off.iter_mut().zip(part) {
-                    *off += share * part;
+                for (moved, part) in moved.iter_mut().zip(part) {
+                    *moved += share * part;
                 }
             };
             match tie {
@@ -106,9 +120,8 @@ impl Near {
                     add(*way, 1.0);
                 }
             }
-            dot(off, off).sqrt()
-        };
-        self.ties.iter().map(off).fold(f64::INFINITY, f64::min)
+            moved
+        })
     }
 
     /// For each place that bones hold, which ones hold it and how much each of them.
@@ -272,6 +285,30 @@ fn mixed(corners: [Point; 3], shares: Point) -> Point {
     })
 }
 
+/// The box around triangles.
+fn around(faces: &[Face]) -> (Point, Point) {
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for place in faces.iter().flat_map(|face| face.places) {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(place[axis]);
+            high[axis] = high[axis].max(place[axis]);
+        }
+    }
+    (low, high)
+}
+
+impl Branch {
+    /// The square of how far a place is outside of the box.
+    fn squared_gap(&self, place: Point) -> f64 {
+        let gap: Point = std::array::from_fn(|axis| {
+            (self.low[axis] - place[axis])
+                .max(place[axis] - self.high[axis])
+                .max(0.0)
+        });
+        dot(gap, gap)
+    }
+}
+
 /// What a search meets: how good it is, the squared distance, and the place.
 type Met<'s, 'a> = (f64, f64, &'s Face<'a>, Point);
 
@@ -305,13 +342,7 @@ impl<'a> Surface<'a> {
 
     fn grow(&mut self, from: usize, to: usize) -> usize {
         let faces = &mut self.faces[from..to];
-        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for place in faces.iter().flat_map(|face| face.places) {
-            for axis in 0..3 {
-                low[axis] = low[axis].min(place[axis]);
-                high[axis] = high[axis].max(place[axis]);
-            }
-        }
+        let (low, high) = around(faces);
         let number = self.branches.len();
         self.branches.push(Branch {
             low,
@@ -344,12 +375,7 @@ impl<'a> Surface<'a> {
     ) {
         let mut open = vec![0];
         while let Some(branch) = open.pop().and_then(|number| self.branches.get(number)) {
-            let gap: Point = std::array::from_fn(|axis| {
-                (branch.low[axis] - point[axis])
-                    .max(point[axis] - branch.high[axis])
-                    .max(0.0)
-            });
-            if dot(gap, gap) >= limit.min(REACH * REACH) {
+            if branch.squared_gap(point) >= limit.min(REACH * REACH) {
                 continue;
             }
             if let Some(halves) = branch.halves {
@@ -374,6 +400,55 @@ impl<'a> Surface<'a> {
                 }
             }
         }
+    }
+
+    /// Moves all corners to where they are in a pose.
+    pub fn move_to(&mut self, place: impl Fn(usize, usize) -> Point) {
+        for face in &mut self.faces {
+            face.places = face.corners.map(|corner| place(face.mesh.0, corner));
+        }
+        // The halves of a branch come after it.
+        for number in (0..self.branches.len()).rev() {
+            let branch = &self.branches[number];
+            let (low, high) = if let Some([one, other]) = branch.halves {
+                let (one, other) = (&self.branches[one], &self.branches[other]);
+                (
+                    std::array::from_fn(|axis| one.low[axis].min(other.low[axis])),
+                    std::array::from_fn(|axis| one.high[axis].max(other.high[axis])),
+                )
+            } else {
+                around(&self.faces[branch.faces.0..branch.faces.1])
+            };
+            let branch = &mut self.branches[number];
+            (branch.low, branch.high) = (low, high);
+        }
+    }
+
+    /// How far a place is from the nearest triangle, whichever way that faces; `most` if there
+    /// is none that is nearer.
+    pub fn distance(&self, place: Point, most: f64) -> f64 {
+        let mut least = most * most;
+        let mut open = vec![0];
+        while let Some(branch) = open.pop().and_then(|number| self.branches.get(number)) {
+            if branch.squared_gap(place) >= least {
+                continue;
+            }
+            if let Some(halves) = branch.halves {
+                open.extend(halves);
+                continue;
+            }
+            for face in &self.faces[branch.faces.0..branch.faces.1] {
+                self.looks.set(self.looks.get().saturating_sub(1));
+                if self.is_a_heap() {
+                    return most;
+                }
+                for shares in nearest(face.places, place).into_iter().flatten() {
+                    let way = less(mixed(face.places, shares), place);
+                    least = least.min(dot(way, way));
+                }
+            }
+        }
+        least.sqrt()
     }
 
     /// Where a point at rest belongs, or none if it is too far from the original or on the

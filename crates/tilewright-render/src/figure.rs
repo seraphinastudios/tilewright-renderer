@@ -34,6 +34,7 @@ const MAXIMUM_SHAPES: usize = 64;
 const MAXIMUM_NODES: usize = 1_024;
 /// How many bones may hold a point here. A finished file allows four of them.
 const HOLDERS: usize = 8;
+const FILE_HOLDERS: usize = 4;
 /// How far the weights of a point may be from 1 together.
 const NEAR: f64 = 0.01;
 /// Moments that lie nearer to each other are one.
@@ -80,6 +81,24 @@ impl Held {
         }
         sum
     }
+
+    /// Only those that hold most, as many as a finished file allows. None if there are not
+    /// more. Of two that hold as much, the first in the file stays.
+    pub fn fewer(&self) -> Option<Self> {
+        let mut slots: Vec<_> = (0..HOLDERS).filter(|at| self.shares[*at] > 0.0).collect();
+        if slots.len() <= FILE_HOLDERS {
+            return None;
+        }
+        slots.sort_by(|a, b| self.shares[*b].total_cmp(&self.shares[*a]));
+        slots.truncate(FILE_HOLDERS);
+        let sum: f64 = slots.iter().map(|slot| self.shares[*slot]).sum();
+        let mut held = Self::default();
+        for (to, from) in slots.into_iter().enumerate() {
+            held.bones[to] = self.bones[from];
+            held.shares[to] = self.shares[from] / sum;
+        }
+        Some(held)
+    }
 }
 
 pub struct Bone {
@@ -97,6 +116,8 @@ pub struct Mesh {
     /// None if another program moved the points: then each moment has a shape of its own.
     pub held: Option<Vec<Held>>,
     pub triangles: Vec<[usize; 3]>,
+    /// Whether this is the skin that clothes lie on.
+    pub skin: bool,
     /// How far each of its other shapes is from the first.
     shapes: Vec<Vec<Point>>,
     node: usize,
@@ -359,6 +380,7 @@ impl Figure {
                     .chunks_exact(3)
                     .map(|three| [three[0], three[1], three[2]])
                     .collect(),
+                skin: false,
                 shapes: Vec::new(),
                 node: 0,
                 stand: matrix(UNMOVED),
@@ -419,6 +441,25 @@ impl Figure {
         let (low, high) = (self.meshes.iter().flat_map(points))
             .fold(nothing, |(low, high), up| (low.min(up), high.max(up)));
         high - low
+    }
+
+    /// Whether it is of model files. These look towards negative z.
+    pub fn is_finished(&self) -> bool {
+        matches!(self.moves, Moves::Poses(_))
+    }
+
+    /// Marks the meshes that are skin. All others are clothes then.
+    pub fn mark_skin(&mut self, names: &[String]) -> Result<()> {
+        for name in names {
+            let mut found = false;
+            for mesh in self.meshes.iter_mut().filter(|mesh| mesh.name == *name) {
+                (mesh.skin, found) = (true, true);
+            }
+            if !found {
+                return Err(format!("--skin: there is no mesh \"{name}\""));
+            }
+        }
+        Ok(())
     }
 
     pub fn point_count(&self) -> usize {
@@ -627,6 +668,7 @@ fn read_meshes(glb: &Glb, bones: usize, wanted: Option<&[String]>) -> Result<Vec
             facings: Vec::new(),
             held: on_bones.then(Vec::new),
             triangles: Vec::new(),
+            skin: false,
             shapes: Vec::new(),
             node: number,
             stand: matrix(UNMOVED),

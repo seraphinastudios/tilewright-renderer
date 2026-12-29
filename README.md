@@ -105,7 +105,8 @@ cargo run --locked --package tilewright-render -- model coat.json person.glb coa
 [child or a teen](docs/MODELS.md#children-and-teens) must be dressed.
 
 `compare` [checks a figure in every pose](docs/FIGURE-CHECKS.md), against the original it
-was made from: fingers that bend with the wrong bone, limbs that go through the body.
+was made from: fingers that bend with the wrong bone, limbs that go through the body, joints
+that bend too far, arms that get thin.
 
 ```sh
 cargo run --locked --package tilewright-render -- compare rig.json person.glb --original source.glb
