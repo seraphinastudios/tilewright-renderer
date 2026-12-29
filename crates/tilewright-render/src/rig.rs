@@ -32,6 +32,22 @@ pub struct RigBone {
     pub fine: bool,
     /// Which bone takes its points in a file that leaves it out.
     pub taker: Option<usize>,
+    /// How far it may go from where it rests, if the file says so.
+    pub limits: Option<Limits>,
+}
+
+/// How far a bone may go from where it rests against the one that it hangs on, in degrees.
+#[derive(Default)]
+pub struct Limits {
+    /// The way its far end goes when it bends, with the figure at rest. It is there if `bend`
+    /// or `side` is.
+    pub toward: Option<[f64; 3]>,
+    /// The least and the most.
+    pub bend: Option<[f64; 2]>,
+    /// To either side.
+    pub side: Option<f64>,
+    /// Around itself, either way.
+    pub turn: Option<f64>,
 }
 
 /// The joints of a part of the body from its beginning to its end.
@@ -45,6 +61,9 @@ pub struct Rig {
     pub bones: Vec<RigBone>,
     /// The trunk first, if the file names one, and then the limbs.
     pub chains: Vec<Chain>,
+    /// Whether the figures look towards positive z in a `.glb`, as glTF wants it. A finished
+    /// file always looks the other way.
+    pub looks_south: bool,
 }
 
 /// A fault that old art has and that somebody will repair.
@@ -85,6 +104,55 @@ fn names(object: &Object, key: &str, most: usize, context: &str) -> Result<Vec<S
         .ok_or_else(|| format!("{context}: \"{key}\" must hold names"))
 }
 
+/// The numbers of a list that has so many of them.
+fn numbers<const N: usize>(object: &Object, key: &str, context: &str) -> Result<Option<[f64; N]>> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    let wrong = || format!("{context}: \"{key}\" must be a list of {N} numbers");
+    let list = value.as_array().ok_or_else(wrong)?;
+    let list: Vec<_> = (list.iter())
+        .map(|part| number(part, context))
+        .collect::<Result<_>>()?;
+    list.try_into().map(Some).map_err(|_| wrong())
+}
+
+fn read_limit(value: &Value, context: &str) -> Result<Limits> {
+    let object = as_object(value, context)?;
+    reject_unknown(object, &["toward", "bend", "side", "turn"], context)?;
+    let either_way = |key: &str, most: f64| -> Result<Option<f64>> {
+        let degrees = object.get(key).map(|value| number(value, context));
+        let degrees = degrees.transpose()?;
+        if degrees.is_some_and(|degrees| !(0.0..=most).contains(&degrees)) {
+            return Err(format!("{context}: \"{key}\" must be from 0 to {most}"));
+        }
+        Ok(degrees)
+    };
+    let limits = Limits {
+        toward: numbers(object, "toward", context)?,
+        bend: numbers(object, "bend", context)?,
+        side: either_way("side", 90.0)?,
+        turn: either_way("turn", 180.0)?,
+    };
+    if let Some([low, high]) = limits.bend
+        && !(-180.0 <= low && low <= high && high <= 180.0)
+    {
+        return Err(format!(
+            "{context}: \"bend\" must be the least and the most, from -180 to 180"
+        ));
+    }
+    let bends = limits.bend.is_some() || limits.side.is_some();
+    if bends != limits.toward.is_some() {
+        return Err(format!(
+            "{context}: \"toward\" goes together with \"bend\" or \"side\""
+        ));
+    }
+    if !bends && limits.turn.is_none() {
+        return Err(format!("{context} says nothing"));
+    }
+    Ok(limits)
+}
+
 impl Rig {
     pub fn load(path: &Path) -> Result<Self> {
         Self::read(&read_bounded(path, MAXIMUM_BYTES)?)
@@ -93,11 +161,14 @@ impl Rig {
     pub fn read(bytes: &[u8]) -> Result<Self> {
         let value = strict_json(bytes, "the rig")?;
         let file = format(&value, RIG, "rig")?;
-        let keys = ["format", "bones", "folds", "fine", "trunk", "limbs"];
+        let keys = [
+            "format", "bones", "folds", "fine", "trunk", "limbs", "limits", "looks",
+        ];
         reject_unknown(file, &keys, "rig")?;
         let mut rig = Self {
             bones: Vec::new(),
             chains: Vec::new(),
+            looks_south: false,
         };
         rig.read_bones(file)?;
         for name in names(file, "fine", MAXIMUM_MODEL_BONES, "rig")? {
@@ -105,6 +176,19 @@ impl Rig {
             rig.bones[bone].fine = true;
         }
         rig.read_folds(file)?;
+        rig.read_limits(file)?;
+        rig.looks_south = match file.get("looks").map(Value::as_str) {
+            Some(Some("+z")) => true,
+            Some(Some("-z")) => false,
+            Some(_) => return Err("rig: \"looks\" must be \"+z\" or \"-z\"".to_owned()),
+            None => {
+                let limits = |bone: &RigBone| bone.limits.as_ref()?.toward;
+                if rig.bones.iter().any(|bone| limits(bone).is_some()) {
+                    return Err("rig: \"toward\" needs \"looks\", \"+z\" or \"-z\"".to_owned());
+                }
+                false
+            }
+        };
         if file.contains_key("trunk") {
             let joints = names(file, "trunk", MAXIMUM_JOINTS, "rig")?;
             rig.add_chain(TRUNK, &joints)?;
@@ -148,6 +232,7 @@ impl Rig {
                 parent,
                 fine: false,
                 taker: None,
+                limits: None,
             });
         }
         if self.bones.is_empty() {
@@ -180,6 +265,25 @@ impl Rig {
             )),
             None => Ok(()),
         }
+    }
+
+    fn read_limits(&mut self, file: &Object) -> Result<()> {
+        let Some(limits) = file.get("limits") else {
+            return Ok(());
+        };
+        let context = "rig: \"limits\"";
+        for (name, value) in as_object(limits, context)? {
+            let bone = self.named(name, context)?;
+            let context = format!("{context}: \"{name}\"");
+            if self.bones[bone].limits.is_some() {
+                return Err(format!("{context} is there twice"));
+            }
+            if self.bones[bone].parent.is_none() {
+                return Err(format!("{context} hangs on no bone, so it has no joint"));
+            }
+            self.bones[bone].limits = Some(read_limit(value, &context)?);
+        }
+        Ok(())
     }
 
     fn add_chain(&mut self, name: &str, joints: &[String]) -> Result<()> {

@@ -13,10 +13,10 @@ use crate::{
 use serde_json::{Value, json};
 use std::fs;
 
-type Point = [f64; 3];
+pub(crate) type Point = [f64; 3];
 
 /// Name, number of the parent, and place at rest.
-const BONES: [(&str, Option<usize>, Point); 16] = [
+pub(crate) const BONES: [(&str, Option<usize>, Point); 16] = [
     ("Hips", None, [0.0, 0.8, 0.0]),
     ("Back", Some(0), [0.0, 1.0, 0.0]),
     ("Chest", Some(1), [0.0, 1.15, 0.0]),
@@ -58,12 +58,12 @@ const TUBES: [(usize, Point, Point, f64); 14] = [
     (14, [-0.1, 0.08, 0.0], [-0.1, 0.0, 0.0], 0.06),
 ];
 
-fn number(index: usize) -> f64 {
+pub(crate) fn number(index: usize) -> f64 {
     f64::from(u32::try_from(index).expect("a small number"))
 }
 
 /// A turn around x or z, in degrees.
-fn turn(axis: usize, degrees: f64) -> Vec<f64> {
+pub(crate) fn turn(axis: usize, degrees: f64) -> Vec<f64> {
     let (sin, cos) = (degrees.to_radians() / 2.0).sin_cos();
     let mut turn = vec![0.0; 4];
     (turn[axis], turn[3]) = (sin, cos);
@@ -71,22 +71,22 @@ fn turn(axis: usize, degrees: f64) -> Vec<f64> {
 }
 
 /// The bone, "rotation" or "translation", and for each second its value.
-type Channel = (usize, &'static str, Vec<Vec<f64>>);
+pub(crate) type Channel = (usize, &'static str, Vec<Vec<f64>>);
 
 #[derive(Clone)]
-struct Made {
+pub(crate) struct Made {
     /// How many parts each tube has along it.
     rows: usize,
     names: Vec<&'static str>,
-    places: Vec<Point>,
-    facings: Vec<Point>,
-    bones: Vec<usize>,
-    triangles: Vec<[usize; 3]>,
-    clips: Vec<(&'static str, Vec<Channel>)>,
+    pub(crate) places: Vec<Point>,
+    pub(crate) facings: Vec<Point>,
+    pub(crate) bones: Vec<usize>,
+    pub(crate) triangles: Vec<[usize; 3]>,
+    pub(crate) clips: Vec<(&'static str, Vec<Channel>)>,
 }
 
 impl Made {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_rows(6)
     }
 
@@ -101,8 +101,12 @@ impl Made {
         made
     }
 
+    pub(crate) fn set_rows(&mut self, rows: usize) {
+        self.rows = rows;
+    }
+
     /// Only the bones and their clips.
-    fn bare() -> Self {
+    pub(crate) fn bare() -> Self {
         Self {
             rows: 6,
             names: BONES.iter().map(|(name, _, _)| *name).collect(),
@@ -141,7 +145,7 @@ impl Made {
         }
     }
 
-    fn tube(&mut self, bone: usize, from: Point, to: Point, radius: f64) {
+    pub(crate) fn tube(&mut self, bone: usize, from: Point, to: Point, radius: f64) {
         const AROUND: usize = 12;
         let first = self.places.len();
         // Those along y have x and z around them, those along x have y and z.
@@ -170,7 +174,7 @@ impl Made {
     }
 
     /// The bones and the clips, and the mesh if `on_bones`.
-    fn file(&self, on_bones: bool) -> File {
+    pub(crate) fn file(&self, on_bones: bool) -> File {
         let mut file = File::new();
         file.json["animations"] = json!([]);
         file.push("materials", json!({"name": "Skin"}));
@@ -233,7 +237,7 @@ impl Made {
         file.push("nodes", json!({"name": name, "mesh": mesh, "skin": 0}));
     }
 
-    fn shape(&self, file: &mut File) -> Value {
+    pub(crate) fn shape(&self, file: &mut File) -> Value {
         let place = file.floats("VEC3", &self.places);
         let facing = file.floats("VEC3", &self.facings);
         let corners: Vec<_> = self
@@ -276,7 +280,7 @@ impl Made {
     }
 }
 
-fn rig_file() -> Value {
+pub(crate) fn rig_file() -> Value {
     let bones = BONES.iter().map(|(name, parent, _)| match parent {
         Some(parent) => json!({"name": name, "parent": BONES[*parent].0}),
         None => json!({"name": name}),
@@ -314,7 +318,7 @@ fn faults(figure: &Made, original: Option<&Made>, known: &[Known]) -> Vec<String
     faults.map(Line::text).collect()
 }
 
-fn assert_one(faults: &[String], parts: &[&str]) {
+pub(crate) fn assert_one(faults: &[String], parts: &[&str]) {
     let [fault] = faults else {
         panic!("one fault and not {faults:#?}");
     };
@@ -330,7 +334,7 @@ fn a_clean_figure_is_silent() {
     assert_eq!(faults(&Made::new(), None, &[]), none);
     let lines = compare(&rig(), &Made::new().figure(), None, &[]).expect("a report");
     let lines: Vec<_> = lines.iter().map(|line| line.check).collect();
-    assert_eq!(lines, ["bones", "ties", "inside", "ground"]);
+    assert_eq!(lines, ["bones", "ties", "inside", "ground", "length"]);
 }
 
 #[test]
