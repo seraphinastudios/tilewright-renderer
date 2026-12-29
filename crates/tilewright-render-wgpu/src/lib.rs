@@ -509,7 +509,7 @@ impl WgpuRenderer {
         let no_cover = CoverViews::none(&device);
         let pipelines = create_pipelines(
             &device,
-            [&frame_layout, &pictures.layout],
+            bind_layouts(&frame_layout, &pictures),
             Inputs::Plain,
             OUTPUT_FORMAT,
             wgpu::ColorWrites::ALL,
@@ -2360,12 +2360,13 @@ enum Inputs {
     CoverRelief,
 }
 
-/// The bindings of the frame and of the pictures.
+/// The bindings of the frame, of relief maps and rows, and of the art.
 const fn bind_layouts<'a>(
     frame: &'a wgpu::BindGroupLayout,
     pictures: &'a Pictures,
-) -> [&'a wgpu::BindGroupLayout; 2] {
-    [frame, &pictures.layout]
+) -> [&'a wgpu::BindGroupLayout; 3] {
+    let [beside, art] = &pictures.layouts;
+    [frame, beside, art]
 }
 
 /// The scene pipelines for one output format. Offscreen targets write
@@ -2373,7 +2374,7 @@ const fn bind_layouts<'a>(
 #[allow(clippy::too_many_arguments)]
 fn create_pipelines(
     device: &wgpu::Device,
-    layouts: [&wgpu::BindGroupLayout; 2],
+    layouts: [&wgpu::BindGroupLayout; 3],
     inputs: Inputs,
     format: wgpu::TextureFormat,
     writes: wgpu::ColorWrites,
@@ -2638,9 +2639,9 @@ impl SceneDraws<'_> {
                     self.encode(pass, pipelines, start..run.quads, &mut bound)?;
                     start = run.quads;
                 }
-                // Particles read only the art.
-                let same = bound.filter(|[art, ..]| *art == run.texture);
-                self.bind(pass, same.unwrap_or([run.texture, 0, 0]), &mut bound)?;
+                // Particles read only the art, so what lies beside it stays.
+                let [_, map, rows] = bound.unwrap_or_default();
+                self.bind(pass, [run.texture, map, rows], &mut bound)?;
                 particles.draw(pass, run);
             }
         }
@@ -2656,13 +2657,19 @@ impl SceneDraws<'_> {
         textures: [u32; 3],
         bound: &mut Option<[u32; 3]>,
     ) -> Result<(), Error> {
+        let [art, map, rows] = textures;
         if bound.is_none() {
             pass.set_bind_group(0, &self.shared.group, &[]);
         }
-        if *bound != Some(textures) {
-            pass.set_bind_group(1, self.pictures.binding(textures)?, &[]);
-            *bound = Some(textures);
+        if bound.is_none_or(|[_, was @ ..]| was != [map, rows]) {
+            #[cfg(test)]
+            pictures::CHANGES.set(pictures::CHANGES.get() + 1);
+            pass.set_bind_group(1, self.pictures.beside([map, rows])?, &[]);
         }
+        if bound.is_none_or(|[was, ..]| was != art) {
+            pass.set_bind_group(2, self.pictures.art(art)?, &[]);
+        }
+        *bound = Some(textures);
         Ok(())
     }
 

@@ -251,14 +251,18 @@ fn water(texel: vec4<f32>, values: vec3<f32>, at: vec2<f32>) -> vec4<f32> {
 fn colored(input: VertexOutput, light: vec4<f32>) -> vec4<f32> {
     let uv = pixel_uv(input);
     if ((input.flags & FLAG_GLOW) != 0u) {
-        // The pixel itself, then each direction whole and half. One read serves all:
-        // drivers without a graphics card go through this for quads without glow too.
+        // The pixel itself, then each direction whole and half, until one is opaque, as
+        // none is more. One read serves all: drivers without a graphics card go through
+        // this for quads without glow too.
         var alpha = 0.0;
+        var way = vec2<f32>(0.0);
         let count = select(1u, 33u, any(input.glow_radius > vec2<f32>(0.0)));
-        for (var index = 0u; index < count; index = index + 1u) {
-            let reach = select(select(0.5, 1.0, (index & 1u) != 0u), 0.0, index == 0u);
-            let direction = GLOW_DIRECTIONS[((index + 31u) >> 1u) & 15u] * input.glow_radius;
-            alpha = max(alpha, sample_inside(uv + direction * reach, input.frame).a);
+        for (var index = 0u; index < count && alpha < 255.0; index = index + 1u) {
+            if ((index & 1u) != 0u) {
+                way = GLOW_DIRECTIONS[index >> 1u] * input.glow_radius;
+            }
+            alpha = max(alpha, sample_inside(uv + way, input.frame).a);
+            way *= 0.5;
         }
         return bytes(vec4<f32>(input.glow_color.rgb * 255.0, input.glow_color.a * alpha)) / 255.0;
     }

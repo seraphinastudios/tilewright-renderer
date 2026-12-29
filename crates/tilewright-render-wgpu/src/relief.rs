@@ -519,11 +519,30 @@ mod tests {
             let limits = SceneLimits::default();
             let scene = scene.with_particles(particles.collect(), runs.collect(), limits);
             let scene = scene.unwrap();
-            assert_matches_reference(&scene, &resources);
+            let shown = assert_matches_reference(&scene, &resources);
             assert_ne!(
                 reference_frame(&scene, &resources).unwrap().rgba8,
                 reference_frame(&plain, &resources).unwrap().rgba8
             );
+            // With textures of their own, particles leave the maps bound: only the first
+            // ones have none before them.
+            let Some(shown) = shown else {
+                return;
+            };
+            let Viewport { width, height, .. } = scene.viewport();
+            let mut renderer = open_renderer(offscreen_target(width, height)).unwrap();
+            renderer.pictures.memory.full = true;
+            let mut changes = |scene: &SceneBundle| {
+                crate::pictures::CHANGES.set(0);
+                let resources = resources.clone();
+                let request = RenderRequest { scene, resources };
+                let shown = renderer.render(request).unwrap().rgba8;
+                (shown, crate::pictures::CHANGES.get())
+            };
+            let (_, without) = changes(&plain);
+            let (own, with) = changes(&scene);
+            assert_eq!(own, shown.rgba8);
+            assert_eq!(with, without + 1);
         }
     }
 
