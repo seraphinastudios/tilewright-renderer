@@ -2639,9 +2639,9 @@ impl SceneDraws<'_> {
                     self.encode(pass, pipelines, start..run.quads, &mut bound)?;
                     start = run.quads;
                 }
-                // Particles read only the art.
-                let same = bound.filter(|[art, ..]| *art == run.texture);
-                self.bind(pass, same.unwrap_or([run.texture, 0, 0]), &mut bound)?;
+                // Particles read only the art, so what lies beside it stays.
+                let [_, map, rows] = bound.unwrap_or_default();
+                self.bind(pass, [run.texture, map, rows], &mut bound)?;
                 particles.draw(pass, run);
             }
         }
@@ -2662,6 +2662,8 @@ impl SceneDraws<'_> {
             pass.set_bind_group(0, &self.shared.group, &[]);
         }
         if bound.is_none_or(|[_, was @ ..]| was != [map, rows]) {
+            #[cfg(test)]
+            pictures::CHANGES.set(pictures::CHANGES.get() + 1);
             pass.set_bind_group(1, self.pictures.beside([map, rows])?, &[]);
         }
         if bound.is_none_or(|[was, ..]| was != art) {

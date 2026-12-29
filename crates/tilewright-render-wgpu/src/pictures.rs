@@ -653,4 +653,10 @@ fn not_bound() -> Error {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// How often relief maps and rows were bound, for tests.
+    pub static CHANGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests;
