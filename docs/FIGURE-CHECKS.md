@@ -138,7 +138,7 @@ A rig describes a kind of skeleton. Many bodies can share one.
 
 | Key | |
 | --- | --- |
-| `bones` | At most 128, each after its parent |
+| `bones` | At most 128, each after its parent. One with `halves` instead of `parent` is a [helper](#a-whole-skeleton) |
 | `folds` | Bones that a file may leave out, and which bone takes their points |
 | `fine` | Bones of fingers and of held things. They touch everything, so `inside` leaves them out |
 | `trunk` | The joints of the trunk, from the hips to the neck |
@@ -170,6 +170,46 @@ elbow that rests a little bent has a little less left.
 What is left out is not tested. Along the bone means to the next joint of its limb, or to the
 middle of the bones that hang on it. If `side` is near 90 degrees, `bend` says little. Bodies are
 not alike, and art goes beyond what a body can do. So the tool brings no numbers of its own.
+
+## A whole skeleton
+
+Where a forearm turns around itself, the elbow gets thin, as `thin` reports. A helper, a bone
+half way between the two, prevents most of it. Nobody has to paint weights for it:
+
+```sh
+tilewright-render skeleton RIG.json INPUT.glb OUTPUT.glb
+```
+
+The rig names the helper after the bone whose turn it halves:
+
+```json
+{ "name": "elbow.half.l", "halves": "elbow.l" }
+```
+
+It rests where that bone begins and has the same parent. The new file is like the old one,
+but:
+
+- It has the bones of the rig, in the order of the rig, without those that `folds` names. Their
+  points go to the bones that the rig says. All others stay, also each finger. A bone that the
+  rig does not name is an error, and so is one that the file does not have.
+- **A helper takes what two bones share:** twice the smaller part, from both as much. Of 70 % and
+  30 % the helper gets 60 %, and 40 % stays with the first. At a turn of 118 degrees a tube
+  keeps 87 % of its thickness, and without a helper 52 %.
+- Clips do not move bones any more that are left out. If a clip would get shorter by that, it is
+  an error.
+- Each helper has keys at the times at which something moves between its two bones.
+- At most four bones hold a point, those that held most of it, and their parts make 255.
+
+`most_lost` in the output is the largest part of a point that bones beyond the fourth held.
+Two bones that are more than 170 degrees apart are an error that names the bone and the clip:
+near 180 a helper would jump to the other side. A mesh without bones stays as it is. The old
+weights stay in the file as numbers that nothing uses; a [model file](MODELS.md#making-a-file)
+made of it does not have them. Clothes need the same rig as the body, or they do not fit at
+the elbow.
+
+If a figure has the helpers of the rig, `compare` holds the points of its original in the same
+way, so it is not refused for being better. A figure without any helper does not miss them. A
+helper cannot be in `folds`, `fine`, `limbs`, `limits` or `trunk`.
 
 ## Known faults
 

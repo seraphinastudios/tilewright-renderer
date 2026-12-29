@@ -89,6 +89,9 @@ impl Joint {
         let places = &bones.of_rig;
         let mut joints = Vec::new();
         for (bone, named) in rig.bones.iter().enumerate() {
+            if named.halves.is_some() {
+                continue;
+            }
             let two = above(rig, places, bone).and_then(|up| Some((places[bone]?, places[up]?)));
             let Some(((own, rest), (up, up_rest))) = two else {
                 continue;

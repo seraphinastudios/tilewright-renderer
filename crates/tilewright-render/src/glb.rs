@@ -124,6 +124,11 @@ impl Glb {
         }
     }
 
+    /// The description and the numbers, to make another file of them.
+    pub fn into_parts(self) -> (Value, Vec<u8>) {
+        (self.json, self.binary)
+    }
+
     /// What the maker of the file noted about all of it.
     pub fn note(&self, key: &str) -> Option<&Value> {
         self.json.get("asset")?.get("extras")?.get(key)
@@ -297,6 +302,28 @@ impl Glb {
         }
         Ok(rows)
     }
+}
+
+/// Makes a file of a description and its numbers.
+pub fn write(json: &mut Value, mut binary: Vec<u8>) -> Result<Vec<u8>> {
+    let word = |number: usize| {
+        let word = u32::try_from(number).map_err(|_| "the .glb would be too large".to_owned());
+        word.map(u32::to_le_bytes)
+    };
+    binary.resize(binary.len().next_multiple_of(4), 0);
+    json["buffers"][0]["byteLength"] = binary.len().into();
+    let mut text =
+        serde_json::to_vec(json).map_err(|error| format!("cannot write the .glb: {error}"))?;
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let mut file = b"glTF".to_vec();
+    file.extend(word(2)?);
+    file.extend(word(28 + text.len() + binary.len())?);
+    for (kind, chunk) in [(b"JSON", &text), (b"BIN\0", &binary)] {
+        file.extend(word(chunk.len())?);
+        file.extend(kind);
+        file.extend(chunk);
+    }
+    Ok(file)
 }
 
 /// A list of whole numbers, empty if it is missing.

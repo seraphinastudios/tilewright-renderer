@@ -19,6 +19,9 @@ mod model;
 mod model_tests;
 mod nearest;
 mod rig;
+mod skeleton;
+#[cfg(test)]
+mod skeleton_tests;
 mod strain;
 #[cfg(test)]
 mod strain_tests;
@@ -45,7 +48,7 @@ use tilewright_render_testkit::{
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SceneLimits;
 
-const USAGE: &str = "usage: tilewright-render {--version|probe|corpus|window|offscreen OUTPUT.rgba|world VIEW.json OUTPUT.png [--reference]|model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]|check FILE.twmodel...|compare RIG.json {FIGURE.glb [--original ORIGINAL.glb] [--meshes NAME,...] [--skin NAME,...]|BODY.twmodel [PIECE.twmodel...] --scale NUMBER} [--known FAULTS.json] [--report OUTPUT.json]}";
+const USAGE: &str = "usage: tilewright-render {--version|probe|corpus|window|offscreen OUTPUT.rgba|world VIEW.json OUTPUT.png [--reference]|model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]|skeleton RIG.json INPUT.glb OUTPUT.glb|check FILE.twmodel...|compare RIG.json {FIGURE.glb [--original ORIGINAL.glb] [--meshes NAME,...] [--skin NAME,...]|BODY.twmodel [PIECE.twmodel...] --scale NUMBER} [--known FAULTS.json] [--report OUTPUT.json]}";
 
 #[cfg(unix)]
 use std::fs::File;
@@ -116,6 +119,13 @@ fn run() -> Result<(), String> {
                 _ => return Err(USAGE.to_owned()),
             };
             make_model(&recipe, &input, body.as_deref(), Path::new(&output))
+        }
+        Some("skeleton") => {
+            let paths = [arguments.next(), arguments.next(), arguments.next()];
+            let ([Some(rig), Some(input), Some(output)], None) = (paths, arguments.next()) else {
+                return Err(USAGE.to_owned());
+            };
+            skeleton::write(Path::new(&rig), Path::new(&input), Path::new(&output))
         }
         Some("check") => {
             let paths: Vec<String> = arguments.collect();

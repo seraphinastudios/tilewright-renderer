@@ -10,7 +10,7 @@ use crate::{
     figure::{Figure, Held, Matrix, Pose},
     joints::{Joints, degrees},
     nearest::{Near, Surface},
-    rig::Rig,
+    rig::{Rig, RigBone},
     view_file::Result,
 };
 use serde_json::json;
@@ -256,10 +256,18 @@ impl<'a> Strain<'a> {
             }
             let mut all: Vec<_> = held.all().collect();
             all.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let mut named = all
+            let named = all
                 .iter()
                 .filter_map(|(bone, _)| self.bones.of_figure[*bone]);
-            let (Some(one), Some(other)) = (named.next(), named.next()) else {
+            // A helper stands for the two that it lies between.
+            let mut named = named.flat_map(|bone| {
+                let RigBone { halves, parent, .. } = self.rig.bones[bone];
+                let two = halves.map_or([Some(bone), None], |lower| [Some(lower), parent]);
+                two.into_iter().flatten()
+            });
+            let one = named.next();
+            let other = named.find(|other| Some(*other) != one);
+            let (Some(one), Some(other)) = (one, other) else {
                 continue;
             };
             // Where two bones meet is the joint of the one that is farther from the root.

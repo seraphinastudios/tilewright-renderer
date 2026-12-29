@@ -527,11 +527,15 @@ fn reported(
 
 /// Whether the figure has all bones.
 fn skeleton(rig: &Rig, figure: &Figure, bones: &Bones) -> Line {
+    let has_helpers = rig
+        .helpers()
+        .any(|[helper, ..]| bones.of_rig[helper].is_some());
     let gone = rig
         .bones
         .iter()
         .zip(&bones.of_rig)
-        .filter(|(_, found)| found.is_none());
+        // The figures that a body is made from have no helpers.
+        .filter(|(bone, found)| found.is_none() && (has_helpers || bone.halves.is_none()));
     let (folded, missing): (Vec<_>, Vec<_>) = gone.partition(|(bone, _)| bone.taker.is_some());
     let missing: Vec<_> = missing.iter().map(|(bone, _)| bone.name.as_str()).collect();
     let unknown = bones.of_figure.iter().filter(|bone| bone.is_none()).count();
@@ -1093,7 +1097,10 @@ fn compare_files(wish: &Wish) -> Result<()> {
         let bytes = read_bounded(Path::new(path), MAXIMUM_GLB_BYTES)?;
         Figure::of_glb(&bytes, None).map_err(|error| format!("{path}: {error}"))
     });
-    let original = original.transpose()?;
+    let mut original = original.transpose()?;
+    if let Some(original) = &mut original {
+        original.add_helpers(&rig, &figure);
+    }
     let lines = compare(&rig, &figure, original.as_ref(), &known)?;
     let refused = lines
         .iter()
