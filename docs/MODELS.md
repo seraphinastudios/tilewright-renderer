@@ -21,11 +21,13 @@ reader in another language needs.
 - [Levels of detail](#levels-of-detail)
 - [Movements and poses](#movements-and-poses)
 - [Named points and boxes](#named-points-and-boxes)
+- [Blocks](#blocks)
 - [Children and teens](#children-and-teens)
 - [What a reader checks](#what-a-reader-checks)
 - [Limits](#limits)
 - [On a graphics card](#on-a-graphics-card)
 - [Making a file](#making-a-file)
+- [What does not fit](#what-does-not-fit)
 
 ## Three kinds
 
@@ -38,17 +40,28 @@ reader in another language needs.
 A piece is drawn in the pose of the body that wears it. So any mix of pieces
 works, and each loads only when it is seen.
 
-**Which piece fits.** A body carries the checksum of its skeleton, and a piece
-the checksum of the skeleton it was made for. They fit if these 32 bytes are equal
-and both headers have the same number of bones and the same
-[age group](#children-and-teens). Otherwise the piece is refused with
-`wrong-skeleton`. Compare both: a piece alone does not show whether its number of
-bones is right, and with a wrong one its points could hang on bones that the body
-does not have.
+**Which piece fits.** A piece says for how many bones it was made, and holds the
+checksum of those bones. A body says how many of its bones a piece has to know at
+least: its *least number*, which is all of them unless byte 31 of its header says
+less. A piece for `n` bones fits a body if all of this is true:
+
+- `n` is not below the body's least number and not above its number of bones.
+- The checksum in the piece is the SHA-256 of the body's first `n` [bones](#bones).
+- Both have the same [age group](#children-and-teens).
+
+Otherwise the piece is refused with `wrong-skeleton`. Compare all three: a piece alone
+does not show whether its number of bones is right, and with a wrong one its points could
+hang on bones that the body does not have.
 
 So a change of a single resting place makes all pieces of that body unfit until they
 are made again, on purpose. That a piece fits says that the bones agree, not that a
 coat is wide enough for a belly.
+
+**One bone more.** A body can get a new bone, such as a jaw, without a new version of its
+gear. The bone comes after all others, and the least number stays what it was. That is right
+only as long as old gear looks right without the new bone: if a new thumb takes over a part
+of the hand, an old glove would stay behind, and the least number has to be raised. No
+reader can see that. It is up to whoever makes the body.
 
 Things that move by themselves, such as a door or an animal, are bodies too.
 
@@ -85,24 +98,25 @@ either way. Still things may be coarser and larger:
 
 All numbers are little-endian. `u8`, `u16` and `u32` are whole numbers from 0 up,
 `i8` and `i16` can be negative (two's complement). The file is a header of 64
-bytes and then these blocks, in this order and with nothing between them:
+bytes and then these parts, in this order and with nothing between them:
 
-| Block | Bytes | In kind |
+| Part | Bytes | In kind |
 | --- | --- | --- |
 | [Credits](#credits) | the three lengths added, then padding | all |
 | [Bones](#bones) | 48 × bones | 1 |
 | [Movements](#movements) | 48 × movements | 1 |
-| [Named points](#named-points) | 48 × named points | all |
+| [Named points](#named-points) | 56 × named points | all |
 | [Surfaces](#surface-records) | 52 × surfaces | all |
 | [Levels](#level-records) | 4 × levels × (1 + surfaces) | all |
 | [Poses](#pose-records) | 16 × poses × bones | 1 |
 | [Points](#point-records) | 16 × points | all |
 | [Weights](#weight-records) | 8 × points | 1 and 2 |
 | [Corners](#corners) | 2 × corners, then padding | all |
+| [Named blocks](#blocks) | what is left of the file | all |
 
-Padding is up to 3 bytes, all 0, to the next multiple of 4. So every block begins
-at a multiple of 4, and the counts in the header alone give the place of each
-block and the length of the file.
+Padding is up to 3 bytes, all 0, to the next multiple of 4. So every part begins
+at a multiple of 4. The counts in the header alone give the place of each part and the end
+of the corners. A file can end there. If it is longer, named blocks follow.
 
 ### Header
 
@@ -125,8 +139,8 @@ block and the length of the file.
 | 28 | u8 | Bytes of the author |
 | 29 | u8 | Bytes of the source |
 | 30 | u8 | [Age group](#children-and-teens): 0 for an adult and for what is no person, 1 for a teen, 2 for a child. 0 for a still thing |
-| 31 | u8 | 0 |
-| 32 | 32 bytes | Checksum of the skeleton; all 0 for a still thing |
+| 31 | u8 | For a body, how many of its bones [a piece has to know](#three-kinds), at most all; 0 for all. 0 for a still thing and a piece |
+| 32 | 32 bytes | Checksum of the skeleton: the body's own, or the one a piece was made for; all 0 for a still thing |
 
 What the counts may be:
 
@@ -161,14 +175,26 @@ three.
 | --- | --- | --- |
 | 0 | 40 bytes | Name |
 | 40 | 3 × i16 | Where its joint is at rest: x, y, z |
-| 46 | u16 | 0 |
+| 46 | u8 | The bone it hangs on, its parent, plus 1; 0 if it hangs on none or the file does not say |
+| 47 | u8 | 1 for a fine bone, plus 2 for a bone of the upper body, plus 4 for a cloth bone |
 
-The SHA-256 of this block, all bones together, is the checksum in the header. A
-bone's number is its place in the block, from 0.
+A bone's number is its place in the part, from 0. **A parent comes before its bones**, so one
+walk from the first bone to the last meets every parent first.
 
-Bones have no parents here, because a [pose](#movements-and-poses) says for each
-bone where it is in the model. The resting place is there to tell skeletons
-apart: a dwarf's bones have the names of a man's, but not their places.
+The SHA-256 of this part, all bones together, is the checksum in the header. For it the
+last two bytes of each bone count as 0. So a file may say later what hangs on what, and its
+pieces still fit.
+
+To draw a stored pose nobody needs parents, because a [pose](#movements-and-poses) says for
+each bone where it is in the model. They are for programs that make or change poses. The
+resting place also tells skeletons apart: a dwarf's bones have the names of a man's, but not
+their places.
+
+- **Fine** bones are those that no cloth follows: fingers, a jaw, things held in a hand.
+- **Upper body** is what may play another movement than the legs, so usually the spine and
+  all that hangs on it.
+- **Cloth** bones hang and swing by themselves: a skirt, long hair, a tail.
+  [`CLTH`](#clth-what-hangs-and-swings) says how.
 
 ### Movements
 
@@ -191,7 +217,11 @@ Together they are the poses of the header.
 | 0 | 40 bytes | Name, such as `head`, `hand` or `tip` |
 | 40 | 3 × i16 | x, y, z, with the model at rest |
 | 46 | u8 | The bone it hangs on; 0 for a still thing |
-| 47 | u8 | 0 |
+| 47 | u8 | 1 if what hangs here is mirrored |
+| 48 | 4 × i16 | Its direction, with the model at rest: a turn x, y, z, w, times 32,767. (0, 0, 0, 32767) for none |
+
+The same rule holds for this turn as for those of [poses](#pose-records).
+[Named points and boxes](#named-points-and-boxes) says how to use it.
 
 ### Surface records
 
@@ -202,9 +232,10 @@ Together they are the poses of the header.
 | 43 | 3 × u8 | Dye level: red, green, blue, each 1 or more |
 | 46 | u8 | Dye area: 0 for none, or 1 to 4 |
 | 47 | u8 | Finish: 0 to 5 |
-| 48 | u8 | 1 for seen from both sides, plus 2 for cut out by the picture, plus 4 for a direction that stays from behind, plus 16 for clothes. 8 is not in use |
+| 48 | u8 | 1 for seen from both sides, plus 2 for cut out by the picture, plus 4 for a direction that stays from behind, plus 8 for a place where cover may lie, plus 16 for clothes |
 | 49 | u8 | Repeat, 1 or more |
-| 50 | u16 | 0 |
+| 50 | u8 | Glow: how much of its colour shines by itself, in 255ths |
+| 51 | u8 | 0 |
 
 [Surfaces](#surfaces) says what they mean.
 
@@ -324,6 +355,17 @@ A finish changes the look only. It is not a dye's
   surface is solid. [SCENE.md](SCENE.md#for-a-renderer-on-the-gpu) has the exact limit.
   This is for leaves, fences and webs. It needs a picture.
 
+### Cover and glow
+
+- **Cover** is what lies on the skin and is chosen for each person: fur, scales, marks. It is
+  a second picture over the first. The flag says on which surfaces it may lie, so not on eyes
+  or nails. It uses the point's place in the picture, also if the surface has no picture of
+  its own.
+- **Glow** takes no light and no shadow: 0 for all that is lit as usual, 255 for eyes or a gem
+  that stay bright at night.
+
+The renderer keeps both numbers but does not draw them yet.
+
 The flag for clothes changes nothing in the look. It is for people who
 [have to be dressed](#children-and-teens).
 
@@ -384,6 +426,9 @@ from the middle (IEEE 754, the usual way).
 The matrix takes a point from where it is at rest to where it is in the pose. It
 already contains the resting place of the bone, so nothing has to be inverted.
 
+A program that makes poses needs the turn of a bone against its parent. Both turns are in
+the pose, so it is the parent's turn the other way round, times the bone's.
+
 ### From a matrix to a point
 
 For a point with the whole numbers `p0`, `p1`, `p2` of its place, all in 64-bit
@@ -441,11 +486,216 @@ name, `weapon.tip`, as with [figures](FIGURES.md#figure-files), so that a sword'
 and a torch's do not clash. The file has only `tip`. The name of a place has no dot, so
 the first dot ends it, also if the point's own name has one.
 
+**A thing in a hand.** A named point also has a direction, so that a sword lies in the hand
+as it should. The matrix that takes the thing from its own space into the space of the model
+is worked out in this way, in 64-bit floats and without joined operations:
+
+```text
+B = matrix of the point's bone; for a still thing the one that changes nothing
+D = the nine numbers of the point's turn, each divided by n, as for a pose,
+    and rounded to a 32-bit float
+
+for r = 0, 1, 2:
+    for c = 0, 1, 2:
+        M[r][c] = (B[r][0] × D[0][c] + B[r][1] × D[1][c]) + B[r][2] × D[2][c]
+    M[r][3] = the place of the point in the pose, as above
+each rounded to a 32-bit float
+if the point is mirrored: M[0][0], M[1][0] and M[2][0] change their signs
+```
+
+**Mirrored** changes the sign of x of what hangs there, before its turn. So one file serves
+for a right ear and a left one, or for both gloves. Every triangle then shows its other side:
+whoever draws it has to exchange two corners of each.
+
+**Two figures at one place.** If two bodies each have a point for it, such as `seat` on a
+rider and `saddle` on a horse, then `S × R⁻¹` puts the rider onto the saddle: `S` is the
+matrix of the saddle in the pose of the horse, and `R` that of the seat in the pose of the
+rider. The same goes for a wing that is a body of its own, on the back of another.
+
 **The box** around a model is not in the file, so it cannot be wrong. A reader
 works it out while it checks the points: the smallest and largest x, y and z of
 all levels. For bodies and pieces it does so for each bone, from the points for
 which that bone counts more than 0. In a pose the model lies inside the box around
 all of these boxes once their corners are moved by the matrices of their bones.
+
+## Blocks
+
+After the corners a file can have blocks with names. They hold what is not needed to draw a
+stored pose: how movements go over into each other, which bones are a leg, how a skirt
+swings. **A file without them is complete.** A program does without what is not said.
+
+| Bytes | |
+| --- | --- |
+| 4 | Its name: four of `A` to `Z` and `0` to `9` |
+| u32 | How many bytes of data it has |
+| data | and then up to 3 zeros to the next multiple of 4 |
+
+One block follows the other up to the end of the file, in any order. No name is there twice,
+and there are 32 at most. **A reader skips a block whose name it does not know.** So a file
+with a new kind of block can still be read by an old program, and the tool can [write blocks
+into a finished file](#blocks-for-a-finished-file) without touching anything before them.
+
+The known blocks:
+
+| Name | In kind | Data |
+| --- | --- | --- |
+| [`MOVE`](#move-from-one-movement-to-the-next) | 1 | 12 × movements |
+| [`LIMB`](#limb-legs-and-arms) | 1 | 24 × limbs |
+| [`MARK`](#mark-feet-on-the-ground) | 1 | 4 × poses |
+| [`HELP`](#help-half-turns) | 1 | 1 × bones |
+| [`FLSH`](#flsh-how-thick-a-body-is) | 1 | 2 × bones |
+| [`CLTH`](#clth-what-hangs-and-swings) | 1 and 2 | see there |
+
+A known block with other data than this page says is an error, and so is one in a file of
+another kind. If a block ever needs another layout, it gets another name.
+
+The renderer reads and tests these blocks and hands them on. It does not make or change
+poses with them yet.
+
+### `MOVE`: from one movement to the next
+
+One record for each movement, in their order:
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | u8 | Posture at its beginning: 0 for standing, and a number for each seat or way to lie |
+| 1 | u8 | Posture at its end |
+| 2 | u8 | How long the change into it takes, in 60ths of a second; 0 for a jump |
+| 3 | u8 | How long the change out of it takes, in 60ths of a second; 0 for a jump |
+| 4 | u8 | 1 if its feet may be led to the ground, plus 2 if its upper body may lie over the legs of another movement, plus 4 if it may be played backwards |
+| 5 | u8 | Gait: movements of the same gait keep their beat when one follows the other; 0 for none |
+| 6 | u16 | The shortest round, in milliseconds |
+| 8 | u16 | The longest round, in milliseconds |
+| 10 | u16 | 0 |
+
+Two movements can follow each other softly if the first ends in the posture in which the
+second begins. The two rounds say how quick and how slow the movement still looks right. Both
+are 0 if the file does not say; otherwise both are 1 to 60,000, and the shortest is not above
+the longest.
+
+### `LIMB`: legs and arms
+
+1 to 16 records, one for each leg and each arm. At most 8 are legs. **Legs are numbered from
+0** in the order of these records, without the arms.
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | u8 | 0 for a leg, 1 for an arm |
+| 1 | u8 | The bone of the trunk that it hangs on, such as the pelvis |
+| 2 | u8 | Upper bone |
+| 3 | u8 | Lower bone |
+| 4 | u8 | A third long bone below that, plus 1, as in the hind leg of a horse; 0 for none |
+| 5 | u8 | End: foot, paw, hoof or hand |
+| 6 | u8 | Tip, plus 1: toes or fingers; 0 for none |
+| 7 | 3 × i8 | Hinge: the axis x, y, z around which it bends, with the model at rest. Only the direction counts. Not all three are 0 |
+| 10 | u8 | The least that the lower bone is bent against the upper one, in degrees; 0 is straight |
+| 11 | u8 | The most, 180 at most and not below the least |
+| 12 | u8 | The most that the end is turned against the bone above it, in degrees, 180 at most |
+| 13 | u8 | The same for the tip; 0 without one |
+| 14 | 3 × u8 | Named points of heel, ball and toe, each plus 1; 0 for none. They are where the foot meets the ground |
+| 17 | u8 | 0 |
+| 18 | u16 | How far the end may be led up, in 4,096ths of the length of the limb, 4,096 at most |
+| 20 | u16 | How far down, in the same way |
+| 22 | u16 | 0 |
+
+A turn around the hinge that bends the limb is counterclockwise if the hinge points at
+whoever looks.
+
+Each of these bones hangs on the one before it, directly or with other bones between, so the
+body has to say its [parents](#bones). No bone is in two limbs or twice in one, and the bone
+of a trunk is in none. The three points hang on the end or on the tip. An arm has none.
+
+The numbers are shares and angles, not lengths. So one description suits an adult, a child
+and a dwarf whose bones have the same numbers.
+
+### `MARK`: feet on the ground
+
+One record for each pose, in their order:
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | u16 | For leg `k`, bit `2k` if its heel is on the ground, bit `2k + 1` if its ball is |
+| 2 | u8 | How much of the height of a heel the body rises, in 255ths: 255 while standing and walking, 0 on a seat |
+| 3 | u8 | Beat: where in its round the pose is, in 256ths; 0 where leg 0 lands |
+
+A bit of a leg that is not there is an error. So the file needs `LIMB` if any foot is on the
+ground.
+
+### `HELP`: half turns
+
+One `u8` for each bone: 0, or the number plus 1 of the bone whose turn it halves. Such a
+helper keeps an elbow or a knee round. When a program changes the turn of that bone, it
+gives the helper half of it.
+
+Both have the same parent. A helper does not halve its own turn or that of another helper.
+
+### `FLSH`: how thick a body is
+
+One `u16` for each bone: how far the body reaches around it, in steps of the `grid`, so that
+cloth can stay outside; 0 where nothing has to. It is a radius around the line from the bone
+to the next one.
+
+### `CLTH`: what hangs and swings
+
+First 8 bytes:
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | u8 | Chains, 0 to 12 |
+| 1 | u8 | 0 |
+| 2 | u16 | Clearance: how far the hem is above the ground at rest, in steps of the `grid` |
+| 4 | u32 | 0 |
+
+A robe without chains can still say its clearance, so that nobody steps through it. Then the
+chains, 12 bytes each:
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | u8 | The bone that it hangs on, which is no cloth bone |
+| 1 | u8 | Links, 1 to 6 |
+| 2 | u8 | 1 if it stays outside the legs, plus 2 for the trunk and the arms, plus 4 if it stays above the ground |
+| 3 | u8 | The chain beside it, plus 1, up to which the cloth goes on; 0 for none. In a ring the last one names the first |
+| 4 | 3 × i16 | Where its top is at rest: x, y, z |
+| 10 | u16 | 0 |
+
+Then the links of all chains, those of the first chain first and each from the top down, 28
+bytes each:
+
+| Offset | Type | |
+| --- | --- | --- |
+| 0 | 3 × i16 | Its knot, the lower end of its bone, at rest: x, y, z |
+| 6 | u16 | How far the knot may be shown from its place, in steps of the `grid` |
+| 8 | 4 × f32 | Its spring `a`, `b`, `c`, `d`, see below |
+| 24 | u8 | Its bone, a cloth bone |
+| 25 | u8 | How much of a turn of the model drives it, in 255ths |
+| 26 | u8 | How much of a change of its way drives it, in 255ths |
+| 27 | u8 | 0 |
+
+Last comes one `u8` for each movement of the file: how much of the swinging shows in it, in
+255ths. A piece has no movements, so there is nothing.
+
+The first bone of a chain hangs directly on the bone of the chain, and each other on the one
+before it. No bone is in two chains. A knot is not where the one before it is, or for the first
+link the top. The first number of a link is at most nine tenths of the length of its chain,
+which is the way from the top through all knots.
+
+**The spring** moves a knot by a 60th of a second. `x` is how far it is off and `v` how fast
+that changes, in seconds:
+
+```text
+new x = a × x + b × v
+new v = c × x + d × v
+```
+
+The file holds the finished numbers, so that no machine has to work out an exponential
+function, which not all do alike. Each lies from -256 to 256. After 120 steps, two
+seconds, at most a tenth of a swing is left: with `m = (a + d) / 2`, `n = a × d - b × c` and
+`e = m² - n`, all in 64-bit floats, take the square root of `n` if `e` is below 0, otherwise
+`|m|` plus the square root of `e`. Multiplied 120 times, beginning with 1, this is at most 0.1.
+
+**In a piece** there are no chains yet, only the clearance, because a piece has no bones of its
+own. For [a child or a teen](#children-and-teens) clothes never swing, whatever a file says,
+because the test that they are dressed looks at the model at rest. Hair may swing.
 
 ## Children and teens
 
@@ -500,8 +750,9 @@ what it was sent.
 ## What a reader checks
 
 A file is untrusted. The length is worked out from the counts and compared before
-any memory is taken for them. There are no links, no code and no parts that a
-reader skips: what it does not know is an error.
+any memory is taken for them. There are no links and no code. What a reader does not know is
+an error, with one exception: it skips a [named block](#blocks) whose name it does not know,
+but tests its name, its length and its padding.
 
 A reader reports the first of these that is true, from the top down, and within one
 row the first place in the file:
@@ -511,20 +762,27 @@ row the first place in the file:
 | `too-large` | More than 4 MiB |
 | `not-a-model` | Shorter than 64 bytes, or the first four are not `TWMD` |
 | `unknown-version` | The version is not 1 |
-| `bad-header` | An unknown kind, a `grid` or a count that the kind does not allow, a checksum on a still thing or none on another, an unknown age group or one other than 0 on a still thing, a spare number that is not 0 |
+| `bad-header` | An unknown kind, a `grid` or a count that the kind does not allow, a checksum on a still thing or none on another, an unknown age group or one other than 0 on a still thing, a least number of bones above the bones or on what is no body |
 | `too-many` | A count above its [limit](#limits) |
-| `wrong-length` | The length that the counts give, the length in the header and the length of the file are not all the same |
+| `wrong-length` | The length in the header is not that of the file, or the corners end behind it |
 | `bad-text` | An empty or broken credit, or padding after it that is not 0 |
-| `bad-bone` | A broken name, a name twice, a spare number that is not 0 |
+| `bad-bone` | A broken name, a name twice, a parent that does not come before its bone, an unknown flag |
 | `bad-skeleton` | A body's checksum is not that of its bones |
 | `bad-movement` | A broken name, a name twice, a time or an end that is not allowed, no poses, or together not the poses of the header |
-| `bad-named-point` | A broken name, a name twice, a bone that is not there, a spare number that is not 0 |
+| `bad-named-point` | A broken name, a name twice, a bone that is not there, an unknown flag, a turn of the wrong length or with a -32,768 |
 | `bad-surface` | A broken picture name, an unknown area, finish or flag, a dye level or `repeat` of 0, cut out without a picture, a direction that stays without both sides, a spare number that is not 0 |
 | `bad-level` | No points, no triangle, corners that are not a multiple of 3, or together not the points and corners of the header |
 | `bad-pose` | A turn of the wrong length or with a -32,768, a spare number that is not 0 |
 | `bad-point` | A shade above 255, no direction, a surface that is not there |
 | `bad-weight` | A bone that is not there, or weights that do not make 255 |
 | `bad-corner` | A point of another level or surface or none at all, or padding that is not 0 |
+| `bad-block` | A named block with a broken name, a name twice, more bytes than are left, padding that is not 0, or one block too many |
+| `bad-move-block` | `MOVE` breaks a rule of [its section](#move-from-one-movement-to-the-next), or is in a file of another kind |
+| `bad-limb-block` | The same for [`LIMB`](#limb-legs-and-arms) |
+| `bad-mark-block` | The same for [`MARK`](#mark-feet-on-the-ground) |
+| `bad-help-block` | The same for [`HELP`](#help-half-turns) |
+| `bad-flesh-block` | The same for [`FLSH`](#flsh-how-thick-a-body-is) |
+| `bad-cloth-block` | The same for [`CLTH`](#clth-what-hangs-and-swings) |
 
 `wrong-skeleton` is not an error of a file. It says that a piece and a body do not
 fit.
@@ -543,6 +801,11 @@ fit.
 | Movements | 64 |
 | Poses, all movements together | 2,048 |
 | Named points | 64 |
+| Named blocks | 32 |
+| Legs | 8 |
+| Legs and arms together | 16 |
+| Chains of cloth bones | 12 |
+| Links of a chain | 6 |
 | A credit | 255 bytes |
 
 There are 65,535 points, not one more, because WebGL 2 takes the corner 65,535 for
@@ -550,9 +813,9 @@ the end of a strip, even among single triangles.
 
 ## On a graphics card
 
-The blocks can be sent as they are, also with WebGL 2:
+The parts can be sent as they are, also with WebGL 2:
 
-| Block | As |
+| Part | As |
 | --- | --- |
 | Points | A vertex buffer, 16 bytes a point: `sint16x4` (place and shade), `sint8x4` (direction and surface), `uint16x2` (place in the picture) |
 | Weights | A second vertex buffer, 8 bytes a point: `uint8x4` (bones), `unorm8x4` (how much each counts) |
@@ -569,11 +832,13 @@ modelling programs export it, and a recipe that says what glTF cannot:
 
 ```sh
 tilewright-render model RECIPE.json INPUT.glb OUTPUT.twmodel [--body BODY.twmodel]
+tilewright-render blocks BLOCKS.json INPUT.twmodel OUTPUT.twmodel
 tilewright-render check FILE.twmodel...
 ```
 
-The second command tests finished files again, for [children and
-teens](#children-and-teens). A third one, `compare`, [checks a figure in every
+The second command [writes named blocks](#blocks-for-a-finished-file) into a finished file.
+The third tests finished files again, for [children and
+teens](#children-and-teens). One more, `compare`, [checks a figure in every
 pose](FIGURE-CHECKS.md). A piece needs `--body`, the model file of the body that wears it. The output must not
 exist yet. The same input gives the same file on every machine.
 
@@ -608,7 +873,10 @@ exist yet. The same input gives the same file on every machine.
 | `grid` | Only for a still thing: [8 to 12](#space-and-size), usually 12 |
 | `levels` | For each level, the finest first, the names of the nodes that hold its meshes. A body can do without |
 | `surfaces` | In the order of the file; see below |
-| `named_points` | `name`, `place` in the units and axes of the `.glb`, and `bone` unless it is a still thing |
+| `named_points` | [Where they are](#named-points-of-a-recipe) |
+| `fine`, `cloth` | Only for a body: lists of its [fine bones and cloth bones](#bones) |
+| `upper_body` | Only for a body: the lowest bone of the upper body. All that hangs on it belongs to it |
+| `later_bones` | Only for a body: the bones that a piece [need not know](#three-kinds), in the order in which they came |
 | `movements` | Only for a body: `name`, `clip` (the animation in the `.glb`), `stops` if it does not begin again, `stride` in tile sides, `age_groups` if it is not for adults only |
 | `age_group` | Not for a still thing: `adult`, `teen` or `child`, usually `adult`; see [below](#an-age-group) |
 | `poses_per_second` | Only for a body: 1 to 60, usually 12 |
@@ -625,6 +893,8 @@ A surface has these keys. All but the first can be left out:
 | `area`, `level` | [Dye area](#colour-and-dyes) and dye level; both or neither |
 | `finish` | `plain`, `cloth`, `trim`, `metal`, `leather` or `wood` |
 | `both_sides`, `keeps_facing`, `cut_out` | [Sides and holes](#sides-and-holes) |
+| `cover` | `true` if [cover](#cover-and-glow) may lie on it. Then it needs `TEXCOORD_0`, as with a picture |
+| `glow` | [Glow](#cover-and-glow), 0 to 255, usually 0 |
 | `clothes` | `true` if these are clothes; needed for [children and teens](#children-and-teens) |
 | `repeat` | How many copies of the picture, edge to edge, each mesh lies on at most, usually 1. A mesh from 0.6 to 1.5 lies on two |
 
@@ -641,6 +911,9 @@ instance a clip of two movements.
 What the tool does by itself:
 
 - Names of bones get small letters, and `_` for what a name cannot have.
+- A bone's parent is the nearest node above it that is a bone too. The bones keep the order
+  of the skin, but one that comes before its parent there moves behind it, and those of
+  `later_bones` come last.
 - A piece's bones are found in the body by their names, and must rest at the same
   places. Bones that hold nothing may be missing there.
 - A movement that begins again has its poses at equal steps, without the end, which is
@@ -648,6 +921,80 @@ What the tool does by itself:
   first key, whatever its time, so a clip of one moment is one pose.
 - Points that are the same become one, and a triangle that has one of them twice goes.
 - Weights that miss 1 by less than a hundredth are put right.
+
+### Named points of a recipe
+
+A named point has a `name` and is given in one of two ways. `"mirrored": true` can stand in
+both:
+
+```json
+{ "name": "head", "bone": "Head", "place": [0, 1.8, 0] },
+{ "name": "grip", "node": "Grip.R" }
+```
+
+- By a `place` in the units and axes of the `.glb`, and a `bone` unless it is a still thing.
+  It has no direction.
+- By a `node` of the `.glb`, such as an empty one that hangs on the hand. The point is where
+  that node is with the model at rest, turned as the node is turned, and hangs on the nearest
+  bone above it, or on the node itself if that is a bone. Neither the node nor what is
+  between it and the bone may be scaled. In a still thing the node counts as it stands in the
+  scene.
+
+The tool turns such a direction into the axes of the file. A thing made for that point looks
+north in its own file, and an unturned node leaves it so.
+
+### Blocks for a finished file
+
+`tilewright-render blocks` writes [named blocks](#blocks) into a model file and changes
+nothing else in it: bones, shapes and poses stay byte for byte. So a figure is packed once, and
+how its skirt swings can be tuned later. Only the blocks that `BLOCKS.json` names are
+replaced; all others stay, also unknown ones. The output must not exist yet.
+
+```json
+{
+  "format": "tilewright.model-blocks/1",
+  "movements": {
+    "stand": { "into": 0.3, "out": 0.2, "feet_reach": true },
+    "walk": { "into": 0.2, "out": 0.25, "feet_reach": true, "gait": 1, "rounds": [500, 1500] }
+  },
+  "limbs": [
+    { "name": "left leg", "kind": "leg", "trunk": "pelvis", "upper": "thigh_l", "lower": "calf_l",
+      "end": "foot_l", "tip": "ball_l", "hinge": [-1, 0, 0], "bend": [2, 150], "end_turn": 40,
+      "tip_turn": 35, "heel": "heel_l", "ball": "sole_l", "toe": "toe_l", "up": 0.13, "down": 0.07 }
+  ],
+  "marks": {
+    "stand": [{ "heels": ["left leg"], "balls": ["left leg"], "rise": 1 }],
+    "walk": [{ "heels": ["left leg"], "rise": 1, "beat": 0 }, { "rise": 1, "beat": 0.5 }]
+  },
+  "helpers": { "knee_l": "calf_l" },
+  "flesh": { "thigh_l": 0.05 },
+  "cloth": {
+    "clearance": 0.03,
+    "movements": { "stand": 1, "walk": 0.8 },
+    "chains": [
+      { "name": "back", "bone": "pelvis", "place": [0, 0.6, 0.08], "off_legs": true,
+        "links": [{ "bone": "skirt_1", "knot": [0, 0.4, 0.1], "most": 0.06, "swings": 1.8,
+                    "damping": 0.45, "turn": 0.3, "way": 0.25 }] }
+    ]
+  }
+}
+```
+
+Each of the six keys makes one block. Bones, named points and movements go by their names in
+the model file. All lengths are in tile sides, and all places and directions in the
+[axes of the file](#space-and-size), not in those of a `.glb`: the model looks towards
+negative z.
+
+| Key | |
+| --- | --- |
+| `movements` | `MOVE`. Every movement of the model must be there. `begins` and `ends` are postures, usually 0; `into` and `out` are seconds, usually 0; `feet_reach`, `over_legs`, `backwards`; `gait`, usually 0; `rounds`, the shortest and the longest in milliseconds |
+| `limbs` | `LIMB`. `third`, `tip`, `heel`, `ball` and `toe` can be left out. Angles are whole degrees, `up` and `down` shares from 0 to 1. The `name` is only for `marks` and for errors; the file does not keep it |
+| `marks` | `MARK`. Needs `limbs` in the same file. For every movement a list with one entry for each of its poses: the legs whose `heels` and `balls` are on the ground, and `rise` and `beat` from 0 to 1. What is left out is none or 0 |
+| `helpers` | `HELP`. Each helper with the bone whose turn it halves |
+| `flesh` | `FLSH`. Each bone with how thick the body is around it; 0 for those left out |
+| `cloth` | `CLTH`. `movements` says for every movement how much of the swinging shows, 0 to 1; a piece has none. `chains` can be left out. A chain has a `name`, which the file does not keep, and `next` names the one beside it; `off_legs`, `off_trunk` and `above_ground` are its flags. A link has `swings`, how often it swings in a second, above 0 to 10, and `damping`, above 0 to 2, where 1 just does not swing over. The tool works out the spring. `turn` and `way` are from 0 to 1 |
+
+An unknown key is an error, and so is a block that breaks a rule of its section.
 
 ### An age group
 
@@ -698,3 +1045,19 @@ with the model at rest.
 
 A body and its pieces can be saved in different poses. What counts is that each recipe
 says the right thing about its own file.
+
+## What does not fit
+
+New knowledge about a model can go into new blocks. These wishes need more, a new version of
+the format:
+
+- **Bones that stretch**, and shapes that change by themselves. A pose turns and moves a bone
+  and never scales it, so a slime that flattens needs several models.
+- **A shape between two bodies**, such as reins or a rope. A piece hangs on one skeleton. A
+  rider and a horse are two bodies that [meet at a point](#named-points-and-boxes).
+- **A piece on the bones of another piece.** What hangs on a swinging cloak can only be a
+  thing at a named point.
+- **A limb with more than three long bones**, or more than 8 legs. Such a body can have all
+  its movements as stored poses, but `LIMB` cannot describe it.
+- **What an old program must not overlook.** It skips an unknown block without a word. So a
+  block can only add to a model; whatever makes the rest wrong if ignored needs a new version.

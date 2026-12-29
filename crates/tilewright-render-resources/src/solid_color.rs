@@ -139,6 +139,8 @@ mod tests {
             both_sides: false,
             keeps_facing: false,
             cut_out: false,
+            cover: false,
+            glow: 0,
             clothes: false,
             repeat: 1,
         };

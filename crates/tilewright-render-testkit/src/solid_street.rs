@@ -77,6 +77,7 @@ fn person_model() -> Option<Model> {
         .map(|bone| ModelBone {
             name: format!("bone-{bone}"),
             place: [0, i16::from(bone) * 290, 0],
+            ..ModelBone::default()
         })
         .collect();
     let mut poses = Vec::new();
@@ -101,6 +102,7 @@ fn person_model() -> Option<Model> {
         grid: 12,
         skeleton: [0; 32],
         skeleton_bones: 0,
+        least_bones: 0,
         license: "MIT".to_owned(),
         author: "Seraphina Studios".to_owned(),
         source: "synthetic".to_owned(),
@@ -119,6 +121,7 @@ fn person_model() -> Option<Model> {
         points,
         weights,
         corners,
+        blocks: Vec::new(),
     })
     .ok()
 }
