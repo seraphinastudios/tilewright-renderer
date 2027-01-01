@@ -26,9 +26,9 @@ version = "0.62.0"
 # Text layout without the "system" feature in this workspace. Independently,
 # every collection disables system fonts and rejects runs from non-pack fonts,
 # so a consumer that unifies the feature on still loads only FontPack bytes.
-parley = { version = "=0.13.0", default-features = false, features = ["std"] }
-swash = { version = "=0.2.10", default-features = false, features = ["std", "render", "scale"] }
-unicode-segmentation = "=1.13.3"
+parley = { version = "=0.14.0", default-features = false, features = ["std"] }
+swash = { version = "=0.2.11", default-features = false, features = ["std", "render", "scale"] }
+unicode-segmentation = "=1.14.0"
 tilewright-render-api = { path = "crates/tilewright-render-api", version = "=0.62.0" }
 tilewright-render-resources = { path = "crates/tilewright-render-resources", version = "=0.62.0" }
 tilewright-render-sdl3 = { path = "crates/tilewright-render-sdl3", version = "=0.62.0" }
@@ -43,7 +43,7 @@ naga = { version = "30.0.1", features = ["wgsl-in"] }
 png = "0.18.1"
 pollster = "1.0.1"
 rustix = { version = "1.1.4", default-features = false, features = ["fs", "std"] }
-sdl3 = { version = "0.23.0", default-features = false, features = ["build-from-source-static", "raw-window-handle"] }
+sdl3 = { version = "0.24.0", default-features = false, features = ["build-from-source-static", "raw-window-handle"] }
 serde_core = "1.0.229"
 serde_json = "1.0.151"
 sha2 = "0.11.0"
